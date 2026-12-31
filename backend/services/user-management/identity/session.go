@@ -535,7 +535,7 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 		if err != nil {
 			return nil, err
 		}
-		if rec.SamlKey == "" || d.KeyRetired(rec.SamlKey) {
+		if !d.KeyStands(rec.SamlKey) {
 			return nil, errSessionEnded
 		}
 	default:

@@ -636,6 +636,13 @@ func TestASamlSessionEndsWithWhatItRestsOn(t *testing.T) {
 			require.NoError(t, e.confirm(next))
 			e.retire(old)
 		}, true},
+		"its key is not known any more": {func(e *samlEnv) {
+			old := e.idp.Certs[0]
+			next := e.idp.AddCert(t)
+			require.NoError(t, e.importAll())
+			require.NoError(t, e.confirm(next))
+			e.exec("DELETE FROM iam_saml_certificates WHERE fingerprint = ?", old.Fingerprint())
+		}, true},
 		"the last key is gone":   {func(e *samlEnv) { e.retire(e.idp.Certs[0]) }, true},
 		"switched off":           {func(e *samlEnv) { e.exec("UPDATE iam_saml_connections SET enabled = false") }, true},
 		"the Preview is off":     {func(e *samlEnv) { e.m.SetSamlPreview(false) }, true},

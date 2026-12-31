@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -56,9 +57,13 @@ func (c *SamlCertificate) currentAt(t time.Time) bool {
 
 func (t *samlTrust) keyRetired(digest string) bool { return samlKeyRetired(t.certs, digest, t.now) }
 
-// KeyRetired is whether a signing key was withdrawn at ReadAt. A sign-in it vouched for ends.
-func (d *SamlDetail) KeyRetired(digest string) bool {
-	return samlKeyRetired(d.Certificates, digest, d.ReadAt)
+// KeyStands is whether a sign-in that a signing key vouched for may go on at ReadAt: the
+// connection knows the key, and it was not withdrawn. No operation deletes the row of a
+// certificate that was ever confirmed, so a key without one is a state nobody made on purpose, and
+// it ends the sign-in too.
+func (d *SamlDetail) KeyStands(digest string) bool {
+	known := slices.ContainsFunc(d.Certificates, func(c SamlCertificate) bool { return c.KeyDigest == digest })
+	return known && !samlKeyRetired(d.Certificates, digest, d.ReadAt)
 }
 
 // samlKeyRetired is whether a key was withdrawn and nothing trusted still uses it. A provider that
