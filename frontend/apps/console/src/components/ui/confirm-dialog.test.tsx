@@ -70,3 +70,27 @@ it('stays open when the same session only renews its tokens', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(answer).toHaveBeenCalledExactlyOnceWith(true));
 });
+
+it('keeps its question and labels while the closing animation runs', async () => {
+  // jsdom runs no animations: name one per state, which is what the dialog waits for before it unmounts.
+  const real = window.getComputedStyle.bind(window);
+  const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => new Proxy(real(el, pseudo), {
+    get: (style, key) => {
+      if (key === 'animationName') return (el as HTMLElement).dataset.state === 'closed' ? 'exit' : 'enter';
+      const value = Reflect.get(style, key, style);
+      return typeof value === 'function' ? value.bind(style) : value;
+    },
+  }));
+  try {
+    render(<AuthProvider><ConfirmProvider><Grab /></ConfirmProvider></AuthProvider>);
+    act(() => { void confirm({ title: 'Withdraw it?', description: 'For good.', confirmLabel: 'Withdraw', cancelLabel: 'Keep', destructive: false }); });
+    const dialog = await screen.findByRole('dialog');
+    const before = dialog.innerHTML;
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
+    await waitFor(() => expect(dialog.dataset.state).toBe('closed'));
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.innerHTML).toBe(before);
+  } finally {
+    styles.mockRestore();
+  }
+});

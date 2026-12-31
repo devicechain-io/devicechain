@@ -384,6 +384,18 @@ describe('one outcome intent', () => {
       await waitFor(() => expect(sent(REVOKE).map(call => call[2].digest)).toEqual([`outcome:${A}`]));
     });
 
+    it('says in plain words that the device service has not confirmed it, without an address', async () => {
+      answers['query OutcomeIntents('] = reviews(first, withdrawn);
+      answers[REVOKE] = refuse('the review is withdrawn here; repeat it', 'WITHDRAWAL_UNCONFIRMED');
+      show();
+      fireEvent.click(await button('Withdraw this review'));
+      answers['query OutcomeIntents('] = reviews(withdrawn, withdrawn);
+      await confirmWith('Withdraw this review');
+      await screen.findByText(/A review was withdrawn, but the device service has not confirmed it/);
+      await button('Withdraw it again');
+      expect(document.body.textContent).not.toMatch(/https?:|repeat it/);
+    });
+
     it('is not offered for a review that ended with nothing held for it', async () => {
       answers['query OutcomeIntents('] = reviews(withdrawn, withdrawn);
       show();
