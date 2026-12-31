@@ -4,6 +4,16 @@
   "description": "Deployment values for one DeviceChain instance. This schema validates the deployment-selection envelope at install time; each service's own configuration is validated by the service when it starts, and an unknown or invalid key stops it rather than being ignored.",
   "type": "object",
   "additionalProperties": false,
+  "dependencies": {
+    "functionalAreas": {
+      "properties": {
+        "functionalAreas": {
+          "properties": {"event-management": {}},
+          "additionalProperties": {"properties": {"parquetExport": false}}
+        }
+      }
+    }
+  },
   "properties": {
     "profile": {
       "type": "string",
@@ -1206,6 +1216,37 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
+          "parquetExport": {
+            "type": "object",
+            "description": "event-management only. Preview export to operator-approved storage.",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "Enable only after every event-management pod runs a release with Parquet export. Off by default.",
+                "default": false
+              },
+              "hosts": {
+                "type": "array",
+                "description": "Exact HTTPS hosts with optional ports. At least one is required when enabled.",
+                "default": [],
+                "items": {
+                  "type": "string",
+                  "description": "Exact HTTPS authority such as storage.example or storage.example:9443.",
+                  "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$"
+                }
+              }
+            },
+            "dependencies": {
+              "enabled": {
+                "if": {"properties": {"enabled": {"const": true}}},
+                "then": {
+                  "required": ["hosts"],
+                  "properties": {"hosts": {"minItems": 1}}
+                }
+              }
+            }
+          },
           "serviceTokenCeilingMode": {
             "type": "string",
             "enum": [
@@ -1318,6 +1359,9 @@
           },
           "config": {
             "type": "object",
+            "propertyNames": {
+              "not": {"pattern": "^[Pp][Aa][Rr][Qq][Uu][Ee][Tt][Ee][Xx][Pp][Oo][Rr][Tt]([Ee][Nn][Aa][Bb][Ll][Ee][Dd]|[Hh][Oo][Ss][Tt][Ss])?$"}
+            },
             "description": "This area's own configuration, written to the dct-<id>-config object and mounted at /etc/dct-config/<area>. Empty means the service applies its typed defaults; an unknown key stops the service at startup.",
             "properties": {
               "security": {

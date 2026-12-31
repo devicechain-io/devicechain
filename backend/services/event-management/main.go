@@ -557,7 +557,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// from config: bucketed reads use the measurement_rollups continuous aggregate
 			// unless an operator disables it.
 			Api = model.NewApi(RdbManager)
-			Api.ParquetExportEnabled = Configuration.ParquetExportEnabled
+			Api.ParquetExportEnabled = Configuration.ParquetExport.Enabled
 			Api.RollupReadsDisabled = Configuration.Lifecycle.DisableRollupReads
 
 			// Reconcile the TimescaleDB data-lifecycle policies (ADR-026) now that the
@@ -582,7 +582,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				failedEventRetentionDays = *lc.FailedEventRetentionDays
 			}
 			policy := model.DataLifecyclePolicy{
-				ParquetExportEnabled:     Api.ParquetExportEnabled,
+				ParquetExportEnabled:     Configuration.ParquetExport.Enabled,
 				ChunkIntervalHours:       lc.ChunkIntervalHours,
 				CompressAfterDays:        compressAfterDays,
 				RetentionDays:            lc.RetentionDays,
