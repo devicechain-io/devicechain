@@ -89,6 +89,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "HISTORY_ONLY_REFUSALS",
 		Why:    "An older pod does not serve historyOnly and refuses the document. listMetricDefinitions recognises exactly that refusal and lists the metrics again without it.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#LiveAveragesEnabled": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "liveAveragesEnabled",
+		Why:    "An older pod publishes no averages. liveAveragesEnabled recognises its refusal and answers false, so the formula editor says that an average works on stored readings only.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
 		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
 		Symbol: "servedAfterUpgrade",

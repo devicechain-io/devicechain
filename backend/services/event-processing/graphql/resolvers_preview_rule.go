@@ -61,7 +61,7 @@ const maxDraftMetrics = 1000
 // would be a confused deputy. A caller who sends a formula other than their profile's only
 // changes their own preview — nothing computed here is stored, streamed or fed to live
 // detection — and every replayed event is already confined to the caller's tenant.
-func draftResolution(in *[]previewMetricInput) (*dmmodel.ProfileResolution, []graph.Diagnostic) {
+func draftResolution(in *[]previewMetricInput, averages bool) (*dmmodel.ProfileResolution, []graph.Diagnostic) {
 	if in == nil {
 		return nil, nil
 	}
@@ -86,7 +86,7 @@ func draftResolution(in *[]previewMetricInput) (*dmmodel.ProfileResolution, []gr
 		}
 		defs = append(defs, def)
 	}
-	if problems := dmmodel.CheckDraftCalculatedMetrics(defs); len(problems) > 0 {
+	if problems := dmmodel.CheckDraftCalculatedMetrics(defs, averages); len(problems) > 0 {
 		diags := make([]graph.Diagnostic, 0, len(problems))
 		for _, p := range problems {
 			diags = append(diags, graph.Diagnostic{Severity: "error", Message: "draft profile: " + p})
@@ -152,7 +152,7 @@ func (r *SchemaResolver) PreviewRule(ctx context.Context, args struct{ Input pre
 	if cerr != nil {
 		return failedPreview(cerr...), nil
 	}
-	draft, derr := draftResolution(in.DraftMetrics)
+	draft, derr := draftResolution(in.DraftMetrics, false)
 	if derr != nil {
 		return failedPreview(derr...), nil
 	}

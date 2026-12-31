@@ -58,14 +58,15 @@ import (
 // per-profile cost ceilings, duplicate keys and the platform maximum — and returns one
 // line per problem, or none. It reads no tenant ceiling: a preview stores nothing, so the
 // tier's count limit is the publish's business, but the platform maximum still bounds how
-// much one request compiles.
-func CheckDraftCalculatedMetrics(defs []*MetricDefinition) []string {
+// much one request compiles. averages is whether an average over a time window may be published here
+// (LiveAverages): a draft that could not be published is refused, as the publish refuses it.
+func CheckDraftCalculatedMetrics(defs []*MetricDefinition, averages bool) []string {
 	p := newProfileFormulas(defs)
 	if n := len(p.calculated); n > governance.MaxCalculatedMetricsPerProfile {
 		return []string{fmt.Sprintf("the draft has %d calculated metrics, above the maximum of %d",
 			n, governance.MaxCalculatedMetricsPerProfile)}
 	}
-	return p.problems()
+	return p.problems(averages)
 }
 
 // Recalculate re-derives one stored sample entry's calculated values under r (see the

@@ -39,6 +39,8 @@ type fakeTenant struct {
 
 	// writes counts mutations; a plan or an unchanged apply must leave it alone.
 	writes int
+	// liveAverages answers liveAveragesEnabled: nil, false or true.
+	liveAverages *bool
 	// log records every mutation operation name with its token, in order.
 	log []string
 	// calls records every (endpoint, document, variables) for schema validation.
@@ -218,6 +220,8 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 			rows = append(rows, r)
 		}
 		return page(rows, "deviceTypes"), nil
+	case "ProductLiveAverages":
+		return map[string]any{"liveAveragesEnabled": f.liveAverages}, nil
 	case "ProductProfiles":
 		var rows []map[string]any
 		for _, p := range sorted(f.profiles) {
