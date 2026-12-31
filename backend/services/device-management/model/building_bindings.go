@@ -42,7 +42,7 @@ func (plan *buildingPlan) bindingDevices(tx *gorm.DB, policy bindingPolicy, pins
 	for _, r := range refs {
 		if d := r.binding.Device; d != nil {
 			// readBuildingDocument already checked the canonical positive ID.
-			id, _ := strconv.ParseUint(d.ID, 10, 64)
+			id, _ := strconv.ParseUint(d.ID, 10, strconv.IntSize)
 			ids = append(ids, uint(id))
 		}
 	}
