@@ -421,7 +421,7 @@ func TestStalledSamlAnswersDoNotStopTheTokenEndpoint(t *testing.T) {
 	release := make(chan struct{})
 	var posts, reading sync.WaitGroup
 	post := func(source string, arrived func()) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, samlPathPrefix+"acme-saml"+samlAcsSuffix, stalledBody{sync.OnceFunc(arrived), release})
+		req := httptest.NewRequest(http.MethodPost, samlPathPrefix+"acme-saml"+samlAcsSuffix, stalledBody{arrived, release})
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.RemoteAddr = source + ":1000"
 		rec := httptest.NewRecorder()
@@ -431,8 +431,11 @@ func TestStalledSamlAnswersDoNotStopTheTokenEndpoint(t *testing.T) {
 	const stalled = core.BodyBufferBudget/maxSamlAcsBody + 1
 	reading.Add(stalled)
 	for range stalled {
-		source := e.source()
-		posts.Go(func() { post(source, reading.Done) })
+		source, arrived := e.source(), sync.OnceFunc(reading.Done)
+		posts.Go(func() {
+			post(source, arrived)
+			arrived() // A post that was refused is not waited for.
+		})
 	}
 	defer posts.Wait()
 	defer close(release)
