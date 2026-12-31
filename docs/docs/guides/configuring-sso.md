@@ -25,7 +25,7 @@ The recipes for Microsoft Entra ID, Okta and Google Workspace below are written 
 3. Review the endpoints and choose **Approve endpoints**.
 4. Add the email domains the provider speaks for (for example `example.com`).
 5. Choose the tenants it serves.
-6. If people should be created on first sign-in, turn on provisioning and pick the default roles (`setIdpJit`). Add group-to-role mappings if the provider sends groups (`setIdpRoleMappings`). The console has no controls for these yet, so use the admin API.
+6. If people should be created on first sign-in, turn on provisioning and pick the default roles (`setIdpJit`). Add group-to-role mappings if the provider sends groups (`setIdpRoleMappings`). The console has no controls for these yet, so use the admin API. Never add full authority (`*`) to a role that groups give: everyone in those groups gets it.
 7. Choose **Enable**.
 8. Optionally set the session ceiling (12 hours by default; `setIdpSessionMaxAge` in the admin API, as the console has no control for it yet) and, once everyone has a way in, turn on **Require SSO** for the tenant (**Admin → Tenants → the tenant → Security**). The console asks you to confirm first, because it ends the tenant's password sessions.
 

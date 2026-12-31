@@ -25,7 +25,7 @@ Las recetas para Microsoft Entra ID, Okta y Google Workspace que siguen están e
 3. Revisa los endpoints y elige **Approve endpoints**.
 4. Añade los dominios de correo que representa el proveedor (por ejemplo `example.com`).
 5. Elige los inquilinos a los que sirve.
-6. Si las personas deben crearse en el primer inicio de sesión, activa el aprovisionamiento y elige los roles por defecto (`setIdpJit`). Añade asignaciones de grupo a rol si el proveedor envía grupos (`setIdpRoleMappings`). La consola aún no tiene controles para esto, así que usa la API de administración.
+6. Si las personas deben crearse en el primer inicio de sesión, activa el aprovisionamiento y elige los roles por defecto (`setIdpJit`). Añade asignaciones de grupo a rol si el proveedor envía grupos (`setIdpRoleMappings`). La consola aún no tiene controles para esto, así que usa la API de administración. No añadas nunca la autoridad total (`*`) a un rol que se concede por grupos: la recibirían todas las personas de esos grupos.
 7. Elige **Enable**.
 8. Opcionalmente, define el límite de sesión (12 horas por defecto; `setIdpSessionMaxAge` en la API de administración, ya que la consola aún no tiene un control para ello) y, cuando todos tengan una forma de entrar, activa **Require SSO** en el inquilino (**Admin → Tenants → el inquilino → Seguridad**). La consola pide confirmación antes, porque termina las sesiones con contraseña del inquilino.
 
