@@ -4,6 +4,10 @@
 package main
 
 var purgeCoverageNotificationManagement = purgeCoverageArea{
+	seeds: []seededLocation{
+		{"notification-management.sms_sends", `"notification-management".sms_sends`, "tenant_id = ?", 1},
+		{"notification-management.sms_daily", `"notification-management".sms_daily`, "tenant_id = ?", 1},
+	},
 	exemptions: map[string]string{
 		"notification-management.audit_events":                       sharedJournal,
 		"notification-management.board_report_deliveries":            representedTenantPredicate,

@@ -10,6 +10,7 @@ ALTER SEQUENCE "notification-management".notification_policies_id_seq OWNED BY "
 ALTER SEQUENCE "notification-management".notification_rules_id_seq OWNED BY "notification-management".notification_rules.id;
 ALTER SEQUENCE "notification-management".notification_states_id_seq OWNED BY "notification-management".notification_states.id;
 ALTER SEQUENCE "notification-management".secrets_id_seq OWNED BY "notification-management".secrets.id;
+ALTER SEQUENCE "notification-management".sms_sends_id_seq OWNED BY "notification-management".sms_sends.id;
 ALTER TABLE ONLY "notification-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "notification-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"notification-management".audit_events_id_seq'::regclass);
@@ -50,6 +51,11 @@ ALTER TABLE ONLY "notification-management".purged_tenants
 ALTER TABLE ONLY "notification-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "notification-management".secrets ALTER COLUMN id SET DEFAULT nextval('"notification-management".secrets_id_seq'::regclass);
+ALTER TABLE ONLY "notification-management".sms_daily
+ ADD CONSTRAINT sms_daily_pkey PRIMARY KEY (tenant_id, day);
+ALTER TABLE ONLY "notification-management".sms_sends
+ ADD CONSTRAINT sms_sends_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "notification-management".sms_sends ALTER COLUMN id SET DEFAULT nextval('"notification-management".sms_sends_id_seq'::regclass);
 CREATE FUNCTION "notification-management".sync_policy_device_type_token() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -171,6 +177,12 @@ CREATE SEQUENCE "notification-management".notification_states_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "notification-management".secrets_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "notification-management".sms_sends_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -389,6 +401,25 @@ CREATE TABLE "notification-management".secrets (
  kek_version bigint NOT NULL,
  alg character varying(32) NOT NULL
 );
+CREATE TABLE "notification-management".sms_daily (
+ tenant_id character varying(128) NOT NULL,
+ day character varying(10) NOT NULL,
+ ceiling bigint NOT NULL,
+ used bigint NOT NULL
+);
+CREATE TABLE "notification-management".sms_sends (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ channel_id bigint NOT NULL,
+ alarm_token character varying(128) NOT NULL,
+ cycle_us bigint NOT NULL,
+ step character varying(16) NOT NULL,
+ step_ref bigint NOT NULL,
+ reserved_at timestamp with time zone NOT NULL,
+ status character varying(16) NOT NULL,
+ reason character varying(32),
+ settled_at timestamp with time zone
+);
 CREATE TRIGGER sync_policy_device_type_token BEFORE INSERT OR UPDATE OF device_type_token, device_type_token_v2 ON "notification-management".notification_policies FOR EACH ROW EXECUTE FUNCTION "notification-management".sync_policy_device_type_token();
 CREATE UNIQUE INDEX uix_board_report_deliveries_run_email ON "notification-management".board_report_deliveries USING btree (tenant_id, run_id, email);
 CREATE UNIQUE INDEX uix_board_report_recipients_report_email ON "notification-management".board_report_recipients USING btree (tenant_id, report_id, email);
@@ -400,3 +431,4 @@ CREATE UNIQUE INDEX uix_notification_deferrals_tenant_alarm_policy ON "notificat
 CREATE UNIQUE INDEX uix_notification_policies_tenant_token ON "notification-management".notification_policies USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_notification_states_tenant_alarm_token ON "notification-management".notification_states USING btree (tenant_id, alarm_token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "notification-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_sms_sends_step ON "notification-management".sms_sends USING btree (tenant_id, channel_id, alarm_token, cycle_us, step, step_ref);
