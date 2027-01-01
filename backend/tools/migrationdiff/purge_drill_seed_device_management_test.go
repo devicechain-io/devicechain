@@ -90,6 +90,9 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "device-management".alarm_cycle_milestones
 		(tenant_id, cycle_id, kind, occurred_at)
 		VALUES (?, '00000000-0000-4000-8000-000000000001', 'CLEAR', now() - interval '1 day')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".alarm_assignment_changes
+		(tenant_id, cycle_id, revision, actor_membership_id, new_membership_id, changed_at)
+		VALUES (?, '00000000-0000-4000-8000-000000000001', 1, 11, 12, now() - interval '2 days')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".device_esim (tenant_id, device_id, eid, source, observed_at)
 	             VALUES (?, ?, '89049032123451234512345678901235', 'DEVICE_REPORT', now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".edge_agents
