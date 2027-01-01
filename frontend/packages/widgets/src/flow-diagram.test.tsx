@@ -102,7 +102,7 @@ it('fits the drawing to the space left after the hint and coverage note wrap', a
     // Only the chart region shrinks. The outer widget stays the same size.
     for (const height of [180, 96]) {
       act(() => {
-        observers.get(region)?.([{ target: region, contentRect: { width: 280, height } } as ResizeObserverEntry], {} as ResizeObserver);
+        observers.get(region)?.([{ target: region, contentRect: { width: 280, height } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
       });
       expect(region.querySelector('svg')?.getAttribute('height')).toBe(String(height));
     }
