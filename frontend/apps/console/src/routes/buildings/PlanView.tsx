@@ -17,7 +17,7 @@ import type { SeenDevice } from './reported';
 import { ReportedMark } from './ReportedMark';
 import { equipmentAt, footprint, isDrawable, pipeAt } from './equipment';
 import type { FloorSelection } from './floor-selection';
-import { pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
+import { hasRoute, pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
 import { EquipmentSymbol, Footprint, PipeRun } from './PlanEquipment';
 import { boundsOf, covers, hasPlace, labelWidth, placeSigns, placeSymbols, tagTexts, weight } from './plan-symbols';
 import { Picture, Room, RoomName, ScaleBar, nameRect } from './PlanParts';
@@ -93,9 +93,9 @@ export function PlanView({ rooms, label: heading, devices, reported = NONE, equi
   });
   const symbols = placeSymbols(bodies, marks, taken, drawing, chosen.equipment);
   const outlinesOf = bodies.map(({ body, ring }) => ({ key: `body ${body.key}`, rect: boundsOf(ring) }));
-  const runs = pipes.flatMap((pipe) => {
+  const runs = pipes.filter(hasRoute).flatMap((pipe) => {
     const way = pipePath(pipe, equipment);
-    return way ? [{ pipe: { ...pipe, bends: way.slice(1, -1) }, way: way.map(([x, y]) => onScreen([x, y])), width: Math.max(3, pipe.diameter * pixelsPerMetre) }] : [];
+    return way ? [{ pipe, way: way.map(([x, y]) => onScreen([x, y])), width: Math.max(3, pipe.diameter * pixelsPerMetre) }] : [];
   });
   const signs = placeSigns(runs, outlinesOf.map(({ rect }) => rect), taken, drawing, chosen.equipment);
 

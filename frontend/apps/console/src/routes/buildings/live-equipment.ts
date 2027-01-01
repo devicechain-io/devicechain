@@ -8,7 +8,7 @@ import i18n, { type TFunction } from 'i18next';
 import { readScadaSymbol, type FlowDirection, type ScadaState, type Threshold } from '@devicechain/widgets/scada';
 import type { Alarm } from '@/lib/api/alarms';
 import { formatDateTime } from '@/lib/format';
-import { pipeWay, type Equipment, type Metres3, type Pipe } from './equipment';
+import { pipeWay, type Equipment, type Metres3, type Pipe, type Route } from './equipment';
 import type { Reading, Readings } from './live';
 import { readingText } from './plan-device';
 
@@ -27,8 +27,13 @@ export interface Binding {
 /** A piece of equipment as the live plan has it. `base` is null for someone who may not see where things stand. */
 export type PublishedEquipment = Omit<Equipment, 'base' | 'binding'> & { base: Equipment['base'] | null; binding: Binding };
 
-/** A pipe as the live plan has it. `bends` is null for someone who may not see where things are. */
-export type PublishedPipe = Omit<Pipe, 'bends' | 'binding'> & { bends: Pipe['bends'] | null; binding: Binding };
+/** Published pipes keep their readings even when both ends and the route are withheld. */
+export type PublishedPipe = Omit<Pipe, 'from' | 'to' | 'bends' | 'binding'> & {
+  from: Pipe['from'] | null;
+  to: Pipe['to'] | null;
+  bends: Pipe['bends'] | null;
+  binding: Binding;
+};
 
 /** Why its state is not known, or a tank's level. */
 export type Gap = 'noDevice' | 'withheld' | 'notRead' | 'failed' | 'noNumber' | 'future' | 'stale' | 'noScale';
@@ -91,12 +96,16 @@ export function readEquipment(body: PublishedEquipment, at: Now): LiveEquipment 
 
 export const readPipe = (pipe: PublishedPipe, at: Now): LivePipe => ({ ...pipe, kind: 'pipe', ...readBinding('pipe', pipe.binding, at), alarms: at.alarms ?? [] });
 
+/** Only a complete route can be drawn or picked on the plan. */
+export function hasRoute<P extends PublishedPipe>(pipe: P): pipe is P & Route {
+  return !!pipe.from && !!pipe.to && !!pipe.bends;
+}
+
 /** Its whole way from port to port, also when its equipment is turned. Null when any of it is not known: half a pipe is not drawn. */
 export function pipePath(pipe: PublishedPipe, equipment: readonly PublishedEquipment[]): Metres3[] | null {
-  const { bends } = pipe;
-  if (!bends) return null;
-  const way = pipeWay({ ...pipe, bends }, equipment.flatMap((body) => (body.base ? [{ ...body, base: body.base }] : [])));
-  return way.length === bends.length + 2 ? way : null;
+  if (!hasRoute(pipe)) return null;
+  const way = pipeWay(pipe, equipment.flatMap((body) => (body.base ? [{ ...body, base: body.base }] : [])));
+  return way.length === pipe.bends.length + 2 ? way : null;
 }
 
 /** Reads all of it, and again at the moment the next reading becomes too old: the server is asked only once a minute. */
@@ -140,6 +149,7 @@ export function equipmentText(piece: LivePiece, t: TFunction<'buildings'>): stri
 
 /** From where to where a pipe leads, in the direction it was drawn. */
 export function pipeBetween({ from, to }: Pick<PublishedPipe, 'from' | 'to'>, equipment: readonly Pick<PublishedEquipment, 'key' | 'label'>[], t: TFunction<'buildings'>): string {
+  if (!from || !to) return t('pipeEndsWithheld');
   const [a, b] = [from, to].map((end) => equipment.find(({ key }) => key === end.equipmentKey)?.label ?? '—');
   return t('pipeBetween', { from: a, to: b });
 }

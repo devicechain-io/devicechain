@@ -91,7 +91,13 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   // A pipe counts in the rooms at both its ends, and while no room is chosen: a chosen pipe is in none.
   const sources = useMemo(() => {
     const roomOf = new Map(equipment.map(({ key, roomKey }) => [key, roomKey]));
-    const linked = [...equipment.map((body) => ({ ...body, rooms: [body.roomKey] })), ...pipes.map((pipe) => ({ ...pipe, rooms: [roomOf.get(pipe.from.equipmentKey) ?? null, roomOf.get(pipe.to.equipmentKey) ?? null, null] }))];
+    const linked = [
+      ...equipment.map((body) => ({ ...body, rooms: [body.roomKey] })),
+      ...pipes.map(({ binding, floorKey, from, to }) => ({
+        binding, floorKey,
+        rooms: from && to ? [roomOf.get(from.equipmentKey) ?? null, roomOf.get(to.equipmentKey) ?? null, null] : [null],
+      })),
+    ];
     return [...placements, ...linked.flatMap(({ binding, floorKey, rooms }) => (binding.device ? rooms.map((roomKey) => ({ deviceToken: binding.device!.token, floorKey, roomKey })) : []))];
   }, [placements, equipment, pipes]);
   const names = useDeviceNames({ floors: plan.floors, placements: sources });

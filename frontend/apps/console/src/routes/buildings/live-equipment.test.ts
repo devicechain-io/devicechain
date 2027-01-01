@@ -120,6 +120,8 @@ describe('a pipe', () => {
     const [a, b] = [{ ...body('pump'), key: 'a' }, { ...body('pump'), key: 'b' }];
     expect(pipePath(pipe(), [a, { ...b, base: null }])).toBeNull();
     expect(pipePath(pipe({}, { bends: null }), [a, b])).toBeNull();
+    expect(pipePath(pipe({}, { from: null }), [a, b])).toBeNull();
+    expect(pipePath(pipe({}, { to: null }), [a, b])).toBeNull();
     expect(pipePath(pipe(), [a])).toBeNull();
   });
 });

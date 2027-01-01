@@ -366,6 +366,7 @@
   "bendRemove": "Quitar el codo {{number}}",
   "bendSet": "Codo {{number}} colocado: {{place}}.",
   "bendsHelp": "La tubería va recta desde el inicio, pasa por cada codo y llega al final. Para un tramo vertical, añade dos codos en el mismo lugar a distinta altura.",
+  "pipeEndsWithheld": "No tienes permiso para ver los extremos de esta tubería.",
   "pipeBetween": "{{from}} → {{to}}",
   "pipeStarts": "La tubería empieza aquí: {{port}}.",
   "pipeEnds": "La tubería termina aquí: {{port}}.",

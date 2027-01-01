@@ -366,6 +366,7 @@
   "bendRemove": "Biegung {{number}} entfernen",
   "bendSet": "Biegung {{number}} gesetzt: {{place}}.",
   "bendsHelp": "Das Rohr läuft gerade vom Anfang über jede Biegung bis zum Ende. Für ein senkrechtes Stück setzen Sie zwei Biegungen an dieselbe Stelle in verschiedener Höhe.",
+  "pipeEndsWithheld": "Sie haben keine Berechtigung, die Enden dieses Rohrs zu sehen.",
   "pipeBetween": "{{from}} → {{to}}",
   "pipeStarts": "Das Rohr beginnt hier: {{port}}.",
   "pipeEnds": "Das Rohr endet hier: {{port}}.",
