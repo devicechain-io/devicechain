@@ -1,0 +1,29 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "default mode",
+      "when": "size(frame) == 10 || (size(frame) == 11 && bit(frame, 10, 7) == 0)",
+      "outputs": [
+        {"key": "battery", "expr": "double(u16be(frame, 0)) / 1000.0"},
+        {"key": "soil_moisture", "expr": "double(u16be(frame, 4)) / 100.0"},
+        {"key": "soil_temperature", "expr": "double(i16be(frame, 6)) / 100.0"},
+        {"key": "soil_conductivity", "expr": "u16be(frame, 8)"}
+      ]
+    }
+  ],
+  "vectors": [
+    {
+      "name": "moist soil",
+      "input": {"frameHex": "0B45000005DC09EC00C800"},
+      "expect": {"battery": 2.885, "soil_moisture": 15, "soil_temperature": 25.4, "soil_conductivity": 200}
+    },
+    {
+      "name": "frozen soil, no MOD byte",
+      "input": {"frameHex": "0B4900001234FF7E0320"},
+      "expect": {"battery": 2.889, "soil_moisture": 46.6, "soil_temperature": -1.3, "soil_conductivity": 800}
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "vendor": "Dragino",
+  "model": "LSE01",
+  "kind": "Soil moisture, temperature and conductivity",
+  "fPort": null,
+  "metrics": [
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "soil_moisture",
+      "type": "DOUBLE",
+      "unit": "%"
+    },
+    {
+      "key": "soil_temperature",
+      "type": "DOUBLE",
+      "unit": "Cel"
+    },
+    {
+      "key": "soil_conductivity",
+      "type": "INT",
+      "unit": "uS.cm-1"
+    }
+  ],
+  "datasheet": {
+    "title": "LSE01 LoRaWAN Soil Moisture & EC Sensor User Manual, section 2.3 Uplink Payload",
+    "url": "https://wiki.dragino.com/docs/LoRaWAN-End-Node/soil-agriculture-sensors/lse01/"
+  },
+  "notes": [
+    "Default mode (MOD 0) only. The raw-value mode (MOD 1) is refused.",
+    "Temperatures are read as signed two's complement, so FF7E is -1.30. The manual's own worked example subtracts FFFF and gets -1.29.",
+    "The manual does not name the fPort, so the decoder checks the length and the MOD bit instead."
+  ],
+  "vectors": {
+    "moist soil": "built",
+    "frozen soil, no MOD byte": "built"
+  }
+}
