@@ -121,6 +121,37 @@ func (g *Guard) WithDevAllow(dev []netip.Prefix) *Guard {
 	return ng
 }
 
+// Listed reports whether the operator's allow list names addr. An address that is dialable
+// only because nothing refuses it, and one the development allowance admits, are not listed.
+func (g *Guard) Listed(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("") // see check: an un-normalized address matches no prefix
+	for _, p := range g.allow {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ListedTransport is Transport for a connection the operator must have named: it refuses every
+// address that is not Listed, public ones included. what names the rule in the refusal.
+func (g *Guard) ListedTransport(what string) *http.Transport {
+	d := g.Dialer()
+	d.ControlContext = func(_ context.Context, _, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return fmt.Errorf("%w: could not parse dial address %q", ErrBlocked, address)
+		}
+		if !g.Listed(ap.Addr()) {
+			return &BlockedError{Addr: ap.Addr(), Reason: what}
+		}
+		return nil
+	}
+	t := g.Transport()
+	t.DialContext = d.DialContext
+	return t
+}
+
 // CheckAddr reports whether addr may be dialed.
 func (g *Guard) CheckAddr(addr netip.Addr) error {
 	return g.check(addr, "destination")
@@ -139,10 +170,8 @@ func (g *Guard) check(addr netip.Addr, what string) error {
 		return &BlockedError{Addr: addr, Reason: what + " is not a valid address"}
 	}
 
-	for _, p := range g.allow {
-		if p.Contains(addr) {
-			return nil
-		}
+	if g.Listed(addr) {
+		return nil
 	}
 
 	// The local-development allowance. A match admits the address unless it is one that is
