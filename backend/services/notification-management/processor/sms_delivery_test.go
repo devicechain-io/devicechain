@@ -13,6 +13,7 @@ import (
 	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-notification-management/model"
@@ -50,6 +51,51 @@ func newSMSRig(t *testing.T, answer func(w http.ResponseWriter, call int)) *smsR
 	r.restart()
 	r.raised = r.event(dmcontract.AlarmEventRaised, "a1")
 	return r
+}
+
+func TestSMSPreviewRollout(t *testing.T) {
+	r := newSMSRig(t, func(http.ResponseWriter, int) { panic(http.ErrAbortHandler) })
+	// Move Preview to another tenant. The old tenant still has a working
+	// channel, consent and policy pointing at the same provider.
+	tenant, _ := core.TenantFromContext(r.ctx)
+	r.api.SMS.Tenants["west"] = r.api.SMS.Tenants[tenant]
+	delete(r.api.SMS.Tenants, tenant)
+	west := core.WithTenant(r.ctx, "west")
+	writer := auth.WithClaims(west, &auth.Claims{Username: "ana"})
+	secret := string(mustJSON(map[string]any{
+		"accountId": "AC1", "authToken": smsToken, "from": smsFrom, "to": smsTo, "consent": true,
+	}))
+	_, err := r.api.CreateNotificationChannel(writer, &model.NotificationChannelCreateRequest{
+		Token: "phone", ChannelType: model.ChannelTypeSMS, Enabled: true, Secret: &secret,
+	})
+	require.NoError(t, err)
+	_, err = r.api.CreateNotificationPolicy(writer, &model.NotificationPolicyCreateRequest{
+		Token: "p", Enabled: true,
+		Rules: []*model.NotificationRuleCreateRequest{{Severity: model.SeverityAny, ChannelToken: "phone"}},
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	require.Zero(t, r.provider.posts(), "an unlisted tenant sent a text")
+	require.Empty(t, r.sends())
+	refused := r.attempts()
+	require.Len(t, refused, 1)
+	require.Equal(t, model.AttemptStatusRefused, refused[0].Status)
+
+	r.ctx = west
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	require.Equal(t, 1, r.provider.posts())
+	require.Equal(t, smsTo, r.provider.forms[0].Get("To"))
+	require.Equal(t, "Major: alarm raised, k", r.provider.forms[0].Get("Body"))
+	require.Equal(t, []string{"RAISED UNKNOWN"}, r.sends())
+	attempts := r.attempts()
+	require.Len(t, attempts, 2)
+	require.Equal(t, model.AttemptStatusUnknown, attempts[1].Status)
+
+	r.restart()
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	require.Equal(t, 1, r.provider.posts(), "replaying the alarm repeated an unconfirmed text")
+	require.Equal(t, []string{"RAISED UNKNOWN"}, r.sends())
 }
 
 // seedSMS allows the tenant texts and stores its channel "phone" and policy "p".

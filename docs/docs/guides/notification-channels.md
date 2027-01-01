@@ -167,6 +167,73 @@ mutation {
 }
 ```
 
+### Text messages (Preview) {#alarm-text-messages}
+
+In v2.3, a notification policy can send alarm updates by SMS.
+The adapter uses the Twilio Messages API.
+The provider charges for text messages.
+Preview is off by default.
+
+**Enable a tenant.** Finish upgrading all notification-management pods to v2.3 before you enable SMS.
+An older worker can acknowledge an alarm without sending the text.
+
+As the operator, add the tenant token under `functionalAreas.notification-management.smsPreview.tenants` in your values file.
+Set `origin` to the provider’s HTTPS address, such as `https://sms.example.com`.
+Include only the scheme, host and optional port.
+Set `dailyLimit` to a positive whole number.
+This example allows `acme` to reserve 25 texts per UTC day.
+
+```yaml
+functionalAreas:
+  notification-management:
+    smsPreview:
+      tenants:
+        acme:
+          origin: https://sms.example.com
+          dailyLimit: 25
+```
+
+Keep your other settings in the file because `--values` replaces the saved overlay.
+Run `dcctl upgrade --values values.yaml local devicechain`.
+Replace `local` and `devicechain` with your deployment provider and instance names.
+
+**Set up the channel.** Get the recipient’s consent to receive alarm texts first.
+
+1. In the console, create a **Text messages (Preview)** channel.
+2. Enter the provider account ID and authentication token.
+3. Enter the sending number and one recipient’s number. Use `+` followed by 8 to 15 digits. The first digit must be nonzero.
+4. Choose English, Spanish, German or Simplified Chinese.
+5. Confirm the recipient’s consent and save the channel.
+6. Enable the channel.
+7. Select the channel in a notification policy. Leave the rule’s recipient list empty.
+
+Create a new channel for each additional destination number.
+If the recipient withdraws consent, choose **End consent** on the channel.
+This clears the credentials and disables the channel.
+To resume, obtain fresh consent and enter the credentials again.
+
+**Message contents.** Each text gives the severity and what happened.
+It includes as much of the alarm key as fits.
+DeviceChain leaves out free text so the message fits in one billable segment.
+DeviceChain also omits device names and readings.
+
+**Daily limit.** All SMS channels for the tenant share one limit.
+DeviceChain counts each reservation against the UTC day even if the provider never confirms it.
+If you raise the limit after today’s first reservation, the increase takes effect at the next midnight UTC.
+DeviceChain skips texts over the limit.
+It never sends them the next day.
+
+**Delivery.** In the [delivery ledger](#delivery-ledger), `UNKNOWN` means DeviceChain could not confirm whether the provider accepted the text.
+DeviceChain submits each alarm update at most once per channel to avoid duplicates.
+It never resends an unconfirmed text.
+The recipient may miss the alert.
+Keep a second channel for critical alarms.
+
+**Turn off Preview.** Remove the tenant from the list.
+Before going back to an older version, turn off SMS for everyone with `tenants: {}`.
+Apply the updated file with the same `dcctl upgrade --values` command.
+Wait for all notification-management pods to pick up the change before starting any older workers.
+
 ### In the console {#channels-in-the-console}
 
 **Notification channels**, next to **Notification policies** in the sidebar, lists, creates, edits and deletes channels of every type with a form for each. The credential box is write-only: on an existing channel it shows that a credential is stored, and leaving it empty keeps it.
