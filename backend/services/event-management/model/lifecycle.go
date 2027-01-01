@@ -282,6 +282,8 @@ func addRetentionPolicyStmt(table string) string {
 // reconcile (ADR-026). It is built from configuration in main and passed whole so
 // that adding a per-table window is a field rather than another positional int.
 type DataLifecyclePolicy struct {
+	ParquetExportEnabled bool
+
 	// ChunkIntervalHours sizes future chunks on every hypertable.
 	ChunkIntervalHours int
 
@@ -404,6 +406,9 @@ func ApplyDataLifecyclePolicies(ctx context.Context, mgr *rdb.RdbManager,
 
 	return mgr.WithAdvisoryLock(ctx, rdb.AdvisoryLockKey(lifecycleLockName), func(ctx context.Context) error {
 		db := mgr.DB(core.WithSystemContext(ctx))
+		if err := reconcileParquetCapture(db, policy.ParquetExportEnabled); err != nil {
+			return fmt.Errorf("installing Parquet capture: %w", err)
+		}
 		for _, table := range LifecycleHypertables {
 			if err := applyOne(db, table, policy); err != nil {
 				return err
