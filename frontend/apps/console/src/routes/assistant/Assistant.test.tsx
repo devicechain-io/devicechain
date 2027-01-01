@@ -19,6 +19,8 @@ vi.mock('@/lib/api/assistant-status', async (orig) => ({ ...(await orig<object>(
 vi.mock('@/lib/api/assistant', () => ({ askAssistant: (...args: unknown[]) => h.ask(...args) }));
 
 import { AssistantButton } from './AssistantButton';
+// Loaded here so that a test's first wait does not also pay for loading it.
+import './OfferedAssistant';
 
 const member = { typ: 'access', tenant: 'acme', username: 'ada', authorities: ['ai:assistant'], scopeAnchors: [] } as unknown as DecodedClaims;
 const button = () => screen.findByRole('button', { name: 'Assistant' });
