@@ -155,6 +155,18 @@ The `proposeAssistantAlarmAck` mutation on `user-management` is in Preview and o
 `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. Reviewers use `delegatedAlarmAckForReview`,
 `approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is promoted **in a later minor, after approvals move to a common approval model**.
 
+**Building plans (Preview).** In device-management: the queries `buildings`, `buildingsByToken`, `publishedBuilding`,
+`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` and `buildingDraft`; the mutations `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
+`publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` and `unplaceDevice`; the plan document they carry
+(`schemaVersion` 1 to 3); the addresses that store and read floor pictures; and the console's
+[Buildings](../user-guide/buildings.md) pages. Promotion: the default two-minor rule.
+
+The room fence Preview includes `roomFences` on `publishedBuilding`, `roomOwner` on `GeoFence`, `roomRules` on `buildingDraft`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` and the optional `roomConfirmations` argument of `publishBuilding`.
+
+The building widget for dashboards is in Preview too: the widget ID `building` with its options; in `@devicechain/dashboards`
+the types `BuildingRead`, `BuildingRoomView` and `BuildingView`, and the method `readBuilding` of `WidgetDataSource` and
+`DashboardHub`; and the settings control `building-token`. Promotion: the default two-minor rule.
+
 Two npm entry points are in Preview: `@devicechain/widgets/scada`, which turns a reading into the state of a process symbol,
 and `@devicechain/widget-sdk/thresholds`, which finds the severity band of a value without React. Promotion: the default
 two-minor rule. The other [entry points](../reference/npm-packages.md) of both packages stay covered.
