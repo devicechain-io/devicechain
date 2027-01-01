@@ -12,12 +12,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/limit"
 )
 
-// IsKnownChannelType reports whether id names a channel type in the catalog
-// (model.SupportedChannelTypes). A channel may be configured for a known type even
-// before that type's adapter ships (Available=false): the config is accepted and
-// stored, it simply will not deliver until the adapter lands (N.C). An UNKNOWN
-// type is rejected — there is nowhere for it to route.
+// IsKnownChannelType recognizes both the default catalog and the tenant-gated SMS type.
 func IsKnownChannelType(id string) bool {
+	if id == ChannelTypeSMS {
+		return true
+	}
 	for i := range SupportedChannelTypes {
 		if SupportedChannelTypes[i].Id == id {
 			return true
@@ -92,7 +91,7 @@ func channelTypeIds() []string {
 	for i := range SupportedChannelTypes {
 		ids = append(ids, SupportedChannelTypes[i].Id)
 	}
-	return ids
+	return append(ids, ChannelTypeSMS)
 }
 
 // validateDeviceTypeScoping rejects a policy scoped to a device type, because the
@@ -133,25 +132,25 @@ func validateJSONObject(s *string, field string) error {
 	return nil
 }
 
-// validateStringArray checks that a nil-or-JSON string is a well-formed JSON array
+// validateStringArray decodes and checks that a nil-or-JSON string is a well-formed JSON array
 // of strings (the recipients shape). A nil pointer is valid (no recipients — a
 // webhook rule targets the channel's endpoint, so recipients may be empty).
-func validateStringArray(s *string, field string) error {
+func validateStringArray(s *string, field string) ([]string, error) {
 	if s == nil {
-		return nil
+		return nil, nil
 	}
 	trimmed := strings.TrimSpace(*s)
 	if trimmed == "" {
-		return nil
+		return nil, nil
 	}
 	var arr []string
 	if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
-		return fmt.Errorf("%s must be a JSON array of strings: %w", field, err)
+		return nil, fmt.Errorf("%s must be a JSON array of strings: %w", field, err)
 	}
 	if len(arr) > MaxRecipientsPerRule {
-		return limit.Exceeded(field, len(arr), MaxRecipientsPerRule)
+		return nil, limit.Exceeded(field, len(arr), MaxRecipientsPerRule)
 	}
-	return nil
+	return arr, nil
 }
 
 // MaxRecipientsPerRule is the most recipients one notification rule may list.

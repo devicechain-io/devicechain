@@ -113,6 +113,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 		"outbound-connectors-admin": {"Query.tenantConnectorUsage", "TenantConnectorUsageDay"},
 	}
 	preview := map[string][]string{
+		"notification-management": {"Query.smsPreview", "SMSPreview", "SMSPreview.available", "SMSPreview.dailyLimit", "SMSPreview.usedToday"},
 		"automation": {
 			"IntentLifecycle.ACTIVE",
 			"Query.outcomeIntents", "OutcomeIntentPage", "OutcomeIntent", "OutcomeTrial",
@@ -142,7 +143,8 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 		}
 	}
 	isPreview := func(desc string) bool {
-		return strings.HasPrefix(desc, "Preview.") || strings.HasPrefix(desc, "(Preview:")
+		return strings.HasPrefix(desc, "Preview.") || strings.HasPrefix(desc, "(Preview:") ||
+			strings.HasPrefix(desc, "Preview: may change in a minor release.")
 	}
 	for name, roots := range covered {
 		for _, root := range roots {

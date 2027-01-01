@@ -235,10 +235,14 @@ func NewPolicyNotifier(api *model.Api, store secrets.SecretStore, attempts int, 
 			Msg("The configured delivery attempts and timeout cannot all be spent on one channel " +
 				"inside the whole-dispatch budget; a channel's last retries will be cut short.")
 	}
+	adapters := newAdapterRegistry(guard, store)
+	if api != nil && api.SMS != nil && len(api.SMS.Tenants) > 0 {
+		adapters[model.ChannelTypeSMS] = &smsAdapter{client: egressClient(guard)}
+	}
 	return &PolicyNotifier{
 		api:            api,
 		store:          api,
-		adapters:       newAdapterRegistry(guard, store),
+		adapters:       adapters,
 		attempts:       attempts,
 		timeout:        timeout,
 		budget:         dispatchBudget,
