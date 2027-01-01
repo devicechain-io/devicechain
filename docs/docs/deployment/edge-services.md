@@ -411,11 +411,16 @@ the Observe request.
 ### LwM2M 1.0-only clients {#lwm2m-10-only-clients}
 
 **TLV temperature telemetry (Preview)** is off by default. For a sensor that supports OMA TLV,
-set `previewTelemetryFormat: "tlv"` on its entry in the service's `security.identities[]`.
-The service accepts only `tlv` when the field is set. The current `dcctl --lwm2m-identities`
-file parser rejects this field. Use the service configuration directly.
+add `"previewTelemetryFormat": "tlv"` to its PSK or certificate entry in the
+[identities file](#lwm2m-identities). The only accepted value is `"tlv"`.
 
-Upgrade every ingest replica before adding the field. Remove it before starting an older binary.
+On an existing instance, first upgrade every `lwm2m-ingest` replica to v2.3 or later with the
+field omitted. An older pod can restart with the new configuration and refuse the field.
+Then supply the complete identities file with the field added in a second upgrade. For example,
+to enable TLV for `opaque-handle-1` in the file below, add `"previewTelemetryFormat": "tlv"`
+after the `externalId` line and run `dcctl upgrade local acme --lwm2m-identities identities.json`.
+
+To disable TLV, remove the field and apply the file again before starting an older binary.
 After a restart the device must register again. Check for an initial reading and a changed value
 under `/3303/{instance}/5700`.
 

@@ -112,6 +112,80 @@ func TestParseLwm2mIdentities(t *testing.T) {
 	}
 }
 
+func TestLwm2mRejectsInvalidPreviewTelemetryFormat(t *testing.T) {
+	for _, credential := range []string{`"psk":"` + b64PSK(16) + `"`, `"certificateSha256":"` + strings.Repeat("a", 64) + `"`} {
+		for _, value := range []string{`"text"`, `"TLV"`, `" tlv"`, `""`, "null", "true", "1", "{}", "[]"} {
+			body := `[{"identity":"h","tenant":"acme","externalId":"e",` + credential + `,"previewTelemetryFormat":` + value + `}]`
+			_, err := ParseLwm2mIdentities(writeIdentitiesFile(t, body))
+			if err == nil || !strings.Contains(err.Error(), "previewTelemetryFormat") || !strings.Contains(err.Error(), "tlv") {
+				t.Errorf("previewTelemetryFormat %s: want an error naming the field and tlv, got %v", value, err)
+			}
+		}
+	}
+}
+
+// Like TestSparkplugSourceKeysAreTheServicesOwn, check the service's wire
+// contract without adding a service dependency to the CLI module.
+func TestLwm2mPreviewTelemetryFormatMatchesIngest(t *testing.T) {
+	src, err := os.ReadFile("../../services/lwm2m-ingest/config/configuration.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"PreviewTelemetryFormat TelemetryFormat `json:\"previewTelemetryFormat,omitempty\"`",
+		`const FormatTLV TelemetryFormat = "tlv"`,
+		`id.PreviewTelemetryFormat != "" && id.PreviewTelemetryFormat != FormatTLV`,
+	} {
+		if !strings.Contains(squash(string(src)), want) {
+			t.Fatalf("check the CLI against lwm2m-ingest: missing %s", want)
+		}
+	}
+}
+
+func TestLwm2mPreviewTelemetryFormatRendersAndSurvivesUpgrade(t *testing.T) {
+	ids, err := ParseLwm2mIdentities(writeIdentitiesFile(t, `[
+		{"identity":"p","tenant":"acme","externalId":"a","psk":"`+b64PSK(16)+`","previewTelemetryFormat":"tlv"},
+		{"identity":"c","tenant":"acme","externalId":"b","certificateSha256":"`+strings.Repeat("a", 64)+`","previewTelemetryFormat":"tlv"},
+		{"identity":"default","tenant":"acme","externalId":"d","psk":"`+b64PSK(16)+`"}
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := chartForTest(t)
+	check := func(t *testing.T, vals map[string]interface{}) {
+		raw := renderAreaConfigDocuments(t, ch, vals)[lwm2mAreaName]
+		var cfg struct {
+			Security struct {
+				Identities []map[string]any `json:"identities"`
+			} `json:"security"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		got := cfg.Security.Identities
+		if len(got) != len(ids) {
+			t.Fatalf("got %d identities, want %d", len(got), len(ids))
+		}
+		for i, id := range got {
+			format, present := id["previewTelemetryFormat"]
+			if id["identity"] != ids[i].Identity || (i < 2 && format != "tlv") || (i == 2 && present) {
+				t.Errorf("unexpected telemetry setting for %s: %v", ids[i].Identity, id)
+			}
+		}
+	}
+	previous := helmValues(lwm2mState(ids))
+	t.Run("provision", func(t *testing.T) { check(t, previous) })
+	t.Run("upgrade without a file", func(t *testing.T) {
+		st := lwm2mState(nil)
+		st.Evolving = true
+		fresh, _, err := releaseValues(t.Context(), ch, st, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, fresh)
+	})
+}
+
 // lwm2mProvisioning must produce the exact chart-values shapes the deployed path
 // reads: a security.identities[] binding and an extraEnv secretKeyRef that ties it to
 // the Secret dcctl writes by the SAME env var name. It carries no key.

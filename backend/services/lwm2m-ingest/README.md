@@ -101,10 +101,12 @@ text/plain and TLV. The adapter has no Bootstrap server or Send handler.
 
 ## TLV temperature telemetry (Preview)
 
-Set `previewTelemetryFormat: "tlv"` on a provisioned `security.identities[]` entry in the
-service configuration. Omit the key to disable it. Upgrade every ingest binary before
-setting it and remove the key before rollback. The current `dcctl --lwm2m-identities`
-parser rejects the field.
+Add `"previewTelemetryFormat": "tlv"` to the device's PSK or certificate entry in the
+JSON file passed to `dcctl --lwm2m-identities`. Omit the key to disable it.
+On upgrade, first roll out v2.3 or later to every ingest replica with the key omitted.
+Then apply the complete file with the key added in a second `dcctl upgrade`. An old pod
+can restart with the new configuration and reject the key. Remove it and reapply the
+file before rollback.
 
 On Register and after reconnect, that identity requests OMA TLV (11542) for Temperature
 instances and SenML-JSON elsewhere. The callback accepts SenML-JSON on either path. It
