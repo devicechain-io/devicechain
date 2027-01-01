@@ -201,6 +201,12 @@ async function rename(name: string) {
   fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
   type('Name of the room', name);
 }
+/** Someone else moves a device on the live plan. The draft does not notice. */
+const moves = (deviceToken: string, roomKey: string, x: number, y: number, z = 1) => {
+  placements = placements.map((p) => (p.deviceToken === deviceToken ? { deviceToken, floorKey: 'g', roomKey, point: { x, y, z } } : p));
+  server.epoch = String(Number(server.epoch) + 1);
+};
+const inDialog = async (name: string) => press(within(await screen.findByRole('dialog')).getByRole('button', { name }));
 const saved = () => screen.findByText(/^The draft is saved/);
 
 it('a saved room is in the draft, in metres, and everything else in the plan is as it was', async () => {
@@ -212,6 +218,24 @@ it('a saved room is in the draft, in metres, and everything else in the plan is 
   want.floors[0].rooms[1] = { ...want.floors[0].rooms[1], name: 'Freezer', polygon: [[10, 0], [17.5, 0], [18, 8], [10, 8]] };
   expect(theDraft()).toEqual(want);
   expect(screen.getByText('All changes are saved.')).toBeTruthy();
+});
+
+it('a save over a plan someone else changed writes nothing and keeps the drawing until the person decides', async () => {
+  await rename('Freezer');
+  someoneElse('Their store');
+  click('Save');
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(theDraft().floors[0].rooms[1].name).toBe('Their store');
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Name of the room' }).value).toBe('Freezer');
+  expect(button('Save').disabled).toBe(true);
+  expect(button('Publish').disabled).toBe(true);
+  expect(calls('SaveBuildingDraft')).toHaveLength(1);
+  // Keeping the own drawing still sends nothing by itself.
+  click('Keep my drawing');
+  expect(calls('SaveBuildingDraft')).toHaveLength(1);
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].rooms[1].name).toBe('Freezer');
 });
 
 it('a refused save says that nothing was saved, not that nothing was published', async () => {
@@ -343,6 +367,36 @@ it('work kept by a session that is over does not reach the next one', () => {
   expect(keptWork('hq')).not.toBeNull();
 });
 
+it.each([
+  ['overlaps', ['Corner 1, metres to the right', '8'], /partly over another one/],
+  ['has crossing walls', ['Corner 1, metres to the right', '30'], /cross or run over each other/],
+])('a room that %s can be neither saved nor published', async (_, [corner, value], says) => {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
+  expect(button('Publish').disabled).toBe(false);
+  type(corner, value);
+  expect(screen.getByText(says)).toBeTruthy();
+  expect(screen.getByText(/“Cold store” needs work/)).toBeTruthy();
+  expect(button('Save').disabled).toBe(true);
+  expect(button('Publish').disabled).toBe(true);
+});
+
+it.each([
+  ['OVERLAPS', /partly over another one/],
+  ['OUTSIDE', /reaches beyond the picture/],
+  ['SOMETHING_NEW', /The server did not accept this room/],
+])('a room the server refuses with %s says so at that room, until it is changed', async (reason, says) => {
+  on.PublishBuilding = () => refusal({ code: 'INVALID_ARGUMENT', room: 'cold', reason });
+  show();
+  await tab('Versions');
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText(says)).toBeTruthy();
+  expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Name of the room' })).value).toBe('Cold store');
+  type('Corner 2, metres to the right', '17');
+  expect(screen.queryByText(says)).toBeNull();
+});
+
 it('another scale leaves the traced rooms as they are in metres, and says so first', async () => {
   show();
   await tab('Picture and scale');
@@ -359,6 +413,17 @@ it('another scale leaves the traced rooms as they are in metres, and says so fir
   expect(floor.backdrop).toEqual({ pictureToken: 'pic', widthPx: 1000, heightPx: 700, origin: [40, 640], metresPerPixel: 0.04, turnDegrees: 0 });
 });
 
+it('another picture says what happens to the rooms and joins the plan only with its scale', async () => {
+  show();
+  await tab('Picture and scale');
+  pick();
+  await answer({ picture: cleaned });
+  expect(await screen.findByText(/^The new picture is not part of the plan yet/)).toBeTruthy();
+  expect(screen.getByText(/^The 2 rooms you traced keep their size and place in metres/)).toBeTruthy();
+  expect(button('Save').disabled).toBe(true);
+  expect(button('Publish').disabled).toBe(true);
+});
+
 it('the picture of the floor stored again is loaded again, and its scale and the draft stay', async () => {
   const get = vi.mocked(fetch).getMockImplementation()!;
   let broken = true;
@@ -373,6 +438,115 @@ it('the picture of the floor stored again is loaded again, and its scale and the
   await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(1));
   expect(screen.queryByText(/The new picture is not part of the plan yet/)).toBeNull();
   expect(screen.getByText('All changes are saved.')).toBeTruthy();
+});
+
+it('publishing sends what was read, and says which version is live', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  expect(calls('PublishBuilding')[0].variables).toEqual({ token: 'hq', expectedUpdatedAt: '2026-12-20T10:00:00Z', expectedEpoch: '4' });
+});
+
+it.each(['arrives', 'is lost'])('a room that was just drawn is saved and published as our own work when the answer to the save %s', async (answer) => {
+  const empty = draft();
+  empty.floors[0].rooms = [];
+  server.text = JSON.stringify(empty);
+  const save = on.SaveBuildingDraft;
+  if (answer === 'is lost') on.SaveBuildingDraft = (v) => { save(v); return null; };
+  show();
+  press(await screen.findByRole('button', { name: 'Draw a room' }));
+  for (const [key, shiftKey] of [['Enter', false], ['ArrowRight', true], ['Enter', false], ['ArrowUp', true], ['Enter', false]] as const) fireEvent.keyDown(screen.getByTestId('canvas'), { key, shiftKey });
+  click('Close room');
+  click('Save');
+  await saved();
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  expect(screen.queryByText('Someone else changed this plan')).toBeNull();
+});
+
+it('publishing over a draft someone else changed publishes nothing', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  someoneElse('Their store');
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(screen.getByText(/^Nothing was published\. The draft you saved is still here/)).toBeTruthy();
+  expect(screen.queryByText(/Nothing was saved/)).toBeNull();
+  expect(server.version).toBe(3);
+});
+
+it('a plan that went live just before someone saved another draft is told as live', async () => {
+  const live = on.PublishBuilding;
+  on.PublishBuilding = (v) => { const done = live(v); someoneElse('Their store'); return done; };
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(screen.getByText('Version 4 is live.')).toBeTruthy();
+  expect(screen.queryByText(/Nothing was published/)).toBeNull();
+});
+
+it('without the right to read positions publishing is off and says why, and saving still works', async () => {
+  h.claims = { username: 'ann', authorities: ['device:read', 'device:write'], scopeAnchors: [] };
+  await rename('Freezer');
+  expect(button('Publish').disabled).toBe(true);
+  expect(screen.getByText(/You cannot publish this plan.*installed positions/)).toBeTruthy();
+  click('Save');
+  await saved();
+  expect(button('Publish').disabled).toBe(true);
+});
+
+it('an earlier version goes into the draft, not live', async () => {
+  show();
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[1]);
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Copy to draft' }));
+  expect(await screen.findByText(/^Version 2 is in the draft now/)).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /^As in version 2/ })).toBeTruthy();
+  expect(server.version).toBe(3);
+});
+
+it('a device is moved on the live plan with the counter that was read, and a conflict reads it again', async () => {
+  on.PlaceDevice = (v) => {
+    if (v.request.expectedEpoch !== server.epoch) return refusal({ code: 'STALE_WRITE' });
+    server.epoch = String(Number(server.epoch) + 1);
+    return { placeDevice: { deviceToken: 'pump-1' } };
+  };
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Pump 1/ }));
+  type('Pump 1, metres to the right', '30');
+  expect(screen.getByText(/This place is in no room/)).toBeTruthy();
+  expect(button('Move here').disabled).toBe(true);
+  type('Pump 1, metres to the right', '12');
+  server.epoch = '8';
+  click('Move here');
+  expect(await screen.findByText(/changed a moment ago/)).toBeTruthy();
+  click('Move here');
+  expect(await screen.findByText('Pump 1 is in Cold store now.')).toBeTruthy();
+  expect(calls('PlaceDevice')[1].variables.request).toEqual({ building: 'hq', version: 3, expectedEpoch: '8', deviceToken: 'pump-1', roomKey: 'cold', point: { x: 12, y: 6, z: 1 } });
+  // Publishing next expects the counter as it is after the move.
+  await waitFor(() => expect(button('Publish').disabled).toBe(false));
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+});
+
+it('a device that was in no room is called by its name when it is placed', async () => {
+  on.DeviceNames = ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: 'Visitor tag' })) });
+  on.PlaceDevice = () => ({ placeDevice: { deviceToken: 'tag-12' } });
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Visitor tag/ }));
+  type('Visitor tag, metres to the right', '12');
+  type('Visitor tag, metres ahead', '6');
+  click('Place here');
+  expect(await screen.findByText('Visitor tag is in Cold store now.')).toBeTruthy();
 });
 
 it('without a local frame it leads to the page that makes one', async () => {
@@ -417,7 +591,196 @@ it('a save expects the edit time that came with the draft, not an older one of t
   expect(calls('SaveBuildingDraft')[0].variables.expectedUpdatedAt).toBe('2026-12-20T10:00:01Z');
 });
 
+it('publishing first names every device that loses its place, also one moved after the draft was opened and saved', async () => {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
+  click('Remove room');
+  moves('pump-1', 'cold', 12, 6);
+  click('Save');
+  await saved();
+  click('Publish');
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.textContent).toContain('2 devices lose their place:Pump 1Cold store temperature');
+  await inDialog('Cancel');
+  expect(calls('PublishBuilding')).toEqual([]);
+  click('Publish');
+  await inDialog('Publish');
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  expect(calls('PublishBuilding')[0].variables.expectedEpoch).toBe('5');
+});
+
+it('a device moved while the question is open stops the publishing, and the next question shows it', async () => {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
+  type('Corner 1, metres to the right', '13');
+  type('Corner 4, metres to the right', '13');
+  click('Save');
+  await saved();
+  click('Publish');
+  expect((await screen.findByRole('dialog')).textContent).not.toContain('place:');
+  moves('pump-1', 'cold', 11, 6);
+  await inDialog('Publish');
+  expect(await screen.findByText(/Devices were moved while you were publishing/)).toBeTruthy();
+  expect(server.version).toBe(3);
+  click('Publish');
+  expect((await screen.findByRole('dialog')).textContent).toContain('1 device loses its place:Pump 1');
+});
+
+// The server refuses at once when a device is held by another change. Draft, version and devices are as they were.
+it('publishing that met a busy device says so, and not that devices were moved', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  on.PublishBuilding = () => refusal({ code: 'STALE_WRITE' });
+  click('Publish');
+  await inDialog('Publish');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/Devices were moved/)).toBeNull();
+});
+
+it('saving that met a busy device says so, and not that the server did not answer', async () => {
+  await rename('Freezer');
+  on.SaveBuildingDraft = () => refusal({ code: 'STALE_WRITE' });
+  click('Save');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/did not answer/)).toBeNull();
+  expect(button('Save').disabled).toBe(false);
+});
+
+it('copying a version that met a busy device says so, and not that someone changed the plan', async () => {
+  show();
+  await tab('Versions');
+  on.RollbackBuilding = () => refusal({ code: 'STALE_WRITE' });
+  press((await screen.findAllByRole('button', { name: /Copy to draft/ }))[0]);
+  await inDialog('Copy to draft');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/Someone else changed this plan/)).toBeNull();
+});
+
+it('nothing is published when the live plan cannot be read first', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  on.PublishedBuilding = () => null;
+  click('Publish');
+  expect(await screen.findByText(/^The server did not answer/)).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 const field = (name: string) => screen.getByRole<HTMLInputElement>('spinbutton', { name });
+async function pickPump() {
+  on.PlaceDevice = (v) => {
+    if (v.request.expectedEpoch !== server.epoch) return refusal({ code: 'STALE_WRITE' });
+    moves('pump-1', v.request.roomKey, v.request.point.x, v.request.point.y, v.request.point.z);
+    return { placeDevice: server.epoch };
+  };
+  on.UnplaceDevice = () => {
+    placements = placements.filter((p) => p.deviceToken !== 'pump-1');
+    server.epoch = String(Number(server.epoch) + 1);
+    return { unplaceDevice: server.epoch };
+  };
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Pump 1/ }));
+}
+
+it('a device someone else moved shows its new place and waits for a new choice', async () => {
+  await pickPump();
+  type('Pump 1, metres to the right', '12');
+  moves('pump-1', 'plant', 3, 7, 2);
+  click('Move here');
+  expect(await screen.findByText(/changed a moment ago/)).toBeTruthy();
+  expect([field('Pump 1, metres to the right').value, field('Pump 1, metres ahead').value, field('Pump 1, metres above the floor').value]).toEqual(['3', '7', '2']);
+  expect(button('Move here').disabled).toBe(true);
+  type('Pump 1, metres to the right', '4');
+  click('Move here');
+  expect(await screen.findByText('Pump 1 is in Plant room now.')).toBeTruthy();
+  expect(calls('PlaceDevice')[1].variables.request.point).toEqual({ x: 4, y: 7, z: 2 });
+});
+
+it('a device on the plan of another building is said to be there, not to have changed a moment ago', async () => {
+  await pickPump();
+  // Someone took it over to another building after this plan was read.
+  on.PlaceDevice = () => {
+    placements = placements.filter((p) => p.deviceToken !== 'pump-1');
+    return refusal({ code: 'DEVICE_PLACED_ELSEWHERE' });
+  };
+  type('Pump 1, metres to the right', '3');
+  click('Move here');
+  expect(await screen.findByText(/on the plan of another building\. Take it off that plan first/)).toBeTruthy();
+  expect(screen.queryByText(/changed a moment ago/)).toBeNull();
+});
+
+it.each([['a change that was made', false], ['a conflict', true]])('after %s a plan that cannot be read again is called old, and nothing is moved on it', async (_, conflict) => {
+  await pickPump();
+  const read = on.BuildingByToken;
+  on.BuildingByToken = () => null;
+  type('Pump 1, metres to the right', '3');
+  if (conflict) { moves('temp-1', 'cold', 12, 6); click('Move here'); } else click('Take off the plan');
+  expect((await screen.findByRole('alert')).textContent).toContain('What you see may be out of date');
+  expect(screen.queryByText(/You see them as they are now/)).toBeNull();
+  expect(button('Move here').disabled).toBe(true);
+  expect(button('Take off the plan').disabled).toBe(true);
+  on.BuildingByToken = read;
+  click('Retry');
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(screen.queryAllByRole('button', { name: /^Pump 1/ })).toHaveLength(conflict ? 1 : 0);
+});
+
+it('a height that is empty or no number does not move a device to its old one', async () => {
+  await pickPump();
+  type('Pump 1, metres to the right', '3');
+  expect(button('Move here').disabled).toBe(false);
+  type('Pump 1, metres above the floor', '2x');
+  expect(button('Move here').disabled).toBe(true);
+});
+
+/** Asks for version 2, and holds the answer back until it is released. */
+async function takeTwo() {
+  let release!: () => void;
+  const roll = on.RollbackBuilding;
+  on.RollbackBuilding = async (v) => { await new Promise<void>((go) => { release = go; }); return roll(v); };
+  show();
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[1]);
+  await inDialog('Copy to draft');
+  await waitFor(() => expect(calls('RollbackBuilding')).toHaveLength(1));
+  return () => act(async () => release());
+}
+
+it('while a version replaces the draft nothing can be typed into it', async () => {
+  const release = await takeTwo();
+  await tab('Picture and scale');
+  expect(screen.queryByRole('textbox', { name: 'Name of the floor' })).toBeNull();
+  await release();
+  expect(await screen.findByText(/^Version 2 is in the draft now/)).toBeTruthy();
+  await tab('Picture and scale');
+  expect(screen.getByRole('textbox', { name: 'Name of the floor' })).toBeTruthy();
+});
+
+it('a draft someone saved over the copied version is not called that version', async () => {
+  const roll = on.RollbackBuilding;
+  on.RollbackBuilding = (v) => { const done = roll(v); someoneElse('Their store'); return done; };
+  const release = await takeTwo();
+  await release();
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(screen.queryByText(/^Version 2 is in the draft now/)).toBeNull();
+});
+
+it('a room that is half drawn stays through a look at another tab, is unsaved, and is not published around', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Draw a room');
+  for (const key of ['Enter', 'ArrowRight', 'Enter']) fireEvent.keyDown(screen.getByTestId('canvas'), { key });
+  expect(screen.getByText('You have changes that are not saved.')).toBeTruthy();
+  expect(button('Publish').disabled).toBe(true);
+  expect(screen.getByText(/still drawing a room/)).toBeTruthy();
+  await tab('Devices');
+  await tab('Rooms');
+  expect(field('Corner 2, metres ahead')).toBeTruthy();
+  click('Stop drawing');
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+  expect(button('Publish').disabled).toBe(false);
+});
+
 it.each(['', '3x'])('a floor height of “%s” is not saved as the old one, also after a look at another tab', async (text) => {
   show();
   await tab('Picture and scale');
@@ -458,4 +821,194 @@ it('a direction that is no number does not give the picture its scale', async ()
   expect(button('Use this scale').disabled).toBe(false);
   type('Direction to the second point (°)', '9o');
   expect(button('Use this scale').disabled).toBe(true);
+});
+
+it('the versions mark the newest as live, also when someone else published it since', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  const older = (on.BuildingVersions({}) as { buildingVersions: object[] }).buildingVersions;
+  on.BuildingVersions = () => ({ buildingVersions: [{ version: 4, publishedAt: '2026-12-21T10:00:00Z', publishedBy: 'bo' }, ...older] });
+  await tab('Versions');
+  expect((await screen.findByText('Live')).closest('tr')!.textContent).toMatch(/^4 /);
+});
+
+it('a building that was never published can be deleted, after a question', async () => {
+  server.version = null;
+  on.DeleteBuilding = () => ({ deleteBuilding: true });
+  await rename('Freezer');
+  click('Delete');
+  expect((await screen.findByRole('dialog')).textContent).toContain('Delete “Juniper House” (hq)?');
+  await inDialog('Delete');
+  expect(await screen.findByText('The buildings')).toBeTruthy();
+  expect(calls('DeleteBuilding')[0].variables).toEqual({ token: 'hq', expectedUpdatedAt: '2026-12-20T10:00:00Z' });
+  expect(keptWork('hq')).toBeNull();
+});
+
+it('a building someone else changed is not deleted, and a published one has no Delete', async () => {
+  server.version = null;
+  on.DeleteBuilding = () => refusal({ code: 'STALE_WRITE' });
+  show();
+  await screen.findByRole('button', { name: 'Delete' });
+  someoneElse('Their store');
+  server.version = 1;
+  click('Delete');
+  await inDialog('Delete');
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  click('Keep my drawing');
+  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+});
+
+it('a building made anew under the same ID between two reads is shown under its own name before it can be deleted', async () => {
+  server.version = null;
+  on.DeleteBuilding = () => ({ deleteBuilding: true });
+  let name = 'Old annex';
+  on.BuildingByToken = () => ({ buildingsByToken: [{ ...building(), name }] });
+  const read = on.BuildingDraft;
+  on.BuildingDraft = (v) => {
+    if (name === 'Old annex') { name = 'New hall'; server.stamp += 1; }
+    return read(v);
+  };
+  show();
+  press(await screen.findByRole('button', { name: 'Delete' }));
+  expect((await screen.findByRole('dialog')).textContent).toContain('Delete “New hall” (hq)?');
+  await inDialog('Delete');
+  await screen.findByText('The buildings');
+  expect(calls('DeleteBuilding')[0].variables.expectedUpdatedAt).toBe('2026-12-20T10:00:01Z');
+});
+
+/** Asks to publish, and holds the live plan back until it is released. */
+async function publishSlowly() {
+  let release!: () => void;
+  const live = on.PublishedBuilding;
+  on.PublishedBuilding = async (v) => { await new Promise<void>((go) => { release = go; }); return live(v); };
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  await waitFor(() => expect(calls('PublishedBuilding')).toHaveLength(1));
+  return () => act(async () => { release(); await new Promise((later) => setTimeout(later, 50)); });
+}
+
+it('publishing is not asked over another page', async () => {
+  const release = await publishSlowly();
+  fireEvent.click(screen.getByRole('link', { name: 'All devices' }));
+  await screen.findByText('The devices');
+  await release();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it.each([['another name', () => { fireEvent.click(screen.getByRole('button', { name: /^Cold store/ })); type('Name of the room', 'Freezer'); }],
+  ['a half-drawn room', () => { click('Draw a room'); fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'Enter' }); }],
+])('publishing asks nothing after %s while the live plan was read', async (_, draw) => {
+  const release = await publishSlowly();
+  draw();
+  await release();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText(/You changed the plan while the live one was being read/)).toBeTruthy();
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it('a question about publishing goes away with its page', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  await screen.findByRole('dialog');
+  fireEvent.click(screen.getByText('All devices'));
+  await screen.findByText('The devices');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it('reading the plan again takes back what was said before it', async () => {
+  await pickPump();
+  const read = on.BuildingByToken;
+  on.BuildingByToken = () => null;
+  click('Take off the plan');
+  expect(await screen.findByText('Pump 1 is no longer on the plan.')).toBeTruthy();
+  placements = [...placements, plan().placements[0]];
+  on.BuildingByToken = read;
+  click('Retry');
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(screen.queryByText('Pump 1 is no longer on the plan.')).toBeNull();
+  expect(screen.getByRole('button', { name: /^Pump 1/ }).textContent).toContain('Plant room');
+});
+
+// ---- Several floors.
+
+const areaBox = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Area \(optional\)/ });
+async function openRoom(name: RegExp) {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name }));
+}
+const areaOf = (room: string) => theDraft().floors[0].rooms.find(({ key }) => key === room)!.area;
+
+it('a room is linked to an area by its number and ID, moved to another one, and let go of it', async () => {
+  await openRoom(/^Cold store/);
+  expect(screen.getByText('Customers see a room only through its area.')).toBeTruthy();
+  await waitFor(() => expect(areaBox().disabled).toBe(false));
+  const choose = (name: RegExp) => { click(/^Area \(optional\)/); click(name); };
+  choose(/^Plantplant-area/);
+  expect(areaBox().textContent).toBe('Plant');
+  click('Save');
+  await saved();
+  expect(areaOf('cold')).toEqual({ id: '3', token: 'plant-area' });
+  choose(/^north/);
+  click('Save');
+  await waitFor(() => expect(areaOf('cold')).toEqual({ id: '12', token: 'north' }));
+  click('Clear');
+  await waitFor(() => expect(button('Save').disabled).toBe(false));
+  click('Save');
+  await waitFor(() => expect(areaOf('cold')).toBeUndefined());
+  expect(areaOf('plant')).toEqual({ id: '3', token: 'plant-area' });
+});
+
+it.each([['was deleted', () => []], ['was made anew under the same ID', () => [{ id: '44', token: 'plant-area', name: 'Plant' }]]])('an area that %s is called gone, and the link can be removed', async (_, left) => {
+  areas = left();
+  await openRoom(/^Plant room/);
+  expect(await screen.findByText(/^The linked area plant-area was deleted or changed its ID/)).toBeTruthy();
+  click('Remove link');
+  expect(screen.queryByText(/^The linked area/)).toBeNull();
+  click('Save');
+  await saved();
+  expect(areaOf('plant')).toBeUndefined();
+});
+
+it('a save refused for its area leads to the room and says so, though the area was still in the list', async () => {
+  on.SaveBuildingDraft = () => refusal({ code: 'INVALID_ARGUMENT', floor: 'g', room: 'plant', reason: 'AREA' });
+  await rename('Freezer');
+  click('Save');
+  expect(await screen.findByText(/^The linked area plant-area was deleted/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Name of the room' }).value).toBe('Plant room');
+  expect(button('Remove link')).toBeTruthy();
+});
+
+it('an earlier version whose area is gone is not copied, and says why', async () => {
+  on.RollbackBuilding = () => refusal({ code: 'INVALID_ARGUMENT', room: 'cold', reason: 'AREA' });
+  show();
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[1]);
+  await inDialog('Copy to draft');
+  expect(await screen.findByText(/^Version 2 links a room to an area that was deleted/)).toBeTruthy();
+});
+
+it('someone who may not read areas keeps the link and has nothing to choose', async () => {
+  on.Areas = () => refusal({ code: 'FORBIDDEN' });
+  await openRoom(/^Plant room/);
+  expect(await screen.findByText(/^Linked to the area plant-area\. You may not read areas/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^Area \(optional\)/ })).toBeNull();
+  type('Name of the room', 'Boiler room');
+  click('Save');
+  await saved();
+  expect(areaOf('plant')).toEqual({ id: '3', token: 'plant-area' });
+});
+
+it('areas that cannot be read are not called gone', async () => {
+  const read = on.Areas;
+  on.Areas = () => null;
+  await openRoom(/^Plant room/);
+  expect(await screen.findByText(/^The areas could not be read/)).toBeTruthy();
+  expect(screen.queryByText(/^The linked area/)).toBeNull();
+  on.Areas = read;
+  click('Retry');
+  await waitFor(() => expect(areaBox().textContent).toBe('Plant'));
 });
