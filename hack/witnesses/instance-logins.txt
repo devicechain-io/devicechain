@@ -74,3 +74,5 @@ TestProviderHandoffPostgres
 TestProviderHandoffPostgres/fleet
 TestProviderHandoffPostgres/user-management
 TestProviderPublicationPostgres
+TestParquetRestoreBeforeDelivery
+TestParquetRestoreSQL
