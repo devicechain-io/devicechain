@@ -211,6 +211,31 @@ func buildMapWidget(id string, b box, s widgetSubject, title string) dashboardWi
 	}
 }
 
+func buildTripMapWidget(id string, b box, slot, title string) dashboardWidget {
+	w := buildMapWidget(id, b, widgetSubject{Slot: slot, Location: "latest"}, title)
+	w.Options["tripPlayback"] = true
+	return w
+}
+
+func buildFleetHeatmapWidget(id string, b box, s widgetSubject, title, measurement, unit string) dashboardWidget {
+	return dashboardWidget{
+		Id: id, Type: "devicechain/fleet-heatmap", Widget: &dashboardWidgetRef{"1.0.0", 1, 1},
+		Layout: b.layout(), Datasource: s.datasource(),
+		Options: map[string]any{
+			"title": title, "measurement": measurement, "bucketStatistic": "avg", "unit": unit, "precision": 0,
+		},
+	}
+}
+
+func buildFlowDiagramWidget(id string, b box, title, unit string, entries []map[string]any) dashboardWidget {
+	return dashboardWidget{
+		Id: id, Type: "devicechain/flow-diagram", Widget: &dashboardWidgetRef{"1.0.0", 1, 1},
+		Layout: b.layout(), Options: map[string]any{
+			"title": title, "entries": entries, "unit": unit, "precision": 0,
+		},
+	}
+}
+
 func buildEntitySelectorWidget(id string, b box, title, target string) dashboardWidget {
 	return dashboardWidget{
 		Id: id, Type: "entity-selector", Layout: b.layout(),

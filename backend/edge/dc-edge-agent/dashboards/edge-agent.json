@@ -993,8 +993,8 @@
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Cloud link, per agent",
-      "description": "1 while the agent's link to the cloud is up, 0 while it is down. A line that keeps dropping to 0 is a flapping link; a line stuck at 0 is a site that is cut off and buffering.",
+      "title": "Cloud link and local capture, per agent",
+      "description": "A value of 1 means the link is up or capture is available. A link outage alone allows buffering. A capture failure disconnects local devices until the store reopens.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1013,7 +1013,16 @@
             "uid": "${datasource}"
           },
           "expr": "devicechain_edge_uplink_connected{agent=~\"$agent\"}",
-          "legendFormat": "{{agent}}"
+          "legendFormat": "{{agent}} cloud link"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "1 - devicechain_edge_store_unwritable{agent=~\"$agent\"}",
+          "legendFormat": "{{agent}} local capture"
         }
       ],
       "fieldConfig": {
@@ -1345,8 +1354,8 @@
     {
       "id": 20,
       "type": "timeseries",
-      "title": "Events lost to overflow",
-      "description": "Oldest buffered events discarded per second to stay within the buffer size. Any standing rate is data loss. The count does not reset when an agent restarts.",
+      "title": "Events lost to overflow or write failures",
+      "description": "Events per second. Overflow evicts the oldest buffered events. Write failures prevent new events from reaching the buffer.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1365,7 +1374,16 @@
             "uid": "${datasource}"
           },
           "expr": "sum by (agent) (rate(devicechain_edge_dropped_total{agent=~\"$agent\"}[$__rate_interval]))",
-          "legendFormat": "{{agent}}"
+          "legendFormat": "{{agent}} overflow"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (agent) (rate(devicechain_edge_capture_failed_total{agent=~\"$agent\"}[$__rate_interval]))",
+          "legendFormat": "{{agent}} write failure"
         }
       ],
       "fieldConfig": {

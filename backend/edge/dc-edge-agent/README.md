@@ -19,7 +19,7 @@ ADR-030 durable capture) rather than new surface.
 ```
  device ──golden MQTT (unchanged)──▶ [ embedded nats-server MQTT gateway ]
                                               │  writes to a local JetStream
-                                              │  capture stream BEFORE PUBACK
+                                              │  capture stream independently of PUBACK
                                               ▼
                                      [ durable WorkQueue capture stream ]
                                               │  durable consumer drains FIFO;
@@ -172,9 +172,9 @@ observable**, on top of E2's durable store-and-forward buffer:
   loud `WARN` fires on each new drop and near the high-water mark.
 - **Local health signal:** a loopback (`127.0.0.1`) Prometheus `/metrics` + `/healthz`
   endpoint (`local.metricsPort`, default 9090). The MQTT gateway stays the only
-  LAN-exposed surface (F5); `/healthz` is a live probe (up **and** the last stream
-  sample succeeded) and does **not** gate on the uplink — surviving a down uplink is
-  the point, so uplink state is a metric, never a readiness failure.
+  LAN-exposed surface (F5). A down uplink alone leaves the agent healthy. A store write
+  failure makes `/healthz` return 503 and disconnects local devices until the store reopens.
+  See [Operate](RUNBOOK.md#5-operate) for `store_unwritable` and `capture_failed_total`.
 
 ### Overflow policy — why `DiscardOld`, not `DiscardNew`
 
@@ -183,10 +183,7 @@ On a finite disk an unbounded outage must eventually shed data — the only choi
 persistence, decoupled from this overlay capture stream, so a `DiscardNew` rejection at
 the capture layer would silently lose the **newest** event *after* the device was
 already told it was durable. `DiscardOld` instead drops the **oldest** un-forwarded
-event: the agent stays healthy (the disk never fills), recent telemetry is favoured, and
-the loss is bounded, predictable, and **counted** rather than a disk-full crash. Neither
-policy avoids loss on a finite disk during an unbounded outage — `DiscardOld` is the
-fail-safe because the agent survives and the loss is surfaced.
+event. This bounds the spool. Other files can still fill the disk.
 
 ### Metrics
 

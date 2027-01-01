@@ -1155,7 +1155,7 @@ func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attempt
 		log.Error().Err(err).Str("assignment", asg.Token).Msg("An update cancel could not be framed; it is not delivered.")
 		return err
 	}
-	_, err = api.runPublication(ctx, scope, asg, func() error {
+	started, err := api.runPublication(ctx, scope, asg, func() error {
 		if api.Desired == nil {
 			return notIssued(refuse(CodeDeviceChannelUnwired, "the device channel is not available"))
 		}
@@ -1164,6 +1164,10 @@ func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attempt
 		}
 		return api.publish(ctx, asg.DeviceToken, body, "update.cancel", nil)
 	})
+	if !started && rdb.IsLockNotAvailable(err) {
+		log.Warn().Err(err).Str("assignment", asg.Token).Str("device", asg.DeviceToken).
+			Msg("Could not send update.cancel because the database lock remained unavailable.")
+	}
 	return err
 }
 

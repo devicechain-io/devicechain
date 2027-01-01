@@ -142,8 +142,8 @@ func (c *gatewayConfig) judge(document string) (*industrial.Plan, string) {
 	return parsed, ""
 }
 
-// resume starts the stored plan again, before the platform can be reached, with what is left of
-// its time. It is judged again: this may be another version of the agent, or the site's own
+// resume starts the accepted plan again, after a start or once the spool is open again, before the
+// platform can be reached, with what is left of its time. It is judged again: this may be another version of the agent, or the site's own
 // settings may have changed.
 func (c *gatewayConfig) resume() {
 	if c.blocked || c.state.Accepted.Revision == 0 {
@@ -154,7 +154,9 @@ func (c *gatewayConfig) resume() {
 		c.have.Store(0)
 		return
 	}
-	c.leaseEnd = time.Now().Add(planLease - max(c.state.Used, time.Since(c.state.Renewed)))
+	if c.leaseEnd.IsZero() {
+		c.leaseEnd = time.Now().Add(planLease - max(c.state.Used, time.Since(c.state.Renewed)))
+	}
 	if plan != nil && *plan.Enabled {
 		c.pay()
 	}
@@ -324,7 +326,7 @@ func (c *gatewayConfig) receive(body []byte) {
 	}
 }
 
-func (a *Agent) startGatewayConfig(ctx context.Context) func() {
+func (a *Agent) newGatewayConfig() *gatewayConfig {
 	up := a.uplink
 	c := &gatewayConfig{
 		dir: a.cfg.Local.StoreDir, owner: up.desiredTopic(),
@@ -333,10 +335,17 @@ func (a *Agent) startGatewayConfig(ctx context.Context) func() {
 		write: writeTokenAtomic,
 		reads: a.reads, log: a.log,
 	}
-	up.config = c
 	if err := c.load(); err != nil {
 		a.log.Error(err.Error())
 	}
+	return c
+}
+
+// startGatewayConfig resumes the plan for one opening of the spool. The function it returns waits
+// until nothing is read any more.
+func (a *Agent) startGatewayConfig(ctx context.Context) func() {
+	up := a.uplink
+	c := up.config
 	c.resume()
 	var both sync.WaitGroup
 	// Ending a plan must not wait for a report that is on its way to the platform.

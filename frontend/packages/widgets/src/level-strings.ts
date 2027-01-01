@@ -41,9 +41,9 @@ export const LEVEL_STRINGS: ByLanguage<LevelStrings> = {
   },
   es: {
     noData: 'Sin datos',
-    setRange: 'Defina mín. y máx.',
+    setRange: 'Define mín. y máx.',
     badRange: 'El máx. debe superar el mín.',
-    setThresholds: 'Defina al menos dos umbrales',
+    setThresholds: 'Define al menos dos umbrales',
     aboveScale: 'Sobre la escala',
     belowScale: 'Bajo la escala',
     on: 'Encendido',

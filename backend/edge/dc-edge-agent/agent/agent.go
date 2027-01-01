@@ -119,6 +119,12 @@ type Agent struct {
 	Version   string
 	startedAt time.Time
 
+	workers       sync.WaitGroup
+	stopBroker    context.CancelFunc
+	writeFault    atomic.Pointer[error]
+	captureFailed atomic.Int64
+	baseSeq       uint64 // capture LastSeq at the start of this broker
+
 	srv *natsserver.Server
 	nc  *nats.Conn
 	js  nats.JetStreamContext
@@ -347,8 +353,71 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.streamEpoch = epoch
 
-	// Phase 2 (serve): full start with the device MQTT listener enabled.
-	srv, err := a.newServer(ctx, true)
+	if a.cfg.IndustrialReads.Enabled {
+		// One for the life of the process: a plan that ended in memory must not come back from a
+		// store that could not be changed, and the counters go on. Before the metrics that read it.
+		a.reads = a.newIndustrial()
+		a.uplink.config = a.newGatewayConfig()
+	}
+
+	// Metrics and the updater belong to the process, not to a broker connection.
+	if err := a.startMetrics(); err != nil {
+		return fmt.Errorf("start metrics endpoint: %w", err)
+	}
+	defer a.stopMetrics()
+
+	onReady := func() {
+		if !a.isReady() {
+			close(a.ready)
+			if upd != nil {
+				go upd.loop(ctx)
+			}
+		}
+	}
+	backoff := time.Second
+	for ctx.Err() == nil {
+		if a.writeFault.Load() != nil {
+			if err != nil {
+				a.log.Warn("cannot reopen capture store", "err", err, "retry_in", backoff)
+			}
+			select {
+			case <-ctx.Done():
+				continue
+			case <-time.After(backoff):
+			}
+			backoff = min(2*backoff, time.Minute)
+			// Creating an empty file can succeed on a full volume. Require
+			// a real write and fsync before opening the MQTT port again.
+			if err = persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
+				continue
+			}
+		}
+		started := time.Now()
+		err = a.serve(ctx, onReady)
+		if ctx.Err() == nil && a.writeFault.Load() == nil {
+			return err
+		}
+		if time.Since(started) >= time.Minute {
+			backoff = time.Second
+		}
+	}
+	if err := persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
+		a.log.Warn("could not persist final acked-count", "err", err)
+	}
+	if upd != nil && upd.restart.Load() {
+		return ErrRestart
+	}
+	return nil
+}
+
+// serve owns one opening of the existing store. Never run stream creation,
+// epoch minting or the acked-count seed again during recovery.
+func (a *Agent) serve(parent context.Context, onReady func()) error {
+	previous := a.writeFault.Load()
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	a.stopBroker = stop
+	srv, err := a.newServer(parent, true)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -356,10 +425,29 @@ func (a *Agent) Run(ctx context.Context) error {
 		return fmt.Errorf("start embedded broker: %w", err)
 	}
 	a.srv = srv
+	// Shut the listener and existing connections even if drain is still
+	// waiting for a cloud PUBACK. Never call Shutdown under a store lock.
+	a.workers.Go(func() {
+		<-ctx.Done()
+		// Nil is an ordinary stop: previous was cleared once the store was
+		// back. The drain settles its batch before the store closes then.
+		if fault := a.writeFault.Load(); fault != nil && fault != previous {
+			srv.Shutdown()
+		}
+	})
 	defer func() {
-		a.srv.Shutdown()
-		a.srv.WaitForShutdown() // release the StoreDir file locks before Run returns (a
-		// same-store restart must not race a still-closing store).
+		stop()
+		srv.Shutdown()
+		srv.WaitForShutdown()
+		a.workers.Wait()
+		// Wait for handlers that entered before stop. Later callbacks
+		// see the cancelled context under the same lock.
+		a.uplink.callbacks.Lock()
+		a.uplink.callbacks.Unlock()
+		a.pending.expire(0) // old deliveries belong to the closed connection
+		if a.cmd != nil {
+			a.cmd.linkLost()
+		}
 	}()
 
 	if err := a.connect(); err != nil {
@@ -395,18 +483,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	// acked-count seed already happened in phase 1 (bootstrapStream), before MQTT.
 	a.warnIfDiskUndersized()
 
-	if a.cfg.IndustrialReads.Enabled {
-		a.reads = a.newIndustrial() // before the metrics that read it
-	}
-
-	// Start the loopback metrics/health endpoint (E3), unless disabled (metricsPort 0).
-	// A bind failure is fail-closed: fold down the broker first so the deferred Shutdowns
-	// still run, then return the error loudly.
-	if err := a.startMetrics(); err != nil {
-		return fmt.Errorf("start metrics endpoint: %w", err)
-	}
-	defer a.stopMetrics()
-
 	// The command downlink (opt-in) is up BEFORE the uplink connects, so the first command the
 	// broker delivers finds the inbox and ledger ready.
 	if a.commandsOn() {
@@ -428,17 +504,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	// The uplink runs its own bounded-backoff reconnect loop for the life of ctx.
-	go a.uplink.Run(ctx)
+	a.workers.Go(func() { a.uplink.Run(ctx) })
 
 	// A device that publishes on a DIFFERENT instanceId than we forward silently
 	// misses the capture stream (F9). Watch the whole device-events space across any
 	// instance and count the mismatches so a config typo is visible, not a silent drop.
 	a.watchInstanceMismatch()
 
-	go a.sampleLoop(ctx)
-	go a.shedLoop(ctx)
+	a.workers.Go(func() { a.sampleLoop(ctx) })
+	a.workers.Go(func() { a.shedLoop(ctx) })
 	if !a.cfg.Status.Disabled {
-		go a.statusLoop(ctx)
+		a.workers.Go(func() { a.statusLoop(ctx) })
 	}
 
 	// Announce the local-auth posture loudly so an unintentionally open listener is
@@ -454,10 +530,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.log.Info("local MQTT listener requires a shared-secret credential", "local_user", a.cfg.Local.Username)
 	}
 
-	close(a.ready) // substrate is up; a device publish is now guaranteed captured
-	if upd != nil {
-		go upd.loop(ctx) // only now: reaching the platform from here is what confirms a new version
+	// A failure during startup must win over readiness.
+	if !a.writeFault.CompareAndSwap(previous, nil) {
+		return ctx.Err()
 	}
+	onReady()
 
 	a.log.Info("dc-edge-agent up",
 		"instance_id", a.cfg.InstanceId,
@@ -469,15 +546,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		"uplink", a.cfg.Uplink.BrokerURL)
 
 	a.drain(ctx, sub)
-
-	// Persist the final acked-count on a clean shutdown so the next boot's drop baseline
-	// is exact (the sample tick persists it periodically; this closes the last window).
-	if err := persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
-		a.log.Warn("could not persist final acked-count", "err", err)
-	}
-	if upd != nil && upd.restart.Load() {
-		return ErrRestart
-	}
 	return nil
 }
 
@@ -532,6 +600,7 @@ func (a *Agent) bootstrapStream(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve acked-count token: %w", err)
 	}
+	a.baseSeq = info.State.LastSeq
 	a.ackedCount.Store(acked)
 	return epoch, nil
 }
@@ -545,6 +614,7 @@ func (a *Agent) bootstrapStream(ctx context.Context) (string, error) {
 func (a *Agent) newServer(ctx context.Context, mqttEnabled bool) (*natsserver.Server, error) {
 	opts := &natsserver.Options{
 		Host:       "127.0.0.1",
+		NoSigs:     true, // main owns process signals across broker restarts
 		DontListen: true, // no bound client port; in-process only (F5)
 		JetStream:  true, // required for the MQTT gateway and the durable spool
 		StoreDir:   a.cfg.Local.StoreDir,
@@ -693,7 +763,7 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 // ensureStream creates (or adopts) the local capture stream and returns its
 // stream-incarnation epoch (see identity.go). It captures the same device-events subject
 // the cloud does, so once it exists the embedded MQTT gateway writes each device publish
-// here BEFORE it PUBACKs the device (the ADR-030 durability floor, one hop earlier).
+// here asynchronously. Its PUBACK covers the separate MQTT store (see below).
 // WorkQueue retention makes it a true spool: a message is removed only when the drain
 // acks it (in E2, only after the cloud confirms), and un-acked messages persist on disk
 // across a restart.
@@ -1296,7 +1366,7 @@ func (a *Agent) metricsAddr() string {
 // tick rather than staying green forever. Uplink state is deliberately NOT a gate —
 // surviving a down uplink is the whole point, so it is a metric, never a readiness fail.
 func (a *Agent) healthzHandler(w http.ResponseWriter, _ *http.Request) {
-	if a.isReady() && a.healthy.Load() {
+	if a.isReady() && a.healthy.Load() && a.writeFault.Load() == nil {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 		return

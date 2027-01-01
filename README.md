@@ -60,7 +60,7 @@ More on the [DeviceChain YouTube channel](https://www.youtube.com/@devicechain-i
 
 You need Docker, `kubectl`, `kind` and OpenTofu 1.10 or later on your `PATH`, plus `dcctl` and
 `dc-simulator` from the [releases page](https://github.com/devicechain-io/devicechain/releases).
-Give Docker at least 4 CPUs, 8 GB of memory and 40 GB of free disk. Most of the time is the
+For `--compact`, give Docker at least 2 CPUs, 8 GB of memory and 40 GB of free disk. Most of the time is the
 bootstrap; the [quickstart](https://docs.devicechain.io/quickstart/first-device) budgets about half
 an hour end to end. The commands are for a bash shell (on Windows, Git Bash or WSL).
 

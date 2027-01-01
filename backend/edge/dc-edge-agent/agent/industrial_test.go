@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -170,6 +171,17 @@ func TestEquipmentNeedsTheSiteAndThePlatform(t *testing.T) {
 			require.NoError(t, json.Unmarshal(r.next(r.got).Payload(), &event))
 			require.Equal(t, "press7-motor", event.Device)
 			require.Equal(t, map[string]string{"t": "12.5"}, event.Payload.Entries[0].Measurements)
+
+			// A write error closes the spool. Once it is open again the same plan is read on.
+			gateway, before := a.uplink.config, time.Now()
+			fault := errors.New("no space left on device")
+			a.writeFault.Store(&fault)
+			a.stopBroker()
+			for !event.OccurredTime.After(before) || a.writeFault.Load() != nil {
+				require.NoError(t, json.Unmarshal(r.next(r.got).Payload(), &event))
+			}
+			require.Same(t, gateway, a.uplink.config)
+			require.Eventually(t, a.reads.Active, 5*time.Second, 10*time.Millisecond)
 		})
 	}
 }

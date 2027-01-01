@@ -229,6 +229,8 @@ dispositivos, así que el mapa le indica que no tiene acceso; para esos miembros
 cliente. Un enlace público no puede mostrar un mapa de calor de la flota, y un visor de una versión anterior
 lo muestra como widget no compatible.
 
+<GuideShot id="dashboards-fleet-heat-map" alt="El mapa de calor de la flota Water by building, through the day de Alderbank Campus: una fila por cada uno de los ocho edificios y una columna por minuto, con una escala de color en litros por hora. Tres periodos de mucho consumo se ven como columnas más intensas en todas las filas, con tramos tranquilos entre ellos." />
+
 Un **gráfico de correlación** representa una medición frente a otra, por ejemplo el caudal frente a la
 presión. Indica las dos mediciones en los ajustes del widget, o selecciona exactamente dos en la fuente de
 datos: la primera es la horizontal y la segunda, la vertical. El texto bajo el gráfico indica siempre qué
@@ -293,6 +295,8 @@ Cada entrada requiere una lectura del historial. Las entradas nombran sus dispos
 redirige. Un enlace público no puede mostrar un diagrama de flujo, y un visor de una versión anterior lo muestra
 como widget no compatible.
 
+<GuideShot id="dashboards-flow-diagram" alt="El diagrama de flujo Where the water went: Water main se reparte entre ocho edificios, cada uno con sus litros y su proporción, el de Pool el más ancho, y un flujo rayado Sin explicar para lo que no explica ningún contador de edificio. Debajo hay una indicación para leer un flujo y el botón Mostrar como tabla." />
+
 Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
 vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
 panel, hasta 31 días. Un control bajo el mapa lo reproduce de principio a fin en unos 30 segundos, o cuatro
@@ -306,6 +310,8 @@ atrás. Un marcador en el pasado no lleva color de estado ni etiqueta de medici�
 presente. Un mapa vinculado a varios dispositivos indica que la reproducción necesita uno solo y muestra sus
 posiciones actuales. Un visor de una versión anterior muestra el mapa sin el recorrido, y un enlace público
 no puede mostrar un mapa.
+
+<GuideShot id="dashboards-trip-playback" alt="El mapa Route del camión de acarreo sp-hauler-01 con la reproducción del recorrido: el trayecto por la pista dibujado como un circuito cerrado con un marcador, y debajo del mapa los botones Reproducir y Velocidad 1×, un control deslizante de tiempo y la hora y la velocidad en el marcador." />
 
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 

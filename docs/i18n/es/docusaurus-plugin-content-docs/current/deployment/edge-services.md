@@ -1050,10 +1050,12 @@ El agente pide los valores en cada intervalo. Guarda un valor solo si es un úni
 `1 GiB` de forma predeterminada. Cuando se llena, descarta los eventos sin reenviar **más antiguos**
 para admitir los nuevos, nunca los más recientes.
 
-Esa dirección es deliberada. A un dispositivo se le acusa recibo en el momento en que publica, desde
-la propia persistencia del agente. Descartar lo más nuevo tiraría justo aquello que el agente acaba de
-prometer conservar, y te dejaría un búfer obsoleto al final de una interrupción en lugar de uno
-actual.
+**Si se llena el disco**, el agente desconecta a los clientes MQTT locales al fallar la escritura
+y devuelve 503 en `/healthz`. Un dispositivo puede haber recibido ya una confirmación de QoS 1
+por un evento perdido antes de la desconexión. Consulta `devicechain_edge_capture_failed_total`
+para ver estos fallos. Libera espacio fuera del directorio del almacén. El agente vuelve a abrir
+el almacén automáticamente y reanuda el envío de los eventos guardados. Los dispositivos deben
+volver a conectarse.
 
 Cada descarte se cuenta, como la primera secuencia del propio almacén menos el número de eventos que
 este agente ha reenviado y confirmado. El segundo operando es contabilidad de entrega, y está

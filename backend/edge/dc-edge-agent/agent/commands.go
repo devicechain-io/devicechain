@@ -402,8 +402,8 @@ func (a *Agent) startCommandPlane(ctx context.Context) error {
 	}
 
 	a.reconcileCommands()
-	go a.runCommandInbox(ctx)
-	go a.runCommandResponses(ctx)
+	a.workers.Go(func() { a.runCommandInbox(ctx) })
+	a.workers.Go(func() { a.runCommandResponses(ctx) })
 	return nil
 }
 
@@ -490,7 +490,7 @@ func (a *Agent) connectLocalClient(ctx context.Context) (mqtt.Client, error) {
 		}
 		return nil, fmt.Errorf("connect the command adapter to the local listener: %w", err)
 	}
-	go func() { <-ctx.Done(); c.Disconnect(250) }()
+	a.workers.Go(func() { <-ctx.Done(); c.Disconnect(250) })
 	return c, nil
 }
 

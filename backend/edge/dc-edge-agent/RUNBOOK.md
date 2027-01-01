@@ -195,6 +195,8 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | Signal | What it tells you |
 | --- | --- |
 | `devicechain_edge_spool_oldest_age_seconds` | **Primary backlog signal** — how far behind the drain is. Rising = the uplink is down or slow. |
+| `devicechain_edge_store_unwritable` | 1 from a write failure in the local store until the broker reopens it. |
+| `devicechain_edge_capture_failed_total` | Events the capture stream could not save during write failures. Alert on any increase. Resets on process restart. |
 | `devicechain_edge_dropped_total` | Ring-buffer evictions (data loss because the spool hit `spoolMaxBytes` during a long outage). Durable across restarts; alert on any increase. |
 | `devicechain_edge_uplink_connected` | `1` when the cloud uplink is up, `0` otherwise. |
 | `devicechain_edge_spool_used_bytes` / `_limit_bytes` | Spool fill vs. the configured cap. |
@@ -214,7 +216,7 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | `…_industrial_readings_total` / `…_industrial_faults_total` | Readings stored / reads, connections and writes that failed. Nothing is stored for a failure. **Alert on faults that keep rising**; the log names the endpoint. |
 | `…_command_inbox_depth` | Commands durable on the box and not yet delivered or expired. |
 
-`GET /healthz` → `200` when the agent is up and the last stream sample succeeded, `503`
+`GET /healthz` → `200` when the agent is up, the store is writable and stream reads are healthy, `503`
 otherwise. It **does not** gate on the uplink — surviving a down uplink is the whole point,
 so uplink state is a metric, never a health failure.
 
@@ -229,8 +231,18 @@ bounded (16 MiB, rotated once to `refused-events.jsonl.1`); copy it off the box 
 **Sizing `spoolMaxBytes`:** set it to the longest outage you must ride × your telemetry
 byte-rate. Ensure the disk has `spoolMaxBytes` + ~128 MiB free (the agent warns at startup
 if not). Beyond the cap the spool is a ring buffer that drops the **oldest** un-forwarded
-event to admit the newest (loss favours recent telemetry and is counted; it never fills the
-disk or crashes).
+event to admit the newest. Other files can still fill the disk.
+
+**If the disk fills or a store write fails**, the agent disconnects local MQTT clients,
+returns 503 on `/healthz` and keeps serving metrics. The broker acknowledges QoS 1 from
+a separate stream. Events already in flight may therefore have a PUBACK but no saved copy.
+Check the `store write failed` log and `capture_failed_total` separately from ring evictions.
+
+Free space outside `storeDir` or restore write access. Keep the entire store intact.
+The embedded broker rejects removals after a write error, so waiting for the uplink to
+drain the spool cannot free space. The agent retries with backoff and reopens the same
+store automatically. Devices must reconnect. Check that health returns to 200 and the
+backlog drains when the uplink is available.
 
 **The spool bounds bytes, never age.** The platform refuses a reading dated more than 366 days
 before it arrives (`eventtime.MaxAge`), so an event spooled for longer than that is lost on

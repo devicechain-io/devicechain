@@ -139,8 +139,8 @@
       "translationSha256": "335246859dc150ea3bcdffabf3a2001a1fc922bcbfe09d1dd1e5b1efbfdabf82"
     },
     "deployment/fleet-manager.md": {
-      "sourceSha256": "b1817f16915a2fa85ee6f401894974bfb7ff43741482b6b4dcbcef99b6995554",
-      "translationSha256": "c8843e8a1c6ae9af9892f1bb188591018e76dfb33274eb29ff0dc0bc0c130eb0"
+      "sourceSha256": "1fda8f6cec148faa48ff61af390c0cc7a20b78522287e5c42f9df23dc3b0c977",
+      "translationSha256": "76d5d3177ad3fa5caedb9eb302a3d24b5c11a57c2cc937fed73155ef86a1e9f2"
     },
     "deployment/fleet-provider-databases.md": {
       "sourceSha256": "4f6f828ed08936db94333c2628bf015319521136807e1fc6fdc390298df9e3cf",

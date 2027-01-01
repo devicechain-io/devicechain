@@ -10,6 +10,7 @@ section: whats-new
 - Creating an outcome intent asks for a device and the wanted range. The rest comes from the limits on its device profile, and the result of the check is shown before anything is published. Before you start, you need a published device profile with outcome limits, a published group whose only member is that device, and a current configuration of the device that holds the setting.
 - Reviews of outcome intents wait in the approvals inbox, with the trial exactly as it was when the review was asked for. A bulk change made by an intent says so and cannot be started or resumed by hand.
 - The page of an outcome intent says what its trial still lacks, and asks for the review. Trials and reviews work in this release; starting an outcome intent is not available yet.
+- If withdrawing a review returns `WITHDRAWAL_UNCONFIRMED`, the review is withdrawn in automation. Repeat the withdrawal to get confirmation from device-management.
 
 ## es
 
@@ -19,6 +20,7 @@ section: whats-new
 - Para crear una intención de resultado se piden un dispositivo y el rango deseado. Lo demás viene de los límites de su perfil de dispositivo, y el resultado de la comprobación se muestra antes de publicar nada. Antes de empezar necesitas un perfil de dispositivo publicado con límites de resultado, un grupo publicado cuyo único miembro sea ese dispositivo y una configuración actual del dispositivo que contenga el ajuste.
 - Las revisiones de intenciones de resultado esperan en la bandeja de aprobaciones, con la prueba exactamente como estaba al pedir la revisión. Un cambio masivo hecho por una intención lo indica y no se puede iniciar ni reanudar a mano.
 - La página de una intención de resultado indica qué le falta a su prueba, y pide la revisión. En esta versión funcionan las pruebas y las revisiones; iniciar una intención de resultado aún no está disponible.
+- Si al retirar una revisión recibes `WITHDRAWAL_UNCONFIRMED`, la revisión ya está retirada en automation. Repite la retirada para obtener la confirmación de device-management.
 
 ## zh-CN
 
@@ -28,3 +30,4 @@ section: whats-new
 - 创建结果意图时只需选择设备和期望范围，其余内容来自其设备配置文件中的限制，发布之前会先显示检查结果。开始之前，你需要：一个带有结果意图限制的已发布设备配置文件、一个仅包含该设备的已发布分组，以及该设备包含这项设置的当前配置。
 - 结果意图的审阅请求显示在审批收件箱中，并附上申请审阅时的试运行记录。由意图产生的批量变更会注明来源，无法手动启动或恢复。
 - 结果意图的页面会说明试运行还缺少什么，并可申请审阅。此版本支持试运行和审阅，尚不支持启动结果意图。
+- 如果撤回审阅时返回 `WITHDRAWAL_UNCONFIRMED`，说明 automation 已撤回审阅。请再次撤回，以获得 device-management 的确认。

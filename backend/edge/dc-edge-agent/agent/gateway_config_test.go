@@ -449,6 +449,39 @@ func TestGatewayPlanEndsBeforeTheWrite(t *testing.T) {
 	}
 }
 
+// The spool closes after a write error and opens again in the same process. A plan goes on then, but
+// not one that ended while the store could not be changed at all and still holds it.
+func TestGatewayPlanWhenTheSpoolReopens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &fieldRig{T: t, dir: t.TempDir()}
+		r.start(true)
+		r.c.receive(gatewayRevision(t, 4, readingPlan))
+		r.expect(1, ota.ConfigReceived, ota.ConfigApplied)
+		a := &Agent{uplink: &Uplink{config: r.c}}
+		reopen := func(running int32) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			join := a.startGatewayConfig(ctx)
+			r.expect(running, []string(nil)...)
+			cancel()
+			join()
+			r.expect(0, []string(nil)...)
+		}
+		reopen(1)
+		end := r.c.leaseEnd
+		reopen(1)
+		require.Equal(t, end, r.c.leaseEnd, "opening the spool again costs no lease")
+
+		require.NoError(t, os.MkdirAll(filepath.Join(r.dir, gatewayEndedFile, "x"), 0o700)) // the rename fails
+		r.c.write = func(string, string, string) error { return errors.New("read-only file system") }
+		r.c.receive(gatewayRevision(t, 5, "{}"))
+		r.expect(0, ota.ConfigRejected)
+		r.c.write = writeTokenAtomic
+		require.FileExists(t, filepath.Join(r.dir, gatewayFile))
+		reopen(0)
+	})
+}
+
 // Time that is not written down as used is not used.
 func TestGatewayLeaseIsPaidFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
