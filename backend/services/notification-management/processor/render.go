@@ -35,6 +35,8 @@ type RenderedNotification struct {
 	// PagerDuty) that build a vendor-shaped message and must not re-parse Payload. It is
 	// the zero value on a rendering that did not come from an alarm.
 	Alarm AlarmFacts
+	// SMSStep identifies the step of the alarm this is about. A text message is sent once for it.
+	SMSStep model.SMSStep
 }
 
 // AlarmFacts is the typed view of one alarm transition. EventType is the alarm event
@@ -176,7 +178,8 @@ func renderNotification(event *dmcontract.AlarmStateChangeEvent) *RenderedNotifi
 		DeviceTypeToken: event.DeviceTypeToken, MetricKey: event.MetricKey, Value: event.LastValue,
 		Acknowledged: event.Acknowledged, RaisedTime: event.RaisedTime, OccurredTime: event.OccurredTime,
 	}
-	return &RenderedNotification{Subject: subject, TextBody: b.String(), Payload: payload, Alarm: facts}
+	return &RenderedNotification{Subject: subject, TextBody: b.String(), Payload: payload, Alarm: facts,
+		SMSStep: smsStepOf(event)}
 }
 
 // eventSource is the originator facts of an alarm event, in the form a state row keeps.
@@ -301,7 +304,9 @@ func renderEscalation(state *model.NotificationState, level int) *RenderedNotifi
 	if state.LastNotifiedAt.Valid {
 		facts.OccurredTime = state.LastNotifiedAt.Time
 	}
-	return &RenderedNotification{Subject: subject, TextBody: b.String(), Payload: payload, Alarm: facts}
+	return &RenderedNotification{Subject: subject, TextBody: b.String(), Payload: payload, Alarm: facts,
+		SMSStep: model.SMSStep{AlarmToken: state.AlarmToken, Cycle: state.CycleRaisedAt.Time,
+			Kind: model.SMSStepReminder, Ref: int64(level)}}
 }
 
 // oneLine makes a tenant-authored name safe for the one-line summary: control characters
