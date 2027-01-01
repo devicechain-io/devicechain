@@ -4,12 +4,15 @@
 package charttest
 
 import (
+	"encoding/json"
 	"io"
 	"maps"
 	"reflect"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -28,6 +31,53 @@ func TestMQTTWebSocketRouteOff(t *testing.T) {
 		if strings.Contains(manifest, "-mqtt-ws") || strings.Contains(manifest, "value: /mqtt") {
 			t.Errorf("%s exposes MQTT over WebSocket by default", name)
 		}
+	}
+}
+
+func TestMQTTWebSocketConsoleSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, values string
+		enabled      bool
+	}{
+		{"default", "", false},
+		{"off", "mqttWebSocket: {enabled: false}\n", false},
+		{"on", mqttWSOn, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := renderWithRootKeyLookup(t, inlineRoot+mqttWSIngress+tc.values, nil)
+			noError(t, err)
+			body := files["devicechain/templates/frontend.yaml"]
+			configs := decodeKind[corev1.ConfigMap](t, body, "ConfigMap")
+			if !tc.enabled {
+				if len(configs) != 0 || strings.Contains(body, "wss://") || strings.Contains(body, "public-settings") {
+					t.Fatal("Console receives WebSocket settings while disabled")
+				}
+				return
+			}
+
+			deployments := decodeKind[appsv1.Deployment](t, body, "Deployment")
+			if len(deployments) != 1 || len(configs) != 1 {
+				t.Fatal("expected one frontend Deployment and one settings ConfigMap")
+			}
+			pod := deployments[0].Spec.Template.Spec
+			var volume string
+			for _, mount := range pod.Containers[0].VolumeMounts {
+				if mount.MountPath == "/usr/share/nginx/html/console-settings" && mount.ReadOnly {
+					volume = mount.Name
+				}
+			}
+			for _, v := range pod.Volumes {
+				if v.Name == volume && v.ConfigMap != nil && v.ConfigMap.Name == configs[0].Name {
+					var settings map[string]string
+					noError(t, json.Unmarshal([]byte(configs[0].Data["settings.json"]), &settings))
+					if !maps.Equal(settings, map[string]string{"mqttWebSocketUrl": "wss://devices.example.org/mqtt"}) {
+						t.Errorf("unexpected public settings: %v", settings)
+					}
+					return
+				}
+			}
+			t.Fatal("Console lacks the mounted public settings")
+		})
 	}
 }
 
