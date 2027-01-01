@@ -2,9 +2,13 @@
 title: Consultar y cambiar intenciones
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Consultar y cambiar intenciones
 
 Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones de configuración se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Las intenciones de resultado (vista previa) tienen su propia página en la consola, **Operar > Intenciones**. La prueba de una intención de resultado solo cuenta las lecturas que el dispositivo envía en su propio nombre, conectado a la plataforma con su propio inicio de sesión, certificado o credencial; no cuentan las lecturas que llegan a través de un gateway, una integración, Sparkplug o LwM2M, y tras reemplazar la unidad física de un dispositivo tampoco cuentan las que envía con un inicio de sesión MQTT normal. Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían. Una vista previa, desactivada de forma predeterminada, permite que un administrador del tenant autorice que [una intención aprobada actúe](#acting-intents). Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+
+<GuideShot id="outcome-intent-trial" alt="La página de la intención de resultado ahu-201-supply-air, marcada como Prueba, no cambia nada. En qué punto está enumera lo que falta para poder pedir una revisión. Qué puede hacer indica el rango deseado de la temperatura del aire de suministro, el valor que cambiaría y sus límites. Prueba muestra cuántos minutos tienen lecturas utilizables, y qué decidió la plataforma y por qué." />
 
 ## Qué es una intención y qué no es {#what-an-intent-is}
 

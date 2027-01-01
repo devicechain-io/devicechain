@@ -39,15 +39,16 @@ export function simHandshakePath(name: string): string {
   return join(process.env.GUIDE_SIMS_DIR ?? join(homedir(), '.devicechain', 'sims'), `${name}.json`);
 }
 
-export function readSimHandshake(name: string): { email: string; password: string; tenant: string } {
+export function readSimHandshake(name: string): { email: string; password: string; tenant: string; mqttTLSInsecure: boolean } {
   const rec = JSON.parse(readFileSync(simHandshakePath(name), 'utf8')) as {
     simEmail: string;
     simPassword: string;
     tenant: string;
+    mqttTLSInsecure?: boolean;
   };
   // The password is never logged; only the fact that the record was read.
   console.log(`read sim handshake ${name}.json (tenant ${rec.tenant})`);
-  return { email: rec.simEmail, password: rec.simPassword, tenant: rec.tenant };
+  return { email: rec.simEmail, password: rec.simPassword, tenant: rec.tenant, mqttTLSInsecure: rec.mqttTLSInsecure === true };
 }
 
 /** tenant omitted = identity-only session (the superuser, whose /admin console uses the identity token). */

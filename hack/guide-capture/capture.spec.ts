@@ -12,12 +12,15 @@ const MASK_COLOR = '#e2e8f0';
 // What every [data-shot-pii] element reads in a screenshot (see the frame preparation below).
 const PERSONA_EMAIL = 'dana.okafor@acme-properties.example';
 // The addresses `dcctl sim create` gives the hero and widgets sim identities, each with the
-// persona it reads as. Two personas, not one: the instance's identity list shows both sim
+// persona it reads as. A persona of its own for each, not one: the instance's identity list shows both sim
 // identities, and two rows with the same address would read as a duplicate account.
 const WIDGETS_PERSONA_EMAIL = 'sam.rivera@widgetlab.example';
+// The tenant of the features that are off by default (seed-features.ts).
+const HQ_PERSONA_EMAIL = 'priya.natarajan@northwind-offices.example';
 const SIM_ADDRESSES: [string, string][] = [
   [`${process.env.GUIDE_SIM ?? 'acme'}@sim.devicechain.local`, PERSONA_EMAIL],
   [`${process.env.GUIDE_WIDGETS_SIM ?? 'widgets'}@sim.devicechain.local`, WIDGETS_PERSONA_EMAIL],
+  [`${process.env.GUIDE_FEATURES_SIM ?? 'hq'}@sim.devicechain.local`, HQ_PERSONA_EMAIL],
 ];
 
 // Map tiles come from a HAR recorded once at the guide's fixed map views, so captures
@@ -166,7 +169,7 @@ for (const recipe of recipes) {
         const f = el as HTMLInputElement | HTMLTextAreaElement;
         for (const [a, p] of simAddresses) if (f.value.includes(a)) f.value = f.value.split(a).join(p);
       }
-    }, { persona: recipe.session === 'widgets' || recipe.session === 'dash' ? WIDGETS_PERSONA_EMAIL : PERSONA_EMAIL, simAddresses: SIM_ADDRESSES });
+    }, { persona: recipe.session === 'widgets' || recipe.session === 'dash' ? WIDGETS_PERSONA_EMAIL : recipe.session === 'hq' ? HQ_PERSONA_EMAIL : PERSONA_EMAIL, simAddresses: SIM_ADDRESSES });
 
     const opts = {
       animations: 'disabled' as const,

@@ -175,6 +175,8 @@ Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabl
 
 Mientras esté activada la vista previa de zonas 3D, si tienes `location:read` en todo el inquilino, abre **Mapa de calor (vista previa)** en la página de la geocerca. Verás cuánto tiempo pasaron hasta ocho dispositivos en cada cuadro del marco.
 
+<GuideShot id="geofences-heat-map" alt="La pestaña Mapa de calor (vista previa) de la geocerca Loading yard. Un formulario contiene el marco local, tres carretillas, el intervalo de tiempo, la zona, las alturas y el lado del cuadro. Debajo, una cuadrícula coloreada según el tiempo pasado en cada cuadro, el tiempo contado y excluido, una leyenda y una tabla de los cuadros de mayor a menor tiempo." />
+
 ## Contención esférica {#the-maths-is-spherical}
 
 La contención se calcula sobre una esfera, no sobre un mapa plano, y eso no es un refinamiento. Tratar la longitud y la latitud como `x` e `y` da respuestas equivocadas en dos lugares donde se sitúan geocercas reales:

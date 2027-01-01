@@ -3,6 +3,8 @@ title: Calculated metrics
 sidebar_position: 5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Calculated metrics
 
 A **calculated metric** is a metric on a device profile whose value is computed from a formula
@@ -346,6 +348,8 @@ it as skipped, when:
 A [backfill](#backfilling-history) never fills an average. While the Preview is off, a saved metric
 carries a **History only** badge in the Metrics list, **Create dashboard** and the rule suggestions
 leave it out, and `dcctl product apply` [refuses to publish it](../guides/product-as-code.md#apply).
+
+<GuideShot id="profile-formula-average" alt="The New metric panel with the formula window.avg(temperature, &quot;15m&quot;). It reads that the formula compiles, with a Preview note about averages over a time window. Under Try it on recent history, a run over the last 24 hours of device bp-therm-001 lists each stored temperature and the average it gives." />
 
 ### Types
 

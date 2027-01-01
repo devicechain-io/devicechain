@@ -317,6 +317,10 @@ link cannot show a flow diagram, and a viewer on an older release shows it as an
 
 <GuideShot id="dashboards-flow-diagram" alt="The Where the water went flow diagram: the Water main divides into eight buildings, each with its litres and its share, the Pool the widest, and a hatched Unaccounted flow for what no building meter explains. Below are a hint for reading a flow and a Show as table button." />
 
+A board can put these together. This one follows a campus's water, from the main meter to each building:
+
+<GuideShot id="dashboards-campus-water" alt="A campus water board in full page: a picture of the campus with each building's flow rate, the water supplied in one campus day against the previous one, a chart of water by building, a table of the buildings sorted by flow, the Where the water went flow diagram and the heat map of water by building through the day." />
+
 A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
 device, and the map draws the path that device took over the board's time range, up to 31 days. A control
 under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
