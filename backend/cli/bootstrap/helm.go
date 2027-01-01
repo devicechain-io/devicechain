@@ -149,7 +149,7 @@ func helmInstall(ctx context.Context, st *State) error {
 	releaseNamespace := helmReleaseNamespace
 	releaseName := helmReleaseNameFor(st.Instance)
 
-	actionConfig, err := helmActionConfig(st.KubeContext)
+	actionConfig, err := releaseActionConfig(st.KubeContext)
 	if err != nil {
 		return err
 	}
@@ -159,6 +159,10 @@ func helmInstall(ctx context.Context, st *State) error {
 	// carries is an INPUT to that computation — see carryForwardFromRelease.
 	var previous map[string]interface{}
 	if st.Evolving {
+		// Before Helm's first read: see helmActionConfig.
+		if _, err := RestConfig(st.KubeContext); err != nil {
+			return err
+		}
 		if previous, err = previousReleaseValues(actionConfig, releaseName); err != nil {
 			return err
 		}
@@ -1391,6 +1395,12 @@ func helmActionConfig(kubeContext string) (*action.Configuration, error) {
 		// unchanged; dcctl's own check says what is wrong without quoting the file.
 		return nil, err
 	}
+	return releaseActionConfig(kubeContext)
+}
+
+// releaseActionConfig is helmActionConfig without the kubeconfig check, for helmInstall, which
+// judges the instance's own configuration before anything about the cluster.
+func releaseActionConfig(kubeContext string) (*action.Configuration, error) {
 	settings := cli.New()
 	settings.KubeContext = kubeContext
 	cfg := new(action.Configuration)
