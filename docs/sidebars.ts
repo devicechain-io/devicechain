@@ -338,6 +338,10 @@ const sidebars: SidebarsConfig = {
             'deployment/versioning-policy',
             'deployment/verifying-releases',
             'deployment/security-process',
+            'deployment/security-questionnaire',
+            'deployment/security-control-mapping',
+            'deployment/supply-chain-evidence',
+            'deployment/cyber-resilience-act',
             // The label's translations live under `sidebar.docs.link.All releases on GitHub`.
             {
               type: 'link',
