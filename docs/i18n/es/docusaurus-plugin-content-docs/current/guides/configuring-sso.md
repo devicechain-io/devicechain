@@ -35,7 +35,7 @@ Una conexión de instancia (para tus propios operadores) se crea del mismo modo 
 
 ## Autenticación en dos pasos {#two-factor}
 
-La [exigencia de dos pasos](./two-factor-authentication.md#require) de un inquilino obliga solo a los inicios de sesión **con contraseña**. Una persona que inicia sesión mediante el inicio de sesión único no cumple ese requisito, y el ajuste del inquilino no se le aplica. Lo que rige un inicio de sesión SSO es la conexión: exige un método de autenticación en ella (`requiredAmr`, por ejemplo `["mfa"]`) para que el proveedor de identidad tenga que haber aplicado su propio segundo factor. Un inquilino que activa **Exigir SSO** ya no tiene inicios de sesión de miembros con contraseña a los que aplicar la exigencia (el inicio de sesión con contraseña de un superusuario sigue admitiéndose y se registra como `sso_enforcement_bypassed`).
+La [exigencia de dos pasos](./two-factor-authentication.md#require) de un inquilino obliga solo a los inicios de sesión **con contraseña**. Una persona que inicia sesión mediante el inicio de sesión único no la encuentra, y el ajuste del inquilino no se le aplica. Lo que rige un inicio de sesión SSO es la conexión: exige un método de autenticación en ella (`requiredAmr`, por ejemplo `["mfa"]`) para que el proveedor de identidad tenga que haber aplicado su propio segundo factor. Un inquilino que activa **Exigir SSO** ya no tiene inicios de sesión de miembros con contraseña a los que aplicar la exigencia (el inicio de sesión con contraseña de un superusuario sigue admitiéndose y se registra como `sso_enforcement_bypassed`).
 
 ## Cerrar sesión en el proveedor {#provider-sign-out}
 
