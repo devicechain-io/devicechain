@@ -52,8 +52,9 @@ Consulta [Multitenencia](./multi-tenancy.md).
   `{instanceId}:{tenant}:{deviceToken}` del propio dispositivo, seguido opcionalmente de `:` y un sufijo que elija el dispositivo,
   de modo que un dispositivo no pueda apropiarse de la sesión de otro.
 - **Credenciales.** El modo de autenticación de dispositivos por defecto es `required`: solo se acepta un evento de un dispositivo autenticado.
-  En el broker MQTT de la plataforma, el dispositivo se autentica al conectarse. Por HTTP, o a través de un broker propio, la credencial
-  viaja en el cuerpo del evento. Una vez que una credencial ha autenticado un dispositivo, se rechaza un evento que nombre a otro
+  En el broker MQTT de la plataforma, el dispositivo se autentica al conectarse. En el endpoint HTTP habitual (`/events`) y a través
+  de tu propio broker, la credencial viaja en el cuerpo del evento. La ruta opcional de subida del dispositivo lee
+  la credencial de las cabeceras. El servicio HTTPS para dispositivos usa un certificado de cliente. Una vez que una credencial ha autenticado un dispositivo, se rechaza un evento que nombre a otro
   dispositivo. Desactivar, rotar o eliminar una credencial rechaza de inmediato las nuevas conexiones y cierra las sesiones abiertas
   del dispositivo. Consulta [Credenciales de dispositivo](../guides/device-credentials.md), incluida la rapidez con que una
   revocación alcanza a los eventos en curso.
@@ -69,7 +70,7 @@ Consulta [Multitenencia](./multi-tenancy.md).
 - **Credenciales en el cuerpo de un evento.** En el broker MQTT de la plataforma la conexión ya ha autenticado al dispositivo, así que
   se rechaza un evento que además lleve una credencial en su cuerpo, nunca se acepta con la credencial
   eliminada: un dispositivo que aún la envía deja de informar, y el rechazo se cuenta para poder localizar el dispositivo y rotar su
-  credencial. Por HTTP y a través de un broker propio, donde el cuerpo es la vía de la credencial, la contraseña o el token se sella antes de
+  credencial. En el endpoint HTTP habitual (`/events`) y a través de tu propio broker, se sella la contraseña o el token del cuerpo antes de
   colocar el evento en el flujo interno de la plataforma. En todos los transportes, la copia de un mensaje no decodificable que se
   conserva para diagnóstico tiene sus credenciales eliminadas.
 - **Pasarelas.** Una pasarela, como el [agente de borde](../deployment/edge-services.md#gateway-identity), es un dispositivo que habla por otros dispositivos. Inicia sesión como sí misma y publica en su propio espacio de nombres, y la plataforma acepta un evento solo de un dispositivo que se le haya asignado. Una pasarela no puede publicar en los subjects de otra pasarela ni de otro dispositivo; una que nombre un dispositivo que no representa recibe un rechazo, queda registrada y se le informa, en lugar de confirmarse y perderse. **Una pasarela habla por sus hijos.** Una pasarela comprometida puede falsificar eventos solo de los dispositivos que tiene asignados, y solo hasta que se la deshabilita o se revoca su credencial. Lo que afirma sobre *qué cliente local* envió un evento es tan fiable como la autenticación local de su propia red. Asignar un dispositivo a una pasarela requiere el mismo permiso que emitirle una credencial, porque concede la misma capacidad.
@@ -266,7 +267,7 @@ automáticamente. Consulta [Auditoría](../user-guide/audit.md).
 
 Estas carencias son conocidas y se aceptan en la versión actual. Planifica en torno a ellas.
 
-1. **Una instancia actualizada conserva el inicio de sesión compartido del broker hasta su siguiente actualización.** Cada área se conecta al broker con un
+1. **Una instancia actualizada conserva el inicio de sesión compartido del broker hasta que una actualización cumpla los requisitos para retirarlo.** Cada área se conecta al broker con un
    inicio de sesión propio, limitado a los asuntos, flujos, consumidores y buckets que usa, y ningún servicio puede crear,
    cambiar ni borrar un flujo o un bucket: eso lo hace un inicio de sesión de administración, en un job que el chart ejecuta antes de cada
    instalación y actualización, y un servicio solo comprueba que lo que abre coincide con lo que declara su versión y se niega a arrancar, indicando la diferencia,
@@ -275,7 +276,9 @@ Estas carencias son conocidas y se aceptan en la versión actual. Planifica en t
    es el inicio de sesión compartido que usaban las versiones anteriores. Una instancia nueva nunca lo tiene. Una instancia actualizada
    desde una versión que lo tenía lo conserva durante la actualización que da a cada área un inicio de sesión propio, en la
    configuración del broker y en la configuración de instancia que lee cada pod, con los permisos que siempre tuvo, incluido
-   administrar flujos, así que un pod de esa instancia puede presentarlo. La siguiente `dcctl upgrade` lo elimina de ambas. Los servicios que aceptan tráfico de dispositivos (event-sources, device-management, lwm2m-ingest y sparkplug-ingest) siguen
+   administrar flujos, así que un pod de esa instancia puede presentarlo. `dcctl upgrade` lo elimina de ambas solo si la instancia está en `Ready` al iniciar la actualización.
+   Cada área ya debe usar su propio inicio de sesión. El broker debe tener todos los inicios de sesión, deben existir los Secrets
+   correspondientes y la versión en uso debe incluir el Job de administración del broker. La actualización debe aplicar la configuración del broker. Si usas `--skip-infrastructure`, se conserva el inicio de sesión compartido. Los servicios que aceptan tráfico de dispositivos (event-sources, device-management, lwm2m-ingest y sparkplug-ingest) siguen
    siendo parte del núcleo de confianza de la plataforma, porque escriben datos de dispositivo por diseño. Dos permisos son más amplios a propósito: event-sources puede actualizar los almacenes MQTT propios del broker, y
    user-management puede purgar los datos de un inquilino eliminado en todos los flujos. Un servicio comprometido todavía puede causar
    pérdida, aunque no falsificación, llenando un flujo en el que puede crear consumidores hasta que se descartan mensajes más antiguos.

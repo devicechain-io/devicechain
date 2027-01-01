@@ -18,7 +18,7 @@ The object store is the sibling of the [encrypted secret store](./architecture.m
 
 Every feature that stores a binary asset goes through the same interface. No feature talks to a storage SDK directly.
 
-- **Filesystem** (the default): objects live on a mounted volume (a PVC in Kubernetes), with no cloud dependency. It runs in a local kind cluster or a self-hosted deployment once `blob.directory` is set and the chart's `blobStorage.persistence` is enabled (a PVC mounted at that path). The chart leaves it unconfigured by default. Reads are served through an **authorizing API proxy**; there is no direct public path to the files.
+- **Filesystem** (the default): objects live on a mounted volume (a PVC in Kubernetes), with no cloud dependency. To mount the volume, follow the deployment steps below. The chart leaves it unconfigured by default. Reads are served through an **authorizing API proxy**; there is no direct public path to the files.
 - **S3 / S3-compatible**: AWS S3 or a self-hosted **MinIO**, one API covering both. Selecting it is a configuration change, not a code change. Cloud backends can also mint **presigned, expiring URLs** for reads. Credentials come from the standard cloud credential chain (environment, workload identity), never from a plaintext config value.
 
 Every stored handle is bound to the backend that wrote it. An instance that already holds objects on one backend must migrate (or re-upload) them when it switches.
@@ -46,7 +46,7 @@ The relational system of record stays single and non-pluggable by design. The *b
 
 ## Deployment
 
-The filesystem default needs only a **persistent volume**. Set `blob.directory` and enable `blobStorage.persistence`, and the Helm chart creates the PVC and mounts it into the services that store assets. There is no extra infrastructure to install or operate.
+For a **persistent volume**, set `instance.config.infrastructure.blob.directory` and `blobStorage.persistence.enabled: true`. If several pods mount a chart-created PVC, set `blobStorage.persistence.accessModes: [ReadWriteMany]` with compatible storage or use `blobStorage.persistence.colocate: true` to run those pods on one node. To use a shared PVC you already have, set `blobStorage.persistence.existingClaim` to its name.
 
 Selecting the S3 backend is a configuration change on the instance. The endpoint and bucket are non-secret config. The access credential resolves from the deployment's credential chain — for example, environment variables from the instance's Kubernetes Secret, or workload identity on a cloud cluster. The credential needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket's objects and `s3:ListBucket` on the bucket: the last one lets the erasure of a deleted tenant find and remove every object under its prefix.
 

@@ -23,7 +23,7 @@ Branding is resolved **field by field** through a fallback chain, most specific 
 
 A tenant that sets nothing inherits the operator default. An operator that sets nothing gets the built-in floor. Clearing a tenant field re-inherits it, and the editor shows, per field, whether the value is set or inherited.
 
-The server resolves the cascade, so every client (the console and embedders) sees the same effective branding.
+The server combines tenant overrides with `branding.default`. The console fills in any missing colors and logo from its built-in theme.
 
 The login page cannot use the cascade. No tenant is known before sign-in, and branding is applied only once a tenant is selected, so the login page shows the built-in DeviceChain brand.
 
@@ -32,7 +32,7 @@ The login page cannot use the cascade. No tenant is known before sign-in, and br
 | Surface | Fields |
 |---|---|
 | **Title** | the product name shown in the browser tab (the document title) |
-| **Logo** | an image (with a max-height knob) swapped into the console header |
+| **Logo** | an image with a configurable maximum height in the expanded console sidebar. The collapsed sidebar shows the DeviceChain icon |
 | **Palette** | four colors — primary, background, foreground, accent — applied as CSS custom properties at the app root |
 
 The console themes entirely through design tokens, so the palette is a single write point and needs no custom CSS:

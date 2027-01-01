@@ -23,7 +23,7 @@ La identidad de marca se resuelve **campo por campo** a través de una cadena de
 
 Un inquilino que no establece nada hereda el valor por defecto del operador. Un operador que no establece nada obtiene el piso incorporado. Borrar un campo del inquilino hace que vuelva a heredarse, y el editor muestra, por cada campo, si el valor está establecido o heredado.
 
-El servidor resuelve la cascada, así que todo cliente (la consola y los integradores) ve la misma identidad de marca efectiva.
+El servidor combina los ajustes del inquilino con `branding.default`. La consola usa su tema integrado para completar los colores y el logotipo que falten.
 
 La página de inicio de sesión no puede usar la cascada. No se conoce ningún inquilino antes de iniciar sesión, y la identidad de marca se aplica solo una vez seleccionado un inquilino, así que la página de inicio de sesión muestra la marca incorporada de DeviceChain.
 
@@ -32,7 +32,7 @@ La página de inicio de sesión no puede usar la cascada. No se conoce ningún i
 | Superficie | Campos |
 |---|---|
 | **Título** | el nombre del producto que se muestra en la pestaña del navegador (el título del documento) |
-| **Logotipo** | una imagen (con un control de altura máxima) que se coloca en el encabezado de la consola |
+| **Logotipo** | una imagen de altura máxima configurable en la barra lateral expandida de la consola. Al contraerla verás el icono de DeviceChain |
 | **Paleta** | cuatro colores —primario, fondo, primer plano, acento— aplicados como propiedades personalizadas de CSS en la raíz de la aplicación |
 
 La consola se tematiza enteramente mediante tokens de diseño, así que la paleta es un único punto de escritura y no necesita CSS personalizado:
