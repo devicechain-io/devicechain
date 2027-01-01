@@ -37,7 +37,9 @@ func newRestoreCmd() *cobra.Command {
 			"target holding any object that differs from the backup, or is not in it, unless --overwrite-target is given;\n" +
 			"objects already identical are left alone, so an interrupted restore is finished by running it again.\n" +
 			"Every object is checked against the verified backup before it is committed, and the target is read back at\n" +
-			"the end. Stream restore is experimental and unsupported in this release: it runs only with --only streams and DCCTL_EXPERIMENTAL_STREAM_RESTORE=1, and otherwise --apply without --only object-store is refused.",
+			"the end. Stream restore is experimental and unsupported in this release. It requires --only streams,\n" +
+			"DCCTL_EXPERIMENTAL_STREAM_RESTORE=1 and an active stream recovery hold on the target. Otherwise --apply\n" +
+			"requires --only object-store.",
 		Example: `  dcctl restore acme --from ./acme-backup --plan
   dcctl restore acme --from ./acme-backup --plan --kube-context prod
   dcctl restore acme-copy --from ./acme-backup --plan --force-foreign
@@ -108,7 +110,7 @@ func newRestoreCmd() *cobra.Command {
 	cmd.Flags().StringVar(&from, "from", "", "Local verified backup-set directory (required)")
 	cmd.Flags().BoolVar(&plan, "plan", false, "Print a plan without applying it")
 	cmd.Flags().BoolVar(&apply, "apply", false, "Restore the resources named by --only into the target instance")
-	cmd.Flags().StringVar(&only, "only", "", "With --apply, the resource to restore: object-store (the only one this release applies)")
+	cmd.Flags().StringVar(&only, "only", "", "resource to restore: object-store or streams (experimental and unsupported, requires DCCTL_EXPERIMENTAL_STREAM_RESTORE=1 and a recovery hold)")
 	cmd.Flags().BoolVar(&overwriteTarget, "overwrite-target", false, "With --apply, replace target objects that differ from the backup; objects not in the backup are kept")
 	cmd.Flags().BoolVar(&forceForeign, "force-foreign", false, "Allow a foreign instance or tenant identity when planning. Object restore requires the same instance and a whole-instance backup. Coverage and loss checks still apply.")
 	cmd.Flags().StringVar(&opts.KubeContext, "kube-context", "", "Kubernetes context of the installed instance")

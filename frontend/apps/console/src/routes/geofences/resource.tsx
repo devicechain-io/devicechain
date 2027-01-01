@@ -7,10 +7,13 @@ import {
   type RegistryResource,
 } from '@/components/registry';
 import { listGeoFences, getGeoFence, getGeoFenceKinds, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
+import type { RoomOwner } from '@/lib/api/room-fences';
+import { buildingsHere } from '@/lib/buildings-here';
 import { isScoped } from '@devicechain/client';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
+import { withTexts } from '@/i18n/lazyEnglish';
 import { PRISM_3D, localShapeOf, zoneOf, type SavedZone } from './zones/zone';
 import { GeoFenceForm } from './GeoFenceForm';
 import { CrossingsPanel } from './CrossingsPanel';
@@ -18,6 +21,7 @@ import { FenceHistoryPanel } from './FenceHistoryPanel';
 import { fromGeometryDocument, heightRangeOf } from './geometry';
 import { HeightRangeText } from './HeightRangeField';
 
+const RoomFenceView = lazy(() => withTexts('buildings', () => import('./zones/RoomFenceView')));
 const HeatPanel = lazy(() => import('./zones/HeatPanel'));
 
 /** The vertex count an operator drew — the closing position is not one of them. */
@@ -39,14 +43,32 @@ function ZoneHeights({ minZ, maxZ }: { minZ: number; maxZ: number }) {
   return <span className="tabular-nums">{t('geofenceHeightInFrame', { min: format.format(minZ), max: format.format(maxZ) })}</span>;
 }
 
-export const geofenceResource: RegistryResource<GeoFence> = {
+/** A geofence, and the building room that owns it when one does. The list does not ask for owners. */
+export type OwnedFence = GeoFence & { owner?: RoomOwner | null };
+
+/** What the server names the geofence of a room. A person can give one such an ID too, so the owner is always looked up. */
+const ROOM_TOKEN = /^room-[0-9a-f]{16}$/;
+
+/** The room that owns a geofence. One that cannot be read is left out: the server still refuses a change of it. */
+async function ownerOf(token: string): Promise<RoomOwner | null> {
+  if (!ROOM_TOKEN.test(token) || await buildingsHere() !== 'on') return null;
+  return import('@/lib/api/room-fences').then((m) => m.roomOwnerOf(token)).catch(() => null);
+}
+
+async function loadFence(token: string): Promise<OwnedFence | null> {
+  const [fence, owner] = await Promise.all([getGeoFence(token), ownerOf(token)]);
+  return fence && { ...fence, owner };
+}
+
+export const geofenceResource: RegistryResource<OwnedFence> = {
   basePath: '/geofences',
   i18nKey: 'geofence',
   banner: 'areas',
   // eslint-disable-next-line i18next/no-literal-string -- authorities, not text.
   createRequires: ['device:write', 'location:read'],
   list: listGeoFences,
-  load: getGeoFence,
+  load: loadFence,
+  removable: (f) => !f.owner,
   remove: deleteGeoFence,
   idOf: (f) => f.id,
   tokenOf: (f) => f.token,
@@ -83,7 +105,8 @@ export const geofenceResource: RegistryResource<GeoFence> = {
   // would leave the previous fence's geometry in state — and updateGeoFence is a
   // full replace, so the next save would write it onto the new token. No route in
   // the console does that today; the key means none can start to.
-  renderForm: (fence, onDone) => (
+  // The server refuses every change of a fence that a building room owns.
+  renderForm: (fence, onDone) => fence?.owner ? <RouteSuspense><RoomFenceView fence={fence} owner={fence.owner} /></RouteSuspense> : (
     <GeoFenceForm key={fence?.id ?? 'new'} entity={fence} onDone={onDone} />
   ),
   detailTabs: [

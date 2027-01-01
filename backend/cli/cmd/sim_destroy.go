@@ -23,12 +23,9 @@ var simDestroyCmd = &cobra.Command{
 	Long: `Tear a sim back down: delete its scoped identity (with its membership), then its
 tenant, then the local sim record.
 
-The tenant goes with the sim, unconditionally. A sim tenant exists only to hold that
-sim's entities, and the identity 'sim create' minted is the only member it is ever
-given — so a kept tenant is one that appears in nobody's tenant menu, reachable only
-by a superuser breaking glass into it through the API. (This used to be opt-in behind
---purge, whose default claimed to keep the tenant "for inspection" while deleting the
-membership that made inspection routine.)
+Teardown always tries to delete the tenant after removing the sim's scoped identity.
+If other memberships block deletion, dcctl keeps the local sim record. Remove those
+memberships and retry 'dcctl sim destroy'.
 
 Teardown order is enforced: the people go first, because the server refuses a tenant
 delete while any membership still references it. That is the sim's scoped identity and any
@@ -39,18 +36,18 @@ The shared owner address an earlier simulator attached loses its membership here
 never deleted. Anyone else -- including an account that merely carries the sim's tag -- is not
 touched, and the tenant delete will say so.
 
-Destroying the simulator starts a background purge of its tenant data, including devices,
+Successful tenant deletion starts a background purge of the tenant's data, including devices,
 dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
 simulator's tenant token is permanently retired.
 
-Human access ends at once: no membership remains and no token can be minted. The DEVICE
-plane is cut too, but it drains rather than stopping dead, and the difference matters if
-you are watching a dashboard. New connects, ingest and command dispatch are refused
-within about a minute (the refusal is a cached read, refreshed on that interval). A
-session already established keeps its broker-issued credential until it expires — up to
-12 hours by default — though its ingest is refused at admission regardless. And a device
-still holding a lifetime or a subscription drops off on its own schedule, so presence can
-read connected for a while after the data stops.`,
+After deletion, human access ends at once: no membership remains and no token can be
+minted. The DEVICE plane is cut too, but it drains rather than stopping dead, and the
+difference matters if you are watching a dashboard. New connects, ingest and command
+dispatch are refused within about a minute (the refusal is a cached read, refreshed on
+that interval). A session already established keeps its broker-issued credential until it
+expires — up to 12 hours by default — though its ingest is refused at admission regardless.
+And a device still holding a lifetime or a subscription drops off on its own schedule, so
+presence can read connected for a while after the data stops.`,
 	Example: `  dcctl sim destroy demo
   dcctl sim destroy demo --instance my-instance --server dc.example.com --tls`,
 	Args:         cobra.ExactArgs(1),

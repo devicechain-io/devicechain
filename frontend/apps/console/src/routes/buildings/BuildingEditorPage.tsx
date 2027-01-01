@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Changes the plan of a building: its picture and scale, the rooms over it, then the devices in them.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Trash2 } from 'lucide-react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { hasAuthority, type DecodedClaims } from '@devicechain/client';
+import { hasAuthority, isForbiddenError, isStaleWrite, type DecodedClaims } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useTenantSession } from '@/auth/useTenantSession';
 import { Badge } from '@/components/ui/badge';
@@ -20,11 +20,12 @@ import { NotFoundState, PendingRecord } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { useToast } from '@/components/ui/toast';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { deleteBuilding, publishBuilding, readBuilding, readEditor, refreshFrame, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
-import { readRuleRooms } from '@/lib/api/room-fences';
+import { deleteBuilding, publishBuilding, readBuilding, readEditor, refreshFrame, rollbackBuilding, saveDraft, thisSession, writeProblem, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
+import { isFrameMoved, isUnexplained, previewRooms, publishRooms, readRuleRooms, type RoomChange, type RuleRooms } from '@/lib/api/room-fences';
 import { useLeaveGuard } from '@/lib/hooks/use-leave-guard';
 import { useQuery } from '@/lib/hooks/use-query';
 import { quotedRecord, recordName } from '@/lib/record-name';
+import { errMessage } from '@/routes/common';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings } from './BuildingsPage';
 import { FloorButtons, FloorFields } from './FloorFields';
@@ -36,8 +37,9 @@ import { PlaceDevices } from './PlaceDevices';
 import { PlaceEquipment } from './PlaceEquipment';
 import { metresText } from './plan-device';
 import { PlanVersions } from './PlanVersions';
+import { PublishRooms } from './PublishRooms';
 import { isBlank } from './rings';
-import { RoomRules } from './RoomRules';
+import { RoomRules, roomLabel } from './RoomRules';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
@@ -121,14 +123,24 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [refused, setRefused] = useState<RefusedRoom | null>(null);
   /** What the server did not find the device of. */
   const [lost, setLost] = useState<Equipment | Pipe | null>(null);
+  /** Nothing was published because the server knew better: what would change can be looked at again. */
+  const [outdated, setOutdated] = useState(false);
+  /** What is asked before a plan goes live that changes rooms used in rules. */
+  const [reviewing, setReviewing] = useState<{ rooms: RuleRooms; changes: RoomChange[]; epoch: string; text: ReactNode } | null>(null);
   /** The server said that rooms are not taken into rules here. */
   const [roomsOff, setRoomsOff] = useState(false);
   const publishButton = useRef<HTMLButtonElement>(null);
+  /** What publishing just read of the rooms in rules, for the list to show without asking again. */
+  const found = useRef<RuleRooms | null>(null);
   const latest = useRef(work);
   useEffect(() => { latest.current = work; }, [work]);
   const { building, plan } = work;
   const { token } = building;
-  const rules = useQuery(async () => (building.publishedVersion === null ? null : readRuleRooms(token, session)), [token, session, building.publishedVersion]);
+  const rules = useQuery(async () => {
+    const known = found.current;
+    found.current = null;
+    return known ?? (building.publishedVersion === null ? null : readRuleRooms(token, session));
+  }, [token, session, building.publishedVersion]);
   const several = plan.floors.length > 1;
   /** The server takes no plan like this one now. Its devices can still be placed: that does not write the plan. */
   const locked = plan.schemaVersion === 3 && !work.equipmentWrites ? 'equipmentOff' : plan.schemaVersion === 2 && !work.severalFloors ? 'floorsOff' : null;
@@ -194,6 +206,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setBusy(true);
     setNote('');
     setFailed('');
+    setOutdated(false);
     setRefused(null);
     setLost(null);
     const got = await act().catch(() => void setFailed(t('write_unknown')));
@@ -264,31 +277,47 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setConflict(now);
   });
 
-  const publish = async () => {
+  const publish = async (of = work): Promise<void> => {
+    const { building, plan } = of;
     // Devices are moved without the draft noticing. Who publishes sees what that does to them, and only that is agreed to.
     const read = await run(async () => {
       const now = await readBuilding(token, session);
       if (!session.ownsSession()) return;
       if (!now || typeof now !== 'object') return setFailed(t(now ? `write_${now}` : 'write_unknown'));
-      return now;
+      const rooms = await changedRooms(of);
+      return rooms && (rooms === 'moved' ? { moved: true } : { now, ...rooms });
     });
     if (!read || stay.current.signal.aborted) return;
+    if ('moved' in read) {
+      const next = await takeFrame(building);
+      return next && publish(next);
+    }
     // The page could be drawn on meanwhile. What would be asked is no longer what is seen.
     if (latest.current.plan !== plan || isDirty(latest.current)) return setFailed(t('publishChanged'));
-    const [{ placementEpoch }, lost] = 'building' in read ? [read.building, losePlace(plan.floors, read.placements)] : [read, []];
-    const names = new Map('building' in read ? read.floors.flatMap(({ rooms }) => rooms).flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
+    const live = read.now;
+    const [{ placementEpoch }, lost] = 'building' in live ? [live.building, losePlace(plan.floors, live.placements)] : [live, []];
+    const names = new Map('building' in live ? live.floors.flatMap(({ rooms }) => rooms).flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
     const description = <>{t('publishText')}{lost.length > 0 && (
       <span className="mt-3 block max-h-40 overflow-y-auto text-foreground">
         <span className="block font-medium">{t('publishLoses', { count: lost.length })}</span>
         {lost.map(({ deviceToken }) => <span key={deviceToken} className="block wrap-anywhere">{recordName(names.get(deviceToken) ?? { token: deviceToken })}</span>)}
       </span>
     )}</>;
+    if (read.rooms && read.changes.length > 0) return setReviewing({ rooms: read.rooms, changes: read.changes, epoch: placementEpoch, text: description });
     if (!await ask({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: publishButton.current })) return;
     await run(async () => {
       const { done, problem } = { done: undefined, ...await publishBuilding(building, placementEpoch, session) };
+      if (problem?.is === 'refused' && read.unread && session.ownsSession()) return setFailed(read.unread);
+      // Buildings were on a moment ago: what is off is changing a room that rules use.
+      if (problem?.is === 'off' && (read.rooms || read.unread)) return refuseRooms();
       await settle(done, problem, placementEpoch);
     });
   };
+  /** Moves the draft to where its local frame is now, once someone agreed. The rooms can be looked at again then. */
+  async function takeFrame(building: Building): Promise<PlanWork | undefined> {
+    if (!await ask({ title: t('frameTitle'), description: t('frameText'), confirmLabel: t('frameTake'), destructive: false, returnFocusTo: publishButton.current })) return;
+    return moveDraft(building, 'publishChanged');
+  }
   async function moveDraft(building: Building, unsaved: 'publishChanged' | 'frameUnsaved'): Promise<PlanWork | undefined> {
     if (isDirty(latest.current)) return void setFailed(t(unsaved));
     setReplacing(true);
@@ -310,14 +339,21 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setReplacing(false);
     return stay.current.signal.aborted ? undefined : taken || undefined;
   }
-  /** Moves the draft to where its local frame is now. The room can be used only once the plan is live in the new place. */
+  /** The same for a room that is to be used in rules. It can be only once the plan is live in the new place. */
   async function takeFrameForRoom() {
     if (await moveDraft(building, 'frameUnsaved')) setNote(t('framePublish'));
   }
-  /** Says what came of a publishing, from the building as it is afterwards. */
-  async function settle(done: number | undefined, problem: WriteProblem | undefined, epoch: string) {
+  /** The draft changes a room used in rules, which is switched off here. The list below has the way out. */
+  function refuseRooms(): undefined {
     if (!session.ownsSession()) return;
-    if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
+    setRoomsOff(true);
+    setTab('rooms');
+    setFailed(t('roomsOff'));
+  }
+  /** Says what came of a publishing, from the building as it is afterwards. */
+  async function settle(done: number | undefined, problem: WriteProblem | undefined, epoch: string, rooms = false) {
+    if (!session.ownsSession()) return;
+    if (problem && problem.is !== 'conflict' && problem.is !== 'unknown' && !(rooms && problem.is === 'refused')) return explain(problem);
     const now = await reread();
     if (!now) return;
     const { building, saved } = latest.current;
@@ -329,8 +365,61 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setWork((later) => ({ ...later, building: now.building }));
     if (done) setNote(t('publishedNow', { version: done }));
     else if (moved) setFailed(t('publishOther'));
+    else if (rooms && problem!.is !== 'unknown') {
+      // Of a conflict that left all of this as it was, only a device that was busy is the cause.
+      const same = problem!.is === 'conflict' && now.building.placementEpoch === epoch && now.building.updatedAt === building.updatedAt;
+      setFailed(t(same ? 'write_busy' : 'roomsMoved'));
+      setOutdated(true);
+    }
     else setFailed(t(problem!.is === 'unknown' ? 'write_unknown' : now.building.placementEpoch !== epoch ? 'publishMoved' : 'write_busy'));
   }
+  /** The rooms used in rules that the draft changes. Undefined when nothing can be published, and the page says why. */
+  async function changedRooms({ building, plan, saved }: PlanWork): Promise<{ rooms: RuleRooms | null; changes: RoomChange[]; unread?: string } | 'moved' | undefined> {
+    let rooms: RuleRooms | null;
+    try {
+      rooms = rules.current === null ? null : await readRuleRooms(token, session);
+    } catch (err) {
+      // Most plans change no room used in rules, and the server refuses the ones that do.
+      if (!session.ownsSession()) throw err;
+      return { rooms: null, changes: [], unread: `${t('write_refused')} ${t('rulesUnread')}` };
+    }
+    if (rooms) { found.current = rooms; rules.refetch(); }
+    if (!rooms?.fences.length) return { rooms, changes: [] };
+    const drawn = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
+    const gone = rooms.fences.find(({ roomKey }) => !drawn.has(roomKey));
+    if (gone) { setTab('rooms'); return void setFailed(t('roomStillUsed', { name: roomLabel(rooms, gone.roomKey) ?? gone.roomName })); }
+    try {
+      const changes = await previewRooms(building, session);
+      return changes.length > 0 && (roomsOff || !rooms.takesRooms) ? refuseRooms() : { rooms, changes };
+    } catch (err) {
+      const { is } = writeProblem(err);
+      if (!session.ownsSession() || is === 'unknown') throw err;
+      if (is === 'upgrading') return void setFailed(t('write_upgrading'));
+      if (isFrameMoved(err)) return 'moved';
+      if (isStaleWrite(err)) {
+        // Either someone changed the draft, or its frame was replaced by another one.
+        const now = await reread();
+        if (now) { if (samePlan(now.plan, saved)) setFailed(t('write_invalid', { reason: errMessage(err) })); else setConflict({ ...now, unpublished: true }); }
+        return;
+      }
+      // Not everyone who may publish may look at this. The plan goes live as long as no such room changes.
+      return { rooms, changes: [], unread: isForbiddenError(err) ? t(rooms.takesRooms ? 'roomsNoRight' : 'roomsOff') : errMessage(err) };
+    }
+  }
+  const publishReviewed = async () => {
+    const { changes, epoch } = reviewing!;
+    let done: number | undefined;
+    let problem: WriteProblem | undefined;
+    try {
+      done = await publishRooms(building, epoch, changes, session);
+    } catch (err) {
+      problem = writeProblem(err);
+      // What the server explains, a missing second factor above all, is answered in the dialog: nothing there is out of date.
+      if (problem.is === 'refused' && !isUnexplained(err)) throw err;
+    }
+    setReviewing(null);
+    await run(async () => (problem?.is === 'off' ? refuseRooms() : settle(done, problem, epoch, true)));
+  };
 
   const takeVersion = async (version: number) => {
     if (!await ask({ title: t('takeTitle', { version }), description: t(dirty ? 'takeTextUnsaved' : 'takeText'), confirmLabel: t('takeVersion'), destructive: dirty })) return;
@@ -413,7 +502,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     >
       <div className="space-y-3 pb-4">
         <p role="status" className="text-sm empty:hidden">{note}</p>
-        {failed && <Notice role="alert" tone="error">{failed}</Notice>}
+        {failed && <Notice role="alert" tone="error" action={outdated && <Button size="sm" variant="outline" disabled={busy || !!notPublishable || !!conflict} onClick={() => void publish()}>{t('lookAgain')}</Button>}>{failed}</Notice>}
         {conflict && (
           <Notice role="alert" title={t('conflictTitle')} action={
             <div className="flex flex-wrap gap-2">
@@ -472,6 +561,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         </TabsContent>
         <TabsContent value="versions"><PlanVersions building={building} session={session} busy={busy || !!conflict} onTake={(version) => void takeVersion(version)} /></TabsContent>
       </Tabs>
+      {reviewing && <PublishRooms building={token} rooms={reviewing.rooms} changes={reviewing.changes} onPublish={publishReviewed} onClose={() => setReviewing(null)} onClosed={() => publishButton.current?.focus()}>{reviewing.text}</PublishRooms>}
     </PageShell>
   );
 }
