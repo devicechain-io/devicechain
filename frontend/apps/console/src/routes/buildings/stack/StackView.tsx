@@ -16,8 +16,10 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { DeviceMark } from '../DeviceMark';
 import { holds } from '../rings';
-import { byElevation, toDevice, toFloor, toRoom, type FloorSelection } from '../floor-selection';
+import { EquipmentMark } from '../EquipmentRows';
+import { byElevation, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from '../floor-selection';
 import type { DeviceState } from '../live';
+import { equipmentText, lookOf, pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from '../live-equipment';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from '../plan-device';
 import { DESKTOP, PHONE, extentOf, isCovered, isShown, marksOf, middleOf, toWorld, type StackFloor, type StackKind } from './geometry';
 import { paletteOf, type Palette } from './palette';
@@ -26,6 +28,8 @@ import type { Frame, StackStage } from './scene';
 export interface StackViewProps {
   floors: readonly StackFloor[];
   devices: readonly PlanDevice[];
+  equipment: readonly LiveEquipment[];
+  pipes?: readonly LivePipe[];
   kind: StackKind;
   chosen: FloorSelection;
   onSelect: (selection: FloorSelection) => void;
@@ -38,8 +42,11 @@ const TILT = Math.PI / 24;
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 /** A reading beside a marker is for the few that matter; the list has all of them. */
 const MOST_READINGS = 8;
+/** So many names of equipment, or fewer on a phone, leave the bodies themselves to be seen. */
+const MOST_TAGS = 12;
+const NONE: readonly never[] = [];
 
-export function StackView({ floors: given, devices, kind, chosen, onSelect, onUnavailable }: StackViewProps) {
+export function StackView({ floors: given, devices, equipment, pipes = NONE, kind, chosen, onSelect, onUnavailable }: StackViewProps) {
   const { t } = useTranslation('buildings');
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -75,6 +82,19 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     return middle ? [{ key, name, middle, polygon }] : [];
   }).slice(0, 60) ?? [], [floors, top]);
   const loud = pins.filter((d) => d.token === chosen.device || d.state === 'alarm' || d.state === 'warning').slice(0, MOST_READINGS);
+
+  // Without a place it is in the list alone.
+  const bodies = equipment.flatMap((body) => {
+    const { key, floorKey, roomKey, base, yawDegrees, size, fill } = body;
+    return base && at.has(floorKey) ? [{ key, kind: body.kind, floorKey, roomKey, base, yawDegrees, size, fill, look: lookOf(body) }] : [];
+  });
+  const tubes = pipes.flatMap((pipe) => {
+    const way = at.has(pipe.floorKey) ? pipePath(pipe, equipment) : null;
+    return way ? [{ key: pipe.key, floorKey: pipe.floorKey, way, diameter: pipe.diameter, flow: pipe.flow, look: lookOf(pipe) }] : [];
+  });
+  const weight = (body: LivePiece) => (body.key === chosen.equipment ? 0 : body.state === 'fault' ? 1 : body.kind === 'pipe' ? 3 : 2);
+  const tags = [...equipment.filter(({ base }) => base), ...pipes.filter(({ key }) => tubes.some((tube) => tube.key === key))].filter(({ floorKey }) => floorKey === chosen.floor).sort((a, b) => weight(a) - weight(b)).slice(0, limits === PHONE ? MOST_TAGS / 3 : MOST_TAGS);
+  const loudTags = new Set(tags.filter((body) => weight(body) < 2).map(({ key }) => key));
 
   // ---- What lies over the picture is put in place after each frame, without React.
   const overlay = useRef<() => void>(() => {});
@@ -123,6 +143,22 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
         element.style.transform = `translate(${x}px,${up - 14}px)`;
         element.style.visibility = free ? 'visible' : 'hidden';
       }
+      // One that would lie on another or on a marker stays away; the list has them all. The chosen one and
+      // those at fault come first in the page, and go up over a marker instead.
+      put('data-tag', (element, key) => {
+        const spot = now.topOf(key);
+        if (!spot) return false;
+        const half = element.offsetWidth / 2;
+        const x = Math.max(half + 4, Math.min(now.width - half - 4, spot[0]));
+        let y = spot[1] - 16;
+        const onMarker = () => tips.find(([left, up]) => Math.abs(left - x) <= half + 14 && up >= y - 12 && up - 36 <= y + 12);
+        if (loudTags.has(key)) for (let tip = onMarker(); tip; tip = onMarker()) y = tip[1] - 50;
+        element.style.transform = `translate(${x - half}px,${y - 13}px)`;
+        const free = onPicture([spot[0], y]) && !onMarker()
+          && (key === chosen.equipment || names.every((other) => Math.abs(other.x - x) > half + other.half + 2 || Math.abs(other.y - y) > 27));
+        if (free) names.push({ x, y, half });
+        return free;
+      });
       put('data-room-name', (element, key) => {
         const { middle, polygon } = named.find((room) => room.key === key)!;
         const spot = now.project(middle, 0, top);
@@ -145,7 +181,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
 
   const gone = useRef(onUnavailable);
   useLayoutEffect(() => { gone.current = onUnavailable; });
-  const state = palette && { floors, extent, kind, chosen: { floor: chosen.floor, room: chosen.room }, rooms: alarms, dots, palette, limits, motion: !still };
+  const state = palette && { floors, extent, kind, chosen: { floor: chosen.floor, room: chosen.room, equipment: chosen.equipment }, rooms: alarms, dots, bodies, pipes: tubes, palette, limits, motion: !still };
   const latest = useRef(state);
   useLayoutEffect(() => {
     latest.current = state;
@@ -201,7 +237,8 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     const hit = stage.current?.pick(x, y);
     if (!hit) return;
     const device = devices.find(({ token }) => token === hit.device);
-    onSelect(device ? toDevice(chosen, device) : hit.room ? toRoom(chosen, hit.floor, hit.room) : toFloor(hit.floor));
+    const body = [...equipment, ...pipes].find(({ key: of }) => of === hit.equipment);
+    onSelect(body ? toEquipment(chosen, body) : device ? toDevice(chosen, device) : hit.room ? toRoom(chosen, hit.floor, hit.room) : toFloor(hit.floor));
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -262,7 +299,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
             <ToggleButton
               key={floor}
               data-floor={floor}
-              pressed={floor === chosen.floor && !chosen.room && !chosen.device}
+              pressed={floor === chosen.floor && !chosen.room && !chosen.device && !chosen.equipment}
               aria-label={[name, troubled.has(floor) && t('floorAlarms', { count: troubled.get(floor)!.count })].filter(Boolean).join(', ')}
               onClick={() => onSelect(toFloor(floor))}
               className={cn('invisible absolute left-0 top-0 inline-flex h-7 max-w-40 items-center gap-1.5 rounded-md border border-input bg-card px-2 text-xs font-medium text-foreground focus-visible:ring-2 max-sm:min-h-7 max-sm:min-w-7',
@@ -273,6 +310,26 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
             </ToggleButton>
           ))}
         </div>
+        {tags.length > 0 && (
+          <div role="group" aria-label={t('equipment')}>
+            {tags.map((body) => {
+              const pressed = body.key === chosen.equipment;
+              return (
+                <ToggleButton
+                  key={body.key}
+                  data-tag={body.key}
+                  pressed={pressed}
+                  aria-label={spokenEquipment(body, body.kind === 'pipe' ? pipeBetween(body, equipment, t) : roomNames.get(body.roomKey), t)}
+                  onClick={() => onSelect(toEquipment(chosen, body))}
+                  className={cn('invisible absolute left-0 top-0 inline-flex h-6.5 max-w-52 items-center gap-1.5 rounded-md border border-input bg-card px-1 pe-2 text-xs text-foreground focus-visible:ring-2 max-sm:min-h-6.5 max-sm:min-w-7', pressed && 'z-10 border-foreground outline-1 outline-foreground')}
+                >
+                  <EquipmentMark of={body} className="size-4.5 border text-[9px]" />
+                  <span className="truncate"><span className="font-medium">{body.label}</span> <span className="text-muted-foreground max-sm:hidden">{equipmentText(body, t)}</span></span>
+                </ToggleButton>
+              );
+            })}
+          </div>
+        )}
         <div role="group" aria-label={t('pins')}>
           {pins.map((device) => {
             const reading = loud.includes(device) ? shownReading(device) : undefined;

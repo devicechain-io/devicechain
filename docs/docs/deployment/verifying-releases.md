@@ -5,10 +5,10 @@ title: Verifying releases
 
 # Verifying releases {#verifying-releases}
 
-Every container image and Helm chart a DeviceChain release publishes is **signed**. Each carries a signed
-statement of how it was made (build provenance), and each image also carries a signed list of what is
-inside it (an SBOM). You can check all of it before you run anything, with
-no key to obtain; checking the provenance needs a GitHub sign-in.
+The release workflow **signs** container images and Helm charts. It signs a statement of how each
+was made (build provenance) and a list of what each image contains (an SBOM). A final release can go
+out even if the workflow's own verification failed, so check the signatures and attestations of the
+digests you plan to deploy. You need no key. Checking provenance requires a GitHub sign-in.
 
 | What | Where it lives | What it tells you |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 Without it, a signed release can fail with "no matching CertificateIdentity found".
 :::
 
-It ends with two **negative controls**. A verifier that has only ever seen good input has never been
+The script runs two **negative controls** before rechecking the tags. A verifier that has only ever seen good input has never been
 shown to reject anything, so the script verifies a signed DeviceChain image against an identity that
 cannot match, and verifies an image that was not signed for this release (by default, an older
 DeviceChain operator image, from before releases were signed), and requires both to be rejected for

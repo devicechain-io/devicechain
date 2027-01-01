@@ -5,7 +5,7 @@ title: Verificar las versiones
 
 # Verificar las versiones {#verifying-releases}
 
-DeviceChain **firma** cada imagen de contenedor y cada chart de Helm que publica con una versión. Cada uno lleva una declaración firmada sobre cómo se construyó (procedencia de la compilación), y cada imagen lleva además una lista firmada de lo que contiene (un SBOM). Puedes comprobarlo todo antes de ejecutar nada, sin ninguna clave que obtener; comprobar la procedencia requiere iniciar sesión en GitHub.
+El flujo de publicación de DeviceChain **firma** las imágenes de contenedor y los charts de Helm. También firma una declaración sobre cómo se construyó cada uno (procedencia de la compilación) y la lista de lo que contiene cada imagen (SBOM). Una versión final puede publicarse aunque haya fallado la verificación del propio flujo, así que comprueba las firmas y las atestaciones de los digests que vayas a desplegar. No necesitas ninguna clave. Para comprobar la procedencia, inicia sesión en GitHub.
 
 | Qué | Dónde está | Qué te dice |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 Sin ello, una versión firmada puede fallar con "no matching CertificateIdentity found".
 :::
 
-Termina con dos **controles negativos**. Un verificador que solo ha visto entradas correctas nunca ha demostrado que rechace nada, así que el script verifica una imagen firmada de DeviceChain contra una identidad que no puede coincidir, y verifica una imagen que no se firmó para esta versión (por defecto, una imagen anterior del operador de DeviceChain, de antes de que las versiones se firmaran), y exige que ambas se rechacen por el motivo correcto. Una ejecución que omita cualquiera de los dos no es un éxito.
+El script ejecuta dos **controles negativos** antes de volver a comprobar las etiquetas. Un verificador que solo ha visto entradas correctas nunca ha demostrado que rechace nada, así que el script verifica una imagen firmada de DeviceChain contra una identidad que no puede coincidir, y verifica una imagen que no se firmó para esta versión (por defecto, una imagen anterior del operador de DeviceChain, de antes de que las versiones se firmaran), y exige que ambas se rechacen por el motivo correcto. Una ejecución que omita cualquiera de los dos no es un éxito.
 
 ## Verificar una imagen a mano {#by-hand}
 

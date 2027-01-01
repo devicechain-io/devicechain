@@ -121,7 +121,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
             )}
           >
             {several && <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} alarms={alarmsOn} />}
-            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} chosen={chosen} onSelect={choose}>
+            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} equipment={bodies} pipes={runs} chosen={chosen} onSelect={choose}>
               {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
               {floor.rooms.length === 0 ? <EmptyState description={t('floorNoRooms')} /> : (
                 <PlanView

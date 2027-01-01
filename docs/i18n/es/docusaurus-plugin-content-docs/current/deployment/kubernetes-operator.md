@@ -273,13 +273,15 @@ sigue terminando `NotExecutableInThisBuild`.
 
 ### Métricas del ejecutor {#executor-metrics}
 
-El ejecutor exporta tres contadores en el endpoint de métricas de su propio pod en `dc-executor-system`.
-No llevan el prefijo `devicechain_`, no se etiquetan por instancia ni operación, y el Prometheus del chart no
-rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres.
+El ejecutor tiene tres contadores. El despliegue en `dc-executor-system` desactiva el endpoint
+de métricas con `--metrics-bind-address=0`. Para recogerlos, cambia ese argumento a
+`--metrics-bind-address=:8080` y configura Prometheus para que rastree el pod del ejecutor.
+Por defecto, el Prometheus del chart omite ese espacio de nombres. Los contadores no llevan
+el prefijo `devicechain_` ni etiquetas de instancia u operación.
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Cuenta los veredictos `Refused` que esta versión escribe en los recursos `InstanceOperation`. La etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que ningún runner conectado puede realizar se rechazan con `NotExecutableInThisBuild`. |
+| `dc_executor_decisions_total{verdict,reason}` | Cuenta cada veredicto escrito en un recurso `InstanceOperation`, incluido `Pending` con motivo `Accepted` mientras se espera a un runner. Para los veredictos `Refused`, la etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que ningún runner conectado puede realizar se rechazan con `NotExecutableInThisBuild`. |
 | `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque la solicitud indica un protocolo más reciente (`protocol`) o una acción desconocida (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 
@@ -662,9 +664,9 @@ eliminar el estado local, cuando la declaración ya no está. La declaración qu
 
 :::note Bootstrap y upgrade rechazan una instancia a medio destruir
 `dcctl bootstrap` y `dcctl upgrade` sobre una declaración así se niegan, en lugar de construir
-media instancia nueva sobre media instancia antigua. El rechazo te indica que termines el
-desmontaje con `dcctl destroy <id>`, que es reanudable, o, si estás seguro de que no queda nada
-de la instancia, que retires la declaración con `dcctl instances release <id>`, que no destruye
+media instancia nueva sobre media instancia antigua. Para reanudar el desmontaje, ejecuta
+`dcctl destroy <provider> <id>`. Si estás seguro de que no queda nada de la instancia,
+retira la declaración con `dcctl instances release <id>`, que no destruye
 nada.
 :::
 

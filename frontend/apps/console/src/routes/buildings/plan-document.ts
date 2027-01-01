@@ -84,7 +84,7 @@ export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, 
 /** Null for a plan this console does not know how to edit. */
 export function parsePlan(text: string): PlanDocument | null {
   const plan = JSON.parse(text) as PlanDocument;
-  return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 ? plan : null;
+  return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 || plan.schemaVersion === 3 ? plan : null;
 }
 
 export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {
