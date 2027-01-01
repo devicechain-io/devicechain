@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 device-state 亲和性中继发现源流 ‹stream› 中有事件丢失
 
-**含义与处理方式.** 此告警仅在启用了 device-state 亲和性的实例上存在。本版本中，启用该功能的实例无法提供服务，请保持 projection.deviceAffinity 关闭。启用亲和性时，此告警表示一条已解析的事件在中继记录处理进度之前，因保留策略或清空操作从源流中消失，且没有租户擦除记录可以解释这次丢失。为避免跳过尚未投递的事件，中继会停止读取该源流，因此 device-state 会停止更新该流上各设备的状态。请检查源流的保留策略和存储上限，并确认是否有人清空过该流。
+**含义与处理方式.** 此告警当前处于休眠状态。它仅在启用了 device-state 亲和性的实例上存在。本版本中，启用该功能的实例无法提供服务，请保持 projection.deviceAffinity 关闭。启用亲和性时，此告警表示一条已解析的事件在中继记录处理进度之前，因保留策略或清空操作从源流中消失，且没有租户擦除记录可以解释这次丢失。为避免跳过尚未投递的事件，中继会停止读取该源流，因此 device-state 会停止更新该流上各设备的状态。请检查源流的保留策略和存储上限，并确认是否有人清空过该流。
 
 ## `devicechain.edge`
 
@@ -803,9 +803,9 @@ the table that remembers deleted entities is over 1 GiB
 
 **严重程度:** `warning` · **规则组:** `devicechain.event-processing`
 
-A live average partition has reached its limit
+实时平均值分区已达到容量上限
 
-**含义与处理方式.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
+**含义与处理方式.** 某个实时平均值分区的读数或窗口配额已连续五分钟用满。部分设备可能收不到平均值。请检查 resource 标签，并按 reason 查看 devicechain_eventprocessing_detect_average_missed。降低该分区的读数上报速率或减少活跃的设备窗口数，然后确认用量已降至容量上限以下。
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
@@ -1307,7 +1307,7 @@ A consumer's unread backlog is near its stream's ceiling
 
 疑似 MQTT 捕获序列缺口
 
-**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内按保守估计检测到序列缺口。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点以及是否达到法定节点数，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 

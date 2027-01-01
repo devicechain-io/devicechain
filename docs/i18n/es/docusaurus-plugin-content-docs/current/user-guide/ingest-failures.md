@@ -17,7 +17,7 @@ La página requiere la autorización `device:write`, la que tienen los miembros 
 
 ## Abrir la página {#open}
 
-Elige **Monitor → Fallos de ingesta** en la barra lateral. La página también puede abrirse ya filtrada: la página de detalle de un dispositivo enlaza aquí con ese dispositivo cuando se rechazaron eventos suyos en las últimas 24 horas, y la pestaña **Decodificador** de un perfil de dispositivo enlaza con el motivo **Fallo del decodificador**.
+Elige **Supervisión → Fallos de ingesta** en la barra lateral. La página también puede abrirse ya filtrada: la página de detalle de un dispositivo enlaza aquí con ese dispositivo cuando se rechazaron eventos suyos en las últimas 24 horas, y la pestaña **Decodificador** de un perfil de dispositivo enlaza con el motivo **Fallo del decodificador**.
 
 ## Leer una fila {#rows}
 
@@ -51,7 +51,7 @@ Para saber qué revisar en cada motivo, consulta [Por qué no aparecen los datos
 
 ## Acotar la lista {#filters}
 
-- **Intervalo**: **Última hora**, **Últimas 24 horas** (el predeterminado) o **Últimos 7 días**. La plataforma conserva los registros durante una ventana de retención que fija un operador, siete días por defecto, así que un intervalo más largo muestra simplemente lo que aún se conserva.
+- **Intervalo de tiempo**: **Última hora**, **Últimas 24 horas** (el predeterminado) o **Últimos 7 días**. La plataforma conserva los registros durante una ventana de retención que fija un operador, siete días por defecto, así que un intervalo más largo muestra simplemente lo que aún se conserva.
 - **Motivo**: las etiquetas descritas arriba.
 - **Dispositivo**: escribe un ID de dispositivo en **Filtrar por ID de dispositivo…** para ver solo los rechazos de ese dispositivo.
 

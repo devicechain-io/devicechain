@@ -10,7 +10,7 @@ import GuideShot from '@site/src/components/GuideShot';
 **Configurar una solución** crea de una sola vez un perfil de dispositivo, un tipo de dispositivo,
 alarmas y un panel, de modo que una nueva clase de dispositivo queda lista para conectarse. Partes
 de una plantilla o de una descripción con tus propias palabras, cambias lo que no encaje, ves cada alarma probada y apruebas exactamente lo que
-se creará. Esta página es una Preview: puede cambiar en una versión menor.
+se creará. Esta página es una vista previa: puede cambiar en una versión menor.
 
 Abre **Dispositivos** en la barra lateral y después **Configurar una solución**. Necesitas permiso
 para modificar dispositivos y paneles (`device:write` y `dashboard:write`).
@@ -50,8 +50,8 @@ probándolo y aprobándolo.
 - **Lecturas**: lo que envía cada dispositivo. La **clave** debe ser el nombre que el dispositivo
   usa en sus mensajes. Una configuración admite hasta ocho lecturas.
 - **Alarmas**: qué lectura vigilar, el límite, cuánto tiempo debe permanecer la lectura más allá de
-  él y la gravedad de la alarma. Una configuración admite hasta ocho alarmas. Una alarma se borra
-  sola cuando la lectura vuelve.
+  él y la gravedad de la alarma. Una configuración admite hasta ocho alarmas. Una alarma se resuelve
+  sola cuando la lectura vuelve a la normalidad.
 
 ## 3. Prueba y revisa {#review}
 
@@ -93,7 +93,7 @@ solo crea recursos nuevos; nunca cambia los existentes.
 ## Importa reglas de alarma desde un archivo {#import}
 
 Puedes llevar reglas de alarma que funcionan bien en un perfil de dispositivo a otro, también en otro
-inquilino u otra instalación. Las reglas viajan en un pequeño archivo de texto. Es una función Preview
+inquilino u otra instalación. Las reglas viajan en un pequeño archivo de texto. Es una función en vista previa
 y está desactivada hasta que un operador [la active](../deployment/tuning-an-instance.md).
 
 ### Exportar {#export}
@@ -140,12 +140,12 @@ dos veces.
 
 ## Desde la API {#api}
 
-La página usa dos operaciones que también son Preview. `compileSolution`, en la API de
+La página usa dos operaciones que también están en vista previa. `compileSolution`, en la API de
 event-processing, convierte una receta en un paquete de dispositivo y prueba sus alarmas, y
 `stageSolutionDevices`, en la API de device-management, crea ese paquete. Si se pierde la
 respuesta, envía `stageSolutionDevices` de nuevo con el mismo `requestId` y el mismo paquete:
 devuelve lo que creó la primera llamada.
 
-`draftSolutionFromText`, en la API de event-processing y también Preview, redacta una receta a partir
+`draftSolutionFromText`, en la API de event-processing y también en vista previa, redacta una receta a partir
 de una descripción. Su `status` indica qué ocurrió, y la receta que devuelve tiene el `token` vacío
 para que lo rellenes antes de pasarla a `compileSolution`.

@@ -154,7 +154,7 @@ Un **prisma** es un contorno de 3 a 64 vértices entre dos alturas. Un **corredo
 
 **Solo sirven para alarmas.** Una regla de detección puede usar uno para generar una alarma y para nada más. Una regla que además envíe un comando, o que actúe de cualquier otra forma, no puede nombrarlo.
 
-En una geocerca nueva, elige **Prisma en un marco local** o **Corredor en un marco local**. Dibuja los puntos en el plano o escríbelos, y selecciona **Revisar y confirmar**. La consola muestra la zona tal como la guardaría el servidor. Una persona tiene que confirmar cada cambio, también un nombre nuevo, con un segundo factor usado en los últimos cinco minutos. Un agente o una cuenta de servicio no puede hacerlo.
+En una geocerca nueva, elige **Prisma en un marco local (vista previa)** o **Corredor en un marco local (vista previa)**. Dibuja los puntos en el plano o escríbelos, y selecciona **Revisar y confirmar**. La consola muestra la zona tal como la guardaría el servidor. Una persona tiene que confirmar cada cambio, también un nombre nuevo, con un segundo factor usado en los últimos cinco minutos. Un agente o una cuenta de servicio no puede hacerlo.
 
 A través de GraphQL, los tipos son `PRISM_3D` y `CORRIDOR_3D`:
 
@@ -173,7 +173,7 @@ Un prisma lleva `points` de dos números, con `minZ` y `maxZ` en lugar del radio
 
 Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia, en una actualización propia y cuando todos los pods ejecutan la nueva versión. Pasa la superposición completa con `dcctl upgrade --values`: el archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
 
-Mientras está activado, la página de una geocerca tiene también un **Mapa de calor**: cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro del marco.
+Mientras está activado, la página de una geocerca tiene también un **Mapa de calor (vista previa)**: cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro del marco.
 
 ## Contención esférica {#the-maths-is-spherical}
 
