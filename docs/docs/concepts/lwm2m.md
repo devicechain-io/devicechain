@@ -119,7 +119,7 @@ Decoded measurements and presence changes flow through the normal decode → res
 
 ## Tenancy and identity
 
-Every device is bound to its tenant by its **authenticated DTLS PSK identity**, mapped to a `(tenant, externalId)` at connection time. Because the identity is checked during the handshake, a device can never present traffic for another tenant. The identity on the wire is an opaque handle rather than a readable `tenant:device` string.
+DeviceChain maps each **authenticated DTLS identity** to a configured `(tenant, externalId)`. A device authenticates with an opaque PSK identity or a client certificate (Preview). The handshake binds the device to its tenant, so it cannot send traffic for another tenant.
 
 ## High availability
 
