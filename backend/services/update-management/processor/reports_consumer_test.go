@@ -501,6 +501,21 @@ func TestAFailedApplyIsRetriedNotAcknowledged(t *testing.T) {
 	require.EqualValues(t, 1, handled(t, reg, core.ResultOK))
 }
 
+func TestUpdateReportHelpDescribesExportedOutcomes(t *testing.T) {
+	_, reg := newConsumerWithRegistry(t, &fakeApi{})
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	help := map[string]string{}
+	for _, family := range families {
+		help[family.GetName()] = family.GetHelp()
+	}
+	const prefix = "devicechain_updatemanagement_update_"
+	require.Contains(t, help[prefix+"attempts_expired_total"], string(ota.StateTimedOut))
+	require.Contains(t, help[prefix+"attempts_expired_total"], string(ota.StateUnknown))
+	require.Contains(t, help[prefix+"reports_rejected_total"], "download request")
+	require.Contains(t, help[prefix+"reports_total"], "DUPLICATE is a harmless retry")
+}
+
 // An inventory report is counted under kind=inventory, a progress report under kind=progress, so
 // the refused-reports alert can judge a fleet on progress alone: inventory reports answer
 // UNKNOWN_ASSIGNMENT or UNCONFIRMED on every healthy reconnect.

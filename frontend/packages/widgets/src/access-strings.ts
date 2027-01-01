@@ -13,7 +13,7 @@ import { inLanguage, type ByLanguage } from './in-language';
 
 export const ACCESS_STRINGS: ByLanguage<{ forbidden: string }> = {
   en: { forbidden: 'You do not have access to this data' },
-  es: { forbidden: 'No tiene acceso a estos datos' },
+  es: { forbidden: 'No tienes acceso a estos datos' },
   de: { forbidden: 'Sie haben keinen Zugriff auf diese Daten' },
   'zh-CN': { forbidden: '您无权访问这些数据' },
 };

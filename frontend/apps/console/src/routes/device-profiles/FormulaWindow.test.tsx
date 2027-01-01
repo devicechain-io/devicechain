@@ -50,6 +50,7 @@ const answered = (over: object = {}) => ({
 function install(history: () => unknown = answered, test: (e: string) => unknown = verdict) {
   gqlMock.mockImplementation(async (_svc: string, doc: string, vars: { expression: string }) => {
     const d = String(doc);
+    if (d.includes('query LiveAveragesEnabled')) return { liveAveragesEnabled: false };
     if (d.includes('query TestMetricFormula')) return test(vars.expression);
     if (d.includes('query MetricDefinitions')) {
       return { metricDefinitions: {
@@ -79,7 +80,7 @@ describe('a formula with a time window', () => {
   it('explains itself in place of the sample, and runs on stored readings', async () => {
     install();
     render(editor(AVERAGE));
-    expect((await screen.findByTestId('formula-history-only')).textContent).toContain('cannot be published');
+    expect(await screen.findByText(/cannot be published/)).toBeTruthy();
     expect(screen.queryByLabelText('temp')).toBeNull();
     expect(screen.queryByTestId('formula-outcome')).toBeNull();
     expect(screen.queryByText(/^Preview: this average/)).toBeNull(); // said above, translated

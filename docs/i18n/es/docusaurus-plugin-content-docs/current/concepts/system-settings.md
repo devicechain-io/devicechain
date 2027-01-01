@@ -101,8 +101,10 @@ imponen en la ruta de escritura, y cambiar una no afecta a las entidades que ya 
 ## Idioma predeterminado {#locale-default}
 
 `locale.default` decide el idioma en el que se abre la consola para las personas que no han elegido
-uno por sí mismas. Su valor es una etiqueta de idioma [BCP-47](https://www.rfc-editor.org/info/bcp47)
-dentro de una cadena JSON (`"en"`, `"es"`, `"de"`, `"zh-CN"`), o bien `null`, que es como se entrega.
+uno por sí mismas. Admite un subconjunto de etiquetas de idioma [BCP-47](https://www.rfc-editor.org/info/bcp47)
+en una cadena JSON. Usa un código de idioma de dos o tres letras. Puedes añadir un código de escritura
+de cuatro letras, una región de dos letras o tres dígitos o ambos, en ese orden. Separa las partes con guiones
+(`"en"`, `"zh-Hans-CN"`, `"es-419"`). El valor predeterminado es `null`.
 
 `null` no significa «sin definir». Significa *ningún valor predeterminado para toda la instancia:
 que decida el navegador de cada persona*. Por eso la consola, tal como se entrega, sigue a un
@@ -126,7 +128,7 @@ habitual por el que un cambio aquí «no funciona».
 
 La etiqueta se comprueba por su forma, no por si esta versión incluye ese idioma:
 
-- Una etiqueta desconocida pero bien formada se guarda, y no tiene efecto hasta que exista su
+- Una etiqueta desconocida con este formato se guarda, y no tiene efecto hasta que exista su
   catálogo. La consola te avisa cuando escribes una.
 - La etiqueta debe guardarse en forma canónica (`es-MX`, no `es-mx`).
 - Una cadena en blanco se rechaza. Usa `null` en su lugar.

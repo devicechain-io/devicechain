@@ -9,7 +9,7 @@ DeviceChain includes an embeddable, version-controlled dashboard system for visu
 :::note Status
 Available: the canvas editor (with undo and redo, duplicate, and copy and paste between boards), the built-in widget set (telemetry, alarm, and command/control widgets), a board time range with pause, live subscriptions that recover after an outage, widget actions (alarm ack/clear, send command — server-authorized), versioning (publish / rollback), synthetic preview, named slots and binding manifests, export, import, clone and starter templates, the standalone `/dash` reference viewer, and the runtime packages published on npm.
 
-Planned: richer data source selectors for relationship-graph traversal, per-breakpoint layout editing, and additional widgets.
+Planned: richer data source selectors for relationship-graph traversal and additional widgets.
 :::
 
 ## Drill down within a dashboard {#dashboard-states}
@@ -41,11 +41,11 @@ A board also has a **density**: `compact`, `comfortable` (the default) or `wall`
 
 A board can also be drawn in the **operator palette**, a high-performance operator theme that follows ISA-101 principles: the grounds, text, borders and chart lines are all shades of gray, and color is kept for abnormal states alone. Each severity (`warning`, `minor`, `major`, `critical`) keeps a hue of its own, so the levels stay distinguishable from each other, every label stays readable against its card, and whatever has keyboard focus is drawn with a thick outline. The palette applies to the board only, never to the page around it, and follows the light or dark choice of the page it sits in. The author sets it in the editor (**Palette**: **Standard** or **Operator**), and a viewer can override it (see the `/dash` [`palette` parameter](#session-refresh-and-kiosk-mode)). It is a design aid that follows those principles, not a certification of compliance with the standard.
 
-The definition format and the renderer carry a per-breakpoint placement for every widget, chosen by the width of the dashboard's container, and a breakpoint layout defined this way is drawn in place of the automatic rearrangement. The canvas editor writes the base breakpoint only, though, so a console-authored dashboard has one layout today, rearranged automatically in narrower containers.
+The definition format and the renderer carry a per-breakpoint placement for every widget, chosen by the width of the dashboard's container, and a breakpoint layout defined this way is drawn in place of the automatic rearrangement. In the canvas editor, choose **Breakpoint** to move or resize widgets for that width. Widgets without a placement there use their base placement.
 
 ## Widgets
 
-Built-in widgets span six channels: telemetry, static (no data), alarm, control, selection, and location. The time-series chart, the gauge and the compass render over [Apache ECharts](https://echarts.apache.org/), and the map over [MapLibre GL](https://maplibre.org/). The rest are plain DOM.
+Built-in widgets span seven channels: telemetry, aggregate, static (no data), alarm, control, selection, and location. The time-series chart, the gauge and the compass render over [Apache ECharts](https://echarts.apache.org/), and the map over [MapLibre GL](https://maplibre.org/). The rest are plain DOM.
 
 The level and indicator widgets (linear gauge, level gauge, battery, status light, signal bars) never guess a scale: a gauge with no min and max, or no data, says so rather than drawing a plausible fill. A value off the scale pins the fill to the end and marks the readout with ▲ or ▼. They color by threshold band only when the value is in an abnormal band; a `normal` band keeps the widget's neutral color. The compass and the progress ring follow the same rules: a heading outside 0–360 folds onto the dial (370° reads 10°), and a progress ring with no min and max says so. The gauge, compass and progress ring print their reading as page text, not as part of the chart drawing.
 
@@ -66,7 +66,7 @@ The command slider and toggle show what was last sent to the device, with that c
 | **Signal bars** | telemetry | one bar per threshold, lit for each threshold the latest value has reached |
 | **Compass** | telemetry | a heading (wind direction, bearing) as a needle on a full turn, with the degrees and the nearest of eight compass points |
 | **Progress ring** | telemetry | a ring filled between a required min and max, read out as a percent or the value |
-| **Stat card** | telemetry | the average, minimum, maximum, sum, reading count or latest reading of one measurement over the dashboard's time range (or a span of its own) |
+| **Stat card** | aggregate | the average, minimum, maximum, sum, reading count or latest reading of one measurement over the dashboard's time range (or a span of its own) |
 | **Bar chart** | telemetry | the latest reading of each selected measurement as a bar, in the data source's order or sorted by value; columns in a wide widget, rows in a tall one |
 | **Pie chart** | telemetry | each selected measurement's share of the total of their latest readings, with a legend of names, values and percentages |
 | **Fleet table** | telemetry | one row per device of a group and one column per measurement, each cell that device's own latest reading with its age, colored by the column's thresholds; sortable, paged, and the device name selects that device in linked widgets. A bar chart set to *one bar per device* draws the same per-device readings as bars |
@@ -97,11 +97,7 @@ A chart reads its history in buckets that keep a read to at most 240 points: one
 
 ### Map tiles and location access
 
-:::note The map's tiles come from the tenant, not from the widget
-Which tile provider to use is a tenant-level decision, not a per-widget one. See [Basemaps](./basemaps.md).
-:::
-
-The map widget renders device positions over the tenant's **basemap**. A new instance ships with one already configured, so a map widget draws tiles without anyone setting one up. The widget's own `tileUrl` and `attribution` options override the basemap for that one board, which is useful for trying a provider before you commit to it tenant-wide.
+The map widget renders device positions over the tenant's **basemap** by default. A new instance ships with one already configured. Set `tileUrl` and `attribution` to try a different provider for that widget alone. See [Basemaps](./basemaps.md).
 
 If no tier has a tile source — an operator set the instance default to `{}` and the tenant set nothing — the widget still draws a real map, against a bundled world basemap of public-domain continents and borders. A flat panel of relative positions remains only for the case where the map renderer itself cannot be loaded or started at all, such as behind a proxy that blocks it or in a browser with no usable WebGL.
 
@@ -153,6 +149,7 @@ A widget does not embed a query. It embeds a typed **selector** that the runtime
 - **`device`** — a single device by token.
 - **`anchor`** — telemetry scoped to an organizational entity (a customer, area, or asset), named by a tracked relationship. The runtime expands it client-side to the devices currently related to that entity and streams each member's raw samples: one subscription per group of up to 1000 tokens (the resolver currently reads up to 500 members). Devices already streamed elsewhere share their existing stream. If an older server refuses the multi-device argument during an upgrade, the runtime automatically uses per-device subscriptions for the rest of that dashboard session. Fleet table, Fleet count and Status grid can read the anchor's member readings. A bar chart can show one bar per member and a time-series chart can show one line per member. Online doughnut shows the members' connection status. Aggregating the anchor's events into a single series server-side is reserved. A selector's `aggregation` field is stored and round-tripped, but not yet read.
 - **`slot`** — a named placeholder the host resolves at mount time from its binding manifest (see [Embedding](#embedding-definitions-slots-and-binding-manifests) below). This is what the console writes today: it rewrites concrete `device` and `anchor` selectors into slots when it loads a dashboard, so an authored dashboard is a reusable template by default.
+- **`fleet`** — **Fleet total** combines the latest readings for a device group, device type or customer.
 
 Two further kinds, `devices` and `relatedTraversal`, are reserved so a stored definition stays forward-compatible. The runtime rejects them until they are implemented.
 
@@ -168,10 +165,11 @@ How live values arrive depends on the channel:
 | Channel | How values arrive |
 |---|---|
 | telemetry | GraphQL subscriptions shared across widgets: one per device for device bindings, with anchor members batched into groups of up to 1000 tokens and automatic per-device fallback on older servers |
+| aggregate | **Stat card** queries the selected time range. **Fleet total** polls for the latest readings and shares identical requests across widgets. |
 | alarm | re-reads a query, triggered by a live alarm stream and backstopped by a 30-second poll |
 | control | poll-only, because command-delivery exposes no subscription |
 
-Alarm and control widgets each hold their own stream and timer. Only the telemetry channel is multiplexed.
+Alarm and control widgets each hold their own stream and timer. Telemetry widgets share live subscriptions.
 
 A subscription's connection closes when the access token it opened with expires (see [Subscriptions
 over WebSocket](../reference/graphql-api.md#subscriptions-over-websocket)). The standalone `/dash`

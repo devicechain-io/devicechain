@@ -20,7 +20,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Severity**（严重程度）：Critical（严重）、Major（主要）、Minor（次要）、Warning（警告）或 Indeterminate（不确定），由触发告警的规则设定。
 - **Status**（状态）：条件成立期间为 **Active**（活动），条件解除或有人清除后为 **Cleared**（已清除），已有人接手的活动告警为 **Acknowledged**（已确认）。
 - **Originator**（来源）：触发告警的设备。
-- **Alarm**（告警）：告警键，下方是指标。
+- **Alarm**（告警）：显示告警名称。如果没有名称，就显示告警键。下方是指标。
 - **Value**（值）：告警看到的最新读数。
 - **Raised**（触发时间）：告警被触发的时间。
 - **Actions**（操作）：针对活动告警的 **Acknowledge**（确认）和 **Clear**（清除）。

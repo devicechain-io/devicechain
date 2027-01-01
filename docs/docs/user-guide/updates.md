@@ -291,8 +291,9 @@ On the rollout's page:
   update. Devices that join the group later are not included; devices that leave stay in the rollout.
 - **Pause** stops more devices being told. Devices already updating carry on, and **Resume** carries
   on from where it stopped.
-- **Abort** cancels the devices not yet told and ends the rollout. Devices already updating are left to
-  finish; you can cancel any of them from its own [Updates section](#assigning-an-update-to-a-device).
+- **Abort** ends the rollout and cancels updates still waiting to be sent. It also cancels unanswered
+  updates waiting for a maintenance window unless another active rollout needs them. Other updates
+  can finish. Before installation starts, you can request cancellation in the device's [Updates section](#assigning-an-update-to-a-device).
 
 The summary shows how many devices are pending, in flight, succeeded, failed, unknown, cancelled and
 skipped, and the **Devices** table lists each one with its outcome, filterable by outcome. A skipped
@@ -302,7 +303,7 @@ counts as a failure and keeps its place under **Devices updating at once**.
 
 When failed and unknown devices reach the **Failure threshold**, the rollout pauses itself. To carry
 on, enter a higher threshold and choose **Resume with this threshold**: resuming never resets the
-count. A rollout also pauses itself if its artifact is retired while it runs.
+count. If the artifact is retired, the rollout pauses the next time it has a free slot and another device to update.
 
 Rollouts need `artifact:read` to view and `artifact:write` to create and control.
 

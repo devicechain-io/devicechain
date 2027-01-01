@@ -48,7 +48,7 @@ func calibratedDraft(t *testing.T) *dmmodel.ProfileResolution {
 		{Model: gorm.Model{ID: 2}, MetricKey: "heat", DataType: "DOUBLE",
 			Expression: sql.NullString{String: "temp * device.calibration", Valid: true}},
 	}
-	if problems := dmmodel.CheckDraftCalculatedMetrics(defs); len(problems) > 0 {
+	if problems := dmmodel.CheckDraftCalculatedMetrics(defs, false); len(problems) > 0 {
 		t.Fatalf("the draft does not pass the gate: %v", problems)
 	}
 	r := dmmodel.NewProfileResolution(dmmodel.ProfileScope{}, defs)

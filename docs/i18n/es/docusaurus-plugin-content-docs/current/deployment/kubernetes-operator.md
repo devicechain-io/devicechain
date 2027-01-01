@@ -125,7 +125,7 @@ un servicio habilitado, de modo que una topología rota se detecta en el momento
 instalación, no después de que los pods entren en crash-loop. Los valores se validan contra el
 `values.schema.json` del chart en el momento de aplicarlos.
 
-## Ejecutor dentro del clúster (Preview) {#in-cluster-executor}
+## Ejecutor dentro del clúster (vista previa) {#in-cluster-executor}
 
 `dcctl install` añade las definiciones en vista previa `ExecutorEnrollment` e `InstanceOperation`.
 Para desplegar el ejecutor hay que registrarlo expresamente. Acepta actualizaciones
@@ -268,18 +268,20 @@ resuelta a partir del perfil y de `extraAreas` no tenga imagen en la versión ap
 digest de las opciones aceptadas en `status.inputDigest`, que no cambia una vez escrito. Una
 solicitud puede declarar el digest que espera en `spec.bootstrapDigest`; cuando es el digest de
 otras opciones, el ejecutor la rechaza como `BootstrapDigestMismatch`; entonces `status.inputDigest` contiene el digest que el ejecutor calculó para las opciones enviadas. El orden de `extraAreas`
-no cambia el digest. Ningún runner realiza un Bootstrap en esta Preview, así que una solicitud cuyo bloque se acepta
+no cambia el digest. Ningún runner realiza un Bootstrap en esta vista previa, así que una solicitud cuyo bloque se acepta
 sigue terminando `NotExecutableInThisBuild`.
 
 ### Métricas del ejecutor {#executor-metrics}
 
-El ejecutor exporta tres contadores en el endpoint de métricas de su propio pod en `dc-executor-system`.
-No llevan el prefijo `devicechain_`, no se etiquetan por instancia ni operación, y el Prometheus del chart no
-rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres.
+El ejecutor tiene tres contadores. El despliegue en `dc-executor-system` desactiva el endpoint
+de métricas con `--metrics-bind-address=0`. Para recogerlos, cambia ese argumento a
+`--metrics-bind-address=:8080` y configura Prometheus para que rastree el pod del ejecutor.
+Por defecto, el Prometheus del chart omite ese espacio de nombres. Los contadores no llevan
+el prefijo `devicechain_` ni etiquetas de instancia u operación.
 
 | Métrica | Significado |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Cuenta los veredictos `Refused` que esta versión escribe en los recursos `InstanceOperation`. La etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que ningún runner conectado puede realizar se rechazan con `NotExecutableInThisBuild`. |
+| `dc_executor_decisions_total{verdict,reason}` | Cuenta cada veredicto escrito en un recurso `InstanceOperation`, incluido `Pending` con motivo `Accepted` mientras se espera a un runner. Para los veredictos `Refused`, la etiqueta `reason` indica si falló la comprobación del registro o de la instancia de destino (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), la de [aprobación de la versión](#executor-approved-releases) (`ReleaseNotAllowed`) o la de [los parámetros de Bootstrap](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Las solicitudes que ningún runner conectado puede realizar se rechazan con `NotExecutableInThisBuild`. |
 | `dc_executor_operations_skipped_total{reason}` | Operaciones que el ejecutor dejó intactas porque la solicitud indica un protocolo más reciente (`protocol`) o una acción desconocida (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Intentos de escribir el estado de una `InstanceOperation` o una `ExecutorEnrollment` (`kind`), por `result`: `success`, `conflict` (otro escritor se adelantó; el ejecutor reintenta de inmediato) o `error`. Algún conflicto ocasional es normal. Una tasa sostenida de `error` significa que el ejecutor no puede escribir el estado, por lo que las operaciones quedan sin veredicto; revisa el registro del ejecutor y su RBAC. |
 
@@ -297,7 +299,7 @@ rastrea ese espacio de nombres, así que configura tú el rastreo si las quieres
   posterior elimina la definición.
 
 - **`ExecutorEnrollment`** (`executorenrollments.core.devicechain.io`, `dce`) — el registro único del propietario, la imagen fijada y las capacidades observadas del ejecutor.
-- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — una solicitud de operación inmutable y su decisión. Esta Preview acepta una solicitud solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y para una instancia y una versión que el propietario aprobó.
+- **`InstanceOperation`** (`instanceoperations.core.devicechain.io`, `dcop`) — una solicitud de operación inmutable y su decisión. Esta vista previa acepta una solicitud solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y para una instancia y una versión que el propietario aprobó.
 
 Dos campos de una declaración `Instance` están **obsoletos**, y una versión mayor posterior los
 elimina. Nada cambia para una instancia que los lleve:
@@ -390,7 +392,7 @@ puede iniciar otro intento para el mismo destino. Las condiciones terminales usa
 | | `NoWorkloads` | False | no existe ningún Deployment de área (aún no renderizado, o eliminado), o todas las áreas están a cero réplicas |
 | | `AreaMissing` | False | un área habilitada no tiene Deployment |
 | | `AreaUnavailable` | False | al menos un área quiere pods y no tiene ninguno disponible |
-| | `AreaDegraded` | False | cada área tiene algún pod disponible, pero al menos una tiene menos de los que quiere |
+| | `AreaDegraded` | False | cada área que solicita pods tiene al menos uno disponible, pero alguna tiene menos de los que solicita |
 | `RolloutComplete` | `RolloutComplete` | True | cada Deployment ha convergido a su plantilla actual y la versión en ejecución es la solicitada |
 | | `NoWorkloads` | False | no existe ningún Deployment de área |
 | | `AreaMissing` | False | faltan Deployments de áreas habilitadas |
@@ -400,7 +402,7 @@ puede iniciar otro intento para el mismo destino. Las condiciones terminales usa
 | | `VersionMismatch` | False | ha convergido, pero en una versión distinta de `spec.imageVersion` |
 | | `VersionUnknown` | Unknown | ha convergido, pero la versión en ejecución no se puede derivar (imágenes fijadas solo por digest) |
 | `BrokerCertificateValid` | `CertificateValid` | True | el certificado TLS del broker y la autoridad que lo firmó tienen más de 30 días de vigencia |
-| | `CertificateExpiringSoon` | True | uno de los dos caduca en menos de 30 días; `dcctl upgrade` renueva el certificado, pero nunca la autoridad, que obliga a reconstruir la instancia |
+| | `CertificateExpiringSoon` | True | uno de los dos caduca en 30 días o menos; `dcctl upgrade` renueva el certificado, pero nunca la autoridad; para renovar esta última hay que reconstruir la instancia |
 | | `CertificateExpired` | False | uno de los dos ha caducado: el broker rechaza las conexiones TLS hasta que se renueve el certificado (o, si es la autoridad, se reconstruya la instancia) |
 | | `CertificateNotPublished` | Unknown | no se ha publicado ninguna caducidad para la instancia (la tocó por última vez un `dcctl` anterior a esto) |
 | | `CertificateUnreadable` | Unknown | la caducidad publicada no es una hora RFC 3339 |
@@ -494,17 +496,17 @@ La versión `v1beta1` de Instance está obsoleta desde v2.0 y sigue disponible d
 
 Ambas versiones admiten los campos opcionales `spec.recovery.backupPolicyRef` y `spec.recovery.escrowPolicyRef`. Cada referencia tiene un `name` y una `version` que identifican una revisión de política. Los campos solo registran referencias. Instala el CRD de Instance actualizado y usa el `dcctl` de esta versión antes de definirlos: `dcctl` conserva el bloque cuando reescribe la declaración, pero el `dcctl` de la versión anterior rechaza las escrituras de la declaración, incluidas las del bootstrap y la actualización, cuando esta contiene `spec.recovery`.
 
-### Inventario del proveedor y planificación de adopción (Preview) {#provider-inventory}
+### Inventario del proveedor y planificación de adopción (vista previa) {#provider-inventory}
 
 El proveedor de flota con alcance de proyecto ofrece inventario y planes de adopción, y su consola puede [cambiar una instancia](#provider-changes) cuando ambas partes lo han acordado. Su contrato está en `/provider/v1/openapi.yaml`. Cada elemento del inventario indica `desiredGeneration`, `ready`, `stale` y, si existe una observación, `observedAt` y `observationAgeSeconds`. `ready` es `Unknown` cuando no hay una observación de disponibilidad vigente para la generación declarada, y el proveedor estándar considera obsoleta una observación de más de 45 segundos.
 
 Para planificar una adopción, el proveedor estándar admite instancias cuya versión registrada coincide exactamente con la de su compilación, incluida la misma versión candidata. También admite `v1.14.0`, `v1.15.0`, `v1.16.0`, `v1.17.0`, `v1.18.0` y `v2.0.0` si son anteriores a la versión del proveedor. Para cualquier otra versión, la planificación devuelve HTTP 422 con `ReleaseCatalogUnavailable`. Una compilación candidata devuelve ese error para otra candidata de la misma versión o para su futura versión final.
 
-A partir de v2.0, la versión preliminar se distribuye como la imagen firmada `fleet-provider`. Sigue los [pasos de instalación del chart de flota](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) para habilitar la API HTTPS.
+A partir de v2.0, la vista previa se distribuye como la imagen firmada `fleet-provider`. Sigue los [pasos de instalación del chart de flota](https://github.com/devicechain-io/devicechain/tree/main/deploy/helm/devicechain-fleet#install-the-provider-api) para habilitar la API HTTPS.
 
 Una solicitud lleva un token de identidad del emisor configurado del proveedor, y la identidad necesita un permiso de proyecto como `inventory:read` o `adoption:plan`. Un token sin la reclamación `sid` se rechaza con HTTP 401, también cuando el actor de un verificador personalizado la omite. Un permiso indica la encarnación actual de la identidad, así que vuelve a conceder el acceso después de que la cuenta se elimine y se vuelva a crear, se deshabilite y se rehabilite, se cierren todas sus sesiones o se establezca o restablezca su contraseña o su segundo factor. Un token emitido antes del cambio conserva su encarnación anterior y funciona hasta que caduca.
 
-### Uso de todas las instancias (Preview) {#provider-usage}
+### Uso de todas las instancias (vista previa) {#provider-usage}
 
 El proveedor puede recopilar el uso diario cerrado de cada instancia inscrita y sumarlo por instancia, inquilino y mes. El propietario de cada instancia tiene que [publicar las cifras](./running-as-a-service.md#publishing-usage) y dar acceso a ellas a la identidad de Kubernetes del proveedor. El observador del clúster las lee entonces cada diez minutos con el mismo kubeconfig que usa para el inventario y las conserva en la base de datos del proveedor cuando la instancia ya no las tiene.
 
@@ -537,7 +539,7 @@ Una instancia conserva 62 días. Si el proveedor estuvo ausente más tiempo, los
 
 Eliminar un inquilino en su instancia no borra el uso que el proveedor ya ha recopilado. El proveedor conserva el ID del inquilino con sus cifras diarias y correcciones, para que los meses pasados sigan siendo correctos.
 
-### Cambiar una instancia desde la consola del proveedor (Preview) {#provider-changes}
+### Cambiar una instancia desde la consola del proveedor (vista previa) {#provider-changes}
 
 La consola puede actualizar una instancia y habilitar o deshabilitar sus áreas. La adopción por sí sola
 no permite nada de esto. Primero, una vez por instancia:
@@ -662,9 +664,9 @@ eliminar el estado local, cuando la declaración ya no está. La declaración qu
 
 :::note Bootstrap y upgrade rechazan una instancia a medio destruir
 `dcctl bootstrap` y `dcctl upgrade` sobre una declaración así se niegan, en lugar de construir
-media instancia nueva sobre media instancia antigua. El rechazo te indica que termines el
-desmontaje con `dcctl destroy <id>`, que es reanudable, o, si estás seguro de que no queda nada
-de la instancia, que retires la declaración con `dcctl instances release <id>`, que no destruye
+media instancia nueva sobre media instancia antigua. Para reanudar el desmontaje, ejecuta
+`dcctl destroy <provider> <id>`. Si estás seguro de que no queda nada de la instancia,
+retira la declaración con `dcctl instances release <id>`, que no destruye
 nada.
 :::
 

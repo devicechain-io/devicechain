@@ -52,7 +52,8 @@ The parts of the form, from top to bottom:
 
 - **Start from a preset** fills the form with a common alert. It is described in the next section.
 - **Rule type** decides what the rule detects: Threshold, Duration, Absence, Connectivity, Windowed
-  aggregate, Rate of change, Repeating or Area correlation. Each type shows its own fields. The
+  aggregate, Rate of change, Repeating, Area correlation or **Gate crossing (Preview)**. Gate crossing
+  requires 3D areas. Each type shows its own fields. The
   [condition types](/concepts/event-processing#condition-types) section explains each one.
 - **Severity** is optional unless the rule raises an alarm, in which case the alarm carries it.
 - **Enabled** turns the rule on or off without deleting it.
@@ -67,8 +68,8 @@ The parts of the form, from top to bottom:
   rules cannot carry actions. A **Send command** action also takes an optional **Expires after**
   (for example `15m` or `2h`, from one minute to seven days). It bounds how long the command may
   wait for the device, counted from the moment the rule fires; leave it empty to keep the platform
-  default of seven days. A value outside that range, or one that is not a duration, is refused when
-  you save the rule.
+  default of seven days. You can save an invalid duration in a draft. If the rule is enabled,
+  you must correct it before you can publish the profile.
 
 As you type, the form asks the compiler whether the rule is valid and shows the answer under the
 fields, for example **The rule compiles. ✓** or the compiler's error. Below that sit a **Preview

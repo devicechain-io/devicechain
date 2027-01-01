@@ -5,8 +5,10 @@ package model
 
 import (
 	"context"
+	"math"
 	"os"
 
+	"github.com/devicechain-io/dc-microservice/geo"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -51,6 +53,24 @@ func BuildingV3Writes() bool {
 func BuildingsPreview() bool {
 	on, _ := BuildingsPreviewEnabled(os.Getenv)
 	return on
+}
+
+func BuildingRoomFencesEnabled(getenv func(string) string) (bool, error) {
+	on, err := fleetPreviewEnabled(getenv, "DC_BUILDINGS_ROOM_FENCES")
+	if err != nil || !on {
+		return false, err
+	}
+	return BuildingsPreviewEnabled(getenv)
+}
+
+func (api *Api) RoomFencesPreview() bool {
+	on, _ := BuildingRoomFencesEnabled(os.Getenv)
+	return on && api.Zones3D
+}
+
+// ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
+func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
+	return api.snapshotScale.confirm(ctx)
 }
 
 func (Building) DefaultOrder() string { return "buildings.created_at DESC, buildings.token ASC" }
@@ -98,4 +118,34 @@ func (plan *buildingPlan) ground() *planFloor {
 		}
 	}
 	return nil
+}
+
+// Resolve identifiers in this tenant. editPlacement rechecks both rows
+// under lock, including the version that selected the room and floor.
+func (api *Api) BuildingPlacement(ctx context.Context, token string, edit PlacementEdit, key string, point *geo.Local) (int64, error) {
+	b, err := api.buildingByToken(ctx, token, false)
+	if err != nil {
+		return 0, err
+	}
+	edit.Target.BuildingId = b.ID
+	if edit.DeviceId, err = api.deviceIdByToken(ctx, edit.DeviceToken); err != nil {
+		return 0, err
+	}
+	if point == nil {
+		return api.UnplaceDevice(ctx, edit)
+	}
+	// Bound before narrowing to int32. The model checks the rounded point against the room.
+	if !(math.Hypot(point.X, point.Y) <= geo.MaxBoxDistanceM && point.Z >= 0 && point.Z <= geo.MaxBoxSideM) {
+		return 0, &InvalidArgumentError{Msg: "invalid local point"}
+	}
+	if b.PublishedVersion == nil || *b.PublishedVersion != edit.Target.Version {
+		return 0, ErrBuildingConflict
+	}
+	var room BuildingSpace
+	if err := api.RDB.DB(ctx).Select("floor_key").Where("building_id = ? AND version = ? AND space_key = ?", b.ID, edit.Target.Version, key).First(&room).Error; err != nil {
+		return 0, err
+	}
+	xy := planPoint{point.X, point.Y}.mm()
+	return api.PlaceDevice(ctx, edit, PlacementPoint{FloorKey: room.FloorKey, SpaceKey: key,
+		XMm: int32(xy.x), YMm: int32(xy.y), ZMm: int32(math.Round(point.Z * 1000))})
 }

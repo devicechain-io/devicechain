@@ -15,8 +15,8 @@ It is for anyone new to the console. Read it once, and the later chapters will m
 
 ## The home page
 
-After you sign in, you land on the home page. It welcomes you by name and shows how many
-**Devices** your tenant has. With `state:read`, it also shows how many are **Online** and
+After you sign in, the home page welcomes you by name. With tenant-wide `device:read`, it shows
+how many **Devices** your tenant has. With tenant-wide `state:read`, it shows how many are **Online** and
 **Offline**; devices that have never reported count in neither. With `alarm:read`, it shows the
 number of active alarms for each severity. Select a count to open the list behind it.
 
@@ -103,12 +103,12 @@ the entry reads **Unavailable** and can only be removed; it comes back if your a
 Every page has a header bar. On the left it says where you are: the section, the list and, on a
 detail page, the record that is open. The name of the list takes you back to it.
 
-At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
+At the far right, the tenant chip shows the tenant name. On larger screens, select the ID below it to copy it. If the tenant has no name, you see its ID instead.
 
 <GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'Acme Properties' and, below it, the ID 'sim-acme' in a monospace font with a copy icon." />
 
 If your tenant has uploaded a logo, the chip shows the logo in place of the building icon.
-If your access is limited to some of the tenant's customers, the chip also shows those customers and your role, for example **Acme · viewer**.
+If your access is limited to customers or device groups, the chip also shows those customers or groups and your roles, for example **Acme · viewer**.
 Everything you see and change in the console belongs to this tenant. To work in a different
 tenant, sign out and choose it when you sign in again.
 

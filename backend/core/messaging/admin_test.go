@@ -234,6 +234,42 @@ func TestTheAdministratorCreatesOnlyWhatTheDeployedAreasOpen(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrStreamNotFound, "no deployed area holds a lease")
 }
 
+// Model v2.1 with the existing DETECT handles and shared advisory list. Both
+// managers stay connected through reconciliation, as during a rolling upgrade.
+func TestCalculatedAveragesRollingUpgrade(t *testing.T) {
+	ctx := context.Background()
+	srv := startEmbeddedServer(t)
+	admin := adminOn(t, srv)
+	areas := []string{"event-processing", "device-state", "event-management"}
+	_, err := admin.ReconcileBroker(ctx, areas) // the switch is off
+	require.NoError(t, err)
+	name := StreamName("test", "calculated-averages")
+	startExistingHandles := func() {
+		t.Helper()
+		pod := deployedOn(t, srv, "event-processing")
+		pod.RecordMaxDeliveries(recordNothing)
+		_, err := pod.NewReader(streams.DerivedEvents)
+		require.NoError(t, err)
+		_, err = pod.NewWriter(streams.DerivedEvents)
+		require.NoError(t, err)
+		require.NoError(t, pod.Start(ctx))
+		t.Cleanup(func() { _ = pod.Stop(ctx) })
+	}
+
+	startExistingHandles() // v2.2 with averages off, before the v2.2 hook
+	_, err = admin.js.StreamInfo(name)
+	require.ErrorIs(t, err, nats.ErrStreamNotFound)
+	require.NoError(t, admin.EnableOptionalStreams(streams.CalculatedAverages))
+	_, err = admin.ReconcileBroker(ctx, areas)
+	require.NoError(t, err)
+	startExistingHandles() // v2.1 restarting beside the first pod
+	info, err := admin.js.StreamInfo(name)
+	require.NoError(t, err)
+	require.Equal(t, []string{"test.*.calculated-averages"}, info.Config.Subjects)
+	require.Zero(t, info.State.Msgs)
+	require.Zero(t, info.State.Consumers)
+}
+
 func TestReconcilingTwiceChangesNothing(t *testing.T) {
 	srv := startEmbeddedServer(t)
 	admin := adminOn(t, srv)

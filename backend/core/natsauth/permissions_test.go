@@ -334,6 +334,19 @@ func TestOnlyDeclaredWritersCanPublishIntoAStream(t *testing.T) {
 	}
 }
 
+func TestCalculatedAveragesGrants(t *testing.T) {
+	const suffix = "calculated-averages"
+	name := messaging.StreamName(permInstance, suffix)
+	subject := permInstance + ".acme." + suffix
+	for area, p := range allAreaPermissions(t) {
+		require.Equal(t, area == "event-processing", p.publishes(subject), "%s publish", area)
+		require.Equal(t, area == "event-management", p.subscribes(subject), "%s live", area)
+		durable := messaging.DurableName(permInstance, area, suffix)
+		next := "$JS.API.CONSUMER.MSG.NEXT." + name + "." + durable
+		require.Equal(t, area == "device-state" || area == "event-management", p.publishes(next), "%s pull", area)
+	}
+}
+
 // Nobody publishes where a device does: a subject in the device-events namespace is what makes an
 // event the broker's statement of which device it came from.
 func TestNoAreaCanPublishIntoTheDeviceEventsNamespace(t *testing.T) {

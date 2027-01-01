@@ -117,7 +117,7 @@ El token se envía solo en la cabecera. No lo pongas en la URL, donde quedaría 
 
 ## 4. Registra los dispositivos por DevEUI {#4-devices}
 
-DeviceChain encuentra el dispositivo al que se refiere un uplink mediante un **alias** de dispositivo que contiene su DevEUI. Crea un dispositivo del tipo del paso 1 para cada sensor, con el alias `lorawan.deveui`. En la consola, usa el campo **Alias** del formulario del dispositivo: **Añadir alias**, **DevEUI LoRaWAN** y los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. Con GraphQL:
+DeviceChain encuentra el dispositivo al que se refiere un uplink mediante un **alias** de dispositivo que contiene su DevEUI. Crea un dispositivo del tipo del paso 1 para cada sensor, con el alias `lorawan.deveui`. En la consola, usa el campo **Alias** del formulario del dispositivo: **Añadir alias**, **DevEUI de LoRaWAN** y los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. Con GraphQL:
 
 ```graphql
 mutation {
@@ -217,7 +217,7 @@ La segunda sección acepta los uplinks de cualquier otro puerto y no guarda nada
 
 Prueba el decodificador antes de publicar. En el panel **Prueba** elige **Trama**, pega `00D75A0CE401` y pon `fPort` a 2, o elige **Cuerpo de webhook**, selecciona la integración y pega un evento completo tal como lo publica ChirpStack. Después **publica** el perfil. Un decodificador recién publicado tarda hasta un minuto aproximadamente en aplicarse.
 
-Cuando el tipo de dispositivo tiene un decodificador, es el decodificador el que decide qué se guarda. Si ChirpStack también tiene un códec, su `object` no se guarda; solo está disponible para el decodificador como `decoded`. Una decodificación que falla no guarda nada de ese uplink y queda registrada como un evento fallido con el motivo `DECODE_FAILED`; la pestaña **Decodificador** del perfil lo muestra en **Estado** y **Fallos recientes**. [Rechazos del decodificador](./payload-decoders.md#refusal-reasons) enumera los motivos.
+Cuando el tipo de dispositivo tiene un decodificador, es el decodificador el que decide qué se guarda. Si ChirpStack también tiene un códec, su `object` no se guarda; solo está disponible para el decodificador como `decoded`. Si falla la decodificación, no se guardan lecturas. La pestaña **Decodificador** del perfil cuenta todos los fallos en **Estado**. En **Fallos recientes** solo ves una muestra. Si fallan muchos uplinks a la vez, algunos se quedan sin registro `DECODE_FAILED`. [Rechazos del decodificador](./payload-decoders.md#refusal-reasons) enumera los motivos.
 
 Un decodificador de DeviceChain no es JavaScript. Es una lista de expresiones tipadas sin bucles, así que el códec JavaScript de un fabricante no se puede pegar tal cual; sus lecturas de bytes se reescriben como filas del decodificador. [Decodificadores de payload](./payload-decoders.md) y la [referencia de funciones](../reference/decoder-functions.md) describen el lenguaje.
 

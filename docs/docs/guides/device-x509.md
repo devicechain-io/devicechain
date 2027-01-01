@@ -21,7 +21,7 @@ Available over MQTT on the platform broker, and for sending events [over HTTPS](
 
 ## Mint a test CA and a device certificate {#mint}
 
-The device certificate must carry the **client authentication** extended key usage and must not be a CA. Its common name (CN) becomes the device's external id, so use the serial number or other id you want the device known by.
+The device certificate must carry the **client authentication** extended key usage and must not be a CA. When a device registers on first connect, its common name (CN) becomes its external id. Use its serial number or another id you want it known by. Pinning a certificate to an existing device leaves its external id unchanged.
 
 ```bash
 # A CA: a P-256 key and a self-signed certificate that may sign certificates.
@@ -49,7 +49,7 @@ openssl verify -CAfile ca.crt -purpose sslclient device.crt
 
 The last command must print `device.crt: OK`. Keep `ca.key` and `device.key` private. Only `ca.crt` and `device.crt` ever go to the platform.
 
-The platform accepts RSA keys of 2,048 to 8,192 bits, ECDSA on P-256 or P-384, and Ed25519, and refuses SHA-1 signatures anywhere in the chain. A 90-day lifetime is deliberate: the platform has no revocation list, so a short lifetime is how an unwanted certificate goes away by itself.
+The platform accepts RSA keys of 2,048 to 8,192 bits, ECDSA on P-256 or P-384, and Ed25519, and refuses SHA-1 signatures anywhere in the chain. A 90-day lifetime is deliberate: a short lifetime makes an unwanted certificate go away by itself, even when no revocation list names it.
 
 ## Add the CA as a trust anchor {#trust-anchor}
 
@@ -120,7 +120,7 @@ Use this for a fleet that comes off a production line with certificates already 
 2. Set `maxDevices`. Under `ALLOW_NEW`, any certificate the anchor's CA issues with a common name that no device has used registers a new device, so the cap and a narrow anchor are what bound the damage of a mistake.
 3. Start the fleet. The first time a device connects, the platform creates it with the certificate's common name as its external id, pins the certificate to it and lets it in. Later connects use the pin.
 
-The device's token is derived from its common name, which matters for the client id below. Ordinary registration on first connect creates a new device. For a pre-created device earmarked for the profile or a device whose provisioning was reset, use a pinned credential (option A).
+The device's token is derived from its common name, which matters for the client id below. Ordinary registration on first connect creates a new device. For a pre-created device earmarked for the profile, use a pinned credential (option A).
 
 To re-enroll an eligible certificate device on its existing row, follow the [`resetDeviceCertificates` procedure](../concepts/device-certificates.md#certificate-reset-and-recovery). Reconnect with a valid certificate for the same identity to register the new pin. For routine renewal on an enabled profile, see [in-place renewal](#renewal).
 
@@ -344,7 +344,7 @@ The simulator plays certificate devices: `dc-simulator --x509` mints a throwaway
 
 - **Revocation lists come from you; OCSP is optional and limited.** Upload a CA's revocation list to the trust anchor, [configure an address to fetch it from](../concepts/device-certificates.md#crl-fetch), or revoke a certificate by fingerprint; each refuses it from its next connect and also ends the open sessions it affects. After an upload or a revocation, check `sessionsEnded` in the result; a fetched list does not report it. A CA-level revocation reconnects every device under the anchor. To stop one device without revoking a certificate, disable its credential (or the device, or the anchor). An anchor can also ask the certificate's OCSP responder at connect (`ocspMode` of `ENFORCE_KNOWN` or `REQUIRE_CURRENT`; the default is `OFF`, and the instance switch `deviceManagement.callout.ocsp.enabled` is off until an operator turns it on). A revoked answer refuses that connect, but it does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](../concepts/device-certificates.md#revocation).
 - **A name-constrained CA is refused.** The trust anchor is the identity boundary.
-- **Adoption after reset.** Use a pinned certificate to restore certificate access.
+- **Adoption after a general provisioning reset.** To let an eligible device register again, reset its certificates with `resetDeviceCertificates`. Reconnect with a valid certificate for the same identity.
 - **No registration, renewal or commands over HTTPS, and no registration or renewal over LwM2M.**
 
 The [concept page](../concepts/device-certificates.md#not-supported) says why. For the broker side, including what changes when you upgrade an existing instance, see [Certificate authentication](../deployment/device-certificates.md).

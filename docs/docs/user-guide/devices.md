@@ -128,9 +128,9 @@ spreadsheet, or a file your manufacturer supplied.
    **Download failed rows** saves just the rows to fix. Fix them and import that file. Devices
    that were already created are reported as existing and left alone.
 
-With **Factory credentials**, the file carries secrets. They are sent once, are never shown or
-written to the results, and are cleared from the page when the import ends. The file itself is
-your responsibility.
+With **Factory credentials**, the file carries secrets. The console sends them when you check
+the file and again when you import it. It never displays them or includes them in the results.
+It clears them from the page when the import ends. The file itself is your responsibility.
 
 The columns, the credential modes and every outcome are described in full in
 [Importing devices from CSV](/guides/importing-devices).
@@ -515,8 +515,8 @@ The console cannot know some values, so the command leaves a placeholder for eac
 The section offers no command when the command could not work, and says what to fix instead:
 
 - The device is **disabled**. A disabled device's events are discarded when they arrive.
-- The device has no enabled, unexpired credential. By default the platform requires a credential
-  on every connection and every event. Add one in the **Credentials** section first.
+- The device has no enabled, unexpired **Access token** or **MQTT password**. Add one under
+  **Credentials**. The sample commands cannot use an X.509 certificate.
 
 A device that is not assigned to anything can send data; its events are stored.
 
@@ -564,8 +564,8 @@ This can take a few minutes.
 Do not put new hardware behind an existing device by issuing it new credentials yourself. That
 skips the closure a replacement performs: commands and updates meant for the old unit can still
 reach the new one, and the old unit's eSIM inventory stays on the device. To contain a failed or
-lost unit, disable its credentials in the **Credentials** section. That stops it from connecting and
-does nothing else.
+lost unit, choose **Disable** on its device page and confirm. The platform blocks new connections and discards
+incoming events. It holds queued commands, which can still go out when you enable the device again.
 
 After a replacement, a reading that the old device sent with QoS 2, or that your own broker held back,
 can still start a rule for the new device.

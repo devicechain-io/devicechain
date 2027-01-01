@@ -48,7 +48,7 @@ Hay dos clases de grupo:
 
 Una **faceta** es una clave de atributo que declaras como eje de clasificación para una familia, como
 `zone` para los dispositivos. Declarar una faceta hace dos cosas: la ofrece como filtro en la pantalla
-Explorar y le da un campo de valor en la pestaña **Facetas** de cada entidad.
+Explorar y le da un campo de valor en la sección **Facetas** de cada entidad.
 
 Los valores en sí viven en las entidades, no en esta pantalla. Una faceta declarada que no tiene
 valor en ninguna entidad no coincide con nada.
@@ -88,16 +88,15 @@ cualquier grupo dinámico guardado que use la faceta sigue funcionando.
 
 ### Asignar valores de faceta
 
-Para dar un valor de faceta a una entidad, ábrela y ve a su pestaña **Facetas**. Cada faceta declarada
+En un dispositivo, abre **Facetas** dentro de **Detalles**. En las demás entidades, abre la pestaña **Facetas**. Cada faceta declarada
 para esa familia aparece con su valor actual, o **Sin valor**. Escribe un valor y haz clic en
 **Guardar**, o haz clic en **Borrar** para quitarlo. Si hay grupos dinámicos que dependen de la
-faceta, la pestaña te dice en qué grupos entraría o de cuáles saldría la entidad con el cambio. La
-pestaña se describe en [Activos, clientes y áreas](./assets-customers-areas.md#facets); los
-dispositivos tienen la misma pestaña.
+faceta, el panel te dice en qué grupos entraría o de cuáles saldría la entidad con el cambio.
+Consulta [Activos, clientes y áreas](./assets-customers-areas.md#facets).
 
 Para asignar valores desde un script, usa `dcctl attr`. Direcciona una entidad por tipo (`device`,
 `asset`, `area` o `customer`) y ID, inicia sesión con la identidad que le indiques y escribe el
-mismo valor que la pestaña Facetas:
+mismo valor que la sección Facetas:
 
 ```bash
 dcctl attr set device meter-0042 floor 3 --tenant acme --email you@example.com --password <password>

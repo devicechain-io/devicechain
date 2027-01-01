@@ -55,7 +55,8 @@ for. Then choose **New integration** and fill in:
 For a generic sender, a **Where the data is** section appears:
 
 - **Identifier scheme name**: the name the sender's identifiers are stored under on devices, as the
-  alias `custom.<name>`. Use lower-case letters, digits, hyphen and underscore.
+  alias `custom.<name>`. Use 1–63 characters. Start with a lowercase ASCII letter or digit.
+  After that, you can also use hyphens and underscores.
 - **Identifier comes from**: **Header**, **Body field** or **Query parameter**. A binary body has no
   fields, so for **Generic binary** it is a header or a query parameter.
 - **Identifier location**: the header name (such as `X-Device-Id`), a JSON pointer to the field (such

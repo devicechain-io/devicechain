@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import i18n, { i18nReady, LOCALE_STORAGE_KEY, NAMESPACES, setUserLocale, SUPPORTED_LOCALES } from './config';
+import { DEFERRED } from './catalogLoaders';
 import deCatalogs from './locales/de';
 
 const files = import.meta.glob('./locales/*/*.json', { eager: true }) as Record<
@@ -29,8 +30,9 @@ describe('the de catalogs', () => {
   });
 
   it('the index ships exactly NAMESPACES, each wired to its own file', () => {
-    expect(Object.keys(deCatalogs).sort()).toEqual([...NAMESPACES].sort());
-    for (const ns of NAMESPACES) {
+    const startup = NAMESPACES.filter((ns) => !(ns in DEFERRED));
+    expect(Object.keys(deCatalogs).sort()).toEqual([...startup].sort());
+    for (const ns of startup) {
       expect((deCatalogs as Record<string, unknown>)[ns], `de/${ns} is wired to another file`).toEqual(
         bundle('de', ns),
       );

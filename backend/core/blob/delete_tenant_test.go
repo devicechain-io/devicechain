@@ -76,12 +76,12 @@ func TestS3DeleteTenantPagesThroughThePrefix(t *testing.T) {
 			IsTruncated:           aws.Bool(true),
 			NextContinuationToken: aws.String("page-2"),
 		},
-		{Contents: []s3types.Object{{Key: aws.String("inst1/acme/artifacts/a2")}}, IsTruncated: aws.Bool(false)},
+		{Contents: []s3types.Object{{Key: aws.String("inst1/acme/building-plan/plan.png")}}, IsTruncated: aws.Bool(false)},
 	}}
 	n, err := newS3(f).DeleteTenant(context.Background(), "acme")
 	require.NoError(t, err)
 	require.EqualValues(t, 3, n)
-	require.Equal(t, []string{"inst1/acme/artifacts/a1", "inst1/acme/branding-logo/l.png", "inst1/acme/artifacts/a2"}, f.delKeys)
+	require.Equal(t, []string{"inst1/acme/artifacts/a1", "inst1/acme/branding-logo/l.png", "inst1/acme/building-plan/plan.png"}, f.delKeys)
 	require.Len(t, f.listIns, 2)
 	require.Equal(t, "inst1/acme/", aws.ToString(f.listIns[0].Prefix), "the trailing slash keeps acme2 out")
 	require.Equal(t, "page-2", aws.ToString(f.listIns[1].ContinuationToken))
@@ -152,8 +152,8 @@ func TestS3DeleteTenantWholeRequestFailureIsAnError(t *testing.T) {
 
 func TestS3DeleteTenantValidatesTheWholePageBeforeDeletingAny(t *testing.T) {
 	f := &fakeS3{listPages: []*s3.ListObjectsV2Output{{Contents: []s3types.Object{
-		{Key: aws.String("inst1/acme/artifacts/a1")},
-		{Key: aws.String("inst1/globex/artifacts/g1")},
+		{Key: aws.String("inst1/acme/building-plan/ready.png")},
+		{Key: aws.String("inst1/acme2/building-plan/ready.png")},
 	}}}}
 	_, err := newS3(f).DeleteTenant(context.Background(), "acme")
 	require.Error(t, err)

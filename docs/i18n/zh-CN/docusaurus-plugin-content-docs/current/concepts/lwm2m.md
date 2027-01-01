@@ -119,7 +119,7 @@ DeviceChain 对设备的*传感器*对象实例执行 **Observe**，将每条 **
 
 ## 租户与身份 {#tenancy-and-identity}
 
-每台设备通过**经过认证的 DTLS PSK 身份**绑定到租户，连接时映射为 `(tenant, externalId)`。由于握手时就检查身份，设备绝不可能提交其他租户的流量。线上身份是不透明句柄，而不是可读的 `tenant:device` 字符串。
+DeviceChain 将每个**通过认证的 DTLS 身份**映射到配置的 `(tenant, externalId)`。设备可以使用不透明的 PSK 身份标识或客户端证书（预览）进行认证。握手时设备就已绑定到租户，因此无法代表其他租户发送流量。
 
 ## 高可用性 {#high-availability}
 

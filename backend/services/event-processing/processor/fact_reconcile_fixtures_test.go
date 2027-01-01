@@ -178,6 +178,8 @@ func newDmWorld(t *testing.T) *dmWorld {
 		&dmmodel.DeviceConfigurationRevision{}, &dmmodel.DeviceConfigurationState{}, &dmmodel.DeviceConfigurationReport{},
 		// A device delete queues its deletion fact in the same transaction (the outbox).
 		&dmmodel.PendingEntityDeletion{},
+		// It also takes the device off its building plan.
+		&dmmodel.Placement{},
 		// A device delete also redacts that device's bulk-change lines in the same transaction.
 		&dmmodel.FleetOperation{}, &dmmodel.FleetOperationLine{}, &dmmodel.FleetOperationEvent{}); err != nil {
 		t.Fatalf("migrate device-management: %v", err)

@@ -51,6 +51,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 
+import { AuthProvider } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
@@ -360,7 +361,7 @@ async function main() {
         <>
           {page}
           <div style={{ position: 'fixed', top: 0, left: 0 }} data-testid="add-widget">
-            <AddWidgetMenu registry={createBuiltinWidgetRegistry()} onAdd={() => {}} />
+            <AuthProvider><AddWidgetMenu registry={createBuiltinWidgetRegistry()} onAdd={() => {}} /></AuthProvider>
           </div>
         </>
       );

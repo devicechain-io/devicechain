@@ -458,6 +458,8 @@ func resolvedFromWire(pbevent *PResolvedEvent, deviceTypeToken, profileVersionTo
 		SourceDeviceToken:    pbevent.SourceDeviceToken,
 		DeviceIncarnation:    pbevent.DeviceIncarnation,
 		UnitGeneration:       pbevent.UnitGeneration,
+		Averages:             pbevent.Averages,
+		AverageOf:            pbevent.AverageOf,
 		RecoverySource:       pbevent.RecoverySource,
 		SenderPrincipalKind:  pbevent.SenderPrincipalKind,
 		SenderPrincipalId:    pbevent.SenderPrincipalId,

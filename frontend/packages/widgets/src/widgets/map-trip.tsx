@@ -34,7 +34,7 @@ const en = {
 const strings: Record<string, typeof en> = {
   en,
   es: {
-    oneDevice: 'La reproducción del recorrido muestra un solo dispositivo. Elija un dispositivo para este mapa.',
+    oneDevice: 'La reproducción del recorrido muestra un solo dispositivo. Elige un dispositivo para este mapa.',
     unsupported: 'Esta fuente de datos no puede leer posiciones anteriores.',
     loading: 'Cargando el recorrido…',
     none: 'No hay posiciones en este intervalo de tiempo.',

@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # Production hardening {#production-hardening}
 
 Before opening an instance to the internet, check what its public port serves, use trusted TLS
@@ -39,9 +36,11 @@ see [Profiling a service](./observability.md#profiling).
 ## Service-token authority ceiling {#service-token-ceiling}
 
 From v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` defaults to `enforce`. It governs the shared-secret mint (`/auth/service-token`) only; the area-bound mint (`/auth/area-service-token`, used by the automation area) always enforces its ceiling.
-User-management compares each authenticated, valid shared-secret mint request with the
+In both modes, `/auth/service-token` returns HTTP 403 for area-bound callers, bound service callers
+and requests for reserved service authorities. It returns HTTP 400 for unknown authorities.
+These requests never reach the ceiling check. User-management compares each remaining request with the
 authorities allowed for its caller and records the verdict on
-`devicechain_usermanagement_service_token_checks_total{caller,verdict}`. A mint outside the
+`devicechain_usermanagement_service_token_checks_total{caller,verdict}`. In `enforce` mode, a mint outside the
 caller's ceiling, with wildcard authority, or from an unknown caller returns HTTP 403 with code
 `SERVICE_TOKEN_CEILING_VIOLATION` and no token. Existing tokens remain valid until their normal
 expiration.
@@ -57,8 +56,8 @@ If you run a modified service, a duplicated area under another name, or anything
 with the shared secret, check the counter on v1.12 before you upgrade: any increase for
 `over_ceiling`, `wildcard` or `unknown_caller` is a mint that v1.13 refuses.
 
-`observe` keeps the v1.12 behaviour: the verdict is recorded and the token is issued anyway. To
-keep it, set the value to `observe` (for example in a `dcctl --values` overlay) and roll
+In `observe` mode, user-management records ceiling violations and issues the token if the request
+passed the earlier checks. To use this mode, set `observe` in a `dcctl --values` overlay and roll
 user-management; set it back to `enforce`, or remove it, to enforce again.
 
 ## Your own ingress or edge {#edge-rule}

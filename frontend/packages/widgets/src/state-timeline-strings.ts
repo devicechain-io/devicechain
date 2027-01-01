@@ -49,7 +49,7 @@ export const STATE_TIMELINE_STRINGS: ByLanguage<StateTimelineStrings> = {
   },
   es: {
     loading: 'Cargando',
-    unbound: 'Elija un dispositivo para este widget',
+    unbound: 'Elige un dispositivo para este widget',
     forbidden: ACCESS_STRINGS.es.forbidden,
     unsupported: 'Esta fuente de datos no puede leer el historial almacenado',
     failed: 'No se pudo leer el historial',

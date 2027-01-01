@@ -92,7 +92,7 @@ query { webhookSigningSecret(handle: "hooks/prod") { handle rotating } }
 
 ## Rotar un secreto
 
-La rotación nunca pierde una entrega, porque durante un tiempo firman ambos secretos.
+Mantén el secreto anterior en el receptor hasta que el emisor firme con ambos secretos.
 
 1. **Rotar.** Genera un secreto nuevo, lo devuelve una sola vez y conserva el anterior.
 
@@ -106,11 +106,11 @@ La rotación nunca pierde una entrega, porque durante un tiempo firman ambos sec
    mutation { rotateWebhookSigningSecret(handle: "hooks/prod") { secret rotating } }
    ```
 
-   A partir de ese momento, cada entrega lleva **dos** entradas en `webhook-signature`, una con el secreto nuevo y otra con el anterior. Un receptor que tenga cualquiera de los dos secretos la acepta.
+   Cuando el emisor ya tiene ambos secretos, cada entrega lleva **dos** entradas en `webhook-signature`. El receptor puede verificar cualquiera de las dos.
 
-2. **Mueve el receptor** al secreto nuevo a tu ritmo. Un verificador que pueda tener dos secretos a la vez convierte esto en un no-evento.
+2. **Configura el receptor** con el secreto nuevo. Para `httpCall`, espera un minuto a que se actualice la caché antes de dejar de aceptar el secreto anterior.
 
-3. **Termina la rotación.** El secreto anterior deja de firmar y las entregas vuelven a llevar una sola entrada.
+3. **Termina la rotación.** Cuando el emisor deja de usar el secreto anterior, cada entrega vuelve a llevar una sola firma. Con `httpCall` esto puede tardar hasta un minuto.
 
    ```graphql
    mutation { endNotificationChannelSigningRotation(token: "oncall-hook") { token signingRotationOpen } }

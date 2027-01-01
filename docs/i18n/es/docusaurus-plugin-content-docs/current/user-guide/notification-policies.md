@@ -31,8 +31,8 @@ Haz clic en **Nueva política de notificación**. El formulario pide:
 - **Nombre** y **Descripción**.
 - **Habilitado**: una política deshabilitada no envía nada y descarta las notificaciones que
   estuviera reteniendo por las horas de silencio.
-- **Limitación (segundos)**: el tiempo mínimo entre notificaciones sobre la misma alarma. Déjalo en
-  blanco para no limitar.
+- **Limitación (segundos)**: el tiempo mínimo entre notificaciones sobre la misma alarma. Si aumenta la
+  severidad de la alarma, se omite este límite. Déjalo en blanco para no limitar.
 - **Escalar tras (segundos)** y **Escaladas máximas**: cuánto espera una alarma sin reconocer antes
   de notificarse de nuevo, y cuántas veces. Consulta
   [Limitación y escalada](../guides/notification-channels.md#throttling-and-escalation).

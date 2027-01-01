@@ -83,9 +83,9 @@ func TestResetRetriesFailedDurableRecreationAcrossTerms(t *testing.T) {
 	first.ResolvedEventsReader = failedRecreation{reader, deleteErr}
 	require.NoError(t, first.restore(ctx))
 	require.ErrorIs(t, first.replayToHead(), deleteErr)
-	_, found, err := store.Load(ctx, "singleton")
+	row, found, err := store.Load(ctx, "singleton")
 	require.NoError(t, err)
-	require.False(t, found, "the reset must have committed before the failure")
+	require.True(t, found && row.StreamSeq == 0, "the reset must have committed before the failure")
 	nmgr.Conn().Close()
 
 	// Only the first event can be recovered by startup replay. The rest need live delivery.

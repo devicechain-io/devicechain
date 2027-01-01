@@ -113,7 +113,7 @@ Do not repeat the first command without `--dry-run`: it would search again, and 
 - An event that is already stored is reported as **Already stored** and is not added again.
 - When only part of an event is in history, or history holds another value for one of its readings, the event is refused and nothing is written.
 - If a device's clock ran ahead and the allowed clock difference was changed after the event failed, replay can store a second copy of a reading under another time.
-- Each tenant can have 100 events waiting, and at most 10 a second are replayed.
+- Each tenant can have 100 events waiting. You can make up to 10 replay attempts in a row. You regain one attempt every tenth of a second, up to a maximum of 10.
 - Finished replays are removed from the list after about 80 days.
 - Replayed readings do not count against the tenant's ingest limit a second time.
 - A reading that failed before it reached its device is filed under the customers and groups the device has at the time of the replay.

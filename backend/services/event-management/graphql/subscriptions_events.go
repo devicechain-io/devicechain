@@ -19,47 +19,55 @@ import (
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/rs/zerolog/log"
 	"strconv"
+	"strings"
 )
 
 // Factories are test seams, replaced only before creating a hub.
-var measurementLiveOpener = func(nmgr *messaging.NatsManager) messaging.LiveOpener {
+var measurementLiveOpener = func(nmgr *messaging.NatsManager, suffix string) messaging.LiveOpener {
 	return func(ctx context.Context, tenant string) (<-chan messaging.Message, error) {
+		// Keep both broker roles visible to the catalog check.
+		if suffix == streams.CalculatedAverages {
+			return nmgr.SubscribeLive(ctx, tenant, streams.CalculatedAverages)
+		}
 		return nmgr.SubscribeLive(ctx, tenant, streams.ResolvedEvents)
 	}
 }
 var measurementDecode = decodeMeasurements
-var measurementDropHook func()
+var measurementDropHook func(string)
 
 // InitLiveSubscriptionMetrics runs once during process initialization, never per connection.
 func InitLiveSubscriptionMetrics(ms *core.Microservice) {
-	counter := ms.NewCounterVec("live_subscription_dropped_total", "Live values dropped for slow subscribers.", []string{"suffix"}).WithLabelValues(streams.ResolvedEvents)
-	measurementDropHook = counter.Inc
+	counter := ms.NewCounterVec("live_subscription_dropped_total", "Live values dropped for slow subscribers.", []string{"suffix"})
+	measurementDropHook = func(suffix string) { counter.WithLabelValues(suffix).Inc() }
 }
 
-func measurementHub(nmgr *messaging.NatsManager) *messaging.LiveHub[*resolvedevent.ResolvedEvent] {
-	return messaging.SharedLiveHub(nmgr, streams.ResolvedEvents, func() *messaging.LiveHub[*resolvedevent.ResolvedEvent] {
-		hub := messaging.NewLiveHub(streams.ResolvedEvents, measurementLiveOpener(nmgr), measurementDecode, messaging.DefaultMaxLiveSubscribersPerTenant)
-		hub.OnDrop(measurementDropHook)
+func measurementHub(nmgr *messaging.NatsManager, suffix string) *messaging.LiveHub[*resolvedevent.ResolvedEvent] {
+	return messaging.SharedLiveHub(nmgr, suffix, func() *messaging.LiveHub[*resolvedevent.ResolvedEvent] {
+		hub := messaging.NewLiveHub(suffix, measurementLiveOpener(nmgr, suffix), measurementDecode, messaging.DefaultMaxLiveSubscribersPerTenant)
+		if measurementDropHook != nil {
+			hub.OnDrop(func() { measurementDropHook(suffix) })
+		}
 		return hub
 	})
 }
 
 func decodeMeasurements(msg messaging.Message, tenant string) []messaging.Keyed[*resolvedevent.ResolvedEvent] {
 	var values []messaging.Keyed[*resolvedevent.ResolvedEvent]
+	average := strings.HasSuffix(msg.Subject, "."+streams.CalculatedAverages)
 	for _, value := range eventValues(msg, tenant) {
 		resolved, err := resolvedevent.UnmarshalResolvedEvent(value)
 		if err != nil {
 			log.Debug().Err(err).Msg("subscription: skipping undecodable resolved event")
 			continue
 		}
-		if resolved.EventType == eventtype.Measurement {
+		if resolved.EventType == eventtype.Measurement && (resolved.AverageOf != nil) == average {
 			values = append(values, messaging.Keyed[*resolvedevent.ResolvedEvent]{Key: resolved.SourceDeviceToken, Value: resolved})
 		}
 	}
 	return values
 }
 
-// MeasurementStream shares one live resolved-events feed per tenant, decoding once
+// MeasurementStream shares one live feed per tenant and suffix, decoding once
 // and dispatching by device before applying each caller's scope and name filters.
 // The last client disconnect tears down the tenant's feed.
 //
@@ -117,17 +125,29 @@ func (r *SchemaResolver) MeasurementStream(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	live, err := measurementHub(nmgr).Subscribe(ctx, tenant, keys)
+	live, err := measurementHub(nmgr, streams.ResolvedEvents).Subscribe(ctx, tenant, keys)
 	if err != nil {
 		return nil, err
 	}
-
+	// A core NATS subscription can listen before JetStream exists. Each feed
+	// has its own queue and drop budget. Only the resolved feed owns the session.
+	averageHub := measurementHub(nmgr, streams.CalculatedAverages)
+	feedCtx, cancel := context.WithCancel(ctx)
 	out := make(chan *MeasurementEventResolver)
-	go func() {
-		defer close(out)
+	forward := func(feed <-chan []*resolvedevent.ResolvedEvent) {
 		// Hub values, Payload and Entries are shared and must remain read-only.
 		// measurementFromResolved builds fresh models; identity derivation only reads payloads.
-		for batch := range live {
+		for {
+			var batch []*resolvedevent.ResolvedEvent
+			var ok bool
+			select {
+			case batch, ok = <-feed:
+				if !ok {
+					return
+				}
+			case <-feedCtx.Done():
+				return
+			}
 			for _, resolved := range batch {
 				if !inScope(scope, resolved) {
 					continue
@@ -148,13 +168,29 @@ func (r *SchemaResolver) MeasurementStream(ctx context.Context, args struct {
 						}
 						select {
 						case out <- &MeasurementEventResolver{M: me, S: r, C: ctx}:
-						case <-ctx.Done():
+						case <-feedCtx.Done():
 							return
 						}
 					}
 				}
 			}
 		}
+	}
+	averagesDone := make(chan struct{})
+	go func() {
+		defer close(averagesDone)
+		averages, err := averageHub.Subscribe(feedCtx, tenant, keys)
+		if err != nil {
+			log.Debug().Err(err).Msg("Optional live averages unavailable")
+			return
+		}
+		forward(averages)
+	}()
+	go func() {
+		forward(live)
+		cancel()
+		<-averagesDone
+		close(out)
 	}()
 	return out, nil
 }
@@ -257,9 +293,19 @@ func measurementFromResolved(tenant string, e *resolvedevent.ResolvedEvent,
 		AltId:        rdb.NullStrOf(e.AltId),
 		EventType:    e.EventType,
 	}
-	eventId, err := model.DeriveEventIdForPayload(tenant, &parent, e.Payload)
-	if err != nil {
-		return model.MeasurementEvent{}, err
+	// The derived-only payload cannot reproduce the original event's identity.
+	var eventId []byte
+	if ref := e.AverageOf; ref != nil {
+		if !mx.Derived || len(ref.EventId) != model.EventIdSize || ref.StreamSeq == 0 {
+			return model.MeasurementEvent{}, fmt.Errorf("invalid average reference or reading")
+		}
+		eventId = ref.EventId
+	} else {
+		var err error
+		eventId, err = model.DeriveEventIdForPayload(tenant, &parent, e.Payload)
+		if err != nil {
+			return model.MeasurementEvent{}, err
+		}
 	}
 	// Stamped onto the PARENT before the request is built, not merely onto the row: a
 	// payload identity is scoped to its event, and it reads that scope from the embedded

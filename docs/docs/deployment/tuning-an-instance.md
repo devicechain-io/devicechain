@@ -89,7 +89,7 @@ setting such as `shutdownDrainSeconds` reaches the configuration document as wel
 
 ## What you can set {#tunable}
 
-An overlay may set only the values below. Anything else is refused.
+The table lists common overlay settings. `dcctl` accepts some more, for example `claimReadinessCensus.enabled`, `buildingsPreview.enabled` and `usageReports`. It refuses any setting it does not accept.
 
 | Values | What they control |
 | --- | --- |
@@ -119,10 +119,11 @@ An overlay may set only the values below. Anything else is refused.
 | `delegatedAlarmAckPreview.enabled` | Whether a customer's members may propose [alarm acknowledgements](../reference/graphql-api.md) for a second person to approve (Preview), off by default. Enable it in an upgrade of its own after every user-management and device-management pod runs v2.0 or later |
 | `outcomeIntentsPreview.enabled` | Outcome intents (Preview) are off by default. Enable only after all automation and device-management pods run v2.2 or later and acting intents are on. They need the [automation area](./automation-area.md#enable), and each tenant must also [allow review](../guides/intents.md#intent-promotion-review). After you turn it off, open permits end within about five minutes. Leave it off at least that long before you turn it on again. Otherwise an outcome that was already started may continue without a new review and start. Changes already sent may still take effect. |
 | `instance.config.infrastructure.messaging.envelopes.resolved`, `.inbound`, `.inboundLingerMillis` | Whether events are written as envelopes, off by default |
-| `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Token audiences are always enforced. Leave enforcement unset or set it to `enforce`; `v1.4` refuses `observe`. `externalResources` lists resource servers outside the platform. The chart derives and owns the other two keys. |
+| `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Token audiences are always enforced. Leave enforcement unset or set it to `enforce`; `v1.4` refuses `observe`. If you set `unscopedClientCredentials` here, use `observe`. `externalResources` lists resource servers outside the platform. The chart derives `areaBaseUrl` and `mcpResources`. |
 | `instance.config.infrastructure.mcp.commandProposals` | FIXED, default off. Turns on agent command proposals (Preview). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key. While it is off, command-delivery refuses command proposals and approvals; rejecting, reading, expiry and the kill path keep working, and MCP offers `propose_command` only while it is on. |
 | `automationPackagesPreview.enabled` | Whether people may export alarm rules of a published profile as a file and apply such a file to another profile (Preview), off by default. Enable it after every pod runs a release that has it |
 | `gatewayConfigPreview.enabled` | Whether device-management delivers a device's configuration through the gateway it is assigned to (Preview), off by default. Keep it off until every pod and every participating edge agent runs a release that has it. Enable it in an upgrade of its own, then set `childConfiguration` on the edge agents. On, it adds the `gateway-desired` stream, which reserves 128 MiB of JetStream storage on each broker server that holds a replica (16 MiB with `--compact`): the [sizing table](./observability.md) row for 10,000 events a second then needs 23Gi. Turned off again, the stream and its reservation stay |
+| `liveAveragesPreview.enabled` | Whether a profile whose calculated metric averages over a time window can be published (Preview), off by default. Enable it in an upgrade of its own, after every pod runs v2.2 or later: `dcctl upgrade` refuses it while an older pod runs, or when the message broker's volume has no room for the stream it adds (up to 1 GiB). Turning it off refuses the next publish; averages that are already published keep running, and the stream and its reservation stay |
 | `eventSources.ingestMetering` | Opt-in lag-credited ingest metering; see [Ingest metering](#ingest-metering). Default `legacy` |
 | `eventSources.deviceHttps` | The HTTPS address for [devices with a client certificate](../guides/device-x509.md#https) (Preview): the TLS Secret that opens it, and its load balancer's annotations and allowed source ranges. Off by default |
 | `brokerAdmin.allowCeilingShrink` | Lets one upgrade lower a stream ceiling below what the stream holds. Set it for that upgrade and remove it after |
@@ -226,7 +227,7 @@ readings per second.
   `max_wal_size` to at least 1.9 × `checkpoint_timeout` (900 seconds by default) × the log rate in
   bytes per second. Measure the rate on your own store (`wal_bytes` in `pg_stat_wal`, over a
   window); it depends on row width and indexes. Worked example from a GKE benchmark: with the
-  default 13 GiB limit the event store checkpointed on the clock at 8,000 MQTT events a second
+  13 GiB limit used in the test, the event store checkpointed on the clock at 8,000 MQTT events a second
   (9.4 MB/s of log), but at 12,000 a second (15.3 MB/s) it requested a checkpoint instead of
   waiting for the timer, because 15 MB/s writes about 7 GB in under eight minutes. MB/s here
   means 10^6 bytes a second. At 15.3 MB/s the rule gives 1.9 × 900 × 15.3 MB/s = 26.2 GB, which is

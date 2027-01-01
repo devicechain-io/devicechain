@@ -336,7 +336,11 @@ func (api *Api) MergeLatestLocations(ctx context.Context, deviceToken string, in
 
 // ProjectionUpdate is everything one resolved event contributes to the projection.
 type ProjectionUpdate struct {
-	Incarnation  uint64
+	Incarnation uint64
+	LatestOnly  bool // a delayed calculation contributes children without a heartbeat
+	// Waiting is set for a LatestOnly update alone. The merge writes to it whether the update was left
+	// out because the device's row is not known to be this incarnation's.
+	Waiting      *bool
 	Tenant       string
 	DeviceToken  string
 	OccurredAt   time.Time
@@ -510,7 +514,7 @@ func mergeTenantBatch(tdb *gorm.DB, devices map[string][]int, updates []Projecti
 			if updates[i].Incarnation != updates[idx[0]].Incarnation {
 				claims = true // mixed incarnations must fold in arrival order
 			}
-			if updates[i].Presence != nil {
+			if updates[i].Presence != nil || updates[i].LatestOnly {
 				claims = true
 			}
 		}
@@ -672,6 +676,16 @@ func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, 
 	for _, i := range devices[row.DeviceToken] {
 		u := updates[i]
 		if staleIncarnation(row.Incarnation, u.Incarnation) {
+			continue
+		}
+		if u.LatestOnly {
+			// The independent stream may beat the first report after a replacement: that report
+			// resets the live view first. A row without an incarnation may still be the previous
+			// device's, with its owners, until a report or the orphan sweep settles whose it is.
+			*u.Waiting = row.Incarnation != eventIncarnation(u.Incarnation)
+			if !*u.Waiting {
+				accepted = append(accepted, i)
+			}
 			continue
 		}
 		if row.Incarnation.Valid && u.Incarnation > uint64(row.Incarnation.Int64) {

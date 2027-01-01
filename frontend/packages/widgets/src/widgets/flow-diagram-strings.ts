@@ -32,10 +32,10 @@ const en = {
 const strings: Record<string, typeof en> = {
   en,
   es: {
-    noEntries: 'Añada las entradas de este diagrama: primero el origen y luego sus partes.',
+    noEntries: 'Añade las entradas de este diagrama: primero el origen y luego sus partes.',
     many: 'Un diagrama tiene como máximo 24 entradas.',
     incomplete: (n) => `La entrada ${n} necesita un nombre, un dispositivo y una medición.`,
-    duplicate: (name) => `Dos entradas se llaman «${name}». Dé a cada entrada su propio nombre.`,
+    duplicate: (name) => `Dos entradas se llaman «${name}». Da a cada entrada su propio nombre.`,
     parent: (name) => `«${name}» forma parte de una entrada que no está en la lista.`,
     cycle: (name) => `«${name}» es, a través de otras entradas, parte de sí misma.`,
     deep: (name) => `«${name}» está a demasiada profundidad: un diagrama tiene como máximo 4 niveles.`,
@@ -51,7 +51,7 @@ const strings: Record<string, typeof en> = {
     excess: (name, amount) => `Las partes de ${name} suman ${amount} más de lo que midió.`,
     noTotal: (name, amount) => `${name} no tiene una cantidad propia. Sus partes suman ${amount}.`,
     share: (percent, name) => `${percent} de ${name}`,
-    hint: 'Señale un flujo o use las teclas de flecha para leerlo.',
+    hint: 'Señala un flujo o usa las teclas de flecha para leerlo.',
     entry: 'Entrada',
     partOf: 'Parte de',
     amount: 'Cantidad',

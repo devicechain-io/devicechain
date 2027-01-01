@@ -103,8 +103,8 @@
       "translationSha256": "d5bd343edadd73150870463670d14d3215ec47b183e0dc76c14b672a29c9ac65"
     },
     "deployment/alert-runbook.md": {
-      "sourceSha256": "b1205ddd2cd196c8ec5f6205c7c3012ab1e77f7f461aa7ed41de475b920c2db7",
-      "translationSha256": "b20407404cc033db0171c139a920ae0be26dfa787a6a9f78e0232ea03bcf180f"
+      "sourceSha256": "6aea3ecfd819e7f0e6a0e1cc9c9a4e37993fc91371f4159834aadb07e4f44afc",
+      "translationSha256": "99013dea6792f32528ee6fe9ab24a942d051840adc08f7110953eef3d5f253fa"
     },
     "deployment/automation-area.md": {
       "sourceSha256": "2c77f2760553886db296bd2d49572afd23dce56219575c39f738cddef5a90aa2",
@@ -131,16 +131,16 @@
       "translationSha256": "0fc8b7574fca456970fa8c57947794fbd0619b0a014ca5ec80c41260a819b5f7"
     },
     "deployment/disaster-recovery.md": {
-      "sourceSha256": "af84d7bb2f54ca45d4a1eb788299e320cb7eefbd20fbae24012a7b5654ab18f8",
-      "translationSha256": "d55b419009d77a5f7d7d05e0bca309cfa092f1c9028ec9039cbf95692201ab58"
+      "sourceSha256": "0a21c4162654f657402831f7811c7df731df4e193f285efdda3990fc440b9d15",
+      "translationSha256": "67cdffdf93ac063e01aa932c58f2a04f22f8a9a0de118be1419b935de8fbd99e"
     },
     "deployment/edge-services.md": {
       "sourceSha256": "f9f1b67f60dde49a491e3b2b6e45cef1fac9d6ca8993c50850aff7428a76e06c",
       "translationSha256": "de55679073da2ec22c437ac49b8b0c1fe846970fe0444626ce56a2de1387f60e"
     },
     "deployment/fleet-manager.md": {
-      "sourceSha256": "b1817f16915a2fa85ee6f401894974bfb7ff43741482b6b4dcbcef99b6995554",
-      "translationSha256": "c8843e8a1c6ae9af9892f1bb188591018e76dfb33274eb29ff0dc0bc0c130eb0"
+      "sourceSha256": "1fda8f6cec148faa48ff61af390c0cc7a20b78522287e5c42f9df23dc3b0c977",
+      "translationSha256": "76d5d3177ad3fa5caedb9eb302a3d24b5c11a57c2cc937fed73155ef86a1e9f2"
     },
     "deployment/fleet-provider-databases.md": {
       "sourceSha256": "4f6f828ed08936db94333c2628bf015319521136807e1fc6fdc390298df9e3cf",
@@ -179,8 +179,8 @@
       "translationSha256": "d2e2cbd1362a56c5c8936066d3d43ed9509ccdaf9128e83d12fb57eaaa626440"
     },
     "deployment/production-hardening.md": {
-      "sourceSha256": "40d658697b27f89ba4800916af7ebdea4cfa7c46d5978bf3630184feee9ea1f9",
-      "translationSha256": "4aa2db4575e71cc2e1616b8544632667513f10e50d29cf28857de4b2e653e366"
+      "sourceSha256": "5c6f6feed56b07cc9202ad1c0b5216560129655f826e38eb48f784f74f7951c3",
+      "translationSha256": "677bdfbd69f78b5b7af934fddefd1de752968f3b4d05b7a2009922446ba9b91e"
     },
     "deployment/releases-and-upgrades.md": {
       "sourceSha256": "ef2a7df463a4658a1ed93230280003b787fac0c52ced04f155fac10e07c19529",
@@ -363,8 +363,8 @@
       "translationSha256": "aee6f7037ebd63131dbc3596b14a55d0b5bc4f6114b7981ae0f66ee361fbccb1"
     },
     "guides/writing-a-custom-widget.md": {
-      "sourceSha256": "00d597c94994269dea6c9199222174b5650f6c94a2569b101fe86d84be00a242",
-      "translationSha256": "699c83d124bbed19a549e2f2cdd1302d5b680ca80757e37e73eeb147422d375a"
+      "sourceSha256": "d9969eb87c5dff2657abb22b6c2b4631a9777b25a03dff047c980ed36813e5f3",
+      "translationSha256": "410357e81e9e1e1da4c6a42347746086684e68ee28a40ca51f03654c8a6f9501"
     },
     "intro.md": {
       "sourceSha256": "c860726da0d5e6eaa2e83edef1ba914bde36b1d32a2931aedab40a9591d69a8d",
@@ -399,8 +399,8 @@
       "translationSha256": "ba7d34e37baf281a11ec5704a9234f255edf1c221a81a77afff44d7729c51634"
     },
     "reference/graphql-api.md": {
-      "sourceSha256": "1b45942f856ab4d056f6f7e4e62fb998a023d0970b91af8605c23badc0f35a7a",
-      "translationSha256": "0fee8a923d2ac53e17bf6afb6ab3729c5f39e9814ed60d991ebe7f95802e536c"
+      "sourceSha256": "b2c481945d5d431901c7aa67f37393a4e1829760748383fb4f4a4f445604bafc",
+      "translationSha256": "ad9e6f5f5173c89f97db30dafa2f519e2d5efe5560f11e76b7b8979d78e2efa9"
     },
     "reference/install-events.md": {
       "sourceSha256": "75409a7fbc5bc367a1109f43e67a03b5f204073f09dbe537bddcd5487b428f88",

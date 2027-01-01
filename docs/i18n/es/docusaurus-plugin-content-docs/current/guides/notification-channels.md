@@ -339,7 +339,7 @@ En la consola, las horas de silencio se editan en la página **Supervisión → 
 
 ## Registro de entregas {#delivery-ledger}
 
-Cada intento de enviar la notificación de una alarma por un canal queda registrado en el **registro de entregas** del inquilino, de modo que «¿se avisó realmente de esta alarma, a quién y, si no, por qué?» tiene respuesta. Consúltalo con `notificationAttempts` (requiere `notification:read`):
+El **registro de entregas** del inquilino muestra los destinatarios y el resultado de cada intento de notificación de alarma registrado. Pueden faltar entradas si se llena la cola o falla la escritura. Consúltalo con `notificationAttempts` (requiere `notification:read`):
 
 ```graphql
 query {
@@ -352,7 +352,7 @@ query {
 }
 ```
 
-Cada registro es un intento, del más reciente al más antiguo. Un canal con tres intentos permitidos que falla dos veces y luego entrega deja tres registros: `FAILED` (intento 1), `FAILED` (intento 2) y `SENT` (intento 3). Filtra por `alarmToken`, `channelToken` o `status`, y por tiempo con `since` y `until` (RFC 3339).
+Cada registro es un intento, del más reciente al más antiguo. Un canal con tres intentos permitidos que falla dos veces y luego entrega suele dejar tres registros: `FAILED` (intento 1), `FAILED` (intento 2) y `SENT` (intento 3). Filtra por `alarmToken`, `channelToken` o `status`, y por tiempo con `since` y `until` (RFC 3339).
 
 | `status` | Significado |
 | --- | --- |
@@ -379,6 +379,6 @@ Tres propiedades a tener en cuenta:
 2. **Crea una política** cuyas reglas mapeen las severidades que te interesan a ese canal.
 3. **Levanta una alarma real.** Dispara una regla de detección en un dispositivo de prueba (consulta [Procesamiento de Eventos y Alarmas](../concepts/event-processing.md)) y confirma que llega el correo o la llamada al webhook.
 4. **Inspecciona el estado de entrega.** El servicio mantiene un registro de solo lectura por alarma de lo que ha hecho. Consulta `notificationStatesByAlarmToken(alarmTokens: [...])`, o busca con `notificationStates`. Revisa `firstNotifiedAt` y `notifyCount` y, una vez que la alarma ha permanecido sin reconocer más allá de la ventana de escalado, `escalationLevel`.
-5. **Lee el registro de entregas.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` lista cada intento de la alarma con su resultado. Un registro `FAILED` o `REFUSED` lleva `errorCode` y el `errorMessage` del proveedor; consulta [Registro de entregas](#delivery-ledger).
+5. **Lee el registro de entregas.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` muestra hasta 20 intentos registrados de la alarma, del más reciente al más antiguo. Aumenta `pageNumber` para ver los anteriores. Un registro `FAILED` o `REFUSED` lleva `errorCode` y el `errorMessage` del proveedor; consulta [Registro de entregas](#delivery-ledger).
 
 Reconocer o despejar la alarma detiene el escalado adicional. El registro de estado guarda `acknowledgedAt`/`clearedAt` junto con el historial de notificaciones. Si la alarma se despeja y su condición vuelve a darse, la plataforma reabre la misma alarma y su registro de estado empieza de nuevo para el nuevo ciclo: el escalado vuelve a funcionar hasta que ese ciclo se reconozca o se despeje.

@@ -547,17 +547,27 @@ func (s *sitepulse) Manifest() SimManifest {
 	// endpoint, which a sitepulse handshake did not need before; `dcctl sim create`
 	// always writes it.
 	manifest = resize(s.load, manifest)
-	definition, err := buildSitepulseDashboard(manifest.Expand(manifest.Seed))
+	devices := manifest.Expand(manifest.Seed)
+	definition, err := buildSitepulseDashboard(devices)
 	if err != nil {
 		// A population this scenario declares always has a plant and a dozer, so this is a
 		// programming error, not a runtime condition.
 		panic(fmt.Sprintf("sitepulse: build dashboard definition: %v", err))
+	}
+	truck, err := buildSitepulseTruckBoard(devices)
+	if err != nil {
+		panic(fmt.Sprintf("sitepulse: build haul truck board: %v", err))
 	}
 	manifest.Dashboards = []DashboardSpec{{
 		Token:       SitepulseDashboardToken,
 		Name:        sitepulseDashboardName,
 		Description: "Fleet fuel, haul-truck payload, active site alarms, machine positions and the crusher plant for the Site Pulse construction-site scenario.",
 		Definition:  definition,
+	}, {
+		Token:       SitepulseTruckBoardToken,
+		Name:        "Haul truck",
+		Description: "Replay where one haul truck drove, beside its payload and fuel.",
+		Definition:  truck,
 	}}
 	return manifest
 }

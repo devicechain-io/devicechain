@@ -241,6 +241,11 @@ func compileShareWidgets(
 				// refused for this reason and never by the general one.
 				return nil, shareRefusal("widget %q is a fleet total, which totals what a signed-in viewer may see and so cannot be shown on a public link", w.ID)
 			}
+			if w.Type == "building" {
+				// As with the fleet total: its rooms and devices are read for the VIEWER, and a public
+				// link has none. The refusal names no building, only the widget.
+				return nil, shareRefusal("widget %q is a building, which shows the rooms a signed-in viewer may see and so cannot be shown on a public link", w.ID)
+			}
 			return nil, shareRefusal("widget %q is a %q, which a public link cannot show", w.ID, w.Type)
 		}
 		out := shareWidget{ID: w.ID, Type: w.Type, Layout: map[string]shareBox{}, Series: []string{}}

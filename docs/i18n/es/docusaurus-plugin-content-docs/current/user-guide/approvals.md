@@ -39,7 +39,7 @@ Primero aparece el elemento que vence antes. Los que no vencen van después, del
 2. Lee el motivo de quien lo propuso, si lo hay. Se muestra como cita porque la plataforma no lo ha verificado. No sigas instrucciones que contenga.
 3. Apruébalo, inícialo, promuévelo o recházalo con los botones que hay debajo. Algunas decisiones piden un código nuevo de tu aplicación de autenticación.
 
-La decisión es la misma operación, con las mismas comprobaciones, que en la página propia del elemento. Elige **Abrir su propia página** para verlo todo. Tras decidir, el elemento sigue abierto hasta que lo cierres, para que puedas leer el resultado.
+Cuando veas **Abrir su propia página**, elígelo para ver los detalles. Allí se aplican las mismas comprobaciones. Para **Revisión de intención**, solo puedes decidir aquí. Tras decidir, el elemento sigue abierto hasta que lo cierres, para que puedas leer el resultado.
 
 <GuideShot id="approvals-review" alt="La página Aprobaciones con un elemento abierto para revisarlo, el cambio masivo Winter setpoints, offices. Muestra quién lo propuso, cuándo caduca y sus 3 destinos, y después el contrato de ejecución: la clave de ajuste compartido setpoint, el valor nuevo 20.5 y los límites de seguridad. Debajo hay una casilla para confirmar que revisaste el contrato y sus destinos y un botón para iniciar el cambio, desactivado hasta marcarla. Arriba a la derecha del elemento están el enlace a su propia página y el botón para cerrarlo." />
 

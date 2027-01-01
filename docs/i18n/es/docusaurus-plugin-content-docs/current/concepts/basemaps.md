@@ -28,7 +28,7 @@ Un valor procede de uno de tres niveles, del más específico al más general:
 | --- | --- | --- |
 | Anulación por superficie | Quien edite esa superficie | Las opciones del propio widget de mapa; los campos de mapa base del editor de geocercas, recordados en tu navegador |
 | **Inquilino** | Un administrador del inquilino (`basemap:write`) | Consola → **Configuración** → **Mapa** |
-| Valor por defecto de la instancia | Un operador (`settings:write`) | Consola de administración → **Ajustes** → `basemap.default` |
+| Valor por defecto de la instancia | Un operador (`settings:write`) | Consola de administración → **Configuración** → `basemap.default` |
 
 Cada nivel rellena lo que el anterior deja en blanco. Una implantación de un solo inquilino o de tipo appliance puede definir el valor una vez a nivel de instancia y olvidarse.
 
@@ -56,7 +56,7 @@ El centro y el zoom se aplican solo cuando un mapa **no tiene nada propio a lo q
 
 El guardado rechaza cualquier valor que incumpla estas reglas, porque de lo contrario cada uno fallaría en silencio más adelante.
 
-**Estas reglas se aplican solo en los niveles de inquilino e instancia.** Una anulación por superficie (la URL de mosaicos de un widget de mapa, o el campo personal del editor de geocercas) se guarda en tu navegador y nunca llega al servidor. Nada la comprueba más allá de la regla del crédito anterior. Una URL que sea `http://`, que lleve un `{s}` al estilo de Leaflet o que apunte a un JSON de estilo se acepta ahí y se entrega directamente al renderizador. El renderizador dibuja entonces mosaicos en blanco, sin mensaje y sin recurso alternativo. Si una anulación personal muestra un mapa vacío, repasa las reglas siguientes como lista de comprobación.
+**Estas reglas se aplican solo en los niveles de inquilino e instancia.** El editor de geocercas guarda tu ajuste personal en el navegador. Cuando guardas un panel, el servidor guarda con él los ajustes de cada widget de mapa. Si el mapa queda en blanco, comprueba la URL con las reglas siguientes.
 
 - **Solo `https`.** Una consola servida por HTTPS bloquea los mosaicos obtenidos por HTTP como contenido mixto, así que un origen `http://` quedaría almacenado pero nunca se representaría. Si tienes un servidor de mosaicos interno en HTTP simple, ponlo detrás de TLS.
 - **Debe ser una plantilla.** La URL necesita `{z}`, `{x}` e `{y}`, o `{bbox-epsg-3857}`, o `{quadkey}`. Sin un marcador, todos los mosaicos del mapa solicitan la misma imagen. Esa es la forma de los dos errores de copiado más habituales: la URL de un único mosaico y la URL de un JSON de estilo.

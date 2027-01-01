@@ -12,7 +12,7 @@
 import '@/i18n/lazy/devices';
 import type { TranslateFn } from '@/lib/translate';
 import { useTranslation } from 'react-i18next';
-import type { CommandParameter } from '@devicechain/dashboards';
+import { formatUnit, type CommandParameter } from '@devicechain/dashboards';
 import { isScalar } from '@devicechain/widgets';
 import { Input } from '@/components/ui/input';
 import { NumberField } from '@/components/ui/number-field';
@@ -60,7 +60,7 @@ function describe(
 ): string | undefined {
   const parts: string[] = [];
   if (param.description) parts.push(param.description);
-  if (param.unit) parts.push(t('unitHint', { unit: param.unit }));
+  if (param.unit) parts.push(t('unitHint', { unit: formatUnit(param.unit) }));
   if (param.minValue != null && param.maxValue != null) {
     parts.push(`${param.minValue}–${param.maxValue}`);
   } else if (param.minValue != null) {

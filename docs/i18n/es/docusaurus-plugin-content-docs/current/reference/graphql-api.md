@@ -5,7 +5,7 @@ title: API de GraphQL
 
 # API de GraphQL
 
-Todo servicio de DeviceChain que expone una API externa lo hace a través de **GraphQL**. Esta página
+DeviceChain ofrece API **GraphQL** y rutas HTTP para subir y descargar artefactos. Esta página
 enumera los endpoints, cómo obtener los esquemas, las convenciones que sigue toda mutación y los
 límites a los que se somete cada solicitud.
 
@@ -18,17 +18,16 @@ a una versión mayor. Los archivos de esquema publicados son la referencia autor
 
 ## Descargar los esquemas {#download-the-schemas}
 
-Todos los esquemas se publican aquí, generados a partir de los archivos que los servicios analizan al
-arrancar:
+Aquí puedes descargar una selección de los esquemas que los servicios leen al arrancar:
 
 | | |
 |---|---|
-| **Páginas de referencia** | [Referencia de los esquemas GraphQL](/reference/graphql/): una página por esquema, con cada consulta, mutación, suscripción y tipo, y su descripción |
-| **Índice** | [`/schema/index.json`](pathname:///schema/index.json) — cada área, su plano de autenticación, su endpoint y su archivo de esquema |
+| **Páginas de referencia** | [Referencia de los esquemas GraphQL](/reference/graphql/): una página por esquema publicado, con cada consulta, mutación, suscripción y tipo, y su descripción |
+| **Índice** | [`/schema/index.json`](pathname:///schema/index.json) — plano de autenticación, endpoint y archivo de esquema de cada API publicada. Las demás entradas incluyen `api: false` y una nota. |
 | **Esquemas** | `/schema/<area>.graphql`, más `-admin` para las cinco áreas que sirven un plano de administración (`user-management`, `ai-inference`, `outbound-connectors`, `event-management` y `device-management`) y `-settings` para user-management |
 
-Empieza por el índice. Nombra el plano de autenticación en el que reside cada esquema, y el token que
-acepta ese plano, para todas las áreas en un solo sitio. Cada archivo de esquema publicado abre
+Empieza por el índice. Indica el plano de autenticación y el token que acepta cada API publicada.
+Cada archivo de esquema publicado empieza
 además con un comentario que nombra su propio plano, su endpoint y su token. El plano importa porque
 una mutación de administración ofrecida a quien desarrolla sobre un inquilino es una llamada que
 nunca podrá autorizar.
@@ -72,15 +71,27 @@ son `https://<tu-host>/api/<area>/graphql`:
 | `outbound-connectors` | CRUD de conectores de salida por inquilino |
 | `notification-management` | canales y políticas de notificación |
 | `update-management` | actualizaciones por aire: el catálogo de artefactos, las asignaciones a dispositivos y los despliegues por grupo. Los perfiles `default` y `full` incluyen el área; los despliegues con `telemetry` o `ingest-only` deben habilitarla (consulta más abajo) |
-| `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural — presente solo cuando el servicio opcional de inferencia está habilitado |
+| `ai-inference` | Si habilitas el servicio, `inferRuleCandidate` genera borradores de reglas a partir de descripciones en lenguaje natural y requiere `ai:infer`. El servicio también ofrece `aiInferenceInfo`. Solo `event-processing` puede llamar a `inferSolutionCandidate`. Para preparar una solución, llama a `draftSolutionFromText` (vista previa) en `event-processing`. |
 | `automation` | Cuando el área está desplegada, `/api/automation/graphql` sirve las intenciones declaradas, las evaluaciones en sombra, los recuentos de configuración y los eventos de intención |
 
 `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
 
-El **reconocimiento delegado de alarmas (Preview)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Use `previewDelegatedAlarmAck` y pase los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulte sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
+El **reconocimiento delegado de alarmas (vista previa)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Usa `previewDelegatedAlarmAck` y pasa los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulta tus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
 
-Otros seis endpoints residen en un **plano de token de identidad separado**, no en el plano de
-inquilino. Están autorizados para el superusuario o el operador:
+Para activar la vista previa de edificios, pasa a `dcctl` con `--values` los valores del chart `buildingsPreview.enabled: true` y `fleetSnapshotScalePreview.enabled: true`.
+`buildingView` requiere `device:read` y solo devuelve las salas y los dispositivos que puedes ver. Los contornos se expresan en metros con respecto a cada sala. Sin permiso para leer posiciones de instalación, cada posición es nula y `positionWithheld` es verdadero.
+`buildingReportedPositions` recibe hasta 100 tokens de dispositivo y omite los dispositivos que no puedes ver. Requiere `location:read` además de `device:read`.
+Ambas consultas devuelven `null` si la vista previa está desactivada o no puedes ver ninguna sala.
+La última posición indicada solo incluye la sala y el punto si `status` es `PLACED`. Para saber la planta hace falta un valor de `elevation` con un `verticalAccuracy` que quepa dentro de esa planta. Sin él, la planta queda sin determinar. Cada posición lleva la `version` del plano en el que se buscó. Dibújala solo sobre un plano con la misma versión: la de `buildingView`, o `publishedVersion` para quienes leen todo el inquilino.
+
+Si se mueve el marco local, usa `refreshBuildingFrame` con el token del edificio y la marca de tiempo del borrador para actualizar solo el marco del borrador. Revisa de nuevo las geocercas modificadas antes de publicar.
+
+Con la vista previa de geocercas de sala activa, los lectores con acceso a todo el inquilino pueden consultar `roomFences` en `publishedBuilding`. Usa `bindRoomFence` para obtener un token estable para una regla de alarma y `retireRoomFence` tras eliminar las referencias. Ambas operaciones requieren la misma aprobación que crear una zona 3D. Antes de publicar cambios de forma, revisa `previewBuildingPublication` y envía las aprobaciones en orden como `roomConfirmations` a `publishBuilding`.
+
+Los lectores de edificios de todo el inquilino pueden consultar `roomOwner` en `GeoFence` para ver el edificio, la sala publicada y la planta. Aunque se desactive la creación de geocercas de sala o de zonas 3D, pueden listar los vínculos existentes. Los autores pueden revisar los cambios y retirar vínculos. La retirada requiere un segundo factor reciente y también funciona con los planos con equipos desactivados. `roomRules` en `buildingDraft` indica si ahora se puede vincular otra sala.
+
+Otros seis endpoints usan un **plano de token de identidad separado**. Comprueba los permisos de cada operación.
+El gestor de flota puede usar un token de servicio para la única consulta que se indica más abajo.
 
 | Endpoint | Cubre |
 |---|---|
@@ -88,22 +99,22 @@ inquilino. Están autorizados para el superusuario o el operador:
 | `/api/user-management/settings/graphql` | ajustes de instancia |
 | `/api/ai-inference/admin/graphql` | proveedores de inferencia registrados por el operador y solicitudes de inferencia admitidas por día (`tenantInferenceUsage`) |
 | `/api/outbound-connectors/admin/graphql` | intentos diarios de envío de conectores (`tenantConnectorUsage`) |
-| `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura, para operadores |
+| `/api/event-management/admin/graphql` | uso de eventos por inquilino (`tenantEventUsage`), de solo lectura |
 | `/api/device-management/admin/graphql` | inicialización del emisor de evidencia de cambios masivos y publicación de su documento de confianza público |
 
-Ambas consultas de uso requieren `usage:read`. Indique `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). Cada `count` es un límite inferior expresado como número entero por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
+Las tres consultas de uso requieren `usage:read`. Indica `tenant`, `from` y `to` para un máximo de 366 días UTC, incluidas ambas fechas (`YYYY-MM-DD`). En las consultas de inferencia y conectores de salida, cada `count` es un límite inferior expresado como número entero por fecha de registro (`quality` vale `LOWER_BOUND`). Un cero puede indicar que faltan registros.
 
 Cada solicitud `tenantEventUsage` lee los totales diarios y `complete` desde la misma instantánea de la base de datos. `complete=true` significa que las 24 agregaciones horarias están finalizadas; un evento almacenado después de que su hora se finalizara no se cuenta.
 
-El token de servicio del gestor de flota puede invocar una única operación en `/api/user-management/admin/graphql`: `identitySessionStanding` (Preview), que recibe de 1 a 10 pares `principal` y `sid` y devuelve `qualifies` para cada uno y, si el inicio de sesión cumple, la `incarnation` de la identidad. Un inicio de sesión cumple solo mientras sigue abierto y pertenece a la identidad actual y habilitada; un `sid` vacío o con formato incorrecto no cumple. Los superusuarios, los tokens de identidad y cualquier otro llamante son rechazados, y el token del gestor de flota queda limitado a esa única consulta en el endpoint de administración.
+El token de servicio del gestor de flota puede invocar una única operación en `/api/user-management/admin/graphql`: `identitySessionStanding` (vista previa), que recibe de 1 a 10 pares `principal` y `sid` y devuelve `qualifies` para cada uno y, si el inicio de sesión cumple, la `incarnation` de la identidad. Un inicio de sesión cumple solo mientras sigue abierto y pertenece a la identidad actual y habilitada; un `sid` vacío o con formato incorrecto no cumple. Los superusuarios, los tokens de identidad y cualquier otro llamante son rechazados, y el token del gestor de flota queda limitado a esa única consulta en el endpoint de administración.
 
 La autorización en los servicios del plano de datos está **basada en capacidades**: cada resolver
 comprueba una autoridad específica (por ejemplo, `device:write`) que lleva el token de inquilino del
 llamador. Algunas autoridades no coinciden con la intuición:
 
 - Leer credenciales de dispositivo requiere `device:write`, no `device:read`.
-- `latestLocation` requiere `location:read`, mientras que sus hermanas en `device-state` requieren
-  `state:read`.
+- `latestLocation` y `latestLocations` requieren `location:read`. La mayoría de las demás consultas de
+  `device-state` requieren `state:read`. `fleetLatestMeasurement` requiere tanto `state:read` como `device:read`.
 - Una alarma generada por una regla que comprueba la pertenencia a una geocerca solo la lee quien además
   tiene `location:read`: sus horas de activación y de borrado son la entrada y la salida del dispositivo de la
   geocerca. Sin ella, las consultas de alarmas, los recuentos de alarmas, `alarmDispositions` y `alarmStream`
@@ -139,8 +150,8 @@ claves públicas que se registran con `registerArtifactSigner` y se revocan con 
 requieren `artifact:trust`); `addArtifactSignature` adjunta una firma que se verifica contra el digest del
 artefacto. Una actualización que queda en `UNKNOWN` (el dispositivo calló durante la
 instalación o el reinicio) bloquea una nueva asignación de ese componente hasta que el dispositivo informe de lo que ejecuta;
-si nunca lo hará, `abandonUnknownUpdate(assignmentToken, reason)` la cierra como `CANCELLED` con su motivo registrado,
-deja constancia del cambio a su nombre y avisa al dispositivo. No averigua qué ejecuta el dispositivo, que puede estar en
+si el dispositivo nunca va a informar de ello, `abandonUnknownUpdate(assignmentToken, reason)` la cierra como `CANCELLED` con el motivo que indicaste,
+deja constancia del cambio a tu nombre y avisa al dispositivo. No averigua qué ejecuta el dispositivo, que puede estar en
 cualquiera de las dos versiones, así que comprueba su inventario antes de dar por buena una u otra. [Actualizaciones over-the-air](../concepts/over-the-air-updates.md) describe el ciclo de vida y los ajustes. El contenido del artefacto no viaja por GraphQL:
 se sube con `PUT /api/update-management/updates/artifacts/{token}/content`, autenticado con un token
 de acceso del inquilino que tenga `artifact:write`. El Gateway sirve esa ruta sin límite de cuerpo ni búfer: Traefik transmite el cuerpo en flujo y el servicio aplica su propio límite, de modo que el token se comprueba antes de leer la imagen. Si enrutas la API con un controlador propio, asegúrate de que no guarde el cuerpo de la petición en disco antes de que el servicio la vea, y de que su límite de cuerpo sea igual o superior a tu artefacto más grande.
@@ -148,7 +159,7 @@ de acceso del inquilino que tenga `artifact:write`. El Gateway sirve esa ruta si
 Un dispositivo descarga un artefacto asignado desde `GET /api/update-management/updates/download/{artifact}?cap=...`.
 La petición no lleva ninguna credencial del inquilino: `cap` es una capacidad que la plataforma envió al
 dispositivo por su sesión MQTT autenticada, que nombra un artefacto para un dispositivo bajo una asignación y
-caduca en menos de quince minutos. Un dispositivo que necesite más tiempo la pide de nuevo y recibe una capacidad
+caduca en un plazo máximo de quince minutos. Un dispositivo que necesite más tiempo la pide de nuevo y recibe una capacidad
 nueva para el mismo artefacto. Como `cap` va en la cadena de consulta, no debe llegar a un registro de accesos. El registro de accesos de Traefik está desactivado por defecto; si lo activas, o pones otro proxy delante, asegúrate de que la cadena de
 consulta de `/api/update-management/updates/download/` no se escriba en él. El endpoint responde a las peticiones `Range` con `206`, de modo que una descarga
 interrumpida continúa donde se detuvo, y rechaza una capacidad falsificada, caducada o que ya no está vigente antes
@@ -176,12 +187,13 @@ en la carga de `connection_init`, como `{"Authorization": "Bearer <token>"}` o
   receptor como `connected(true)`. El SDK de .NET lanza el cierre desde `SubscribeAsync` como una
   excepción que nombra el código; vuelve a suscribirte para continuar.
 - **Las suscripciones abiertas están limitadas por conexión y por inquilino.** Una conexión lleva
-  como máximo 1000 suscripciones a la vez. Un inquilino puede tener como máximo 20 000 abiertas a la
-  vez, contadas entre todas sus conexiones, todos los servicios que ofrecen suscripciones y todas las
-  réplicas de cada uno. Cuando todos los pods estén en v1.11 o posterior, una instalación que solo usa el chart puede definir
+  como máximo 1000 suscripciones a la vez. Define `subscriptionsPerTenant` en el nivel del inquilino
+  para limitar sus suscripciones en todas sus conexiones, servicios y réplicas. Si omites el valor o no es
+  positivo, se aplica el límite de la instancia (20 000 por defecto).
+  Cuando todos los pods estén en v1.11 o posterior, una instalación que solo usa el chart puede definir
   `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant` en los valores de Helm, o definir
   `infrastructure.graphql.maxSubscriptionsPerTenant` en su documento de configuración de instancia
-  gestionado externamente. `dcctl --values` rechaza esta clave. Un valor
+  gestionado externamente. `dcctl --values` rechaza esta clave. Un límite de instancia
   ausente, cero o negativo significa el valor por defecto, y ningún valor desactiva el límite. Un
   `subscribe` que supera cualquiera de los dos límites recibe un mensaje `error` para esa operación
   con `extensions.code` `LIMIT_EXCEEDED` y un mensaje que nombra el límite (`subscriptions per
@@ -254,34 +266,39 @@ query {
 }
 ```
 
-:::caution A `bucketedMeasurements` le faltan las lecturas rellenadas con mucho retraso
+:::caution Pueden faltar lecturas antiguas en `bucketedMeasurements`
 Una lectura **escrita ahora pero fechada más de 30 días en el pasado** (por su propio `occurredTime`,
-que controla el dispositivo) la devuelve `measurementEvents` de inmediato, pero `bucketedMeasurements`
-solo la muestra tras el siguiente barrido, normalmente en aproximadamente una hora. Esto solo alcanza a un dispositivo que estuvo almacenando más de un mes, o a uno
-cuyo reloj se desvía otro tanto. Consulta
+que controla el dispositivo) puede aparecer enseguida en `measurementEvents`. Si `bucketedMeasurements`
+usa la preagregación, puede tardar hasta el siguiente barrido correcto en mostrarla, normalmente una hora.
+Esto puede afectar a un dispositivo que almacenó datos durante más de un mes o cuyo reloj se desvía otro tanto. Consulta
 [Lecturas rellenadas y la preagregación](#backfilled-readings-and-the-rollup).
 :::
 
 ### Lecturas rellenadas y la preagregación {#backfilled-readings-and-the-rollup}
 
-Una lectura por intervalos cuyo `intervalSeconds` es un múltiplo entero de 60 y que no lleva filtro de
-anclaje se sirve desde una preagregación, no desde las lecturas en bruto. La preagregación se
-mantiene al día sobre una **ventana móvil de 30 días**, cada minuto. Todo lo anterior se materializó
+`bucketedMeasurements` puede usar la preagregación si `intervalSeconds` es múltiplo de 60 y omites el
+filtro de anclaje. La consulta usa las lecturas en bruto en estos casos:
+
+- Solo tienes acceso a parte del inquilino.
+- El token del dispositivo se reutilizó tras eliminarlo.
+- La instancia tiene desactivada la lectura de preagregaciones.
+
+La preagregación actualiza una **ventana móvil de 30 días** cada minuto. Todo lo anterior se materializó
 una sola vez, cuando se creó la base de datos, y vuelve a refrescarse mediante un barrido que se
 ejecuta cada hora (y unos minutos después de un reinicio), un fragmento de historial cada vez, desde la lectura más antigua que la plataforma
 conserva (o acepta) hasta esa ventana.
 
-Una lectura escrita ahora pero fechada más de 30 días atrás se almacena de inmediato, así que
-`measurementEvents` la devuelve, pero `bucketedMeasurements` solo la muestra tras el siguiente
-barrido, normalmente en aproximadamente una hora. Tres cosas lo retrasan. Un relleno de métricas
+Una lectura con más de 30 días de antigüedad puede aparecer en `measurementEvents` antes que en una
+consulta de `bucketedMeasurements` que use la preagregación. El siguiente barrido correcto suele incluirla
+en una hora. Tres cosas pueden retrasarlo. Un relleno de métricas
 calculadas en curso retiene la preagregación, y el barrido reintenta cada cinco minutos hasta que
 queda libre. Una instancia cuyo pool de conexiones del almacén de eventos no tiene ninguna conexión
 libre no ejecuta el barrido en absoluto (el servicio lo registra al arrancar), de modo que esas
-lecturas no aparecen hasta ampliar el pool. Y un fragmento que sigue fallando al refrescarse se omite
+lecturas no aparecen en la preagregación hasta ampliar el pool. Y un fragmento que sigue fallando al refrescarse se omite
 y se reintenta tras una espera creciente; `devicechain_eventmanagement_calc_backfill_rollup_tail_windows_skipped_total{reason}`
-los cuenta. Una lectura fechada dentro de los últimos 30 días se recoge en un minuto. Una
-lectura fechada más de un año atrás se rechaza al llegar. Los intervalos de menos de un minuto y las
-lecturas acotadas por anclaje se sirven desde las lecturas en bruto y no se ven afectados.
+los cuenta. Las lecturas de los últimos 30 días pueden tardar en aparecer hasta la siguiente actualización correcta.
+La plataforma rechaza las lecturas de más de 366 días al recibirlas.
+Los intervalos que no son múltiplos de 60 segundos y las consultas con filtro de anclaje usan lecturas en bruto y no se ven afectados.
 
 ## Explorar el esquema {#exploring-the-schema}
 
@@ -371,13 +388,12 @@ Envía el `updatedAt` que leíste por última vez, u omítelo para que gane la �
 primero, o la primera actualización protegida puede rechazarse como obsoleta aunque nadie lo haya
 cambiado.
 
-#### El argumento `token` nombra el registro {#the-token-argument-names-the-record}
+#### Cómo se identifica el registro al actualizarlo {#the-token-argument-names-the-record}
 
-Toda `update*` nombra el registro mediante un **argumento**, nunca mediante el payload, y **ese
-argumento decide qué registro se escribe.** En todas salvo dos es `token: String!`; `updateRole`
-toma además `scope: String!`, y nombra el rol por ámbito y token a la vez. `updateOauthClient` toma
-`clientId: String!` en su lugar, y `updateProfile` no toma ningún localizador, porque el registro que
-edita es la identidad con la sesión iniciada.
+La mayoría de las mutaciones `update*` identifican el registro por el **argumento** `token: String!`.
+`updateRole` toma además `scope: String!` e identifica el rol por ámbito y token juntos.
+`updateOauthClient` usa `clientId: String!` en su lugar. `updateDashboardNote` usa `id: ID!`.
+`updateProfile` edita tu propia identidad y no necesita un identificador.
 
 El payload no lleva token. En toda [actualización parcial](#which-mutations-are-partial-updates), la
 entrada no tiene campo `token`, así que un token de payload que no coincida con el argumento no es
@@ -392,9 +408,7 @@ Otros dos comportamientos existían antes y han desaparecido:
   [mutación de renombrado propia](#renaming-a-record), y con ello ha desaparecido la última entrada
   de actualización de la plataforma que llevaba un token.
 
-Ahora todas las actualizaciones coinciden en dos cosas: un token de payload ya no puede **dejar en
-blanco** un registro, y nunca puede hacer que la mutación escriba un registro distinto del que nombra
-`token:`.
+Un token en los datos enviados ya no puede **dejar en blanco** un registro ni hacer que se modifique otro.
 
 #### Renombrar un registro {#renaming-a-record}
 
@@ -519,10 +533,13 @@ nombre de una persona, se recorta la primera vez que una actualización nombra e
 estructurado, como `metadata`, la `config` de un canal o la `definition` de un panel, no se
 recorta.
 
-El `credentialValue` de una credencial de dispositivo tampoco se recorta: se guarda exactamente
-como lo envías, espacios incluidos, porque un dispositivo presenta su contraseña byte a byte. Solo
-un `credentialValue` vacío, o un `null` explícito al actualizar, no guarda ninguna contraseña, y una
-credencial sin contraseña no puede autenticarse.
+Para `MQTT_BASIC`, envía la contraseña en `credentialValue`. Cada contraseña nueva debe tener **entre 16 y 4096 bytes**, ambos incluidos.
+Los espacios cuentan, incluso al principio y al final. El servidor solo guarda un resumen con clave de los bytes tal como los envías.
+Una contraseña anterior más corta sigue funcionando hasta que la cambies.
+
+Si cambias el tipo a `MQTT_BASIC`, incluye la contraseña en la misma solicitud. Al editar una credencial
+`MQTT_BASIC`, omite `credentialValue` para conservar la contraseña. Una cadena vacía o un `null` explícito
+la borra. Sin contraseña, la credencial no puede autenticarse.
 
 ### Qué mutaciones son actualizaciones parciales {#which-mutations-are-partial-updates}
 
@@ -535,7 +552,9 @@ cada área, porque un cliente escrito contra el comportamiento antiguo necesita 
 `updateCustomer` · `updateAreaType` · `updateArea` · `updateMetricDefinition` ·
 `updateCommandDefinition` · `updateDetectionRule` · `updateGeoFence` · `updateEntityGroup` ·
 `updateDeviceCredential` · `updateProvisioningProfile` · `updateEntityRelationshipType` ·
-`updateDeviceProfile` · `updateIntegration`
+`updateDeviceProfile` · `updateIntegration` ·
+`updateDeviceTrustAnchor` · `updateLocalFrame` ·
+`updateMaintenanceWindow` · `updateAlarmSuppressionWindow`
 
 **Conectores salientes e inferencia de IA.** Cada área convirtió su única actualización:
 `updateConnector` y `updateAiProvider`. Todos los canales de renombrado que llevaban los tokens de
@@ -575,7 +594,7 @@ precondición obsoleta sobre ella se sigue rechazando como escritura obsoleta, c
 **user-management.** Toda `update*` toma también una petición propia:
 
 `updateRole` · `updateTenant` · `updateTenantTier` · `updateOauthClient` · `updateProfile` ·
-`updateTenantRole`
+`updateTenantRole` · `updateIdpConnection`
 
 **Esa es toda la superficie de actualización.** Ninguna mutación `update*` toma en ningún sitio la
 entrada de su hermana `create*`, así que esta página ya no incluye una lista con la que contrastar
@@ -700,7 +719,7 @@ Las operaciones de integración pertenecen a las [integraciones de entrada](../g
 
 En cuanto a los tipos, `Integration` incluye `undecodedCount`, `lastUndecodedAt`, `lastUndecodedSample` y `lastAuthFailureAt`. Un dispositivo gana `aliases`, una lista de `{scheme, value}`, y `DeviceCreateRequest`, `DeviceUpdateRequest` y las filas de `importDevices` aceptan `aliases`. En una actualización la lista reemplaza los alias del dispositivo, y `null` o una lista vacía los elimina. `DeviceSearchCriteria` acepta `alias`. Un valor se normaliza según su esquema al escribirlo, así que un DevEUI se guarda en mayúsculas, y uno mal formado se rechaza con `INVALID_VALUE`.
 
-`integrationAuth`, `resolveIntegrationDevice` y `recordIntegrationUndecoded` son para el servicio de ingesta. Aceptan solo un token de servicio y se rechazan para el token de acceso de un usuario.
+`integrationAuth`, `resolveIntegrationDevice`, `recordIntegrationUndecoded` y `recordIntegrationAuthFailure` son para el servicio de ingesta. Requieren un token de servicio con `device:read` y rechazan el token de acceso de un usuario.
 
 ## Validación de entrada {#input-validation}
 
@@ -775,12 +794,12 @@ texto propio de la base de datos sobre la colisión se sustituye por la frase de
 mensaje no nombra ningún índice ni columna de la base de datos. La frase propia de un servicio
 puede repetir el token que enviaste.
 
-`CONFLICT` significa que la escritura chocó con un valor que debe ser único. Suele ser un valor que
-enviaste, pero puede ser uno que el servidor asigna durante la escritura, como el siguiente número
-de versión cuando dos publicaciones del mismo registro se ejecutan a la vez, y entonces un reintento
-funciona. Por eso el código no significa por sí solo que el registro que pediste ya exista. Solo lo
-significa cuando el único valor único en juego es tuyo, como el token de un inquilino que estás
-creando.
+`CONFLICT` suele indicar que la escritura chocó con un valor que debe ser único. Suele ser un valor que
+enviaste, pero puede asignarlo el servidor durante la escritura, como el siguiente número de versión
+cuando dos publicaciones del mismo registro coinciden. En ese caso, puedes reintentar la operación.
+El código por sí solo no demuestra que el registro que pediste ya exista. Si el único valor que debe ser
+único es el que envías, como el token de un inquilino que estás creando, la colisión indica que ya está en uso.
+También recibes `CONFLICT` si reutilizas el token de una instantánea para otro grupo u otra versión solicitada.
 
 Algunos rechazos parecen similares y no llevan `CONFLICT`:
 
@@ -795,7 +814,7 @@ Algunos rechazos parecen similares y no llevan `CONFLICT`:
 
 Una escritura de los atributos de un dispositivo que encuentra uno de ellos ocupado por otra escritura, y lo sigue encontrando tras cinco reintentos breves, se rechaza con `errors[*].extensions.code` igual a `ATTRIBUTE_WRITE_BUSY`. Puede proceder de `setEntityAttribute`, `deleteEntityAttribute`, `restoreDeviceConfiguration` y `copyDeviceConfiguration`. No se escribió nada y la solicitud puede repetirse sin riesgo. Es más probable mientras se despliega una actualización, cuando un pod que aún no se ha actualizado puede estar escribiendo el mismo atributo.
 
-Una actualización cuya precondición, como `expectedUpdatedAt`, ya no coincide con el registro porque alguien lo cambió después de que lo leyeras, se rechaza con `errors[*].extensions.code` igual a `STALE_WRITE`. Todos los servicios responden así a una escritura obsoleta: conectores, paneles, proveedores de IA, políticas de notificación, tipos de cliente, grupos de entidades, roles y alarmas por igual. No se escribe nada, y el mensaje es el mismo que antes de que existiera el código: `<registro> was modified by another writer; reload and try again`, por ejemplo `dashboard was modified by another writer; reload and try again`. `CONFLICT` sigue indicando una colisión de unicidad y nunca se usa para una escritura obsoleta. Clasifica por código, no por el texto del mensaje; `isStaleWrite(err)` de `@devicechain/client` lo hace, y recurre al mensaje con un servidor anterior. La consola reconoce el código en todos los guardados con precondición.
+Una actualización cuya precondición, como `expectedUpdatedAt`, ya no coincide con el registro porque alguien lo cambió después de que lo leyeras, se rechaza con `errors[*].extensions.code` igual a `STALE_WRITE`. Todos los servicios responden así a una escritura obsoleta: conectores, paneles, proveedores de IA, políticas de notificación, tipos de cliente, grupos de entidades, roles y alarmas por igual. No se escribe nada, y el mensaje es el mismo que antes de que existiera el código: `<registro> was modified by another writer; reload and try again`, por ejemplo `dashboard was modified by another writer; reload and try again`. `CONFLICT` puede indicar una colisión de unicidad. Nunca se usa para una escritura obsoleta. Clasifica por código, no por el texto del mensaje; `isStaleWrite(err)` de `@devicechain/client` lo hace, y recurre al mensaje con un servidor anterior. La consola reconoce el código en todos los guardados con precondición.
 
 ### Una referencia o un valor que se rechaza {#reference-and-invalid-values}
 
@@ -877,9 +896,10 @@ Una operación que se rechaza porque no puedes realizarla lleva `extensions.code
 }
 ```
 
-Una solicitud sin un token válido no recibe esta respuesta. Un token no válido o caducado se
-rechaza con HTTP 401 antes de que se ejecute ninguna operación. Sin ningún token, una operación que
-lo necesita falla con un mensaje que empieza por `unauthenticated` y sin código.
+Una solicitud sin un token válido recibe otra respuesta. Un token no válido o caducado se
+rechaza con HTTP 401 antes de que se ejecute ninguna operación. Si omites el token, los endpoints de
+administración y configuración también devuelven HTTP 401. En un endpoint de inquilino, una operación
+que requiere token puede fallar con un mensaje que empieza por `unauthenticated` y sin código.
 
 Un rechazo tiene prioridad sobre cualquier otra respuesta a la misma operación. Si no puedes
 realizar una operación, recibes `FORBIDDEN` aunque el registro que nombra no exista, de modo que la
@@ -892,23 +912,23 @@ siendo un rechazo.
 El acceso de un miembro de un tenant puede limitarse a algunos de los clientes del tenant. Un
 dispositivo pertenece a un cliente mediante una relación rastreada con él, como la relación
 integrada `assigned` que escribe `claimDevice` cuando no indicas `relationshipType`. Un miembro con
-acceso limitado puede llamar a estas operaciones, y cada una responde solo con lo que pertenece a
-esos clientes:
+acceso limitado puede ver los datos y realizar las operaciones que se indican en la tabla:
 
 | Operación | Lo que ve un miembro con acceso limitado |
 | --- | --- |
-| `devices`, `devicesById`, `devicesByToken`, `devicesByExternalId` | Los dispositivos que los clientes poseen ahora. Un dispositivo que pasa a otro cliente sale de la lista de inmediato. |
+| `devices`, `devicesById`, `devicesByToken`, `devicesByExternalId` | Los dispositivos que los clientes poseen ahora. Un dispositivo que pasa a otro cliente sale de la lista de inmediato. Si filtras `devices` por `provisioningProfile`, `expectedProvisioningProfile` o `alias`, recibes `FORBIDDEN` con el motivo `SCOPE_UNSUPPORTED`. |
 | `customers`, `customersById`, `customersByToken` | Solo los registros de sus propios clientes. |
 | `alarms`, `alarmsById`, `alarmsByToken`, `alarmStream` | Las alarmas generadas mientras el dispositivo pertenecía a uno de los clientes. |
 | `acknowledgeAlarm`, `acknowledgeAlarms`, `clearAlarm` | Las mismas alarmas. |
 | `alarmDispositions` | Las etiquetas de los ciclos de alarma levantados mientras el dispositivo pertenecía a uno de los clientes. `setAlarmDisposition` se rechaza: las etiquetas son la verdad de referencia del inquilino para sus reglas. |
 | `events`, `measurementEvents`, `locationEvents`, `alertEvents`, `bucketedMeasurements`, `measurementStream` | Los eventos registrados mientras el dispositivo pertenecía a uno de los clientes. Un cliente conserva el historial del tiempo en que poseyó un dispositivo y no ve el historial anterior. |
 | `deviceStates`, `deviceStatesByDeviceToken`, `deviceStatesByExternalId`, `latestMeasurements`, `droppedMeasurements`, `latestLocation`, `latestLocations` | El estado en vivo, las lecturas más recientes y la última posición conocida de los dispositivos que los clientes poseen ahora. Cuando un dispositivo pasa a otro cliente, su estado en vivo pasa con él, sin esperar a que el dispositivo vuelva a informar. `latestLocation` y `latestLocations` requieren además `location:read`, que el conjunto básico de solo lectura no incluye. |
+| Áreas y activos | Con `device:read` puedes ver las áreas donde están tus dispositivos visibles y los activos a los que están asignados. |
 | Tipos de dispositivo, perfiles de dispositivo y sus versiones, definiciones de métricas y comandos, tipos de cliente | Todo, porque es configuración. Se puede leer pero no modificar. |
 
 Un registro que el miembro no puede ver se responde exactamente igual que uno que no existe: se
 omite de una lista, o la operación responde `NOT_FOUND`. Una suscripción `measurementStream` para un
-dispositivo ajeno a sus clientes se acepta y no entrega nada. Cualquier otra operación responde
+dispositivo ajeno a sus clientes se acepta y no entrega nada. Una operación que no admite acceso limitado responde
 `FORBIDDEN` con `extensions.reason` igual a `SCOPE_UNSUPPORTED`.
 
 `measurementStream(deviceTokens: [String!], name: String)` acepta hasta 1000 tokens de dispositivo en una sola suscripción; se ignoran los duplicados. La lista no puede estar vacía ni combinarse con `deviceToken`. Omita ambos argumentos de dispositivo para recibir lecturas de todos los dispositivos. Los mismos filtros de ámbito de acceso y nombre se aplican a cada lectura.
@@ -986,8 +1006,9 @@ motivo `SCOPE_UNSUPPORTED` en todas estas operaciones. Preguntar por un miembro 
 responde `NOT_FOUND`, exactamente como para una dirección sin cuenta.
 
 Un cambio en un miembro, incluido quitarle algo (reducir su alcance, retirarle una autoridad,
-deshabilitarlo o eliminarlo), surte efecto en la siguiente actualización de su token: en un plazo de
-15 minutos, o de 5 minutos para un acceso limitado a algunos clientes. Cada actualización lee la
+deshabilitarlo o eliminarlo), surte efecto en la siguiente actualización de su token.
+Por defecto tarda hasta 15 minutos. Si el acceso se limita a clientes o grupos, tarda como máximo
+5 minutos, o menos si la instancia fija una duración menor. Cada actualización lee la
 membresía tal como está en ese momento, así que el siguiente token de acceso lleva la concesión más
 reducida, y la actualización de un miembro deshabilitado o eliminado se rechaza para tu tenant. Un
 token de acceso ya emitido sigue funcionando hasta que caduca. Las sesiones del miembro en otros
@@ -1136,7 +1157,7 @@ el coste supera `DC_GRAPHQL_MAX_QUERY_COST` (100.000 por defecto):
 - Todo lo seleccionado bajo un campo que devuelve una página de resultados cuesta tantas veces como
   filas tenga la página. El tamaño de página es el que indica la solicitud, en la consulta o en sus
   variables. Un tamaño de página omitido cuenta como el valor por defecto que declara el esquema
-  o, si no declara ninguno, como 1.000, lo máximo que devuelve cualquier página. Un tamaño de página
+  o, si no declara ninguno, como 1.000. Un tamaño de página
   que no sea un número positivo o que supere 1.000 cuenta como 1.000.
 - Todo lo seleccionado bajo una búsqueda que recibe una lista, como una lista de tokens, cuesta
   tantas veces como elementos tenga la lista.
@@ -1367,18 +1388,23 @@ y conserva los demás datos. Solo un trigger habilitado `ALWAYS` cuenta como `EN
 los modos ordinario, solo réplica y deshabilitado devuelven `DISABLED`. La ausencia o falta de
 coincidencia devuelve `NOT_INSTALLED`. La consulta cuenta filas, así que trátela como un diagnóstico que se ejecuta cuando se necesita la respuesta, no como algo que consultar periódicamente. La comprobación de preparación entró en vista previa en v1.9 y está cubierta desde v1.11.
 
-Desde la v1.10, `executableKinds` incluye `config.set` cuando la aplicación es `ENFORCED` y el
-recuento de filas huérfanas es cero, los mismos dos hechos que comprueban `startBulkChange` y
-`resumeBulkChange`; en otro caso está vacío. Las consultas y mutaciones originales de cambios masivos,
+Consulta `executableKinds` para saber qué operaciones están disponibles. `startBulkChange` y `resumeBulkChange`
+aplican las mismas comprobaciones.
+
+- `config.set`, `facets.set` y `devices.setEnabled` requieren `ENFORCED` y cero filas huérfanas.
+- `commands.send` y `ota.assign` pueden aparecer aunque fallen esas comprobaciones. Cada una depende del servicio que la ejecuta.
+
+Las consultas y mutaciones originales de cambios masivos,
 entre ellas `planBulkChange`, `createBulkChange` y `startBulkChange`, están cubiertas desde v1.12.
 Consulta [Cambios masivos en dispositivos](../guides/bulk-changes.md).
 
 El comando de preparación muestra estos datos y solo termina con éxito si el estado es
 `ENFORCED` y no hay filas huérfanas. En v1.9 se espera una salida distinta de cero. Utiliza
-las mismas opciones de inicio de sesión e instancia que `dcctl attr`:
+las mismas opciones de inicio de sesión e instancia que `dcctl attr`. Antes de ejecutar los ejemplos,
+asigna tu contraseña de inicio de sesión a `DC_PASSWORD`.
 
 ```bash
-dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
+dcctl bulk-change readiness --tenant acme --email ops@example.com --password "$DC_PASSWORD" -o json
 ```
 
 ## Instantáneas de destino de flota {#fleet-target-snapshots}
@@ -1396,8 +1422,8 @@ device-management ofrece tres operaciones para ella, y cada una requiere `device
 - `fleetTargetSnapshot` devuelve una instantánea por su token, o null cuando el inquilino no tiene
   ninguna instantánea vigente con ese token.
 - `fleetTargetSnapshotMembers` devuelve los dispositivos página a página, en un orden fijo. Pasa el
-  `nextCursor` de cada página como `after`; cada dispositivo aparece en exactamente una página. Una
-  página contiene hasta 5000 dispositivos.
+  `nextCursor` de cada página como `after`. Indica un valor de 1 a 5000 en `first`. Con acceso a todo el
+  inquilino ves cada dispositivo guardado una vez. Si tu acceso es limitado, los dispositivos que puedes ver pueden cambiar entre páginas.
 
 Qué contiene una instantánea y cuánto dura:
 
@@ -1480,11 +1506,11 @@ Un destino grande lee todos sus dispositivos. Llámalo cuando necesites la respu
 consultes de forma periódica.
 
 `dcctl bulk-change state` lee el mismo resumen con `--snapshot` o `--group`, y con
-`--by config-sync` (el valor por defecto) o `--by device-type`:
+`--by config-sync` (el valor por defecto) o `--by device-type`. Asigna tu contraseña de inicio de sesión a `DC_PASSWORD`.
 
 ```bash
-dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password <password>
-dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password <password>
+dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password "$DC_PASSWORD"
+dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password "$DC_PASSWORD"
 ```
 
 La tabla muestra cada valor con su número de dispositivos y, cuando `--first` dejó valores fuera,

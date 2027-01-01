@@ -228,9 +228,9 @@ size the setting:
   span of time, and a reading from outside the span the rule currently covers is not evidence about
   that span. Counting it would let "three readings above 80 within ten seconds" fire on readings an
   hour apart.
-- **Duration rules discard a matching reading that is further behind the frontier than their hold
-  time.** Such a reading could only change a hold the engine has already decided. A reading inside
-  that span is placed by its own time, not by when it arrived. A late reading showing the condition
+- **Duration rules discard a matching reading when its timestamp plus the hold time is at or
+  before the frontier.** Such a reading could only change a hold the engine has already decided. A reading closer
+  to the frontier is placed by its own time, not by when it arrived. A late reading showing the condition
   had stopped part-way through a run restarts the run from the newest reading that met it, and a
   late reading that meets the condition never reopens a run across a break the engine has already
   seen, so a late reading cannot raise a duration alarm the readings do not support. A reading that
@@ -240,22 +240,17 @@ size the setting:
 - **Threshold rules discard a reading that would turn them back.** While a threshold alarm is
   raised, a reading older than the newest one the device has sent is discarded and counted, whether
   it is inside the tolerance or far past it, such as a retried publish a minute late, so an older
-  reading cannot clear an alarm that a newer reading keeps raised. While no alarm is raised, a
-  matching reading is discarded and counted only if it is further behind than the tolerance and
-  also was queued for detection more than 30 seconds after the platform received it, as a
-  retried publish is (time the detection engine itself takes to read the queue, during a restart
-  for example, does not count), so a retried publish cannot raise an alarm that newer readings had
-  cleared. Any other matching reading is evaluated, so a device whose readings are dated more than
-  the tolerance behind the rest, such as one whose clock runs slow or one uploading readings it
-  stored during an outage, raises a threshold alarm from them as they arrive. Readings that arrive
-  in timestamp order are evaluated the moment they arrive, so this adds no delay. Two trade-offs
-  follow. A matching reading that arrives out of order still raises, even if a newer reading had
-  already cleared the alarm, when it is within the tolerance or reaches the platform afresh, such as
-  a reading the device sends a second time; the device's next reading clears it again. And a
-  reading the platform held for more than 30 seconds before queuing it for detection, during a
-  backlog in ingest or resolution for example, is treated like a retried publish: if it is a matching reading further behind than the
-  tolerance, it is discarded and counted. The device's newest reading is remembered only while its
-  alarm is raised, and only a reading up to ten minutes older than it is discarded: an older one is
+  reading cannot clear an alarm that a newer reading keeps raised. While no alarm is raised,
+  the rule discards and counts a match behind the frontier if the platform queued it for
+  detection more than 30 seconds after receipt or if either time is unknown. Time spent
+  waiting for the engine to read the queue does not count.
+  Even inside the tolerance, the rule discards and counts a match that predates the reading
+  that cleared the alarm. It remembers that reading until the frontier advances more than
+  ten minutes after the clear. After that it still rejects a raise older than the recorded
+  clear time. Other fresh matches can raise immediately, even from a device with a slow clock
+  or one uploading readings it stored during an outage.
+  While the alarm is raised, the rule tracks the device's newest reading. It discards
+  older readings up to ten minutes behind it. A reading further back is
   evaluated as it arrives, so a device whose clock is set back by more than ten minutes, by a
   time-zone correction for example, does not keep its alarm raised until its clock catches up.
 - **Count-window and rate rules place a reading by its own time**, the way duration rules do. A
@@ -273,8 +268,8 @@ size the setting:
 
 In every case the reading is **stored and charted normally**; this is a detection-only effect.
 
-Inside the tolerance an out-of-order reading is folded in as normal, which is what the tolerance is
-for. The sliding kinds read their window as of the **newest reading** the device has sent (for
+Even inside the tolerance, a threshold rule can discard a stale reading as described above.
+The sliding kinds read their window as of the **newest reading** the device has sent (for
 correlation, the newest sighting in the area), whatever order the readings arrived in. A late
 reading therefore counts only alongside readings that were inside one window with it at that
 moment, and an alarm it raises or clears is stamped at that newest reading, never earlier than an
@@ -283,21 +278,19 @@ raised or clear as the readings imply in timestamp order. Exactly when inside th
 is approximate. For a sliding aggregate one case waits: when a late reading would clear an alarm
 that a newer reading raised, the clear is held until readings up to one tolerance newer have had
 time to arrive. If one of them breaches again, the alarm stays raised instead of clearing and
-raising again a moment later; otherwise it clears, stamped at the newest reading. A late reading too old for that window no longer bears on the alarm, and it is not
-counted as discarded.
+raising again a moment later. Otherwise it clears, stamped at the newest reading. A match outside
+that window still counts as late if it trails the frontier by a full window or more.
 
-The sliding kinds, duration rules, threshold rules and the count-window and rate rules **count
-what they discard**, once for each rule that discards a reading. `detect_late_samples_total` rises every time
-a reading arrives after the window it belonged to has passed, when a duration rule discards a
-matching reading further behind the frontier than its hold time, when a count-window or rate rule
-discards a reading older than one it has already settled, when a threshold rule discards a reading
-older than the newest one of a device in alarm, or a retried matching reading too far behind from a
-device that is not, and when a reading that does not meet a
-duration rule's condition arrives after its alarm was raised but was taken inside the run that
-raised it, before the raise.
-A late reading older than the whole run is ignored and not counted: the run began after it. A
-fleet whose rules have gone quiet therefore has something to look at rather than silence; a store-and-forward upload is the usual cause. Tumbling-window and session rules discard
-silently and do not appear in it.
+If three rules flag the same reading as late, `detect_late_samples_total` rises by three.
+Tumbling windows and sessions count matching readings that arrive after they close.
+Sliding rules count matches at least one window behind the frontier. Duration rules count
+matches at least one hold time behind it. Count-window and rate rules count matches older
+than a reading they have already settled. Threshold rules count the stale readings and
+rejected matches described above.
+
+A duration rule also counts a non-matching reading taken during the run before the alarm
+was raised but delivered afterwards. The rule ignores a break that predates the whole run.
+If a fleet's rules go quiet, check this counter for a burst of buffered readings.
 
 A duration rule raises its alarm when the frontier passes the end of the hold, and the frontier
 trails the newest reading by the lateness tolerance. A reading showing the condition stopped that
@@ -372,10 +365,10 @@ default) after the reading:
   or connectivity edge. They are decided by event time, as described under "Timing" above, and
   some are judged against the device roster or the active version at the moment they are published.
 
-An alarm's `raisedTime` is the time of the *reading* that raised it, not the moment the alarm was
-written, so a command's `queuedTime` minus the alarm's `raisedTime` measures the whole path from
-the reading, not a gap between the alarm and the command: the two are written within milliseconds
-of each other. Earlier releases held every detection until the checkpoint, which added anywhere from
+An alarm's `raisedTime` records the detection's event time. For a duration rule it is the end
+of the hold, and for a tumbling aggregate it is the end of the window. A command's `queuedTime`
+minus the alarm's `raisedTime` measures the time from that point to queuing. Retries can delay
+dispatch. Earlier releases held every detection until the checkpoint, which added anywhere from
 nothing up to `checkpointIntervalSeconds` between a reading and its alarm and commands.
 
 ## A raised alarm that will not clear
@@ -398,9 +391,9 @@ reporting raises a distinct, actionable signal rather than leaving a stale one s
 
 Four more causes worth checking:
 
-- **An operator "clear" does not remove the underlying condition.** If the condition is still true,
-  the next event re-activates the same alarm. Clearing is an acknowledgement that you have seen it,
-  not a suppression.
+- **Clearing an alarm and acknowledging it are separate actions.** Clearing the alarm leaves
+  the underlying condition in place. A threshold rule that is still raised must reset on a
+  non-matching reading before it can raise again. Another rule can also reactivate the alarm.
 - **A device that leaves a rule's scope and then goes silent** keeps its raised alarm. Scope changes
   take effect on the device's next event (on every `device-management` replica; a replica that missed the change notice catches up when its cached copy expires, within five minutes by default), and a silent device has no next event.
 - **The rule that raised it no longer runs.** A rule that is skipped at load — the profile's
@@ -692,8 +685,8 @@ total, because attributing it to a tenant would mean walking the whole heap on e
 last-clear count has no ceiling of its own and is not counted as live keys, but it is attributed to
 the tenant that holds it: `devicechain_eventprocessing_detect_tenants_over_keyed_state_budget`
 counts the tenants whose live keys plus last-clear entries exceed the live-key threshold, and the
-log names each such tenant with both numbers. A tenant whose alarms have all cleared holds no live
-key, so this is the only place it shows. It is a report and nothing else: no entry is ever dropped
+log names each such tenant with both numbers. Even after all alarms clear, a tenant can still
+hold live keys for recent clears, open windows and timers. The report never drops an entry
 to bring a tenant back under the threshold. Each entry is kept so that a late
 reading older than the clear can never leave a rule raised over a cleared alarm, it is kept when a
 device leaves the scope of any rule but an absence rule, and otherwise only removing the rule or

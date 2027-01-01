@@ -209,28 +209,32 @@ func TestADraftWithoutFormulasStripsStoredCalculatedValues(t *testing.T) {
 
 func TestCheckDraftCalculatedMetricsIsThePublishGate(t *testing.T) {
 	ok := append(parityMeasured(), calculatedDef(9, "p", model.MetricDouble, "", "voltage * current"))
-	assert.Empty(t, model.CheckDraftCalculatedMetrics(ok))
+	assert.Empty(t, model.CheckDraftCalculatedMetrics(ok, false))
+
+	average := append(parityMeasured(), calculatedDef(9, "p", model.MetricDouble, "", `window.avg(voltage, "15m")`))
+	assert.Empty(t, model.CheckDraftCalculatedMetrics(average, true))
+	assert.Len(t, model.CheckDraftCalculatedMetrics(average, false), 1, "an average needs the switch")
 
 	chained := append(parityMeasured(),
 		calculatedDef(9, "p", model.MetricDouble, "", "voltage * current"),
 		calculatedDef(10, "q", model.MetricDouble, "", "p * 2.0"))
-	assert.Empty(t, model.CheckDraftCalculatedMetrics(chained), "a calculated metric may read another")
+	assert.Empty(t, model.CheckDraftCalculatedMetrics(chained, false), "a calculated metric may read another")
 
 	cycle := append(parityMeasured(),
 		calculatedDef(9, "p", model.MetricDouble, "", "q * 2.0 + voltage"),
 		calculatedDef(10, "q", model.MetricDouble, "", "p * 2.0"))
-	problems := model.CheckDraftCalculatedMetrics(cycle)
+	problems := model.CheckDraftCalculatedMetrics(cycle, false)
 	require.Len(t, problems, 1, "a ring is one problem")
 	assert.Contains(t, problems[0], "p -> q -> p")
 
 	wrongType := append(parityMeasured(), calculatedDef(9, "p", model.MetricDouble, "", "fan * 2"))
-	assert.Len(t, model.CheckDraftCalculatedMetrics(wrongType), 1)
+	assert.Len(t, model.CheckDraftCalculatedMetrics(wrongType, false), 1)
 
 	many := parityMeasured()
 	for i := 0; i < 33; i++ {
 		many = append(many, calculatedDef(uint(100+i), fmt.Sprintf("c%d", i), model.MetricDouble, "", "temp * 1.0"))
 	}
-	problems = model.CheckDraftCalculatedMetrics(many)
+	problems = model.CheckDraftCalculatedMetrics(many, false)
 	require.Len(t, problems, 1)
 	assert.Contains(t, problems[0], "above the maximum of 32")
 }

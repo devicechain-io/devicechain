@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **Heat map of a local frame (Preview).** Where the 3D zones Preview is on, a geofence has a heat map of how long up to eight devices were in each square of its local frame, within a height band and at most 24 hours. It shows the coverage and the time left out, by reason, and lists every square in a table. It needs `location:read` without a limit to part of the tenant.
+- **Local dwell grid and heat map (Preview).** Tenant-wide members with `location:read` can query `localDwellGrid` for up to eight devices over at most 24 hours. It reports estimated device-seconds per cell within a height band, coverage and excluded time by reason. The geofence page shows the heat map when `zones3dPreview.enabled` is on (off by default). The table lists only cells with counted time.
 
 ## es
 
-- **Mapa de calor de un marco local (vista previa).** Donde la vista previa de zonas 3D está activada, una geocerca tiene un mapa de calor de cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro de su marco local, dentro de un rango de altura y de 24 horas como máximo. Muestra la cobertura y el tiempo excluido, por motivo, y lista todos los cuadros en una tabla. Requiere `location:read` sin límite a una parte del tenant.
+- **Cuadrícula local de permanencia y mapa de calor (vista previa).** Los miembros con acceso a todo el tenant y `location:read` pueden consultar `localDwellGrid` para hasta ocho dispositivos durante un máximo de 24 horas. Muestra los segundos estimados por celda sumados entre dispositivos dentro de un rango de altura, la cobertura y el tiempo excluido por motivo. La página de geocercas muestra el mapa de calor cuando se activa `zones3dPreview.enabled` (desactivado por defecto). La tabla solo incluye las celdas con tiempo contabilizado.
 
 ## zh-CN
 
-- **局部坐标系热力图（预览）。** 启用三维区域预览后，地理围栏会提供热力图，显示最多八台设备在其局部坐标系每个方格内停留的时长，限定在一个高度范围和最长 24 小时内。热力图会显示覆盖率和按原因列出的未计入时间，并用表格列出每个方格。需要 `location:read` 权限，且成员的访问范围不能限于租户的一部分。
+- **本地停留时间网格和热力图（预览）。** 拥有租户全局 `location:read` 权限的成员可以通过 `localDwellGrid` 查询最多 8 台设备在最长 24 小时内的停留情况。结果包括指定高度范围内每个方格的估算设备秒数、覆盖率和按原因列出的未计入时间。启用默认关闭的 `zones3dPreview.enabled` 后，地理围栏页面会显示热力图。表格只列出有计入时间的方格。

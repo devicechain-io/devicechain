@@ -65,6 +65,7 @@ var frozenPackages = []string{
 
 var frozenPackageEdges = []string{
 	". -> automationreview",
+	". -> buildingpictures",
 	". -> config",
 	". -> evidenceexport",
 	". -> evidencekeys",

@@ -198,6 +198,7 @@ The console implements the controls listed in `HOST_OPTION_CONTROLS`, exported b
 | `command-vocabulary` | Picks one of the bound device's commands and writes its key, label and parameters together. |
 | `slot-target` | Picks one of the dashboard's slots. |
 | `device-type` | Picks a device type from the tenant's catalogue and stores its token. On a string option or a string field of a list item. |
+| `building-token` | (Preview) Picks a building and stores its token. On a string option. |
 | `basemap` | Marks the raster map tile source and its attribution. |
 
 A control the console does not implement, including every namespaced one, gets the generic field.

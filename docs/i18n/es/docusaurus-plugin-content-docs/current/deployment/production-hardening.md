@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # Endurecimiento de producción {#production-hardening}
 
 Antes de abrir una instancia a Internet, compruebe qué sirve su puerto público, use certificados
@@ -41,9 +38,10 @@ habilitarlos; consulte [Perfilar un servicio](./observability.md#profiling).
 ## Techo de autoridades de los tokens de servicio {#service-token-ceiling}
 
 Desde v1.13, `functionalAreas.user-management.serviceTokenCeilingMode` tiene el valor
-predeterminado `enforce`. Rige solo la emisión con secreto compartido (`/auth/service-token`); la emisión ligada a un área (`/auth/area-service-token`, usada por el área de automatización) aplica siempre su techo. User-management compara cada solicitud de emisión válida y autenticada
-con el secreto compartido con las autoridades permitidas al llamante y registra el veredicto en
-`devicechain_usermanagement_service_token_checks_total{caller,verdict}`. Una solicitud que supera
+predeterminado `enforce`. Rige solo la emisión con secreto compartido (`/auth/service-token`); la emisión ligada a un área (`/auth/area-service-token`, usada por el área de automatización) aplica siempre su techo.
+En ambos modos, `/auth/service-token` devuelve HTTP 403 para los llamantes ligados a un área, los servicios vinculados y las solicitudes de autoridades reservadas a esos servicios. Si no reconoce una autoridad, devuelve HTTP 400. Estas solicitudes se rechazan antes de comprobar el techo. User-management compara las demás solicitudes autenticadas
+con las autoridades permitidas al llamante y registra el veredicto en
+`devicechain_usermanagement_service_token_checks_total{caller,verdict}`. En modo `enforce`, una solicitud que supera
 el techo del llamante, que pide la autoridad comodín o que procede de un llamante desconocido
 devuelve HTTP 403 con el código `SERVICE_TOKEN_CEILING_VIOLATION` y ningún token. Los tokens ya
 emitidos siguen siendo válidos hasta su vencimiento habitual.
@@ -60,8 +58,9 @@ cualquier otra cosa que emita tokens con el secreto compartido, revisa el contad
 de actualizar: cualquier aumento de `over_ceiling`, `wildcard` o `unknown_caller` es una emisión que
 v1.13 rechaza.
 
-`observe` conserva el comportamiento de v1.12: el veredicto se registra y el token se emite de todos
-modos. Para conservarlo, cambia el valor a `observe` (por ejemplo, en un overlay de `dcctl --values`)
+Con `observe`, si la solicitud supera las comprobaciones previas, se registra el veredicto y se emite
+el token aunque supere el techo.
+Para usar este modo, cambia el valor a `observe` (por ejemplo, en un overlay de `dcctl --values`)
 y despliega de nuevo user-management; vuelve a `enforce`, o elimina el valor, para aplicar el techo
 otra vez.
 

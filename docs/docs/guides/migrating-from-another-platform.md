@@ -141,8 +141,8 @@ reading the old platform's database or export files is work you do yourself. Wha
 offers is the ingest path, which accepts readings with their own time. An entry's `occurredTime` is the instant it is stored, charted and
 evaluated at, so you can replay history through the same ingest path as live data. Two limits apply:
 a reading with an `occurredTime` more than **366 days** older than the moment the platform receives
-it is refused, and ingest is rate-limited per tenant, so a large replay should be paced. Set an
-`altId` on every replayed event so a retry does not store it twice. See
+it is refused, and ingest is rate-limited per tenant, so a large replay should be paced. Set a unique
+`altId` on each event. On every retry, reuse both the `altId` and the event's `occurredTime` to avoid duplicates. See
 [buffered uploads and windowed rules](./connecting-a-device.md#buffered-uploads-and-windowed-rules)
 and [quality of service](./connecting-a-device.md#quality-of-service).
 

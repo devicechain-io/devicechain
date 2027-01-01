@@ -17,9 +17,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
 import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
-import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import { testMetricFormula, type MetricFormulaTest } from '@/lib/api/device-management';
+import { AverageForm, AverageNotice, withAverage } from './FormulaAverage';
 import { FormulaHistory } from './FormulaHistory';
 import { optNum } from '@/lib/utils';
 import '@/i18n/lazy/deviceProfiles';
@@ -47,7 +47,7 @@ const SKIP_REASONS = [
   'eval_error',
 ];
 
-/** The server's reason for a formula that only stored readings can try, and that cannot be published yet. */
+/** The server's reason for a formula that only stored readings can try, as one with an average over time. */
 const HISTORY_ONLY = 'history_only';
 
 /** How the server's own English note on such a formula starts; the Notice below says it translated. */
@@ -156,6 +156,16 @@ export function FormulaEditor({
         />
       </FormField>
 
+      <AverageForm
+        profileToken={profileToken}
+        onInsert={(call) => {
+          const box = document.getElementById('m-expression') as HTMLTextAreaElement | null;
+          const end = expression.length;
+          onChange(withAverage(expression, call, box?.selectionStart ?? end, box?.selectionEnd ?? end));
+          box?.focus();
+        }}
+      />
+
       {tooLong && (
         <p role="alert" className="text-sm text-destructive">
           {t('formulaTooLong', { max: FORMULA_MAX_BYTES })}
@@ -183,11 +193,7 @@ export function FormulaEditor({
               </span>
             )}
           </p>
-          {historyOnly && (
-            <Notice title={t('formulaHistoryOnlyTitle')} data-testid="formula-history-only">
-              <p>{t('formulaHistoryOnlyBody')}</p>
-            </Notice>
-          )}
+          {historyOnly && <AverageNotice />}
           {result.warnings
             .filter((w) => !historyOnly || !w.startsWith(PREVIEW_NOTE))
             .map((w) => (

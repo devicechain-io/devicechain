@@ -106,6 +106,9 @@ func recordEverything(t *testing.T) []recordedCall {
 	if _, err := Export(context.Background(), f, ep(), mustKinds(t, "connectors"), false, filepath.Join(t.TempDir(), "c"), ""); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := liveAverages(context.Background(), f, ep()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(context.Background(), beforeOutcome{f}, ep(), mustKinds(t, "profiles"), false, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +147,7 @@ func TestEveryDocumentValidatesAgainstTheServedSchemas(t *testing.T) {
 }
 
 var allDocuments = []string{
-	qDeviceTypes, qProfiles, qProfilesBeforeOutcome, qIntegrations, qConnectors, qConnectorVersions, qDashboards, qDashboard, qPublishedDashboard,
+	qLiveAverages, qDeviceTypes, qProfiles, qProfilesBeforeOutcome, qIntegrations, qConnectors, qConnectorVersions, qDashboards, qDashboard, qPublishedDashboard,
 	mCreateDeviceType, mUpdateDeviceType, mCreateProfile, mUpdateProfile, mSetConfigDecl, mSetDecoder, mClearDecoder, mSetOutcome, mClearOutcome,
 	mPublishProfile, mCreateMetric, mUpdateMetric, mDeleteMetric, mCreateCommand, mUpdateCommand, mDeleteCommand,
 	mCreateRule, mUpdateRule, mDeleteRule, mCreateIntegration, mUpdateIntegration, mCreateConnector, mUpdateConnector,

@@ -130,7 +130,7 @@ mutation {
 }
 ```
 
-也可以让传感器自己“报到”。如果上行的 DevEUI 不属于集成设备类型中的任何设备，它不会被存储，而是列在集成页面的 **Unregistered devices seen**（已见的未注册设备）中。**Create a device with this alias**（用此别名创建设备）会打开已填好 DevEUI 的设备表单。参见[未注册设备](./inbound-integrations.md#unregistered)。
+也可以让传感器自己“报到”。如果上行的 DevEUI 不属于集成设备类型中的任何设备，它不会被存储，而是列在集成页面的 **Unregistered devices seen**（已发现的未注册设备）中。**Create a device with this alias**（使用此别名创建设备）会打开已填好 DevEUI 的设备表单。参见[未注册设备](./inbound-integrations.md#unregistered)。
 
 ## 5. 选择在哪里解码帧 {#5-decoding}
 
@@ -215,9 +215,9 @@ DeviceChain 一侧无需再做任何事：让设备配置文件保持**没有**�
 
 第二个分区接受其他任何端口的上行，但不存储任何内容；没有它，这些上行会以 `no_section` 解码失败。向量是保存下来的测试：发布时会运行它，如果解码器产生的读数与之不完全一致，发布会被拒绝。
 
-发布前先试一试解码器。在 **Test**（测试）面板中选择 **Frame**（帧），粘贴 `00D75A0CE401` 并把 `fPort` 设为 2；或者选择 **Webhook body**（Webhook 正文），选中该集成，粘贴一条 ChirpStack 发布的完整事件。然后**发布**配置文件。新发布的解码器大约需要一分钟才会生效。
+发布前先试一试解码器。在 **Test**（测试）面板中选择 **Frame**（帧），粘贴 `00D75A0CE401` 并把 `fPort` 设为 2；或者选择 **Webhook body**（Webhook 请求体），选中该集成，粘贴一条 ChirpStack 发布的完整事件。然后**发布**配置文件。新发布的解码器最迟约一分钟后生效。
 
-设备类型有了解码器之后，存储什么由解码器决定。即使 ChirpStack 也配置了编解码器，其 `object` 也不会被存储，只会以 `decoded` 的形式提供给解码器。解码失败时，该上行的任何内容都不会存储，并会记录为原因为 `DECODE_FAILED` 的失败事件；配置文件的 **Decoder** 选项卡会在 **Health**（健康状况）和 **Recent failures**（最近失败）中显示。原因列表见[解码器拒绝原因](./payload-decoders.md#refusal-reasons)。
+设备类型有了解码器之后，存储什么由解码器决定。即使 ChirpStack 也配置了编解码器，其 `object` 也不会被存储，只会以 `decoded` 的形式提供给解码器。解码失败时，不会存储读数。配置文件的 **Decoder**（解码器）选项卡在 **Health**（健康状况）中统计所有失败。**Recent failures**（最近的失败）只显示部分样本。短时间内失败过多时，部分失败不会生成 `DECODE_FAILED` 记录。原因列表见[解码器拒绝原因](./payload-decoders.md#refusal-reasons)。
 
 DeviceChain 解码器不是 JavaScript，而是一组没有循环的类型化表达式，因此厂商的 JavaScript 编解码器不能直接粘贴进来，需要把其中的字节读取改写为解码器行。语言说明见[载荷解码器](./payload-decoders.md)和[函数参考](../reference/decoder-functions.md)。
 

@@ -124,12 +124,20 @@ func isCommandWidgetType(widgetType string) bool {
 // an empty object.
 type dashboardWidget struct {
 	Id         string                        `json:"id"`
+	Widget     *dashboardWidgetRef           `json:"widget,omitempty"`
 	Type       string                        `json:"type"`
 	Layout     map[string]dashboardPlacement `json:"layout"`
 	Datasource *dashboardDatasource          `json:"datasource,omitempty"`
 	Options    map[string]any                `json:"options,omitempty"`
 	Frame      *dashboardFrame               `json:"frame,omitempty"`
 	PushState  string                        `json:"pushState,omitempty"`
+}
+
+// A registered extension needs its implementation reference to resolve in the host catalog.
+type dashboardWidgetRef struct {
+	Version        string `json:"version"`
+	OptionsVersion int    `json:"optionsVersion"`
+	SDKAPIVersion  int    `json:"sdkApiVersion"`
 }
 
 type dashboardFrame struct {

@@ -13,10 +13,10 @@ title: 设备 API 一览
 | --- | --- | --- | --- |
 | [MQTT](#mqtt) | 遥测上行，命令下行 | 每次连接使用凭据 ID 和密钥 | [连接设备](../guides/connecting-a-device.md#mqtt) |
 | [HTTP](#http) | 遥测上行，可选命令拉取 | 事件使用请求体凭据；命令拉取使用 bearer 访问令牌 | [连接设备](../guides/connecting-a-device.md#http) |
-| [LwM2M](#lwm2m) | 遥测上行，写入下行 | DTLS 预共享密钥 | [LwM2M](../concepts/lwm2m.md) |
+| [LwM2M](#lwm2m) | 遥测上行，写入下行 | DTLS 预共享密钥或 X.509 客户端证书（预览） | [LwM2M](../concepts/lwm2m.md) |
 | [Sparkplug B](#sparkplug) | 遥测上行，命令下行 | 数据源的 broker 凭据 | [Sparkplug B](../concepts/sparkplug.md) |
 | [X.509 证书](#x509) | 同 MQTT | 客户端证书 | [证书设备](../guides/device-x509.md) |
-| [自注册](#self-registration) | 获取设备和凭据 | 预配密钥和密文 | [自注册](../guides/device-self-registration.md) |
+| [自注册](#self-registration) | 获取设备和凭据 | 预配密钥（`provisionKey`）和预配机密（`provisionSecret`） | [自注册](../guides/device-self-registration.md) |
 
 ## MQTT {#mqtt}
 
@@ -51,7 +51,7 @@ curl -i -X POST http://localhost:8081/devicechain/acme/events \
 
 ## LwM2M {#lwm2m}
 
-LwM2M 客户端通过 DTLS 上的 CoAP（**UDP 5684**）注册，并出示一个预共享密钥身份，平台会把它解析为租户和设备。任何支持 PSK 的 LwM2M 客户端都可以；例如使用 Leshan 的演示客户端：
+LwM2M 客户端通过 DTLS 上的 CoAP（**UDP 5684**）注册，并出示一个预共享密钥身份，平台会把它解析为租户和设备。如果服务器已启用证书认证，你也可以使用已注册的 X.509 客户端证书（预览）。使用预共享密钥时，任何支持 PSK 的 LwM2M 客户端都可以；例如使用 Leshan 的演示客户端：
 
 ```bash
 ./leshan-client-demo -u coaps://<lwm2m-host>:5684 -n sensor-001 -i <pskIdentity> -p <pskKeyHex>
@@ -71,7 +71,7 @@ mosquitto_sub -h <your-broker> -p 1883 -u <user> -P <password> -t 'spBv1.0/plant
 
 ## X.509 证书 {#x509}
 
-持有受信任 CA 签发证书的设备，使用用户名 `{tenant}:@x509` 且不带密码连接。
+持有受信任 CA 签发证书的设备，使用用户名 `{tenant}:@x509` 连接，通常无需密码。续期时如果要更换密钥，请先在配置文件中允许更换密钥，再把用当前密钥签名的证明作为 MQTT 密码发送。
 
 ```bash
 mosquitto_pub --cafile instance-ca.crt --cert device.crt --key device.key \
@@ -82,7 +82,7 @@ mosquitto_pub --cafile instance-ca.crt --cert device.crt --key device.key \
 
 ## 自注册 {#self-registration}
 
-持有预配密钥和密文的设备可以自行创建设备及其凭据。发送前先生成并保存凭据，然后注册：
+持有预配密钥（`provisionKey`）和预配机密（`provisionSecret`）的设备可以自行创建设备及其凭据。发送前先生成并保存凭据，然后注册：
 
 ```bash
 curl -sS https://<instance-host>/api/device-management/provisioning/acme/register \

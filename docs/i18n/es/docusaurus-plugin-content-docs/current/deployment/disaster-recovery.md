@@ -36,11 +36,10 @@ almacena las cosas.
 Ninguna escritura abarca ambos almacenes, así que no hay nada que mantener transaccionalmente
 consistente entre ellos.
 
-Hay algo que importa cuando las dos mitades tienen puntos de recuperación distintos. La fila del
-inquilino en el lado relacional es lo que impulsa ese borrado, y se elimina una vez terminado. Así
-que, si restauras los datos de eventos a un punto *anterior* a la purga de un inquilino junto a
-unos datos de núcleo restaurados a un punto *posterior* a la liberación de su fila, recuperas una
-telemetría que ya nada volverá a borrar.
+El almacén relacional conserva un registro de cada eliminación completada incluso después
+de borrar la fila del inquilino. Si restauras los dos almacenes y el de eventos es anterior
+a una eliminación registrada como completa, falta el bloqueo correspondiente en el almacén
+de eventos. `dcctl bootstrap` se detiene antes de iniciar Helm.
 
 Planifica en torno a dos consecuencias:
 
@@ -83,7 +82,7 @@ de tokens, sea cual sea su perfil, así que toda instancia depende de su clave r
 puede iniciar sesión.
 
 La clave raíz se guarda en el Secret dedicado de Kubernetes `dci-<id>-root-key` y en la configuración
-anterior de la instancia durante la transición de v1.12. Ambos se guardan en **etcd**, y
+anterior de la instancia en todas las versiones actuales. Ambos se guardan en **etcd**, y
 ninguna copia de seguridad de bases de datos contiene etcd. Una copia de PostgreSQL archiva
 PostgreSQL; una copia de TimescaleDB cubre TimescaleDB. Ninguna contiene un solo byte de la clave.
 
@@ -154,15 +153,15 @@ El bootstrap toma la frase de contraseña de la primera de estas fuentes que enc
 | Fuente | Cuándo usarla |
 |--------|---------------|
 | `--escrow-passphrase-file <path>` | Automatización con un gestor de secretos; se elimina el salto de línea final. |
-| `DCCTL_ESCROW_PASSPHRASE` | CI e instalaciones automatizadas. Definida pero vacía es un error, no un respaldo. |
+| `DCCTL_ESCROW_PASSPHRASE` | CI e instalaciones automatizadas. Si la defines y la dejas vacía, se produce un error en vez de usar otra opción. |
 | Solicitud interactiva | Una persona en un terminal. Se pide dos veces, para detectar un error de tecleo ahora y no durante una recuperación. |
 
 Si no hay ninguna disponible y no hay terminal donde preguntar, el bootstrap falla. Es deliberado:
 la alternativa es producir en silencio una instancia cuyos secretos mueren con su clúster.
 
 :::warning Guarda el archivo y la frase de contraseña por separado, y fuera del clúster
-Ambos en el mismo sitio están a un compromiso de no ser ninguna protección. Ambos en el clúster
-están a un desastre de no ser ninguna copia de seguridad.
+Si ambos están en el mismo sitio, una sola intrusión puede dejarte sin ninguna protección. Si ambos
+están en el clúster, un solo desastre puede dejarte sin copia de seguridad.
 :::
 
 ### Desactivarlo
@@ -243,7 +242,7 @@ clúster que acabas de perder. Reconstruye cada instancia con `--restore-root-ke
 
 **2. Reconstruye la instancia con su clave raíz**, y con sus datos de eventos.
 
-Antes de ejecutar bootstrap, mantén en cero las cargas de la instancia y pausa los escritores externos y los clientes del agente de mensajes, incluidos los consumidores de repetición. `dcctl` espera a los dos servidores primarios y comprueba los bloqueos por eliminación de inquilinos antes de iniciar Helm. Si algún escritor sigue en ejecución, deténlo y vuelve a ejecutar `dcctl bootstrap`. Si la restauración queda detenida por otro motivo, volver a ejecutar `dcctl bootstrap` no cambia el resultado, porque un clúster de base de datos existente nunca se restaura de nuevo. Reconstruye el almacén que va por delante desde un punto anterior: el almacén de eventos con `dcctl destroy --keep-backups` y después `dcctl bootstrap` con `--restore-tsdb-from` y `--restore-tsdb-at` (sin `--restore-root-key`); el almacén relacional con `dcctl install` y `--restore-rdb-from` y `--restore-rdb-at`. La comprobación también se ejecuta al reintentar sin las opciones de restauración.
+Antes de ejecutar bootstrap, mantén en cero las cargas de la instancia y pausa los escritores externos y los clientes del agente de mensajes, incluidos los consumidores de repetición. `dcctl` espera a los dos servidores primarios y comprueba los bloqueos por eliminación de inquilinos antes de iniciar Helm. Si algún escritor sigue en ejecución, detenlo y vuelve a ejecutar `dcctl bootstrap`. Si un servidor primario no estaba disponible, vuelve a intentarlo cuando esté listo. Si los registros de eliminación no coinciden, al reintentar se comprueban los mismos almacenes. Reconstruye el almacén que va por delante desde un punto anterior: el almacén de eventos con `dcctl destroy <provider> <instance> --keep-backups` y después `dcctl bootstrap` con `--restore-tsdb-from` y `--restore-tsdb-at` (sin `--restore-root-key`); el almacén relacional con `dcctl install` y `--restore-rdb-from` y `--restore-rdb-at`. La comprobación también se ejecuta al reintentar sin las opciones de restauración.
 
 ```bash
 dcctl bootstrap local my-instance \
@@ -285,7 +284,7 @@ estilo relacional y no estará allí.
 :::warning Recuperar una instancia en un clúster que sigue en marcha
 Para recuperar el almacén de eventos de una instancia dentro del clúster en el que se ejecuta —por
 ejemplo, hasta un momento anterior a un borrado por error—, destruye la instancia con
-`dcctl destroy --keep-backups` y luego vuelve a arrancarla con `--restore-tsdb-from` (y
+`dcctl destroy <provider> <instance> --keep-backups` y luego vuelve a arrancarla con `--restore-tsdb-from` (y
 `--restore-tsdb-at`), **sin `--restore-root-key`**.
 
 Esto reconstruye la instancia con un plano de control vacío. El destroy también elimina la base de
@@ -330,7 +329,14 @@ son la misma cadena: el namespace es `dci-` más el id de instancia, mientras qu
 es el id de instancia a secas, sin prefijo.
 
 ```bash
-kubectl -n dci-<instance-id> exec -it dc-tsdb-1 -c postgres -- psql -U postgres -d <instance-id>
+instance=my-instance  # Sustituye my-instance por el id de tu instancia.
+ns="dci-$instance"
+read -r primary target <<< "$(kubectl -n "$ns" get clusters.postgresql.cnpg.io dc-tsdb -o jsonpath='{.status.currentPrimary}{" "}{.status.targetPrimary}')"
+if [[ -n "$primary" && "$primary" == "$target" ]]; then
+  kubectl -n "$ns" exec -it "$primary" -c postgres -- psql -U postgres -d "$instance"
+else
+  echo "Comprueba el estado del clúster y vuelve a intentarlo cuando el primario esté estable." >&2
+fi
 ```
 
 Después hazle dos preguntas. Primero, ¿siguen siendo hypertables las tablas de eventos?
@@ -550,8 +556,8 @@ Cuatro tipos de datos guardados dependen de la clave:
 lo que se guarda allí se va con ella: tenants, usuarios y roles, tipos y perfiles de dispositivo,
 dispositivos y sus credenciales, reglas de detección, paneles, conectores de salida, canales de
 notificación, alarmas y último estado conocido. Nada de ello se puede trasladar a través de un cambio
-de clave. Una copia de seguridad relacional no sirve: sus secretos están sellados bajo la clave
-anterior, y restaurarla trae de vuelta la clave anterior, que es lo contrario de sustituirla. Ningún
+de clave. Una copia relacional tampoco te permite sustituir la clave. Los secretos siguen
+sellados con la clave anterior. Para leerlos, recupera esa clave por separado del archivo de depósito. Ningún
 comando exporta la configuración de una instancia en su conjunto. Los paneles se pueden exportar
 desde la consola e importar en la instancia nueva, y los dispositivos se pueden importar desde un
 archivo CSV ([Importar dispositivos](../guides/importing-devices.md)). Todo lo demás se vuelve a
@@ -559,12 +565,12 @@ crear.
 
 Puedes conservar el historial de eventos al cambiar de clave. El arranque inicial elimina las credenciales restauradas del bucket de Parquet antes de iniciar los servicios. [Guarda y prueba las nuevas credenciales](./parquet-export.md#restore) antes de volver a exportar.
 
-Destruye la instancia con `--keep-backups` y ejecuta bootstrap con `--restore-tsdb-from`, como en
-[Recuperar una instancia](#recover). El historial se
-guarda asociado a los tokens de tenant y de dispositivo, así que coincide con los tenants y
-dispositivos originales que vuelvas a crear con los mismos tokens. Antes de hacerlo, concilia el registro
-y el historial de eliminaciones. Conserva los tokens retirados y asigna tokens nuevos a los inquilinos
-de reemplazo. La telemetría de un tenant que no vuelvas a
+Destruye la instancia con `--keep-backups` y ejecuta
+bootstrap con `--restore-tsdb-from`, como en [Recuperar una instancia](#recover). El historial se
+guarda asociado a los tokens de tenant y de dispositivo. Antes de volver a crear los tenants y
+dispositivos originales con sus direcciones anteriores, concilia el registro y el historial de
+retirada. Mantén reservados los tokens retirados y asigna tokens nuevos a los tenants de
+reemplazo. La telemetría de un tenant que no vuelvas a
 crear queda en el almacén de eventos sin una fila de tenant que dirija su eliminación. Sin
 `--keep-backups`, destroy elimina las copias de seguridad del almacén de eventos guardadas en el
 almacén de objetos propio del clúster.
@@ -627,6 +633,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -675,8 +682,20 @@ objetos. Todo lo demás se recupera por sí solo.
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
+
+Sobre tres filas de la tabla anterior:
+
+- `calculated-averages` es transitorio: son los promedios en curso que esperan a guardarse junto con el
+  evento de origen ya almacenado.
+- `gateway-desired` se puede reconstruir: device-management conserva la revisión actual y puede
+  volver a enviarla en la siguiente sincronización de un dispositivo hijo.
+- `object-store` hay que respaldarlo: guarda el contenido de los artefactos de actualización, las
+  imágenes de marca de los inquilinos y las imágenes de planta de los planos de edificios. La base de
+  datos solo conserva el tamaño y el resumen (digest) de cada objeto. Haz una instantánea del volumen,
+  o activa el versionado y la replicación del bucket, y toma esa copia después de la copia base de la
+  base de datos a la que corresponde.
 
 Esta tabla se genera a partir de las declaraciones de la propia plataforma, así que lista lo que
 crean los servicios en ejecución. No se puede añadir un stream o un bucket sin una clase.
@@ -695,7 +714,7 @@ dcctl restore devicechain --from ./backup-set --plan --blob-directory /mnt/targe
 
 `backup` requiere un directorio de destino nuevo y una instancia instalada. `--kube-context <context>` selecciona el clúster; `--nats-url <url>` sustituye opcionalmente el reenvío de puerto predeterminado del broker. Tanto la copia como la planificación usan las credenciales de administrador y TLS desplegados; el broker necesita los permisos de snapshot/confirmación de fragmentos de esta versión. El `--blob-directory` de la planificación lee la exportación del PVC de destino, no la copia de origen.
 
-La exportación incluye todos los streams de plataforma declarados que deben preservarse en el checkpoint, incluso vacíos, con sus consumidores, además de `$MQTT_msgs` cuando existe y todos los objetos completos bajo el prefijo de instancia, incluido contenido sin referencias. La ausencia de streams de plataforma obligatorios hace fallar la exportación; la ausencia del stream del gateway MQTT se registra explícitamente. En una instancia con `infrastructure.nats.shardGroups` configurado, cada stream de grupo de cada stream particionado (`<stream>-g1`, `<stream>-g2`, etc.) se exporta junto con su stream base, y la distribución se registra en el manifiesto como `shard_groups`. Un stream de grupo configurado que falta o no se puede leer hace fallar la exportación, igual que un stream de grupo en el broker que la configuración desplegada no declara. Los archivos de streams contienen el snapshot nativo y metadatos de configuración/estado; el tar de objetos contiene contenido y un índice de referencias originales, tamaños y hashes SHA-256 (más tipo de contenido/ID de versión S3 cuando se devuelven). `manifest.json` se publica al final, tras verificar los archivos. Una exportación fallida puede dejar archivos de diagnóstico sin manifiesto; reintente en un directorio nuevo. Estos archivos por sí solos no establecen un checkpoint coordinado de bases de datos/streams/objetos.
+La exportación incluye los streams de plataforma presentes que deben preservarse en el checkpoint, incluso vacíos, con sus consumidores, además de `$MQTT_msgs` cuando existe y todos los objetos completos bajo el prefijo de instancia, incluido contenido sin referencias. La ausencia de streams de plataforma obligatorios hace fallar la exportación; la ausencia del stream del gateway MQTT se registra explícitamente. En una instancia con `infrastructure.nats.shardGroups` configurado, cada stream de grupo disponible de un stream particionado (`<stream>-g1`, `<stream>-g2`, etc.) se exporta junto con su stream base, y la distribución se registra en el manifiesto como `shard_groups`. Si el manifiesto indica qué áreas están habilitadas, consulta `disabled_streams` para ver qué streams faltan porque son opcionales, están inactivos o esas áreas no los usan. Esto también se aplica a los streams de grupo. La exportación falla si falta un grupo obligatorio, no se puede leer un grupo o el broker tiene un grupo sin declarar. Los archivos de streams contienen el snapshot nativo y metadatos de configuración/estado; el tar de objetos contiene contenido y un índice de referencias originales, tamaños y hashes SHA-256 (más tipo de contenido/ID de versión S3 cuando se devuelven). `manifest.json` se publica al final, tras verificar los archivos. Una exportación fallida puede dejar archivos de diagnóstico sin manifiesto; vuelve a intentarlo en un directorio nuevo. Estos archivos por sí solos no establecen un checkpoint coordinado de bases de datos/streams/objetos.
 
 En un broker en clúster, `dcctl backup` reintenta las respuestas `500 failed to get consumer state` y `500 stream assignment not present in clustered mode` solo mientras no haya llegado ningún byte del archivo de ese stream. Inicia reintentos durante un máximo de diez segundos, y un intento que ya esté en marcha puede tardar más. Cualquier otro rechazo, y cualquier rechazo posterior a la llegada de bytes del archivo, hace fallar la exportación.
 
@@ -728,18 +747,25 @@ Restaure la base de datos a la que pertenecen los objetos como se describe arrib
 
 ### El almacén de objetos {#object-store-backup}
 
-El almacén de objetos guarda el contenido de los artefactos de actualización y las imágenes de marca
-de los tenants. La base de datos guarda solo el tamaño y el resumen de cada objeto, así que una
+El almacén de objetos guarda el contenido de los artefactos de actualización, las imágenes de marca
+de los tenants y las imágenes de planta de los planos de edificios. Los planos en sí están en la
+base de datos. De cada objeto, la base de datos guarda solo el tamaño y el resumen, así que una
 restauración de la base de datos por sí sola devuelve un catálogo cuyo contenido puede faltar.
 
-- **Un volumen (el valor por defecto).** Haz una instantánea del volumen con las instantáneas de
+- **Un volumen.** Es la opción por defecto en un clúster local creado por `dcctl`. En un
+  clúster existente, el almacenamiento de objetos está desactivado por defecto.
+  Para usar un volumen, indica `--object-store filesystem`.
+  Haz una instantánea del volumen con las instantáneas de
   volumen de tu clúster, o con la política de copia de seguridad de tu clase de almacenamiento
   (`blobStorage.persistence.annotations` del chart la lleva hasta el claim).
 - **Un bucket compatible con S3.** El bucket es tuyo, así que la plataforma no lo copia. Activa el
   versionado y la replicación, o usa el servicio de copia de seguridad de tu proveedor.
-- **Haz la copia después de la copia base de la base de datos con la que va.** Los objetos se
-  escriben una sola vez, así que una copia más reciente que la base de datos contiene algunos
-  objetos que esta no conoce, lo cual no causa daño. Una copia más antigua que la base de datos deja
+- **Haz la copia después de la copia base de la base de datos con la que va.** En Edificios (vista previa),
+  suspende toda edición de edificios desde el punto de corte de la base de datos hasta que termine la
+  copia de objetos, porque la limpieza puede borrar una imagen de planta sustituida en un borrador
+  antes de que se copie. Si falta una imagen de planta tras la restauración, vuelve a subir el mismo
+  archivo al mismo edificio.
+  Una copia más antigua que la base de datos deja
   artefactos que la base de datos lista como disponibles sin contenido detrás. Un dispositivo al que
   se le envíe uno no puede descargarlo. Retira el artefacto y vuelve a declararlo con el mismo
   archivo; asigna de nuevo cualquier actualización que usara el retirado.

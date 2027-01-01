@@ -84,7 +84,7 @@ title: 从其他物联网平台迁移到 DeviceChain
 
 ### 迁移历史数据 {#history}
 
-没有任何工具会替你转换其他平台已存储的历史数据：不存在历史数据导入器，读取原平台的数据库或导出文件需要你自己完成。DeviceChain 提供的是接入路径，它接受自带时间的读数。条目的 `occurredTime` 就是它被存储、绘图和评估所依据的时刻，因此可以通过与实时数据相同的接入路径回放历史。有两个限制：`occurredTime` 比平台收到它的时间早超过 **366 天**的读数会被拒绝；接入还有按租户的速率限制，所以大规模回放应当控制节奏。请给每个回放的事件设置 `altId`，这样重试就不会重复存储。参见[缓冲上传与窗口规则](./connecting-a-device.md#buffered-uploads-and-windowed-rules)和[服务质量](./connecting-a-device.md#quality-of-service)。
+没有任何工具会替你转换其他平台已存储的历史数据：不存在历史数据导入器，读取原平台的数据库或导出文件需要你自己完成。DeviceChain 提供的是接入路径，它接受自带时间的读数。条目的 `occurredTime` 就是它被存储、绘图和评估所依据的时刻，因此可以通过与实时数据相同的接入路径回放历史。有两个限制：`occurredTime` 比平台收到它的时间早超过 **366 天**的读数会被拒绝；接入还有按租户的速率限制，所以大规模回放应当控制节奏。请给每个回放的事件设置唯一的 `altId`。重试时，保持事件的 `altId` 和 `occurredTime` 不变，以免重复存储。参见[缓冲上传与窗口规则](./connecting-a-device.md#buffered-uploads-and-windowed-rules)和[服务质量](./connecting-a-device.md#quality-of-service)。
 
 如果需要更早的历史，或者数据量很大，请先判断是否真的需要把它放进新平台。让旧存储以只读方式继续支持报表，新平台从切换时开始记录，往往是更便宜的做法。若想之后让现有报表工具访问 DeviceChain 的数据，参见 [SQL 与 BI 访问](./sql-and-bi-access.md)。
 

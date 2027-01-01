@@ -26,7 +26,7 @@ title: 灾难恢复
 
 没有任何写入跨越两个存储，因此不需要在它们之间维护事务一致性。
 
-但如果两部分恢复到不同时间点，有一件事需要特别注意。关系数据库中的租户记录驱动上述删除操作，并在删除完成后被移除。如果将事件数据恢复到租户清除*之前*，而核心数据恢复到其记录移除*之后*，就会重新引入已经没有任何机制负责清除的遥测数据。
+删除租户记录后，关系存储仍会保留已完成的删除操作日志。如果你恢复两个存储，而事件存储的恢复点早于日志中已完成的某次删除，事件存储就会缺少对应的删除写入屏障。`dcctl bootstrap` 会在启动 Helm 之前停止。
 
 规划恢复时应考虑以下两点：
 
@@ -39,7 +39,7 @@ title: 灾难恢复
 
 DeviceChain 保存的每项机密都使用独立的数据密钥进行静态加密，包括为登录令牌签名的密钥、出站连接器凭据、SMTP 密码和 AI 提供商密钥。每个数据密钥又由实例级的**根密钥**封装，也称密钥加密密钥（KEK；参见[架构](../concepts/architecture.md)）。无论使用哪种配置，每个实例都会保存令牌签名密钥，因此每个实例都依赖根密钥：没有它，任何人都无法登录。
 
-根密钥保存在专用 Kubernetes Secret `dci-<id>-root-key` 中，v1.12 过渡期间也保留在旧版实例配置中。两者均保存在 **etcd** 中。数据库备份不包含 etcd。PostgreSQL 备份只归档 PostgreSQL，TimescaleDB 备份只包含 TimescaleDB，两者都没有保存根密钥的任何字节。
+根密钥保存在专用 Kubernetes Secret `dci-<id>-root-key` 中，所有当前版本还会在旧版实例配置中保留一份根密钥。两者均保存在 **etcd** 中。数据库备份不包含 etcd。PostgreSQL 备份只归档 PostgreSQL，TimescaleDB 备份只包含 TimescaleDB，两者都没有保存根密钥的任何字节。
 
 这会导致一种常见恢复演练发现不了的故障：
 
@@ -138,7 +138,7 @@ dcctl install local --restore-rdb-from dc-rdb
 
 **2. 使用原根密钥重建实例，并恢复事件数据。**
 
-执行 bootstrap 前，将实例工作负载缩容到零，并暂停外部写入方和消息代理客户端，包括重放消费者。`dcctl` 会等待两个数据库的主节点就绪，并在启动 Helm 前检查租户删除写入屏障。如果仍有写入方在运行，请先停止它，然后重新运行 `dcctl bootstrap`。如果恢复因其他原因被阻止，重新运行 `dcctl bootstrap` 不会改变结果，因为已存在的数据库集群不会再次被恢复。请从更早的时间点重建超前的那个存储：事件存储先运行 `dcctl destroy --keep-backups`，再运行带 `--restore-tsdb-from` 和 `--restore-tsdb-at` 的 `dcctl bootstrap`（不要加 `--restore-root-key`）；关系存储运行带 `--restore-rdb-from` 和 `--restore-rdb-at` 的 `dcctl install`。即使重试时省略恢复参数，也会再次检查恢复后的数据库。
+执行 bootstrap 前，将实例工作负载缩容到零，并暂停外部写入方和消息代理客户端，包括重放消费者。`dcctl` 会等待两个数据库的主节点就绪，并在启动 Helm 前检查租户删除写入屏障。如果仍有写入方在运行，请先停止它，然后重新运行 `dcctl bootstrap`。如果数据库主节点尚未就绪，请等它就绪后重试。如果两个存储的删除记录不一致，重试只会再次检查原有存储。请从更早的时间点重建超前的那个存储：事件存储先运行 `dcctl destroy <provider> <instance> --keep-backups`，再运行带 `--restore-tsdb-from` 和 `--restore-tsdb-at` 的 `dcctl bootstrap`（不要加 `--restore-root-key`）；关系存储运行带 `--restore-rdb-from` 和 `--restore-rdb-at` 的 `dcctl install`。即使重试时省略恢复参数，也会再次检查恢复后的数据库。
 
 ```bash
 dcctl bootstrap local my-instance \
@@ -159,7 +159,7 @@ dcctl bootstrap local my-instance \
 `--restore-tsdb-from` 为可选项。事件存储有意保留自己的时间线：将遥测数据回退到昨天，并不意味着控制平面也应回退，而且步骤 3 不依赖事件恢复。它同样支持使用 `--restore-tsdb-at` 指定时间点。每个实例的事件存储都向独立路径归档，因此应从归档中读取路径，不要猜测。单独的 `dc-tsdb` 是类似关系存储的命名方式，归档中不会存在这个路径。
 
 :::warning 在仍运行的集群中恢复实例
-如果要在现有集群中恢复某个实例的事件存储，例如回到误删之前，请先使用 `dcctl destroy --keep-backups` 删除实例，然后使用 `--restore-tsdb-from`（以及 `--restore-tsdb-at`）重新 bootstrap，**不要使用 `--restore-root-key`**。
+如果要在现有集群中恢复某个实例的事件存储，例如回到误删之前，请先使用 `dcctl destroy <provider> <instance> --keep-backups` 删除实例，然后使用 `--restore-tsdb-from`（以及 `--restore-tsdb-at`）重新 bootstrap，**不要使用 `--restore-root-key`**。
 
 这样重建的实例具有空的控制平面。Destroy 也会删除共享关系存储中的实例数据库，因此租户、设备、用户和核心服务保存的机密都会被删除。事件备份中可能仍有加密的 Parquet 凭据。如果要同时恢复两部分，请按上述步骤恢复整个集群。
 
@@ -179,7 +179,14 @@ dcctl bootstrap local my-instance \
 在事件存储的主节点上打开 shell。使用 CloudNativePG Operator 时，节点内的 `psql` 无须密码。下述命令中的两个名称都来自实例 ID，但不是同一个字符串：命名空间为 `dci-` 加实例 ID，而数据库名称只包含实例 ID，没有前缀。
 
 ```bash
-kubectl -n dci-<instance-id> exec -it dc-tsdb-1 -c postgres -- psql -U postgres -d <instance-id>
+instance=my-instance  # 请把 my-instance 换成你的实例 ID。
+ns="dci-$instance"
+read -r primary target <<< "$(kubectl -n "$ns" get clusters.postgresql.cnpg.io dc-tsdb -o jsonpath='{.status.currentPrimary}{" "}{.status.targetPrimary}')"
+if [[ -n "$primary" && "$primary" == "$target" ]]; then
+  kubectl -n "$ns" exec -it "$primary" -c postgres -- psql -U postgres -d "$instance"
+else
+  echo "请检查集群状态，等主节点稳定后重试。" >&2
+fi
 ```
 
 接下来检查两件事。首先，事件表是否仍为超表？
@@ -311,11 +318,11 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 
 ### 重新创建会丢失什么 {#replace-root-key-losses}
 
-`dcctl destroy` 会删除实例在共享关系存储中的数据库，其中保存的一切都随之消失：租户、用户和角色、设备类型和配置文件、设备及其凭据、检测规则、仪表板、出站连接器、通知渠道、告警以及最新已知状态。这些都无法跨越密钥更换保留下来。关系数据库备份也无济于事：其中的机密由旧密钥封装，而恢复它会把旧密钥一并带回，这与更换密钥恰恰相反。没有任何命令可以整体导出实例的配置。仪表板可以从控制台导出并导入新实例，设备可以从 CSV 文件导入（[导入设备](../guides/importing-devices.md)）。其余内容都需要重新创建。
+`dcctl destroy` 会删除实例在共享关系存储中的数据库，其中保存的一切都随之消失：租户、用户和角色、设备类型和配置文件、设备及其凭据、检测规则、仪表板、出站连接器、通知渠道、告警以及最新已知状态。这些都无法跨越密钥更换保留下来。恢复关系数据库备份也无法更换密钥。备份中的机密仍由旧密钥封装。要解密，你必须从托管文件中单独恢复旧密钥。没有任何命令可以整体导出实例的配置。仪表板可以从控制台导出并导入新实例，设备可以从 CSV 文件导入（[导入设备](../guides/importing-devices.md)）。其余内容都需要重新创建。
 
 更换根密钥时可以保留事件历史。服务启动前，引导程序会删除恢复的 Parquet 存储桶凭据。再次导出前，请[保存并测试新凭据](./parquet-export.md#restore)。
 
-使用 `--keep-backups` 执行 destroy，再使用 `--restore-tsdb-from` 执行 bootstrap，方法见[恢复实例](#recover)。事件历史按租户令牌和设备令牌存储，因此会与你用相同令牌重建的原租户和原设备对应起来。重建前请核对租户名册和停用历史。保留已停用的令牌，并为替代租户分配新令牌。对于没有重新创建的租户，其遥测数据会留在事件存储中，却没有租户行来驱动删除。如果不带 `--keep-backups`，destroy 会删除保存在集群自身对象存储中的事件存储备份。
+使用 `--keep-backups` 执行 destroy，再使用 `--restore-tsdb-from` 执行 bootstrap，方法见[恢复实例](#recover)。事件历史按租户令牌和设备令牌存储。在原地址重建原租户和原设备前，请先核对登记信息和停用记录。已停用的令牌必须继续保留，并为替代租户分配新令牌。对于没有重新创建的租户，其遥测数据会留在事件存储中，却没有租户行来驱动删除。如果不带 `--keep-backups`，destroy 会删除保存在集群自身对象存储中的事件存储备份。
 
 ### 重新创建实例 {#replace-root-key-steps}
 
@@ -348,6 +355,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -396,8 +404,16 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
+
+关于上表中的三行：
+
+- `calculated-averages` 是临时数据：正在计算中、等待与已存储的父事件一起保存的平均值。
+- `gateway-desired` 可以重建：device-management 保存当前修订版，可在子设备下次同步时重新下发。
+- `object-store` 必须备份：它保存更新制品的内容、租户品牌图片和建筑平面图中的楼层图片。数据库只保存
+  每个对象的大小和摘要。请为卷创建快照，或为存储桶开启版本控制和复制，并且要在与之配套的数据库基础
+  备份之后再做这份副本。
 
 此表由平台自身的声明生成，因此它列出的是运行中的服务所创建的内容。没有分类，就无法添加消息流或存储桶。
 
@@ -415,7 +431,7 @@ dcctl restore devicechain --from ./backup-set --plan --blob-directory /mnt/targe
 
 `backup` 要求目标目录尚不存在，且实例已安装。`--kube-context <context>` 选择集群；`--nats-url <url>` 可替代默认的 broker 端口转发。备份和恢复规划都使用已部署的 broker 管理员凭据及 TLS；broker 需具备此版本的快照/分块确认权限。规划命令的 `--blob-directory` 读取目标 PVC 导出，而非源备份。
 
-导出包括所有已声明的检查点保留平台流（即使为空）及其消费者、存在时的 `$MQTT_msgs`，以及实例前缀下所有已完成对象，包括未被引用的内容。缺少必需的平台流会导致导出失败；MQTT 网关流缺省时会显式记录。在配置了 `infrastructure.nats.shardGroups` 的实例上，每个分片流的所有分片组流（`<stream>-g1`、`<stream>-g2` 等）都会与其基础流一起导出，分片布局以 `shard_groups` 记录在清单中。已配置的分片组流缺失或无法读取会导致导出失败；代理上存在而已部署配置未声明的分片组流同样会导致导出失败。流文件包含原生快照及配置/状态元数据；对象 tar 包含内容及原始引用、大小、SHA-256 哈希索引（S3 返回时还包含内容类型/版本 ID）。文件检查完成后最后发布 `manifest.json`。导出失败可能留下无清单的诊断文件；请改用新目录重试。仅凭这些文件不能证明数据库/流/对象处于协调一致的恢复检查点。
+导出包括所有现有的需要在检查点保留的平台流（即使为空）及其消费者、存在时的 `$MQTT_msgs`，以及实例前缀下所有已完成对象，包括未被引用的内容。缺少必需的平台流会导致导出失败；MQTT 网关流缺省时会显式记录。在配置了 `infrastructure.nats.shardGroups` 的实例上，每个分片流的现有分片组流（`<stream>-g1`、`<stream>-g2` 等）都会与其基础流一起导出，分片布局以 `shard_groups` 记录在清单中。如果清单列出了已启用的功能区，请查看 `disabled_streams`。这里会列出缺失的可选流、休眠流以及所有已启用功能区都不使用的缺失流。这也适用于分片组流。缺少必需的分片组流、无法读取分片组流，或代理上存在未声明的分片组流，都会导致导出失败。流文件包含原生快照及配置/状态元数据；对象 tar 包含内容及原始引用、大小、SHA-256 哈希索引（S3 返回时还包含内容类型/版本 ID）。文件检查完成后最后发布 `manifest.json`。导出失败可能留下无清单的诊断文件；请改用新目录重试。仅凭这些文件不能证明数据库/流/对象处于协调一致的恢复检查点。
 
 在集群模式的消息代理上，`dcctl backup` 仅在该流的归档尚未收到任何字节时，才会重试 `500 failed to get consumer state` 和 `500 stream assignment not present in clustered mode` 这两种拒绝。重试最多在十秒内启动，已在运行的尝试可能耗时更长。其他任何拒绝，以及归档字节到达之后出现的任何拒绝，都会使导出失败。
 
@@ -448,11 +464,11 @@ dcctl restore devicechain --from ./backup-set --apply --only object-store --blob
 
 ### 对象存储 {#object-store-backup}
 
-对象存储保存更新制品的内容和租户的品牌图片。数据库只保存每个对象的大小和摘要，所以单独恢复数据库会带回一个内容可能缺失的目录。
+对象存储保存更新制品的内容、租户的品牌图片以及建筑平面图的楼层图片。平面图本身保存在数据库中。对于每个对象，数据库只保存其大小和摘要，所以单独恢复数据库会带回一个内容可能缺失的目录。
 
-- **卷（默认）。** 使用集群的卷快照，或存储类提供的备份策略为该卷创建快照（chart 的 `blobStorage.persistence.annotations` 会把它带到卷声明上）。
-- **兼容 S3 的存储桶。** 存储桶归您所有，因此平台不会复制它。请开启版本控制和复制，或使用云服务商的备份服务。
-- **在与之配套的数据库基础备份之后再做副本。** 对象只写入一次，所以比数据库更新的副本会多出数据库不知道的几个对象，这不会造成危害。比数据库更旧的副本，会让数据库列为可用的制品背后没有内容。收到这种制品的设备无法下载它。请停用该制品，并用同一文件重新声明；凡使用过被停用制品的更新，都要重新分配。
+- **卷。** 在 `dcctl` 创建的本地集群上，默认使用卷。已有集群默认不配置对象存储。要使用卷，请设置 `--object-store filesystem`。使用集群的卷快照，或存储类提供的备份策略为该卷创建快照（chart 的 `blobStorage.persistence.annotations` 会把它带到卷声明上）。
+- **兼容 S3 的存储桶。** 存储桶归你所有，因此平台不会复制它。请开启版本控制和复制，或使用云服务商的备份服务。
+- **在与之配套的数据库基础备份之后再做副本。** 对于建筑平面图（预览），从数据库备份的截止时刻到对象复制完成，须暂停所有建筑编辑，因为草稿中被替换的楼层图片可能在复制前被清理。如果恢复后缺少楼层图片，请将原文件重新上传到同一建筑。比数据库更旧的副本，会让数据库列为可用的制品背后没有内容。收到这种制品的设备无法下载它。请停用该制品，并用同一文件重新声明；凡使用过被停用制品的更新，都要重新分配。
 
 ### 分区租约与单写入者区域 {#restore-fence}
 

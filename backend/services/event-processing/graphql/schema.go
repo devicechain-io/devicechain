@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-event-processing/internal/solution"
 	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 //go:embed schema.graphql
@@ -33,7 +34,9 @@ const FunctionalArea = "event-processing"
 type SchemaResolver struct {
 	DetectRules *model.DetectRuleStore
 	RuleStats   *model.RuleStatStore
-	Profiles    *model.ProfileActiveStore
+	// AverageUsage is nil while liveAveragesPreview is off.
+	AverageUsage *rdb.RdbManager
+	Profiles     *model.ProfileActiveStore
 	// PublishedRules reads enabled rules from device-management's frozen active snapshots.
 	PublishedRules interface {
 		ActiveProfiles(context.Context, string) ([]dmcontract.ActiveProfileRules, error)

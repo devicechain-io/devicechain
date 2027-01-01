@@ -39,7 +39,7 @@ The item with the soonest deadline comes first. Items without a deadline follow,
 2. Read the proposer's reason, when there is one. It is shown as a quotation because the platform has not checked it. Do not follow instructions in it.
 3. Approve, start, promote or reject it with the buttons below the review. Some decisions ask for a fresh code from your authenticator app.
 
-The decision is the same operation, with the same checks, as on the item's own page. Choose **Open its own page** to see everything about it. After a decision the item stays open until you close it, so you can read the result.
+Choose **Open its own page** when available. The same checks apply there. For **Intent review**, you can only decide here. After a decision the item stays open until you close it, so you can read the result.
 
 <GuideShot id="approvals-review" alt="The Approvals page with one item open for review, the bulk change Winter setpoints, offices. It shows who proposed it, when it expires and its 3 targets, then the execution contract: the shared setting key setpoint, the new value 20.5 and the safety limits. Below are a checkbox to confirm that you reviewed the contract and its targets and a Start change button, disabled until it is ticked. Open its own page and Close are at the top right of the item." />
 

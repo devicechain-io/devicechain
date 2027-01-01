@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -129,6 +131,65 @@ func TestPictureRetryStoreError(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestPictureCleanupBeforeRepair(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	store.onStat = func(ref blob.Ref) (blob.Info, error) {
+		_, err := dst.forgetPicture(db.Statement.Context, old)
+		require.NoError(t, err)
+		return blob.Info{}, blob.ErrNotFound
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
+	require.Empty(t, store.writes)
+}
+
+func TestPictureCleanupDuringRepair(t *testing.T) {
+	// Two connections must see the same database. SQLite blocks the competing
+	// delete at commit while the repair transaction holds the picture open.
+	db := sqlitetest.OpenDSN(t, filepath.Join(t.TempDir(), "repair.db")+"?_pragma=busy_timeout(0)", nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&Building{}, &BuildingPicture{}, &BuildingVersion{}, &buildingPictureDeletion{}, &rdb.PurgedTenant{}))
+	ctx := core.WithTenant(t.Context(), "acme")
+	db = db.WithContext(ctx)
+	b := &Building{Token: "hq", Draft: []byte("{}")}
+	require.NoError(t, db.Create(b).Error)
+	store := &pictureStore{}
+	dst := &PictureTarget{db: db, building: b, PictureStorage: PictureStorage{
+		Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false },
+	}}
+	old := seedPicture(t, dst, 3, "READY")
+	// SQLite leaves the losing transaction open on SQLITE_BUSY at commit.
+	// Close its connection when it returns to the pool.
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxIdleConns(0)
+	store.onPut = func() {
+		_, err := dst.forgetPicture(ctx, old)
+		require.ErrorContains(t, err, "locked")
+	}
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Empty(t, store.deletes)
+	require.Len(t, store.writes, 1)
+	_, _, err = dst.ReadyPicture(old.Token)
+	require.NoError(t, err)
+}
+
+// A client that leaves during Put neither ends the repair nor frees the picture before Put returned.
+func TestPictureRepairClientLeaves(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	request, leave := context.WithCancel(db.Statement.Context)
+	dst.db = db.WithContext(request)
+	store.onPut = leave
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.NoError(t, store.putCtx, "Put was told to stop")
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.writes)
+}
+
 func TestReadyPictureOtherBuilding(t *testing.T) {
 	dst, _, db := pictureFixture(t)
 	p, err := dst.Save(pictureInput(), []byte("png"))
@@ -150,6 +211,89 @@ func TestReadyPicturePending(t *testing.T) {
 	}
 	_, err := dst.Save(pictureInput(), []byte("png"))
 	require.NoError(t, err)
+}
+
+func TestPictureExpiredLease(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	store.onPut = func() {
+		require.NoError(t, db.Model(&BuildingPicture{}).Where("status = 'PENDING'").Update("lease_until", time.Now().Add(-time.Hour)).Error)
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.Equal(t, store.writes, store.deletes)
+}
+
+func TestPictureTakeoverKeepsWinner(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	var winner *BuildingPicture
+	store.onPut = func() {
+		store.onPut = nil
+		_, err := dst.Save(pictureInput(), []byte("png"))
+		require.ErrorIs(t, err, ErrPictureBusy)
+		require.NoError(t, db.Model(&BuildingPicture{}).Where("status = 'PENDING'").Update("lease_until", time.Now().Add(-time.Hour)).Error)
+		winner, err = dst.Save(pictureInput(), []byte("png"))
+		require.NoError(t, err)
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.Len(t, store.writes, 2)
+	require.NotEqual(t, store.writes[0], store.writes[1])
+	require.Contains(t, store.deletes, store.writes[0])
+	require.NotContains(t, store.deletes, store.writes[1])
+	retry, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, winner.Token, retry.Token)
+	require.Len(t, store.writes, 2)
+}
+
+func TestPictureExpiredSharedRef(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	p := pictureInput()
+	p.Token, p.BuildingId, p.SizeBytes = "old", dst.building.ID, 3
+	ref := dst.ref(p).String()
+	p.ObjectRef, p.Status = &ref, "PENDING"
+	past := time.Now().Add(-time.Hour)
+	p.LeaseUntil = &past
+	require.NoError(t, db.Create(&p).Error)
+	// A restored READY row used by the draft points at the very same object.
+	require.NoError(t, db.Model(&BuildingPicture{}).Where("token = ?", "pic").Update("object_ref", ref).Error)
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Empty(t, store.deletes)
+}
+
+func TestPictureDraftAndHistory(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	b := dst.building
+	original := string(b.Draft)
+	for _, token := range []string{"draft", "published"} {
+		p := pictureInput()
+		p.Token, p.BuildingId = token, b.ID
+		name := dst.ref(p).String()
+		p.ObjectRef = &name
+		doc := strings.Replace(original, `"pic"`, `"`+token+`"`, 1)
+		require.NotEqual(t, original, doc)
+		if token == "draft" {
+			require.NoError(t, db.Model(b).Update("draft", doc).Error)
+		} else {
+			v := BuildingVersion{BuildingId: b.ID, Version: 1, PublishedBy: "editor"}
+			v.Document = []byte(doc)
+			require.NoError(t, db.Create(&v).Error)
+		}
+		dst.discard(p)
+		require.Empty(t, store.deletes)
+	}
+}
+
+func TestPictureTenantRecreated(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	store.onPut = func() {
+		now := time.Now()
+		require.NoError(t, db.Create(&rdb.PurgedTenant{Token: "acme", Epoch: now, PlantedAt: now, CompletedAt: &now}).Error)
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, rdb.ErrTenantPurged)
+	require.Equal(t, store.writes, store.deletes)
 }
 
 func TestPictureLostCommitReply(t *testing.T) {
@@ -262,11 +406,233 @@ func TestPictureQuotaTenantIsolation(t *testing.T) {
 	require.NoError(t, other.db.First(&BuildingPicture{}, old.ID).Error)
 }
 
+func TestPictureQuotaOlderVersion(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	b := dst.building
+	p := seedPicture(t, dst, testPictureLimit-1, "READY")
+	for i, token := range []string{p.Token, "pic"} {
+		v := BuildingVersion{BuildingId: b.ID, Version: int32(i + 1), PublishedBy: "editor"}
+		v.Document = []byte(strings.Replace(string(b.Draft), `"pic"`, `"`+token+`"`, 1))
+		require.NoError(t, db.Create(&v).Error)
+	}
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.Empty(t, store.deletes)
+	require.ErrorContains(t, err, "256 MiB")
+}
+
+func TestPictureQuotaReclaim(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	p := seedPicture(t, dst, testPictureLimit-1, "READY")
+	require.NoError(t, db.Model(&p).Update("created_at", time.Now()).Error)
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.ErrorContains(t, err, "256 MiB")
+	require.Empty(t, store.deletes)
+	require.NoError(t, db.Model(&p).Update("created_at", time.Now().Add(-25*time.Hour)).Error)
+	original := string(dst.building.Draft)
+	require.NoError(t, db.Model(dst.building).Update("draft", strings.Replace(original, `"pic"`, `"old"`, 1)).Error)
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.ErrorContains(t, err, "256 MiB")
+	require.Empty(t, store.deletes)
+	require.NoError(t, db.Model(dst.building).Update("draft", original).Error)
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(p)}, store.deletes)
+}
+
+func TestPictureInterruptedTakeover(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "PENDING")
+	store.onDelete = func() error { return errors.New("storage offline") }
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	var retained buildingPictureDeletion
+	require.NoError(t, db.Where("object_ref = ?", *old.ObjectRef).Take(&retained).Error)
+	require.Error(t, err)
+	require.Empty(t, store.writes)
+	store.onDelete = nil
+	fillPictures(t, db, dst.building.ID, testPictureLimit-4)
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(old), dst.ref(old)}, store.deletes)
+}
+
 func TestPictureMissingObject(t *testing.T) {
 	dst, store, _ := pictureFixture(t)
 	old := seedPicture(t, dst, 3, "PENDING")
 	store.onDelete = func() error { return blob.ErrNotFound }
 	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
+}
+
+func TestDeleteBuildingPublished(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	_, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor")
+	require.NoError(t, err)
+	live, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	ok, err := api.DeleteBuilding(ctx, "hq", buildingStamp(live))
+	require.ErrorIs(t, err, ErrEntityInUse)
+	require.False(t, ok)
+	_, err = api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+}
+
+func TestDeleteBuildingStale(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(b.Draft))
+	require.NoError(t, err)
+	ok, err := api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.ErrorIs(t, err, ErrBuildingConflict)
+	require.False(t, ok)
+	_, err = api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+}
+
+func TestDeleteBuildingPictures(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
+	store := &pictureStore{}
+	storage := PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }}
+	dst, err := api.PictureTarget(ctx, "hq", storage)
+	require.NoError(t, err)
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	other, err := api.CreateBuilding(ctx, "annex", "Annex", string(b.Draft))
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&BuildingPicture{BuildingId: other.ID, Token: "other", Status: "READY",
+		ObjectRef: new("another"), SHA256: strings.Repeat("c", 64), CreatedBy: "editor", SizeBytes: 1, WidthPx: 1, HeightPx: 1}).Error)
+	ok, err := api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.True(t, ok)
+	var pictures []BuildingPicture
+	require.NoError(t, db.Find(&pictures).Error)
+	require.Len(t, pictures, 1)
+	require.Equal(t, other.ID, pictures[0].BuildingId)
+
+	// No store at commit. A retry after restart must still find the minted key.
+	require.Empty(t, store.deletes)
+	api.BuildingPictureStorage = storage
+	ok, err = api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, store.writes, store.deletes)
+}
+
+func TestPictureReferencedPending(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	p := seedPicture(t, dst, 3, "PENDING")
+	require.NoError(t, db.Model(dst.building).Update("draft", strings.Replace(string(dst.building.Draft), "\"pic\"", "\"old\"", 1)).Error)
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.NoError(t, db.First(&BuildingPicture{}, p.ID).Error)
+	require.Empty(t, store.deletes)
+}
+
+func TestPictureConcurrentReceipt(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	p := seedPicture(t, dst, 3, "READY")
+	store.onDelete = func() error {
+		store.onDelete = nil
+		// A second caller still has the same candidate after the first commits.
+		_, _ = dst.forgetPicture(db.Statement.Context, p)
+		return errors.New("offline")
+	}
+	_, _ = dst.forgetPicture(db.Statement.Context, p)
+	var receipt buildingPictureDeletion
+	require.NoError(t, db.Where("picture_id = ?", p.ID).Take(&receipt).Error)
+	require.Len(t, store.deletes, 1)
+	require.Equal(t, *p.ObjectRef, receipt.ObjectRef)
+}
+
+func TestPictureDeletedQuota(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	api := NewApi(&rdb.RdbManager{Database: db})
+	api.BuildingPictureStorage = dst.PictureStorage
+	fillPictures(t, db, dst.building.ID, testPictureLimit-4)
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	other := Building{Token: "west", Draft: dst.building.Draft}
+	require.NoError(t, db.Create(&other).Error)
+	store.onDelete = func() error { return errors.New("offline") }
+	_, err = api.DeleteBuilding(db.Statement.Context, "hq", buildingStamp(dst.building))
+	require.NoError(t, err)
+	dst.building = &other
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.ErrorIs(t, err, ErrPictureQuota)
+	store.onDelete = nil
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.NoError(t, err)
+}
+
+func TestPictureDrainBeyondBatch(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	api := NewApi(&rdb.RdbManager{Database: db})
+	api.BuildingPictureStorage = dst.PictureStorage
+	for i := range 65 {
+		p := pictureInput()
+		p.SHA256 = fmt.Sprintf("%064x", i)
+		_, err := dst.Save(p, []byte("x"))
+		require.NoError(t, err)
+	}
+	store.onDelete = func() error { return errors.New("offline") }
+	for range 2 {
+		_, err := api.DeleteBuilding(db.Statement.Context, "hq", buildingStamp(dst.building))
+		require.NoError(t, err)
+	}
+	require.Contains(t, store.deletes, store.writes[64])
+}
+
+func TestPictureCleanupProgress(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	bad := seedPicture(t, dst, testPictureLimit-4, "READY")
+	good, err := dst.Save(nextPicture(), []byte("png"))
+	require.NoError(t, err)
+	require.NoError(t, db.Model(good).Update("created_at", bad.CreatedAt).Error)
+	store.onDelete = func() error {
+		if store.deletes[len(store.deletes)-1] == dst.ref(bad) {
+			return errors.New("offline")
+		}
+		return nil
+	}
+	p := pictureInput()
+	p.SHA256 = strings.Repeat("d", 64)
+	_, err = dst.Save(p, []byte("x"))
+	require.NoError(t, err)
+	require.Contains(t, store.deletes, dst.ref(*good))
+}
+
+func TestPictureQuotaOtherBuilding(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, testPictureLimit-1, "PENDING")
+	require.NoError(t, db.Model(&old).Update("created_at", time.Now()).Error)
+	b := Building{Token: "west", Draft: dst.building.Draft}
+	require.NoError(t, db.Create(&b).Error)
+	dst.building = &b
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
+}
+
+func TestPictureQuotaAfterHistory(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	checkPictureHistorySearch(t, dst, store, db)
+}
+
+func checkPictureHistorySearch(t *testing.T, dst *PictureTarget, store *pictureStore, db *gorm.DB) {
+	t.Helper()
+	for i := range 32 {
+		p := pictureInput()
+		p.SHA256, p.Token = fmt.Sprintf("%064x", i+100), fmt.Sprintf("kept%d", i)
+		p.BuildingId, p.SizeBytes, p.Status = dst.building.ID, 1, "READY"
+		p.ObjectRef, p.CreatedAt = new(dst.ref(p).String()), time.Now().Add(-48*time.Hour)
+		require.NoError(t, db.Create(&p).Error)
+		v := BuildingVersion{BuildingId: dst.building.ID, Version: int32(i + 2), PublishedBy: "editor"}
+		v.Document = []byte(strings.Replace(string(dst.building.Draft), "\"pic\"", fmt.Sprintf("\"kept%d\"", i), 1))
+		require.NoError(t, db.Create(&v).Error)
+	}
+	old := seedPicture(t, dst, testPictureLimit-33, "READY")
+	_, err := dst.Save(nextPicture(), []byte("x"))
 	require.NoError(t, err)
 	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
 }

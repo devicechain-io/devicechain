@@ -1335,12 +1335,40 @@ zones3dPreview:
 areas3dPreview:
   enabled: false
 
+# Preview. Building models: a building's floor plan, its published versions, the devices placed on
+# it and its floor pictures. Needs fleetSnapshotScalePreview.enabled, whose pod census decides when
+# building changes are accepted, and the instance object store, which holds the floor pictures:
+# device-management then mounts the same volume as user-management, or uses the same bucket. On a
+# ReadWriteOnce volume the chart refuses unless every pod that mounts it runs on one node. Turn it
+# on in an upgrade of its own, after every device-management pod runs this release. Before you turn
+# it off, delete the drafts you do not want, which also removes their pictures; to clean up later,
+# turn it on again.
+buildingsPreview:
+  enabled: false
+  # Enable separately after every reader and recovery tool supports stacked floors.
+  v2Writes: false
+  # Plans with equipment. Enable separately, after v2Writes and after every reader and recovery tool
+  # supports equipment.
+  v3Writes: false
+  # Rooms in alarm rules: a room of a published plan gets a geofence that rules can raise alarms
+  # with. Needs v3Writes and zones3dPreview.enabled. Enable separately, after every
+  # device-management and event-processing pod, and every recovery tool, runs a release that has
+  # it. Off again, rooms already in use keep their geofence and can still be given up.
+  roomFences: false
+
 # Preview. Deliver a device's configuration through the gateway it is assigned to. Turn it on in an
 # upgrade of its own, and only then set childConfiguration on the edge agents. Keep it off until
 # every device-management pod and every participating edge agent runs a release that has it, and
 # the broker grants are current. Turned off, devices behind a gateway get no configuration
 # through it.
 gatewayConfigPreview:
+  enabled: false
+
+# Preview. Publish profiles whose calculated metrics average over a time window, as
+# window.avg(temp, "15m") does. Turn it on in an upgrade of its own, after every pod
+# runs v2.2 or later; dcctl checks that, and that the broker has room for the stream it adds.
+# Turning it off refuses the next publish; averages that are already published keep running.
+liveAveragesPreview:
   enabled: false
 
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also

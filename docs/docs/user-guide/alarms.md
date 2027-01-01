@@ -24,7 +24,7 @@ The columns:
 - **Status**: **Active** while the condition holds, **Cleared** once it has resolved or someone
   cleared it, and **Acknowledged** for an active alarm that someone has taken on.
 - **Originator**: the device that raised the alarm.
-- **Alarm**: the alarm key, with the metric underneath.
+- **Alarm**: the alarm name, or its key if it has no name, with the metric underneath.
 - **Value**: the latest reading the alarm saw.
 - **Raised**: when the alarm was raised.
 - **Actions**: **Acknowledge** and **Clear**, for an active alarm.

@@ -213,6 +213,9 @@ export const OPTION_DOC_OVERRIDES: Readonly<Record<string, Readonly<Record<strin
     thresholds: 'The states of the measurement, lowest first: each entry starts a state at its value that lasts until the next entry. Give each a label and a level that colours it. Below the first entry the lane reads Normal. Each stretch is the state of the average of a time bucket, not an exact moment of change.',
     staleAfterSeconds: 'Marks the timeline stale once its history has not been read for longer than this many seconds (it is re-read at the end of each time bucket). Unset, the age is shown and nothing is marked stale.',
   },
+  building: {
+    buildingToken: 'Preview: may change in a minor release. The ID of the building to show, and nothing else of it. Its name, rooms and devices are read when the board is open, as far as the person looking at it may see them. Not available on a public link.',
+  },
   'fleet-count': {
     measurement: 'The measurement whose bands flag a device. Defaults to the first the datasource selects.',
   },
