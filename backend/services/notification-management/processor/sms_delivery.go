@@ -29,7 +29,7 @@ func smsStepOf(e *dmcontract.AlarmStateChangeEvent) model.SMSStep {
 	case dmcontract.AlarmEventRaised:
 		return model.NewSMSStep(e.AlarmToken, e.RaisedTime, model.SMSStepRaised, e.OccurredTime)
 	case dmcontract.AlarmEventEscalated:
-		return model.NewSMSStep(e.AlarmToken, e.RaisedTime, model.SMSStepEscalated, e.OccurredTime)
+		return model.NewSMSEscalation(e.AlarmToken, e.RaisedTime, e.OccurredTime, e.Severity)
 	case dmcontract.AlarmEventCleared:
 		// A cycle clears once, and the scheduler does not know the clear's time as exactly.
 		return model.SMSStep{AlarmToken: e.AlarmToken, Cycle: e.RaisedTime, Kind: model.SMSStepCleared}
@@ -43,7 +43,10 @@ func smsStepOf(e *dmcontract.AlarmStateChangeEvent) model.SMSStep {
 //
 // A failure before the reservation is an ordinary one and is tried again within the dispatch's own
 // limits; storeErr then says the store was the reason. After the reservation nothing is tried again.
-func (n *PolicyNotifier) deliverSMS(ctx context.Context, d delivery, msg *RenderedNotification) (result deliveryResult, storeErr error) {
+func (n *PolicyNotifier) deliverSMS(ctx context.Context, d *delivery, msg *RenderedNotification) (result deliveryResult, storeErr error) {
+	if d.heldSMS != nil {
+		msg = d.heldSMS
+	}
 	tenant, _ := core.TenantFromContext(ctx)
 	logger := log.With().Str("tenant", tenant).Str("channel", d.channel.Token).Str("alarm", msg.SMSStep.AlarmToken).Logger()
 	if n.tenantDeleted(ctx) {
@@ -61,7 +64,7 @@ func (n *PolicyNotifier) deliverSMS(ctx context.Context, d delivery, msg *Render
 		if !called {
 			attempt = 0
 		}
-		n.Ledger.record(ctx, d.attempt.row(d, status, attempt, 1, started, latency, called && latency > 0, err))
+		n.Ledger.record(ctx, d.attempt.row(*d, status, attempt, 1, started, latency, called && latency > 0, err))
 	}
 	refuse := func(err error) (deliveryResult, error) {
 		logger.Error().Err(err).Msg("A text message is refused; not retrying.")
@@ -87,7 +90,7 @@ func (n *PolicyNotifier) deliverSMS(ctx context.Context, d delivery, msg *Render
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, recordTimeout)
-	claim, err := n.api.ClaimSMS(cctx, d.channel.ID, msg.SMSStep, n.clock)
+	claim, err := n.api.ClaimSMS(cctx, d.channel.ID, msg.SMSStep, n.clock, d.covered...)
 	cancel()
 	switch {
 	case errors.Is(err, model.ErrSMSNotAllowed):
@@ -99,8 +102,15 @@ func (n *PolicyNotifier) deliverSMS(ctx context.Context, d delivery, msg *Render
 		record(model.AttemptStatusNotAttempted, time.Now(), 0, err)
 		return deliveryFailed, err
 	}
-	d.escalation.decided(n.clock())
 	if !claim.Send() {
+		if !claim.New {
+			d.replayAt = claim.ReservedAt
+		}
+		at := claim.ReservedAt
+		if at.IsZero() {
+			at = n.clock()
+		}
+		d.escalation.decided(at)
 		switch {
 		case claim.Status == model.SMSAccepted:
 			return deliveryOK, nil
@@ -119,6 +129,13 @@ func (n *PolicyNotifier) deliverSMS(ctx context.Context, d delivery, msg *Render
 		return deliveryRefused, nil
 	}
 
+	// The reservation may have waited behind another sender or a channel edit.
+	if !d.ownsSMS(ctx, n.api) {
+		n.settleSMS(ctx, claim.ID, model.SMSRefused, model.SMSReasonLost)
+		record(model.AttemptStatusNotAttempted, time.Now(), 0, nil)
+		return deliveryRefused, nil
+	}
+	d.escalation.decided(n.clock())
 	sctx, cancel := context.WithTimeout(ctx, n.timeout)
 	started := time.Now()
 	err = n.adapters[model.ChannelTypeSMS].Deliver(sctx, d.channel, claim.Secret, nil, msg)
@@ -186,13 +203,41 @@ func (n *PolicyNotifier) attemptsFor(d delivery) int {
 	return n.attempts
 }
 
-// countUnknown turns texts that may have gone into pages, once nothing else can still be tried: the
-// alarm is then recorded as paged, so that it throttles, escalates and clears as if the text had
-// arrived. While a retry could still page somebody for certain, they are left out.
+// ownsSMS rechecks the tier or clear claim after the daily place has been spent.
+func (d delivery) ownsSMS(ctx context.Context, api *model.Api) bool {
+	if d.escalation != nil {
+		return d.escalation.canSend(ctx, api)
+	}
+	if !d.clearClaim.IsZero() {
+		rows, err := api.NotificationStatesByAlarmToken(ctx, []string{d.clearAlarm})
+		return err == nil && len(rows) == 1 && rows[0].ClearedAt.Valid && rows[0].ClearAnnounced() &&
+			rows[0].ClearNotifiedAt.Time.Equal(d.clearClaim) && rows[0].SameCycleAs(d.clearCycle)
+	}
+	return true
+}
+
+// countUnknown includes every possible page in the clear set immediately.
+// Keep delivered at zero while only uncertain texts and retryable failures
+// remain, so the durable consumer still retries the failed siblings.
 func (t *dispatchTally) countUnknown() {
+	t.targets = append(t.targets, t.unknown...)
 	if t.delivered > 0 || t.retryable() == 0 {
 		t.delivered += len(t.unknown)
-		t.targets = append(t.targets, t.unknown...)
 		t.unknown = nil
 	}
+}
+
+// replayedSMS returns the reservation time if this dispatch only recovered
+// old texts. A sibling completing an immediate retry joins the same page.
+func (t dispatchTally) replayedSMS(held bool) time.Time {
+	var at time.Time
+	for _, d := range t.targets {
+		if d.replayAt.IsZero() && (held || d.channel.ChannelType == model.ChannelTypeSMS) {
+			return time.Time{}
+		}
+		if d.replayAt.After(at) {
+			at = d.replayAt
+		}
+	}
+	return at
 }

@@ -67,7 +67,7 @@ func TestSMSIsClaimedOnce(t *testing.T) {
 
 	again, err := api.ClaimSMS(ctx, ch.ID, raisedStep("a1"), at(&now))
 	require.NoError(t, err)
-	require.Equal(t, &SMSClaim{ID: first.ID, Status: SMSSending}, again, "a replay was given the text, or its credential")
+	require.Equal(t, &SMSClaim{ID: first.ID, ReservedAt: now.UTC(), Status: SMSSending}, again, "a replay was given the text, or its credential")
 	require.Equal(t, map[string]int64{"2027-01-01": 1}, smsUsed(t, api, ctx))
 
 	require.NoError(t, api.SettleSMS(ctx, first.ID, SMSAccepted, ""))
