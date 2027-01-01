@@ -48,6 +48,9 @@ type Configuration struct {
 	// ChildConfiguration enables the independent child configuration bridge.
 	ChildConfiguration bool `json:"childConfiguration,omitempty"`
 
+	// IndustrialReads opts into gateway configuration for industrial reads (Preview).
+	IndustrialReads bool `json:"industrialReads,omitempty"`
+
 	// Status configures the agent's report about itself: its version, its backlog and that it is
 	// there. The platform must be on v2.1 or later to read it.
 	Status StatusConfiguration `json:"status"`

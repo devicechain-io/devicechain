@@ -86,10 +86,11 @@ type Uplink struct {
 	// connected has a value after a connect that the status report has not answered yet.
 	connected chan struct{}
 
-	// desired, when set (remote upgrade is on), receives each message the platform sends the
-	// gateway device itself; listening has a value after a connect that can hear them.
-	desired   chan []byte
-	listening chan struct{}
+	// Separate bounded consumers share the gateway's confirmed subscription.
+	desired    chan []byte
+	listening  chan struct{}
+	config     *gatewayConfig
+	subscribed bool // protected by mu, for periodic sync
 
 	callbacks sync.RWMutex
 
@@ -348,23 +349,33 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 			return fmt.Errorf("subscribe to gateway acceptances: %w (retireOn is %q, which needs a platform that grants and sends them: upgrade the platform, or set uplink.retireOn to %q)", err, config.RetireOnAccept, config.RetireOnPuback)
 		}
 	}
-	listening := false
-	if up.desired != nil {
-		// Telemetry comes first: an agent that cannot hear its upgrades keeps forwarding.
-		if err := messaging.SubscribeMqttConfirmed(client, up.desiredTopic(), 1, up.handleDesired, uplinkSubscribeTimeout); err != nil {
-			up.log.Error("cannot listen for upgrades of this agent; it stays on its version", "err", err)
-		} else {
-			listening = true
-		}
+	up.mu.Lock()
+	up.client, up.subscribed = client, false
+	up.mu.Unlock()
+	// Telemetry comes first: an agent that cannot hear its upgrades keeps forwarding.
+	up.listen(client)
+	signalOne(up.connected)
+	return nil
+}
+
+// listen subscribes to the gateway's own desired messages and tells those who wait for them. It
+// returns false when that is to be tried again.
+func (up *Uplink) listen(client mqtt.Client) bool {
+	if up.desired == nil && up.config == nil {
+		return true
+	}
+	if err := messaging.SubscribeMqttConfirmed(client, up.desiredTopic(), 1, up.handleDesired, uplinkSubscribeTimeout); err != nil {
+		up.log.Error("cannot listen for gateway desired messages, will retry", "err", err)
+		return false
 	}
 	up.mu.Lock()
-	up.client = client
+	up.subscribed = up.client == client
 	up.mu.Unlock()
-	signalOne(up.connected)
-	if listening {
-		signalOne(up.listening)
+	signalOne(up.listening)
+	if up.config != nil {
+		signalOne(up.config.connected)
 	}
-	return nil
+	return true
 }
 
 // reportStore tells the platform which command store is here before the agent listens for commands.
@@ -406,6 +417,12 @@ func (up *Uplink) waitUntilDisconnected(ctx context.Context) bool {
 	// Retry on this clean connection until its wildcard SUBACK is confirmed.
 	// A refusal must leave telemetry running and a success activates only once.
 	pending := up.bridge != nil
+	up.mu.RLock()
+	deaf := !up.subscribed && (up.desired != nil || up.config != nil)
+	up.mu.RUnlock()
+	// A refusal can last until the platform is upgraded, so this one is asked less and less often.
+	wait := time.Second
+	again := time.Now().Add(wait)
 	for {
 		up.mu.RLock()
 		c := up.client
@@ -422,6 +439,11 @@ func (up *Uplink) waitUntilDisconnected(ctx context.Context) bool {
 				up.bridge.activate(c)
 				pending = false
 			}
+		}
+		if deaf && !time.Now().Before(again) {
+			deaf = !up.listen(c)
+			wait = min(2*wait, time.Minute)
+			again = time.Now().Add(wait)
 		}
 		select {
 		case <-ctx.Done():
