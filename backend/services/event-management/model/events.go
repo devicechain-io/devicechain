@@ -222,6 +222,8 @@ type MeasurementEvent struct {
 	// default, so rows written before the column existed, and by pods that predate it,
 	// read NULL (see NewMeasurementTextValueSchema).
 	TextValue *string `gorm:"type:text"`
+	// Capture owns the tag. Keep it out of the ordinary column-array insert.
+	BatchID *int64 `gorm:"->" json:"-"`
 }
 
 // DefaultOrder implements rdb.Sortable. Time-then-identity, tiebroken on payload_id

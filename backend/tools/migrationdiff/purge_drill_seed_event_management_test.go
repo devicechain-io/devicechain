@@ -14,6 +14,12 @@ import (
 
 func seedTenantEventManagement(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "event-management".parquet_exports
+		(tenant_id, token, enabled, coverage_start, revision, incarnation)
+		VALUES (?, 'drill', true, now(), 1, '0001-01-01 UTC')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_markers
+		(tenant_id, export_id, batch_id, earliest, latest, count)
+		VALUES (?, 'drill', ?, now(), now(), 1)`, tenant, base+1)
 	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_dimensions (tenant_id, day, kind, epoch, count)
 		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
 		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
