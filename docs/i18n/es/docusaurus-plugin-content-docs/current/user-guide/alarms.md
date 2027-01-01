@@ -16,7 +16,7 @@ alarmas: leer la lista, filtrarla, reconocer y despejar alarmas y exportar la li
 
 Elige **Supervisión → Alarmas** en la barra lateral. Cada fila es una alarma.
 
-<GuideShot id="alarms-list" alt="La página Alarmas con los filtros de estado, severidad, reconocimiento e historial de mantenimiento, sin ninguno elegido, y un botón Exportar CSV. Junto a la descripción hay un indicador verde En vivo. La tabla muestra alarmas Early heat warning de severidad Advertencia y alarmas Building Pulse over-temperature de severidad Mayor, todas sobre la métrica temperature, cada una con su termostato, su valor y la hora en que se generó. Las más recientes están Activas con los botones Reconocer y Resolver, y el resto están Despejadas." />
+<GuideShot id="alarms-list" alt="La página Alarmas con los filtros Todos los estados, Todas las severidades, Cualquier reconocimiento y Cualquier historial de mantenimiento, y un botón Exportar CSV. Junto a la descripción hay un indicador verde En vivo. La tabla muestra alarmas Early heat warning de severidad Advertencia y alarmas Building Pulse over-temperature de severidad Mayor, todas sobre la métrica temperature, cada una con su termostato, su valor y la hora en que se generó. Las más recientes están Activas con los botones Reconocer y Resolver, y el resto están Despejadas." />
 
 Las columnas:
 

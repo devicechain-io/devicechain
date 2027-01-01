@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 El retransmisor de afinidad de device-state detectó que falta un evento en el flujo de origen ‹stream›
 
-**Qué significa y qué hacer.** Esta alerta solo existe en instancias con la afinidad de device-state activada. En esta versión, esas instancias no pueden prestar servicio, así que mantén projection.deviceAffinity desactivada. Con la afinidad activada, la alerta indica que un evento resuelto desapareció del flujo de origen por la política de retención o por una purga antes de que el retransmisor registrara su avance. Ningún borrado de inquilino registrado explica la pérdida. El retransmisor detiene la lectura de ese flujo para evitar saltarse un evento que nunca entregó. Por eso, device-state deja de actualizar el estado de los dispositivos de ese flujo. Comprueba los límites de retención y almacenamiento del flujo de origen y si se ha purgado.
+**Qué significa y qué hacer.** Alerta inactiva por ahora. Solo existe en instancias con la afinidad de device-state activada. En esta versión, esas instancias no pueden prestar servicio, así que mantén projection.deviceAffinity desactivada. Con la afinidad activada, la alerta indica que un evento resuelto desapareció del flujo de origen por la política de retención o por una purga antes de que el retransmisor registrara su avance. Ningún borrado de inquilino registrado explica la pérdida. El retransmisor detiene la lectura de ese flujo para evitar saltarse un evento que nunca entregó. Por eso, device-state deja de actualizar el estado de los dispositivos de ese flujo. Comprueba los límites de retención y almacenamiento del flujo de origen y si se ha purgado.
 
 ## `devicechain.edge`
 
@@ -803,9 +803,9 @@ el broker denegó la comprobación del resolvedor de repetición de eventos fall
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-processing`
 
-A live average partition has reached its limit
+Una partición de promedios en tiempo real ha alcanzado su límite
 
-**Qué significa y qué hacer.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
+**Qué significa y qué hacer.** Una partición de promedios en tiempo real lleva cinco minutos usando todo su cupo de lecturas o ventanas. Es posible que algunos dispositivos no reciban ningún promedio. Revisa la etiqueta resource y desglosa devicechain_eventprocessing_detect_average_missed por reason. Reduce la frecuencia de las lecturas o el número de ventanas de dispositivo activas en esta partición y comprueba que el uso vuelva a estar por debajo del límite.
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
@@ -1307,7 +1307,7 @@ La contabilidad de captura MQTT en modo fail-open ha perdido la cobertura
 
 Posible brecha en las secuencias de captura MQTT
 
-**Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
+**Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Abre Ingest para ver el intervalo de tiempo más reciente y la cobertura de la contabilización. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 

@@ -82,7 +82,7 @@ datos. El indicador de conexión muestra **En vivo** mientras la conexión en vi
 activa; un dispositivo que simplemente no envía datos no lo cambia. Si se corta la conexión muestra
 **Reconectando**, y **Sin conexión** cuando lleva 20 segundos caída, o de inmediato si el propio
 navegador se queda sin conexión; los widgets se reanudan solos cuando vuelve. El visor no puede cambiar el panel, pero las acciones de los widgets siguen funcionando para
-quien tiene permiso para usarlas. Quien tenga un rol con `alarm:write` puede reconocer y borrar
+quien tiene permiso para usarlas. Quien tenga un rol con `alarm:write` puede reconocer y resolver
 alarmas desde el panel, y quien tenga `command:write` puede enviar comandos a dispositivos reales. El
 servidor comprueba esos permisos en cada acción. Consulta
 [Acciones y permisos](../concepts/dashboards.md#acciones-y-permisos).
@@ -215,7 +215,7 @@ siguiente**; `chrome=0` oculta la franja y conserva la barra.
 
 - El siguiente panel se lee en los últimos diez segundos del actual, de modo que el cambio es a un
   panel ya cargado. La versión en vivo de cada panel se vuelve a leer en cada pasada: un panel que
-  publique aparece la próxima vez que la lista llegue a él.
+  publiques aparece la próxima vez que la lista llegue a él.
 - Usar el panel pausa la rotación. Un clic, una pulsación de tecla, un desplazamiento o un toque
   detienen la lista, para que nadie sea apartado de un widget que está leyendo, y se reanuda tras 30
   segundos sin ninguno de ellos. **Pausar la rotación** la mantiene detenida hasta que elijas

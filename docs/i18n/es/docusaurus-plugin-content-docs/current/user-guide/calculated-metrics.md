@@ -241,7 +241,7 @@ tres:
   con su tipo de datos antes de que lo lea `kw`, de modo que una métrica Integer es un número entero
   y un Boolean es `1` o `0`, y `kw` lee exactamente el valor que `kva` recibe en la lectura: el mismo
   que ven las reglas de detección y las vistas en vivo. Después, el almacenamiento lo redondea a 8
-  decimales (consulta «Almacenamiento y precisión», más abajo), así que, para un valor con más
+  decimales (consulta [Almacenamiento y precisión](#almacenamiento-y-precisión)), así que, para un valor con más
   decimales, el historial muestra un `kva` menos preciso que aquel con el que se calculó `kw`.
 - **Si una métrica anterior no produce valor, tampoco lo producen las fórmulas que la leen.** Si
   `kva` se omite, `kw` se omite como `missing_input`, y también `pf` a través de ella. Para dar a
@@ -527,7 +527,7 @@ siguiente lote; los valores ya escritos se conservan. Un trabajo fallido indica 
 nuevo relleno para continuar, que omite lo ya rellenado.
 
 Un relleno agrupa las lecturas almacenadas exactamente como el cálculo en vivo: una lectura es
-cada medición de un mensaje en el mismo instante (como se describe al principio de esta página). Por
+cada medición de un mensaje en el mismo instante (consulta [Qué es una métrica calculada](#what-a-calculated-metric-is)). Por
 eso, una fórmula sobre dos métricas que un dispositivo Sparkplug o LwM2M envía en entradas
 separadas se rellena cuando comparten exactamente el mismo instante, igual que se calcula en vivo.
 No obtiene valor, ni en vivo ni rellenada, cuando el dispositivo les pone marcas de tiempo

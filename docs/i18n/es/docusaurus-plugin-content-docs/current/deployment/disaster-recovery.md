@@ -675,6 +675,18 @@ objetos. Todo lo demás se recupera por sí solo.
 | `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
+Sobre tres filas de la tabla anterior:
+
+- `calculated-averages` es transitorio: son los promedios en curso que esperan a guardarse junto con el
+  evento de origen ya almacenado.
+- `gateway-desired` se puede reconstruir: device-management conserva la revisión actual y puede
+  volver a enviarla en la siguiente sincronización de un dispositivo hijo.
+- `object-store` hay que respaldarlo: guarda el contenido de los artefactos de actualización, las
+  imágenes de marca de los inquilinos y las imágenes de planta de los planos de edificios. La base de
+  datos solo conserva el tamaño y el resumen (digest) de cada objeto. Haz una instantánea del volumen,
+  o activa el versionado y la replicación del bucket, y toma esa copia después de la copia base de la
+  base de datos a la que corresponde.
+
 Esta tabla se genera a partir de las declaraciones de la propia plataforma, así que lista lo que
 crean los servicios en ejecución. No se puede añadir un stream o un bucket sin una clase.
 
