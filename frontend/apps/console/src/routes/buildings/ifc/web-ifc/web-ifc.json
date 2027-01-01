@@ -5,7 +5,7 @@
   "source": "https://github.com/ThatOpen/engine_web-ifc",
   "commit": "8e9bfebfbc6505960f01376c24f5a8e76ded6042",
   "emscripten": "4.0.23",
-  "modified": "Three functions of src/cpp/web-ifc/geometry/operations/boolean-utils/math.h (signOneZero, PlanePlaneIsect, DistancePointToLineSegment2D) are replaced by DeviceChain's own, MPL 2.0. Nothing else is changed. web-ifc.wasm is built by hack/web-ifc/build.sh; web-ifc-api-iife.js comes out of the same build and is byte for byte the published one.",
+  "modified": "Under src/cpp/web-ifc/geometry/operations/, DeviceChain's own MPL 2.0 code replaces signOneZero, PlanePlaneIsect, DistancePointToLineSegment2D and ToBary (boolean-utils/math.h), AABB::Intersect (boolean-utils/aabb.h and bim-geometry/aabb.cpp) and the file boolean-utils/intersect-ray-tri.h. Nothing else is changed. web-ifc.wasm is built by hack/web-ifc/build.sh; web-ifc-api-iife.js comes out of the same build and is byte for byte the published one.",
   "files": {
     "web-ifc-api-iife.js": "e472e5d856342ff5be74a9f0906ba7df9cd10a0f1c809715f8315af3c3dbf5c2",
     "web-ifc.wasm": "888f7281e6de7421aa63ff103bc4e3a404f576191b9c4a7d09375b2a053a1975",

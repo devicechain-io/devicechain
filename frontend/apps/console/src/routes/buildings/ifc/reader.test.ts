@@ -47,7 +47,7 @@ describe('the vendored reader', () => {
   it('is the pinned files, and the notice the console serves names them and says what was changed', () => {
     expect(Object.keys(PIN.files)).toEqual(['web-ifc-api-iife.js', 'web-ifc.wasm', 'LICENSE.md']);
     for (const [name, sum] of Object.entries(PIN.files)) expect(createHash('sha256').update(vendor(name)).digest('hex'), name).toBe(sum);
-    for (const part of [PIN.version, `${PIN.source}/tree/${PIN.commit}`, 'earcut.hpp (ISC)', 'CC0 1.0 Universal', 'PlanePlaneIsect', '/hack/web-ifc']) expect(NOTICE).toContain(part);
+    for (const part of [PIN.version, `${PIN.source}/tree/${PIN.commit}`, 'earcut.hpp (ISC)', 'CC0 1.0 Universal', 'PlanePlaneIsect', 'intersect-ray-tri.h', '/hack/web-ifc']) expect(NOTICE).toContain(part);
   });
 
   // Numbers are compared to a micrometre.
@@ -419,9 +419,10 @@ describe('what the pinned version reads', () => {
 
 describe('the geometry engine as built', () => {
   // A 4 x 3 x 2 box, less a 2 x 2 x 3 box that overlaps one of its top corners by 1 x 1 x 1. The
-  // edges of the notch are where planes of the two boxes meet, which web-ifc works out with
-  // PlanePlaneIsect, one of the functions that are DeviceChain's own (hack/web-ifc/). The console
-  // meshes nothing itself, so nothing else here would notice if that function were wrong.
+  // edges of the notch are where planes of the two boxes meet, and web-ifc works it out with
+  // functions that are DeviceChain's own (hack/web-ifc/): the plane-plane line, the ray-box test and
+  // the ray-triangle test. The console meshes no boolean itself, so nothing else here would notice
+  // if one of them were wrong.
   const NOTCH = `ISO-10303-21;
 HEADER;
 FILE_SCHEMA(('IFC4'));
