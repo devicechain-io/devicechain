@@ -53,6 +53,7 @@ application routes attach to the http listener.
 An HTTPRoute holds at most 16 rules. Every route here stays far below that, and the render
 fails rather than emit an invalid object if a future area set would not.
 */}}
+{{- $ws := (.Values.mqttWebSocket | default dict).enabled -}}
 {{- if and .Values.ingress.enabled (eq .Values.ingress.controller "gateway") }}
 {{- $root := . -}}
 {{- $tls := .Values.ingress.tls -}}
@@ -292,6 +293,39 @@ spec:
         - name: user-management
           port: {{ $root.Values.service.port }}
     {{- end }}
+{{- end }}
+{{- if $ws }}
+---
+{{/* Exact beats the web prefix and excludes /mqtt/ and broker-specific suffixes.
+     Like the other streaming routes, leave timeouts to the controller.
+     Port 8083 here belongs to the private broker Service, never an area's ops port. */}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: devicechain-mqtt-ws
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: devicechain
+      sectionName: https
+  hostnames:
+    - {{ $host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /mqtt
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Strict-Transport-Security
+                value: "max-age=31536000; includeSubDomains"
+      backendRefs:
+        - name: {{ $mqtt.brokerService }}-mqtt-ws
+          port: 8083
 {{- end }}
 {{- if .Values.frontend.enabled }}
 ---

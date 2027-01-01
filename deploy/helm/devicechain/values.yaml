@@ -1607,6 +1607,11 @@ mqttExposure:
     # CIDRs allowed to reach the balancer; empty allows any source.
     sourceRanges: []
 
+# MQTT over WebSocket. Preview: may change in a minor release.
+# Enable only after every broker serves the private listener for this HTTPS origin.
+mqttWebSocket:
+  enabled: false
+
 # Per-functional-area settings. `config` defaults to {} → the service applies its
 # own typed defaults at load (ADR-022 decision 1). Override `image`, `replicas`,
 # `resources`, or `config` per area as needed.

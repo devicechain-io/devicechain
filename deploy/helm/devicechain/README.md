@@ -785,6 +785,8 @@ generated from the schema; do not edit it by hand.
 | `mqttExposure.loadBalancer` | object | - | Settings for loadbalancer mode. |
 | `mqttExposure.loadBalancer.annotations` | object | `{}` | Annotations on the LoadBalancer Service (cloud-specific, for example an internal balancer). |
 | `mqttExposure.loadBalancer.sourceRanges` | array | `[]` | CIDRs allowed to reach the balancer. Empty allows any source. |
+| `mqttWebSocket` | object | - | MQTT over WebSocket on the instance Gateway. Preview: may change in a minor release. |
+| `mqttWebSocket.enabled` | boolean | `false` | Route WSS on the exact path /mqtt to the private broker Service. Enable the broker listener first and set its origin to the instance HTTPS origin. |
 | `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager. |
 | `ingress.enabled` | boolean | `false` | Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://&lt;host&gt;/api/&lt;area&gt;/graphql and the console at https://&lt;host&gt;/. |
 | `ingress.removeLegacyRoutes` | boolean | `false` | Acknowledge that this release can delete old Ingress objects. When false, an upgrade with live cluster access stops if it finds legacy Ingress objects. Renders without a cluster lookup, such as `helm template` and client-side dry runs, skip this check. A tool that prunes can still delete the old routes. Move traffic to the Gateway before applying with pruning. `dcctl upgrade --drop-legacy-ingress` sets this value after checking the Gateway. |
