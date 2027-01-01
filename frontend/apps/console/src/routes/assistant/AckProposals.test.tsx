@@ -15,6 +15,8 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: h.claims }) })
 vi.mock('@/lib/capabilities', async (orig) => ({ ...(await orig<object>()), useAreaPresent: () => true }));
 
 import { AssistantButton } from './AssistantButton';
+// Loaded here so that a test's first wait does not also pay for loading it.
+import './OfferedAssistant';
 
 const member = { typ: 'access', tenant: 'acme', username: 'ada', authorities: ['ai:assistant', 'alarm:read', 'alarm:write'], scopeAnchors: [] } as unknown as DecodedClaims;
 const DIGEST = 'sha256:as-returned';
