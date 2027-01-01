@@ -195,8 +195,8 @@
       "translationSha256": "521bfd11163d03bab98f650216d0668fe70e61ecf144d9bc177c126bb6852b89"
     },
     "deployment/security-process.md": {
-      "sourceSha256": "8a0f79d6d26c39d5f1483a7376ce17e965b5868d437e9534b8288312b5cce500",
-      "translationSha256": "f9f02bd741a3d57e800a31a15d45c5dfecc46e36a828652deb64d398e01a46af"
+      "sourceSha256": "282ec7767b027899305513d58d4eda9eab2564802dfdd1c6062164a2ed7eae2e",
+      "translationSha256": "418e4d524332ddfb658442377926e3cdadefa175aa25677f8ec874d3ebd03251"
     },
     "deployment/security-questionnaire.md": {
       "sourceSha256": "86ce28b588885d976fdd8f71cbdd46765a38ef789acd31f1233303662047bf18",
@@ -207,8 +207,8 @@
       "translationSha256": "2fc128c18b5c6610e79b043cb6ecb87f2dc287bb3628e0f8756c8285572b1cae"
     },
     "deployment/supply-chain-evidence.md": {
-      "sourceSha256": "cfe0a0b44aba86ad7f10f3fa52a9e182917d715d6423c2229721f808e98a0130",
-      "translationSha256": "6e0950ffaed0dea488199b5b3412ca23ee2e5c7f0a4919a63e9f1842e139eebe"
+      "sourceSha256": "832e7c7170434551783046f1cf632727b21fd5b192a68cbe8b831e3be78e03ff",
+      "translationSha256": "684677dbfc0c14006b455431d1f8d95a48ef99dbc00a038464b3094a242b8a92"
     },
     "deployment/tenant-deletion.md": {
       "sourceSha256": "20e5a70ad4cccfb88b39b0cc834d3f12e1d843f9418b709d4b038586dadf8ea3",

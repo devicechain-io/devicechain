@@ -103,7 +103,7 @@ npm view "@devicechain/client@${TAG#v}" dist.attestations --json
 
 ## 证据包 {#evidence-pack}
 
-仓库中有一个工作流，可以为候选版本把 SBOM、已知漏洞声明、验证输出和测试结果收集到一个已签名的文件中。参见[安全策略](https://github.com/devicechain-io/devicechain/blob/main/SECURITY.md#evidence-for-security-reviews)。它由人工启动，并非每个版本都有这样的文件：`v2.1.0` 就没有。如果存在，它会附在 GitHub Release 上。
+仓库中有一个工作流，可以为候选版本把 SBOM、已知漏洞声明、验证输出和测试结果收集到一个已签名的文件中。参见[安全策略](https://github.com/devicechain-io/devicechain/blob/main/SECURITY.md#evidence-for-security-reviews)。它由人工启动，目前还没有任何版本发布过这样的文件。
 
 ## 相关文档 {#related}
 

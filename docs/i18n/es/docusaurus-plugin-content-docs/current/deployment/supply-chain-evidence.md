@@ -124,8 +124,8 @@ procedencia existe. No la verifica.
 
 El repositorio tiene un flujo de trabajo que puede reunir los SBOM, una declaración sobre vulnerabilidades conocidas, la salida de la verificación y
 los resultados de las pruebas en un solo archivo firmado para una candidata a versión. Consulta la
-[política de seguridad](https://github.com/devicechain-io/devicechain/blob/main/SECURITY.md#evidence-for-security-reviews). Se inicia a mano, y no todas las versiones
-tienen ese archivo: `v2.1.0` no lo tiene. Si existe, está adjunto a la versión de GitHub.
+[política de seguridad](https://github.com/devicechain-io/devicechain/blob/main/SECURITY.md#evidence-for-security-reviews). Se inicia a mano, y ninguna versión
+ha publicado todavía un archivo así.
 
 ## Relacionado {#related}
 

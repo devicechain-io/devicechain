@@ -124,8 +124,8 @@ provenance exists. It does not verify it.
 
 The repository has a workflow that can collect SBOMs, a statement about known vulnerabilities, the verification output and
 test results in one signed file for a release candidate. See the
-[security policy](https://github.com/devicechain-io/devicechain/blob/main/SECURITY.md#evidence-for-security-reviews). It is started by hand, and not every release
-has such a file: `v2.1.0` has none. If it exists, it is attached to the GitHub Release.
+[security policy](https://github.com/devicechain-io/devicechain/blob/main/SECURITY.md#evidence-for-security-reviews). It is started by hand, and no release
+has published such a file yet.
 
 ## Related {#related}
 
