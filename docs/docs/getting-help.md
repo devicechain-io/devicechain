@@ -19,7 +19,7 @@ to find the relevant checks and recovery procedure by symptom.
 | A question, or something that confused you | [Discussions](https://github.com/devicechain-io/devicechain/discussions) |
 | An idea or feature request | [Discussions → Ideas](https://github.com/devicechain-io/devicechain/discussions/categories/ideas) |
 | Something is broken | [Open an issue](https://github.com/devicechain-io/devicechain/issues/new/choose) |
-| A security vulnerability | Email **admin@devicechain.io** — please do not file publicly |
+| A security vulnerability | [Report it privately on GitHub](https://github.com/devicechain-io/devicechain/security/advisories/new), or email **admin@devicechain.io** if you cannot use GitHub. Please do not file publicly |
 
 You do not need to be sure it is a bug before you speak up. If you could not tell whether the
 behaviour you saw was intended, that ambiguity is itself worth reporting.

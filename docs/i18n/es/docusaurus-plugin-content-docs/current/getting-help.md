@@ -20,7 +20,7 @@ para encontrar las comprobaciones y el procedimiento de recuperación según el 
 | Una pregunta, o algo que te resultó confuso | [Discusiones](https://github.com/devicechain-io/devicechain/discussions) |
 | Una idea o solicitud de funcionalidad | [Discusiones → Ideas](https://github.com/devicechain-io/devicechain/discussions/categories/ideas) |
 | Algo no funciona | [Abre una incidencia](https://github.com/devicechain-io/devicechain/issues/new/choose) |
-| Una vulnerabilidad de seguridad | Escribe a **admin@devicechain.io** — por favor, no la publiques |
+| Una vulnerabilidad de seguridad | [Infórmala en privado en GitHub](https://github.com/devicechain-io/devicechain/security/advisories/new), o escribe a **admin@devicechain.io** si no puedes usar GitHub. Por favor, no la publiques |
 
 No necesitas estar seguro de que es un error para comentarlo. Si no pudiste saber si el
 comportamiento que viste era el previsto, esa ambigüedad ya merece reportarse.

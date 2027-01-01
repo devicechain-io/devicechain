@@ -122,6 +122,10 @@
       "sourceSha256": "eef042cd33321265162d5b810600196a1ec28011a4f792e1ce1ee2a964b893d7",
       "translationSha256": "762abe202f692f6063b0d16465175d42157f63a31a9cea9ecacefc39e5db2dbd"
     },
+    "deployment/cyber-resilience-act.md": {
+      "sourceSha256": "1678d05db7605f10071efb723506a6e282653833ee784775c66f9306d74efe05",
+      "translationSha256": "c9742d71351ceeb3c53e8ab873b06d5c5c68a2cebc425ffb69eca3e8c877e04c"
+    },
     "deployment/detection-engine.md": {
       "sourceSha256": "86453bfa6a828a6d81a94ed1d476d997ff28f0788c3a6bd9e185b4feb455da4f",
       "translationSha256": "9d0c6685d21c3a9054a030c7c2d57c9da4ff6a893771a2a85dbfc921730ef39c"
@@ -186,13 +190,25 @@
       "sourceSha256": "1687c8706e50e7ecce3e1e620075dddf0795ee33cd054890c2aa4ac562aaa965",
       "translationSha256": "b5f15c54aa769d6fb0c0431d6132ae0d154bf697021421ea1e42757085865695"
     },
+    "deployment/security-control-mapping.md": {
+      "sourceSha256": "6e915fce28dbf9f81763607be53419bed8017e24af946e6a418e0bc2c9589025",
+      "translationSha256": "e897537d915642bb541277ba59e5cedf72b292d47b7ca7a7198bc38c3b3a198f"
+    },
     "deployment/security-process.md": {
-      "sourceSha256": "8a0f79d6d26c39d5f1483a7376ce17e965b5868d437e9534b8288312b5cce500",
-      "translationSha256": "bb3c4e717741ed848245e5801cae354eaea670e52bfc49048cf896b7e7b5d4bc"
+      "sourceSha256": "282ec7767b027899305513d58d4eda9eab2564802dfdd1c6062164a2ed7eae2e",
+      "translationSha256": "a1c96354887e74c4060acb95c9c950c7408737c212bd25126434619b0f513d32"
+    },
+    "deployment/security-questionnaire.md": {
+      "sourceSha256": "86ce28b588885d976fdd8f71cbdd46765a38ef789acd31f1233303662047bf18",
+      "translationSha256": "d88aa7798a7595994fcf00b98a398a9df6b893e59bdce619f8a77a44266eb802"
     },
     "deployment/sizing.md": {
       "sourceSha256": "1496af7f906678f92030ffc483c533505db8a4aaaeb64b1b586d757a0b1d453f",
       "translationSha256": "b08f832544c53191c9df3c26313ef884fb79f3bd13df7adb56a79ab688980131"
+    },
+    "deployment/supply-chain-evidence.md": {
+      "sourceSha256": "832e7c7170434551783046f1cf632727b21fd5b192a68cbe8b831e3be78e03ff",
+      "translationSha256": "3d30c8d4398c579c8efdf4c59b783e134526170320e5f10e524fc6067f16acfd"
     },
     "deployment/tenant-deletion.md": {
       "sourceSha256": "20e5a70ad4cccfb88b39b0cc834d3f12e1d843f9418b709d4b038586dadf8ea3",
