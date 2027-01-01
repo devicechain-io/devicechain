@@ -59,7 +59,7 @@ export const HISTORY_STRINGS: ByLanguage<HistoryStrings> = {
     averageTitle: (bucket) =>
       `Cada cifra es el promedio de las lecturas de un intervalo de ${bucket}, no una lectura: la hora es el inicio de su intervalo.`,
     loading: 'Cargando',
-    unbound: 'Elija un dispositivo para este widget',
+    unbound: 'Elige un dispositivo para este widget',
     forbidden: ACCESS_STRINGS.es.forbidden,
     unsupported: 'Esta fuente de datos no puede leer el historial almacenado',
     failed: 'No se pudo leer el historial',

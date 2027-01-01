@@ -82,7 +82,7 @@ func buildCampusWaterBoard() (string, error) {
 		"Water supplied in one campus day (24 minutes)", campusWaterUsedKey, "sum", "L", 0, 0, nil)
 	used.Options["sparkline"], used.Options["previousPeriodDelta"] = true, true
 	used.Options["deltaPolarity"], used.Options["bucketResolution"] = "lowerIsBetter", officepulseHourBucket
-	buildings := buildFleetTableWidget("buildings", box{12, 6, 4, 6},
+	buildings := buildFleetTableWidget("buildings", box{12, 6, 4, 8},
 		widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey}}, "Buildings",
 		[]map[string]any{{"measurement": campusWaterKey, "label": "Water", "unit": "L/h", "precision": 0}}, nil, 0, campusWaterKey)
 	buildings.Options["ageLagSeconds"] = officepulseStaleSeconds
@@ -105,10 +105,11 @@ func buildCampusWaterBoard() (string, error) {
 			campusMainSlot:     campusDeviceSlot("Main water meter", campusWaterMain),
 		},
 		Widgets: []dashboardWidget{
-			campusSelects(campusWaterPlan(box{0, 12, 0, 6})), used, buildings, campusWaterByBuilding(box{0, 12, 6, 4}),
-			campusWaterBalance(box{0, 8, 10, 7}),
-			// Only the eight building meters belong to the campus area.
-			buildFleetHeatmapWidget("water-heat", box{8, 10, 10, 7},
+			campusSelects(campusWaterPlan(box{0, 12, 0, 6})), used, buildings, campusWaterByBuilding(box{0, 12, 6, 6}),
+			campusWaterBalance(box{0, 8, 12, 7}),
+			// Only the eight building meters belong to the campus area. The heat map and the
+			// buildings table are each as tall as their eight rows need.
+			buildFleetHeatmapWidget("water-heat", box{8, 10, 12, 5},
 				widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey}},
 				"Water by building, through the day", campusWaterKey, "L/h"),
 		},

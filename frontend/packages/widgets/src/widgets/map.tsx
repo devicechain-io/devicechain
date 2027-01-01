@@ -1008,7 +1008,7 @@ const MAP_WORDS = {
     asset: 'Activo instalado', area: 'Límite de área', alarmUnknown: 'Gravedad de alarma no disponible',
     minuteAverage: 'promedio de un minuto',
     empty: 'No hay ubicaciones de activos ni áreas', partial: 'Solo se muestran algunas ubicaciones de activos y áreas',
-    forbidden: 'No tiene permiso para ver las ubicaciones instaladas', unavailable: 'Ubicaciones de activos y áreas no disponibles',
+    forbidden: 'No tienes permiso para ver las ubicaciones instaladas', unavailable: 'Ubicaciones de activos y áreas no disponibles',
   },
   de: {
     asset: 'Installiertes Asset', area: 'Bereichsgrenze', alarmUnknown: 'Alarmschweregrad nicht verfügbar',

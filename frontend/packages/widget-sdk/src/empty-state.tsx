@@ -50,7 +50,7 @@ export const WIDGET_EMPTY_STRINGS: Record<'en' | 'es', WidgetEmptyStrings> = {
     error: { title: 'Data unavailable', detail: 'The data source did not answer.' },
   },
   es: {
-    unbound: { title: 'Sin dispositivo elegido', detail: 'Elija un dispositivo para que este widget muestre sus datos.' },
+    unbound: { title: 'Sin dispositivo elegido', detail: 'Elige un dispositivo para que este widget muestre sus datos.' },
     notReported: {
       title: 'Este dispositivo no lo informa',
       detail: (m) => `El perfil de este dispositivo no incluye ${m ? `"${m}"` : 'esta medición'}, por lo que no la informará.`,
@@ -59,7 +59,7 @@ export const WIDGET_EMPTY_STRINGS: Record<'en' | 'es', WidgetEmptyStrings> = {
       title: 'Sin datos en este rango',
       detail: (m) => `No se informó nada${m ? ` de "${m}"` : ''} en el rango de tiempo elegido.`,
     },
-    forbidden: { title: 'Sin acceso', detail: 'No tiene acceso a estos datos.' },
+    forbidden: { title: 'Sin acceso', detail: 'No tienes acceso a estos datos.' },
     error: { title: 'Datos no disponibles', detail: 'El origen de datos no respondió.' },
   },
 };

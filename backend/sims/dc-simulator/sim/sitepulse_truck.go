@@ -5,8 +5,13 @@ package sim
 
 const SitepulseTruckBoardToken = "sp-haul-truck"
 
+// A haul truck takes a little under four minutes to drive its loop.
+const sitepulseTripRangeSeconds = 300
+
 // buildSitepulseTruckBoard replays the first haul truck's trips on a map, beside what it carried
-// and its fuel. It is a board of its own because the site board is laid out to fill one screen.
+// and its fuel. It is a board of its own because the site board is laid out to fill one screen. The map is
+// low enough that its play controls show on a 1440 by 900 screen, and the board opens on a
+// range of little more than one lap, so the path reads as a single line.
 // Both the Unity scene and --play-devices drive this truck round the haul road.
 func buildSitepulseTruckBoard(devices []DeviceInstance) (string, error) {
 	truck, err := firstOfType(devices, SitepulseHaulerTypeToken)
@@ -25,10 +30,10 @@ func buildSitepulseTruckBoard(devices []DeviceInstance) (string, error) {
 		Canvas: widgetlabCanvas(),
 		Slots:  map[string]dashboardSlot{slot: sitepulseDeviceSlot("Haul truck", truck, nil)},
 		Widgets: []dashboardWidget{
-			buildTripMapWidget("sp-trip", box{0, 8, 0, 8}, slot, "Route"),
-			chart("sp-trip-payload", box{8, 4, 0, 4}, "Payload", SitepulsePayloadKey, "t"),
-			chart("sp-trip-fuel", box{8, 4, 4, 4}, "Fuel", SitepulseFuelKey, "%"),
+			buildTripMapWidget("sp-trip", box{0, 8, 0, 6}, slot, "Route"),
+			chart("sp-trip-payload", box{8, 4, 0, 3}, "Payload", SitepulsePayloadKey, "t"),
+			chart("sp-trip-fuel", box{8, 4, 3, 3}, "Fuel", SitepulseFuelKey, "%"),
 		},
-		TimeRange: &dashboardTimeRange{DefaultSeconds: sitepulseTimeRangeSeconds},
+		TimeRange: &dashboardTimeRange{DefaultSeconds: sitepulseTripRangeSeconds},
 	})
 }
