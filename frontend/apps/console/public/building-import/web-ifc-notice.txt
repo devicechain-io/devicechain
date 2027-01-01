@@ -1,8 +1,14 @@
-The building file reader of this console is web-ifc 0.0.79, shipped unmodified in files of its own.
+The building file reader of this console is web-ifc 0.0.79 with one change, shipped in files of its own.
 web-ifc is licensed under the Mozilla Public License 2.0 (text below).
 
-Source code of exactly this version:
+The change: three functions of src/cpp/web-ifc/geometry/operations/boolean-utils/math.h
+(signOneZero, PlanePlaneIsect and DistancePointToLineSegment2D) are replaced by the DeviceChain
+Authors' own, under the Mozilla Public License 2.0. Nothing else in web-ifc is changed.
+
+Source code of the version it was built from:
   https://github.com/ThatOpen/engine_web-ifc/tree/8e9bfebfbc6505960f01376c24f5a8e76ded6042
+Source code of the changed functions, and the script that applies them to that version and builds it:
+  https://github.com/devicechain-io/devicechain/tree/main/hack/web-ifc
 It is built with Emscripten 4.0.23. Its build file (src/cpp/CMakeLists.txt) names the exact
 commit of every library compiled in: CDT (MPL-2.0, https://github.com/artem-ogre/CDT/tree/b4413ee44affb489099ed4d6ec65e94788cb6708)
 and the libraries whose notices follow.

@@ -138,7 +138,7 @@ notices in their file headers.
 
 Vendored third-party code
 
-The console reads building files with a vendored, unmodified copy of web-ifc:
+The console reads building files with a vendored, modified copy of web-ifc:
 
   frontend/apps/console/src/routes/buildings/ifc/web-ifc/
 
@@ -146,6 +146,12 @@ The console reads building files with a vendored, unmodified copy of web-ifc:
   Licensed under the Mozilla Public License 2.0 (LICENSE.md beside the files).
   Source of exactly this version: commit 8e9bfebfbc6505960f01376c24f5a8e76ded6042,
   built with Emscripten 4.0.23. web-ifc.json beside the files pins the checksums.
+  Modified by the DeviceChain Authors: three functions of
+  src/cpp/web-ifc/geometry/operations/boolean-utils/math.h (signOneZero,
+  PlanePlaneIsect and DistancePointToLineSegment2D) are replaced by our own,
+  under the Mozilla Public License 2.0. Nothing else is changed. The source of
+  the change, and the script that builds these files from it, are in
+  hack/web-ifc/ of this repository.
 
 Its WebAssembly has compiled into it CDT (MPL-2.0), tinynurbs (BSD-3-Clause), GLM,
 spdlog with fmt, fast_float, stduuid and unordered_dense (MIT), earcut.hpp (ISC),

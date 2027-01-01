@@ -5,7 +5,8 @@
 // inside a sandboxed frame without an origin, a session or a network, so this side downloads its
 // code for it. Nothing is downloaded before readFile is called.
 //
-// The reader is web-ifc, vendored unmodified in web-ifc/ (version and checksums in web-ifc.json).
+// The reader is web-ifc, vendored in web-ifc/ (version and checksums in web-ifc.json). Three of its
+// functions are our own: hack/web-ifc/ holds them and builds the files.
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import type { Point } from '../transform';
 

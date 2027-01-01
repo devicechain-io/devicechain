@@ -42,7 +42,7 @@ async function replaced(page: Page, code: string, longestMs?: number) {
   return { answer, worker, frame: page.frames().find((frame) => frame.url().endsWith('/frame.html'))! };
 }
 
-test('reads a building with web-ifc, unchanged, and only downloads its parts when asked to', async ({ page }) => {
+test('reads a building with the pinned web-ifc files, and only downloads its parts when asked to', async ({ page }) => {
   const paths = downloads(page);
   const sums = new Map<string, Promise<string>>();
   page.on('response', (response) => {

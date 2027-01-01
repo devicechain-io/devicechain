@@ -1,5 +1,5 @@
 hack/witnesses/*.txt text eol=lf
 backend/sims/dc-simulator/sim/campus_plan.svg text eol=lf
 
-# Vendored unmodified: their checksums are pinned in web-ifc.json.
+# Vendored build output (hack/web-ifc): their checksums are pinned in web-ifc.json.
 frontend/apps/console/src/routes/buildings/ifc/web-ifc/** -text
