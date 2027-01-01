@@ -1,0 +1,7 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+# hack/dr-rig.sh with DC_DRRIG_BUILDINGS=1: buildings, and the pod census their writes wait for.
+fleetSnapshotScalePreview:
+  enabled: true
+buildingsPreview:
+  enabled: true

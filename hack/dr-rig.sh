@@ -120,6 +120,13 @@
 # but rejects the new password. See "THE AREA-ENABLED VARIANT" below. A database-only restore (no roles) is not a
 # procedure the product has; hack/intent-rig.sh simulates that shape in place (S5a/S5b).
 #
+# DC_DRRIG_BUILDINGS=1 turns on the BUILDING VARIANT: the instance gets buildings (a preview) and a
+# volume for its objects. Before the disaster two versions of one building are published, each with its
+# own picture, and `dcctl backup` exports the objects to the off-site directory. After the restore the
+# judge (hack/lib/building-restore.py) must be red on both pictures while only the databases are back,
+# green once `dcctl restore --only object-store` has run, red on the older picture alone when that file
+# is taken away, and green after the same restore is run again. It needs python3.
+#
 # `all` is the one worth running. `restore` on its own reports a pass from a check
 # whose ability to FAIL has not been demonstrated in this session — and a drill
 # that cannot fail is the thing this rig exists to argue against.
@@ -251,6 +258,7 @@ remove_cluster_state() {
 need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required but not on PATH"; }
 need_all() {
   local t
+  if [[ -n "${buildings:-}" ]]; then building_py >/dev/null; need tar; fi
   for t in kind kubectl docker jq curl go make; do need "$t"; done
   # The area variant also makes a tenant member (openssl mints its password) and compares digests.
   if [[ -n "${area:-}" ]]; then need openssl; need sha256sum; fi
@@ -315,6 +323,24 @@ dr_variant_line() {
   else
     echo "AREA-ENABLED VARIANT DID NOT RUN (DC_DRRIG_AREAS is unset): this was the plain drill; it is NOT area evidence."
   fi
+}
+
+# dr_buildings_line <1|nothing>: the same for the building variant.
+dr_buildings_line() {
+  if [[ -n "${1:-}" ]]; then
+    echo "BUILDING VARIANT RAN: two published versions and both pictures judged, with both controls."
+  else
+    echo "BUILDING VARIANT DID NOT RUN (DC_DRRIG_BUILDINGS is not 1): this is NOT evidence about buildings."
+  fi
+}
+
+# building_py <args...>: the building seed and judge; with no argument it only names the interpreter.
+building_py() {
+  local py
+  py="$(command -v python3 || command -v python || true)"
+  [[ -n "$py" ]] || fail "python3 is required but not on PATH"
+  if (($# == 0)); then printf '%s' "$py"; return 0; fi
+  "$py" -I -B "$repo_root/hack/lib/building-restore.py" "$@"
 }
 
 # dr_parse_areas <DC_DRRIG_AREAS> prints the one area the variant runs, or nothing for the plain drill.
@@ -494,6 +520,15 @@ cmd_selftest() {
   say "selftest: area repair and restore fence judges, controls and plants; no cluster, no Docker, no Go"
   local reds out site file fn cond tmp
   area_repair_selftest
+  building_py selftest || fail "selftest: the building judge"
+  [[ "$(dr_buildings_line 1)" == *" RAN: "* && "$(dr_buildings_line "")" == *"DID NOT RUN"* ]] ||
+    fail "selftest: the closing message does not say whether the building variant ran"
+  grep -qxF '$(dr_buildings_line "$buildings")' "${BASH_SOURCE[0]}" || fail "selftest: the completion message does not call dr_buildings_line"
+  # Every bootstrap that builds or recovers the instance carries the variant's flags.
+  for fn in prepare_archive rebuild; do
+    site="$(dr_fn_body "$fn")"
+    [[ "$site" == *'building_args[@]'* ]] || fail "selftest: $fn bootstraps without the building variant's flags"
+  done
   # The variant's areas.
   [[ -z "$(dr_parse_areas "")" ]] || fail "selftest: no DC_DRRIG_AREAS is not the plain drill"
   [[ "$(dr_parse_areas automation)" == automation ]] || fail "selftest: DC_DRRIG_AREAS=automation is not the automation variant"
@@ -1192,6 +1227,97 @@ area_login_plant_control() {
 # ---------------------------------------------------------------------------
 # building
 # ---------------------------------------------------------------------------
+
+# --- the building variant (DC_DRRIG_BUILDINGS=1) --------------------------------
+
+# A cluster named with --kube-context gets no object store by default, so it is asked for.
+building_args=()
+case "${DC_DRRIG_BUILDINGS:-0}" in
+  0) buildings="" ;;
+  1)
+    buildings=1
+    building_args=(--object-store filesystem --values "$(winpath "$repo_root/hack/lib/building-restore-values.yaml")")
+    ;;
+  *) fail "DC_DRRIG_BUILDINGS is '$DC_DRRIG_BUILDINGS'; set it to 1 or leave it unset" ;;
+esac
+building_record="$work/building.json"
+building_backup="$work/object-backup"
+
+building_judge() { # <context> [the ids that must be red]
+  note "judging the building: $1${2:+ (must be red on $2)}"
+  building_py judge --server "$api_server" --scheme "$api_scheme" --receipt "$(winpath "$receipt_file")" \
+    --record "$(winpath "$building_record")" --expect-red "${2:-}" || fail "building judge, $1: see above"
+}
+
+# object_volume sets object_node and object_path: the kind node, and the directory on it, that hold the
+# instance's object volume.
+object_volume() {
+  local pv
+  pv="$(k -n "$(instance_namespace)" get pvc "dci-$instance-blob" -o jsonpath='{.spec.volumeName}')"
+  [[ -n "$pv" ]] || fail "the object volume claim dci-$instance-blob is not bound"
+  object_path="$(k get pv "$pv" -o jsonpath='{.spec.hostPath.path}{.spec.local.path}')"
+  object_node="$(k get pv "$pv" -o json | jq -r '[.spec.nodeAffinity.required.nodeSelectorTerms[].matchExpressions[].values[]][0] // empty')"
+  [[ "$object_path" == /?* && -n "$object_node" ]] || fail "volume $pv is not a directory on a kind node"
+}
+
+# objects_out <dir> copies the instance's objects to this machine, and objects_in <dir> puts them back as the
+# services' user (podSecurityContext in the chart). dcctl reads and writes the copy, as an operator's mount.
+objects_out() {
+  mkdir -p "$1/$instance"
+  docker exec "$object_node" test -d "$object_path/$instance" || return 0
+  docker exec "$object_node" tar -C "$object_path" -cf - "$instance" | tar -C "$1" -xf - || fail "could not copy the objects out"
+}
+objects_in() {
+  tar -C "$1" --owner=65532 --group=65532 --numeric-owner -cf - "$instance" |
+    docker exec -i "$object_node" tar -C "$object_path" -xf - || fail "could not copy the objects in"
+}
+
+buildings_seed() {
+  [[ -n "$buildings" ]] || return 0
+  say "publishing a building twice, each version with its own picture (DC_DRRIG_BUILDINGS=1)"
+  wait_for_api device-management
+  building_py seed --server "$api_server" --scheme "$api_scheme" --receipt "$(winpath "$receipt_file")" \
+    --record "$(winpath "$building_record")" || fail "could not publish the drill building"
+  building_judge "the ORIGINAL instance"
+  say "exporting the instance's objects with dcctl backup"
+  object_volume
+  objects_out "$work/objects-before"
+  "$dcctl" backup "$instance" --destination "$(winpath "$building_backup")" --kube-context "$kube_context" \
+    --blob-directory "$(winpath "$work/objects-before")" || fail "dcctl backup could not export the objects"
+  "$dcctl" backup inspect "$(winpath "$building_backup")" --verify || fail "the object backup does not verify"
+  # Only the backup set may serve the restore.
+  rm -rf "${work:?}/objects-before"
+}
+
+restore_objects() {
+  rm -rf "${work:?}/objects-target"
+  objects_out "$work/objects-target"
+  "$dcctl" restore "$instance" --from "$(winpath "$building_backup")" --apply --only object-store \
+    --kube-context "$kube_context" --blob-directory "$(winpath "$work/objects-target")" || fail "dcctl restore could not write the objects"
+  objects_in "$work/objects-target"
+  rm -rf "${work:?}/objects-target"
+}
+
+buildings_after_recovery() {
+  [[ -n "$buildings" ]] || return 0
+  say "THE BUILDING DRILL — did both versions and both pictures survive?"
+  [[ -s "$building_record" && -s "$building_backup/manifest.json" ]] ||
+    fail "no building record or object backup in $work; run 'up' with DC_DRRIG_BUILDINGS=1 first"
+  wait_for_api device-management
+  object_volume
+  building_judge "CONTROL: the databases are back and the objects are not" "b4 b5"
+  restore_objects
+  building_judge "after dcctl restore --only object-store"
+
+  local older gone
+  older="$(jq -r '.tokens["1"]' "$building_record")"
+  [[ "$older" =~ ^[A-Za-z0-9_-]+$ ]] || fail "the building record names no older picture"
+  gone="$(docker exec "$object_node" find "$object_path/$instance" -type f -name "*-$older.png" -print -delete)"
+  [[ "$(grep -c . <<<"$gone")" == 1 ]] || fail "expected one file for the older picture, got: '$gone'"
+  building_judge "CONTROL: the older version's picture is missing" "b5"
+  restore_objects
+  building_judge "after the same restore was run again"
+}
 
 build_tools() {
   say "building dcctl and drdrill"
@@ -1975,7 +2101,7 @@ drill against an artifact that belongs to a cluster that no longer exists."
   note "artifact: $escrow_file"
   "$dcctl" bootstrap local "$instance" --yes \
     --kube-context "$kube_context" --host localhost \
-    --escrow-file "$escrow_file" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} "$@"
+    --escrow-file "$escrow_file" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} ${building_args[@]+"${building_args[@]}"} "$@"
 
   [[ -s "$escrow_file" ]] || fail "bootstrap reported success but wrote no escrow artifact at $escrow_file"
 
@@ -2035,6 +2161,8 @@ that did not come back."
   # The area variant's DRAFT, BEFORE the WAL is forced below: like the secret and the telemetry, its row
   # must exist only in WAL archived after every base backup. A no-op without DC_DRRIG_AREAS.
   area_seed
+  # The building's rows too. Its pictures are objects, which no database archive holds.
+  buildings_seed
 
   for store in "${stores[@]}"; do
     force_wal_archive "$store"
@@ -2315,7 +2443,7 @@ either it is no longer typed, or it is no longer in that function's list."
   boot_out="$(mktemp "${TMPDIR:-/tmp}/dc-dr-bootstrap.XXXXXX")"
   "$dcctl" bootstrap local "$instance" --yes \
     --kube-context "$kube_context" --host localhost \
-    "${restore_args[@]}" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} >"$boot_out" 2>&1 || boot_rc=$?
+    "${restore_args[@]}" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} ${building_args[@]+"${building_args[@]}"} >"$boot_out" 2>&1 || boot_rc=$?
   cat "$boot_out"
 
   # 🔴 A TOLERATED FAILURE IS ASSERTED IN BOTH DIRECTIONS, and the second direction
@@ -2744,6 +2872,8 @@ TimescaleDB's own machinery is not — the partitioning, the aggregate's
 materialization, a compressed chunk or the job scheduler. Exit 1 means the drill
 could not run and this says nothing either way."
   fi
+
+  buildings_after_recovery
 
   # Last, because it changes the instance: the area's credentials lost again and repaired by upgrade.
   area_remove_and_upgrade
@@ -3269,6 +3399,7 @@ case "${1:-all}" in
 under the escrowed root key read the old cluster's secret, and the same archive
 recovered under a different key demonstrably could not.
 This is the evidence the ADR-028 recovery procedure rests on.
+$(dr_buildings_line "$buildings")
 $(dr_variant_line "$area")"
     ;;
   *) fail "unknown command ${1}; try up | archive | disaster | restore | control | fences | all | down | selftest" ;;
