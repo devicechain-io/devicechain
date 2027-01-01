@@ -332,6 +332,11 @@ public link cannot show a map.
 
 <GuideShot id="dashboards-trip-playback" alt="The Route map of the haul truck sp-hauler-01 with trip playback: the path along the haul road drawn as a closed loop with a marker on it, and under the map a Play button, a Speed 1× button, a time slider, and the time and speed at the marker." />
 
+A **Building** widget (Preview) shows the rooms of a [building plan](./buildings.md) with their devices,
+readings and alarms. Each viewer sees only the rooms and devices they may see. It shows the current state, and
+a dashboard that holds one cannot get a public link. A viewer on an older release shows it as an unsupported
+widget. See [A building on a dashboard](./buildings.md#dashboard) for its settings and the rights a viewer needs.
+
 ### Time-series styles and comparisons {#time-series-styles}
 
 With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
@@ -453,7 +458,7 @@ draft only. Viewers see nothing new until you publish a version.
 | Alarms | Alarm table, Alarm count, Alarm severity |
 | Control | Command button, Command slider, Command toggle |
 | Navigation | Entity selector, which lets a viewer choose which device or entity the dashboard shows |
-| Location | Map, which draws on the tenant's map (see [Tenant settings](/user-guide/tenant-settings)) |
+| Location | Map, which draws on the tenant's map (see [Tenant settings](/user-guide/tenant-settings)); [Building](./buildings.md#dashboard) (Preview) |
 
 Each entry shows the size, in cells, the widget is added at, such as *4×3*. Scroll the menu for the
 groups after **Telemetry**. Choose a widget to add it to the first free space on the canvas, then
@@ -787,7 +792,8 @@ back to live data.
 
 <GuideShot id="dashboard-preview" alt="The Widget Lab dashboard in preview mode, with the generator picker set to Sine wave and the Preview button highlighted. The chart shows smooth sine curves, the alarm count shows 1 alarm, worst Major, the cards and gauge show generated values, and the table lists a single generated value." />
 
-Generated data stays in your browser and is never saved.
+Generated data stays in your browser and is never saved. A **Building** widget has no generated data: it says
+that it is shown on the live dashboard only.
 
 ## Exporting {#exporting}
 

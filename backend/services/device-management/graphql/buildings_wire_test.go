@@ -209,7 +209,8 @@ func TestBuildingRoomOnly(t *testing.T) {
 	history := s.Exec(withAuthorities(ctx, auth.DeviceWrite, auth.DeviceRead), "{"+bodies+` buildingVersions(token:"hq",criteria:{limit:1}){version publishedBy}}`, "", nil)
 	require.Empty(t, history.Errors)
 	require.Contains(t, string(history.Data), "editor")
-	require.NotContains(t, string(history.Data), "2.731")
+	// Only the coordinate: updatedAt may hold 22.731 seconds.
+	require.NotRegexp(t, `(^|[^0-9])2\.731`, string(history.Data))
 }
 
 // Everyone who may read the plan gets its outlines. The picture can name devices, so it

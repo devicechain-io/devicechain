@@ -218,6 +218,9 @@ server refuses those operations to them whatever their role says, so a customer 
 change your configuration even with a role that would allow it for staff. They also cannot
 see a device's assignment, facets or stored configuration.
 
+One page is an exception: a [building](./buildings.md#customers) (Preview) that you send them the address of.
+They see only the rooms and devices that are theirs to see.
+
 The tenant chip at the top right shows what they are limited to and their role, for example
 **Acme · viewer** or **Acme, North wing · viewer** (the names of their customers and groups, then
 the ID of the role).
