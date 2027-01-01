@@ -5,7 +5,7 @@ title: Verificar las versiones
 
 # Verificar las versiones {#verifying-releases}
 
-El flujo de publicación de DeviceChain **firma** las imágenes de contenedor y los charts de Helm. También firma una declaración sobre cómo se construyó cada uno (procedencia de la compilación) y la lista de lo que contiene cada imagen (SBOM). Una versión final puede publicarse aunque haya fallado la verificación del propio flujo, así que comprueba las firmas y las atestaciones de los digests que vayas a desplegar. No necesitas ninguna clave. Para comprobar la procedencia, inicia sesión en GitHub.
+El flujo de publicación de DeviceChain **firma** las imágenes de contenedor y los charts de Helm. También firma una declaración sobre cómo se construyó cada uno (procedencia de la compilación) y la lista de lo que contiene cada imagen (SBOM). Comprueba las firmas y las atestaciones de los digests que vayas a desplegar. No necesitas ninguna clave. Para comprobar la procedencia, inicia sesión en GitHub.
 
 | Qué | Dónde está | Qué te dice |
 | --- | --- | --- |
