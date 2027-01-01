@@ -217,7 +217,7 @@ The second section accepts uplinks on any other port and stores nothing for them
 
 Try the decoder before you publish. In the **Test** panel choose **Frame**, paste `00D75A0CE401` and set `fPort` to 2, or choose **Webhook body**, pick the integration and paste a whole event as ChirpStack posts it. Then **publish** the profile. A newly published decoder takes up to about a minute to be picked up.
 
-Once the device type has a decoder, the decoder decides what is stored. If ChirpStack also has a codec, its `object` is not stored; it is only available to the decoder as `decoded`. A decode that fails stores nothing from that uplink and is recorded as a failed event with the reason `DECODE_FAILED`; the profile's **Decoder** tab shows it under **Health** and **Recent failures**. [Decoder refusals](./payload-decoders.md#refusal-reasons) lists the reasons.
+Once the device type has a decoder, the decoder decides what is stored. If ChirpStack also has a codec, its `object` is not stored; it is only available to the decoder as `decoded`. A failed decode stores no readings. The profile's **Decoder** tab counts all failures under **Health**. Only a sample appears under **Recent failures**. If too many uplinks fail at once, some leave no `DECODE_FAILED` record. [Decoder refusals](./payload-decoders.md#refusal-reasons) lists the reasons.
 
 A DeviceChain decoder is not JavaScript. It is a list of typed expressions with no loops, so a vendor's JavaScript codec cannot be pasted in; its byte reads are rewritten as decoder rows. [Payload decoders](./payload-decoders.md) and the [function reference](../reference/decoder-functions.md) cover the language.
 

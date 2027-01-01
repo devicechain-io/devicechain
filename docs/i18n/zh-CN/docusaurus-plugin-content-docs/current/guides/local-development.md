@@ -130,7 +130,7 @@ hack/fuzz.sh --target backend/core/graphql FuzzRootFieldLimit   # just one
 
 ## 3. 运行服务 {#3-run-a-service}
 
-每个服务都是不接受命令行参数的单个二进制程序。它不会在空环境中启动。启动时，它从环境变量读取身份，并从两个固定路径的文档读取设置。Helm Chart 将同样的两个文档挂载到每个 Pod。
+每个服务都是不接受命令行参数的单个二进制程序。它不会在空环境中启动。启动时，它从环境变量读取身份，并从两个固定路径的文档读取设置。Helm Chart 为每个服务挂载各自的配置文档。`automation` 还会收到一份只含所需设置的实例文档。
 
 - `DC_INSTANCE_ID` 和 `DC_MS_FUNCTIONAL_AREA` **必填**：分别指定服务所属实例和服务自身的功能域（下面的命令使用 `event-sources`）。缺少任意一项时，服务拒绝启动。
 - `DC_LOG_CONSOLE=1` 将日志输出从 JSON 切换为便于阅读的控制台格式。它不会改变日志量。级别来自实例文档中的 `infrastructure.logging.level`；文档未设置时为 `info`（见[日志](../deployment/observability.md#logs)）。
@@ -138,7 +138,7 @@ hack/fuzz.sh --target backend/core/graphql FuzzRootFieldLimit   # just one
 - `/etc/dci-config/instance` 是实例范围的文档：包括 NATS 主机名和端口、数据库及持久化设置，以及其余共享基础设施。其结构由核心库 `config` 包中的 `InstanceConfiguration` 类型定义。在这里将服务指向步骤 1 中启动的 NATS 和 TimescaleDB。
 - `/etc/dct-config/<functional-area>` 是每个服务的配置文档，其类型定义在该服务自己的 `config` 包中（此处为 event-sources 服务）。空文档有效，会应用类型定义的默认值。
 
-两个文档都严格解码：未知键会被拒绝，而不是忽略。两个路径都是常量，无法通过参数或环境变量覆盖。要让服务连接到自己的基础设施，请在 `/etc` 下写入这两个文件，并导出变量：
+两个文档都严格解码：未知键会被拒绝，而不是忽略。两个路径都是常量，无法通过参数或环境变量覆盖。要让服务连接到自己的基础设施，请在 `/etc` 下写入这两个文件，并将实例的 256 位根密钥用 base64 编码后写入 `/etc/dci-root-key/rootKey`，供 `event-sources` 启动时读取。然后导出变量：
 
 ```bash
 export DC_INSTANCE_ID=dc-local DC_MS_FUNCTIONAL_AREA=event-sources DC_LOG_CONSOLE=1

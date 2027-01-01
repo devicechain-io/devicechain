@@ -380,7 +380,7 @@ curl -sS -i -X POST "$DC_URL/api/integrations/sim-lora/chirpstack?event=up" \
 HTTP/1.1 202 Accepted
 ```
 
-Al servidor de red se le dice `202`, porque la integración aceptó el mensaje. El rechazo es un registro de tu lado. Léelo con `dcctl events failed`, con el tenant, la identidad y su contraseña. Añade `--server` con tu host y puerto (`localhost:8080`, por ejemplo) si la instancia no está en `localhost` puerto 80; este comando no tiene `--instance`:
+Al servidor de red se le dice `202`, porque la integración aceptó el mensaje. El rechazo es un registro de tu lado. Léelo con `dcctl events failed`, con el tenant, la identidad y su contraseña. Usa `--server` con tu host y puerto (por ejemplo, `localhost:8080`) o `--instance devicechain` para leer el host y la configuración TLS del clúster. Por defecto se usa HTTP en `localhost`, puerto 80:
 
 ```bash
 dcctl events failed -t sim-lora --email lora@sim.devicechain.local --password "$PW"
@@ -438,7 +438,7 @@ Ahora repite el [paso 7](#7-send-uplinks). Los doce uplinks vuelven a superar lo
 }
 ```
 
-Aquí, la alarma que se cierra cuatro uplinks después no envía nada: esta política notifica cuando se levanta una alarma, y de nuevo si sigue sin reconocerse y la política escala. El servicio también guarda un registro de lo que hizo con cada alarma. Pídelo por el token de la alarma, que es `alarmToken` en el mensaje y `token` en la alarma del [paso 8](#8-see-the-result):
+Aquí, la alarma que se cierra cuatro uplinks después no envía nada: esta política notifica cuando se levanta una alarma, y de nuevo si sigue sin reconocerse y la política escala. El servicio también guarda un registro de lo que hizo con cada alarma. Sustituye el token del ejemplo por el `alarmToken` de tu mensaje. También puedes obtenerlo añadiendo `token` a los campos de `results` en la consulta del [paso 8](#8-see-the-result):
 
 ```bash
 gql notification-management "$DC_TOKEN" 'query($t:[String!]!){notificationStatesByAlarmToken(alarmTokens:$t){alarmToken firstNotifiedAt notifyCount}}' \

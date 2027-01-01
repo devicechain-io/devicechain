@@ -336,7 +336,7 @@ mutation {
 
 ## 投递记录 {#delivery-ledger}
 
-每次通过某个渠道发送告警通知的尝试，都会记录在租户的**投递记录**中，因此"这个告警是否真的通知到了、通知了谁、没通知到又是为什么"都有答案。使用 `notificationAttempts` 查询（需要 `notification:read`）：
+你可以在租户的**投递记录**中查看告警通知的收件人和投递结果。队列已满或写入失败时，记录可能不完整。使用 `notificationAttempts` 查询（需要 `notification:read`）：
 
 ```graphql
 query {
@@ -349,7 +349,7 @@ query {
 }
 ```
 
-每条记录对应一次尝试，按时间从新到旧排列。一个允许尝试三次的渠道如果失败两次后投递成功，会留下三条记录：`FAILED`（第 1 次）、`FAILED`（第 2 次）和 `SENT`（第 3 次）。可按 `alarmToken`、`channelToken` 或 `status` 过滤，也可用 `since` 和 `until`（RFC 3339）按时间过滤。
+每条记录对应一次尝试，按时间从新到旧排列。一个允许尝试三次的渠道如果失败两次后投递成功，通常会留下三条记录：`FAILED`（第 1 次）、`FAILED`（第 2 次）和 `SENT`（第 3 次）。可按 `alarmToken`、`channelToken` 或 `status` 过滤，也可用 `since` 和 `until`（RFC 3339）按时间过滤。
 
 | `status` | 含义 |
 | --- | --- |
@@ -376,6 +376,6 @@ query {
 2. **创建策略**，将关注的严重程度映射到该渠道。
 3. **触发真实告警。** 在测试设备触发检测规则（参见[事件处理与告警](../concepts/event-processing.md)），确认邮件或 webhook 到达。
 4. **检查投递状态。** 服务为每个告警保存已执行操作的只读记录。查询 `notificationStatesByAlarmToken(alarmTokens: [...])`，或通过 `notificationStates` 搜索。检查 `firstNotifiedAt` 和 `notifyCount`；告警未确认超过升级窗口后，检查 `escalationLevel`。
-5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 列出该告警的每次尝试及其结果。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
+5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 按从新到旧的顺序列出该告警最近的最多 20 条尝试记录。增大 `pageNumber` 即可查看更早的记录。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
 
 确认或解除告警会停止后续升级。状态行在通知历史旁记录 `acknowledgedAt`/`clearedAt`。如果告警解除后其条件再次出现，平台会重新打开同一个告警，其状态行也会为新周期重新开始：在该周期被确认或解除之前，升级会再次进行。

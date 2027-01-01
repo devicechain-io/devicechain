@@ -70,7 +70,7 @@ What a device presents is not kept in the clear on its way through the platform 
 Over HTTP, the credential in the event body is the per-event check. Over the platform's MQTT broker the connection is the identity: it is authenticated at the broker itself, and an event that carries a credential in its body is refused.
 
 - **TLS.** The MQTT and NATS listeners use TLS. A device connects over TLS with the instance CA.
-- **Auth-callout.** The broker asks the platform to approve each new connection (a NATS auth-callout). The platform authenticates the connection and binds it to that one device's subjects, not its tenant's. The device can publish its own events and read its own commands, and nothing else. An `MQTT_BASIC` device connects with the MQTT username `{tenant}:{credentialId}` and the credential password. A device that can't authenticate can't even connect.
+- **Auth-callout.** The broker asks the platform to approve each new connection (a NATS auth-callout). The platform authenticates the connection. A device can publish its own events, command responses and reports. It can subscribe to its own commands and desired state. Gateways have separate topics for the devices they serve. An `MQTT_BASIC` device connects with the MQTT username `{tenant}:{credentialId}` and the credential password. A device that can't authenticate can't even connect.
 - **Client id.** The connection must also present the MQTT client id `{instanceId}:{tenant}:{deviceToken}`. It may add `:` and a suffix of the device's choosing, for example `{instanceId}:{tenant}:{deviceToken}:cmd`. The suffix lets a second concurrent session run without evicting the first, such as one connection publishing and another subscribed for commands. Any id that does not start with the device's own `{instanceId}:{tenant}:{deviceToken}` is refused. The broker files a device's session under its client id, so letting the device choose it freely would let one device take over another's session.
 
 See [Connecting a Device](./connecting-a-device.md) for the transport details.
@@ -112,7 +112,7 @@ After repeated failures, MQTT connects that present a username and password are 
 - **The schedule:** the first 10 consecutive failures are not slowed down. After the 10th, the next attempt on that username waits 1 second. Each further failure doubles the wait, up to 30 seconds.
 - **During the wait, even the correct password is refused.** The broker gives the same refusal as for a wrong password. The device connects normally once the wait is over.
 - **A successful connect resets the count.**
-- **Not slowed down:** access-token connects (a connect with no password), and credentials carried in event bodies. The per-event check gives the sender no answer, so it cannot be used to guess.
+- **Not slowed down:** access-token connects (a connect with no password), and credentials carried in event bodies. For HTTP events, the server can return `401` for a rejected credential. If it skips the initial check, `202` confirms receipt even when the credential is invalid.
 
 :::warning Anyone who knows a device's username can delay its reconnects
 The count is per username, and the username is not secret. Someone who keeps sending wrong passwords for it can stop that device reconnecting for as long as they keep going: each wait is capped at 30 seconds, but they can start the next as soon as the last ends. A device already connected is not affected until it reconnects. Don't publish device usernames, and give every `MQTT_BASIC` credential a strong password.

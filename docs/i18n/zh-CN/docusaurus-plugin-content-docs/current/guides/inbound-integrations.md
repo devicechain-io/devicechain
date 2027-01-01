@@ -81,7 +81,7 @@ mutation {
 }
 ```
 
-`rotateIntegrationToken(token)` 会替换令牌并只返回一次新令牌。旧令牌立即失效，没有重叠期，因此请随即更新发送方。`updateIntegration` 可更改除令牌和类型之外的所有设置。`deleteIntegration` 删除集成；设备上的别名会保留。
+`rotateIntegrationToken(token)` 会替换令牌并只返回一次新令牌。请立即更新发送方。使用旧令牌发送的事件即使收到 `202` 也可能丢失。`updateIntegration` 可更改除令牌和类型之外的所有设置。`deleteIntegration` 删除集成；设备上的别名会保留。
 
 ## 用别名识别设备 {#aliases}
 
@@ -162,7 +162,7 @@ The Things Stack 通过应用上的 **webhook** 发送上行。
 | `idFrom` | 必填。设备标识符在哪里：`pointer:/device/id`（指向每个条目的 [JSON 指针](https://datatracker.ietf.org/doc/html/rfc6901)）、`header:X-Device-Id`（请求头）或 `query:device`（查询参数）。请求头或查询参数中的标识符适用于该请求的所有条目。 |
 | `itemsPointer` | 可选。指向正文中某个数组的指针；每个元素是一条上行。不设置时，正文就是一条上行，或是由上行组成的裸数组。 |
 | `timePointer` | 可选。指向发送方记录的时间，可以是 RFC 3339 字符串，或以秒或毫秒为单位的纪元数字。不设置时使用接收时间。 |
-| `framePointer`、`frameEncoding` | 可选。已编码原始帧所在位置（`HEX` 或 `BASE64`）。它只会被采样，帮助你查看未解码的上行包含什么。 |
+| `framePointer`、`frameEncoding` | 可选。已编码原始帧所在位置（`HEX` 或 `BASE64`）。配置文件的解码器可以通过 `frame` 读取原始帧。你也可以从样本中查看未解码的上行包含什么。 |
 
 条目中除标识符和时间之外的每个键都是候选读数。例如，`idFrom` 为 `pointer:/serial`，`itemsPointer` 为 `/readings`，`timePointer` 为 `/ts`：
 
@@ -210,7 +210,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | 发送方 | 键 |
 | --- | --- |
 | ChirpStack v4 | `deduplicationId`。 |
-| The Things Stack v3 | 设备的 DevEUI（当集成按 `DEVICE_ID` 识别设备且消息不带 DevEUI 时，用设备 ID）、帧计数器和 `received_at`。 |
+| The Things Stack v3 | 设备的 DevEUI、帧计数器和 `received_at`。在 `DEVICE_ID` 模式下，DevEUI 缺失或无效时会使用设备 ID。 |
 | 通用，带 `timePointer` | 设备与条目的摘要，加上发送方时间。重试带有相同的条目和时间，因此只存储一次。 |
 | 通用，不带 `timePointer` | 设备与条目的摘要，加上接收时间。重试会得到新的键，因此会被**存储两次**。 |
 
@@ -242,7 +242,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | `429` | 该集成的登录失败次数过多，同一地址发出的、其令牌平台最近没有验证过的请求过多，或者在单个副本上，针对从未验证过的集成的请求过多。请在 `Retry-After` 指示的时间后重试。 |
 | `503` | 平台目前无法校验令牌或接收消息，或正在施加背压。请重试；带有 `Retry-After` 头表示平台正在施加背压：单条上行没有被存储，但在通用数组中，被拒绝之前的条目可能已被存储，因此请给通用发送方设置 `timePointer`，让重试是安全的。 |
 
-对集成的更改很快，但在端点处并非瞬时生效，端点会把它了解到的集成信息缓存最多一分钟（device-management 不可用期间最多 15 分钟）。轮换令牌或关闭集成之后，端点仍可能对继续使用旧令牌的发送方返回 `202`，最长一分钟，但这一分钟内发送的内容都不会被存储。重新开启集成之后，端点仍可能返回 `403`，最长一分钟。
+端点会将令牌验证成功的结果缓存最多一分钟（device-management 无法访问时最多 15 分钟）。轮换令牌或停用集成后，端点仍可能对使用旧令牌的请求返回 `202`。平台会在存储前重新检查每个事件，拒绝使用旧令牌或来自已停用集成的事件。你可以立即使用新令牌。重新启用集成后，端点仍可能返回 `403`，最长一分钟。
 
 ## 限制 {#limits}
 
@@ -261,7 +261,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 
 **超出额度时，应答是 `202`，而不是 `429`。**拒绝反正也会丢失消息，而且有些网络服务器会暂停被拒绝的 webhook，进而丢弃本来在额度之内的流量。其后果是发送方以为数据已送达，实际上并没有。出现这种情况时，`IntegrationShedAccepted` 告警会通知运营人员；请调高租户上限，或减少集成发送的数据量。
 
-**对未认证流量的限制。**知道集成 URL 的人无法借此耗尽租户的额度，或影响集成的正常流量：错误令牌按集成限制（突发 30 次，之后每秒 1 次），平台在最近一分钟内未验证过其令牌的请求按来源地址限制（突发 60 次，之后每秒 5 次），对从未验证过的集成名称则按副本限制（突发 100 次，之后每秒 20 次）。`ingress-nginx` 前端还将每个地址限制为每秒 200 个请求，超出时返回 `503`；只有在控制器被告知信任负载均衡器转发的地址时，它才按客户端限制，Gateway API 前端没有这项限制。网络服务器使用有效令牌发送的稳定流量，在平台自身的限制下，每分钟大约只占其地址一个请求。失败持续十分钟时，`IntegrationAuthFailuresSustained` 告警触发；仍在使用已轮换令牌的发送方就是这种表现。
+**对未认证流量的限制。**知道集成 URL 的人无法借此耗尽租户的额度，或影响集成的正常流量：错误令牌按集成限制（突发 30 次，之后每秒 1 次），平台在最近一分钟内未验证过其令牌的请求按来源地址限制（突发 60 次，之后每秒 5 次），对从未验证过的集成名称则按副本限制（突发 100 次，之后每秒 20 次）。Chart 的 Gateway API 路由没有额外设置按地址限流的规则。网络服务器使用有效令牌发送的稳定流量，在平台自身的限制下，每分钟大约只占其地址一个请求。失败持续十分钟时，`IntegrationAuthFailuresSustained` 告警触发；仍在使用已轮换令牌的发送方就是这种表现。
 
 ## 发给集成设备的命令 {#commands}
 
@@ -321,7 +321,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | 设备应答了该帧（`ack`，已应答） | `SUCCEEDED`。结果带有 `{"stage":"acknowledged",...}`。 |
 | 网络服务器不再等待应答（`ack`，未应答） | `TIMEOUT`，结果未知。设备可能已收到该帧而应答丢失，再次发送可能会动作两次。 |
 | 网关接受了该帧用于发射（`txack`） | 记录下来，命令继续等待。网关发出帧不等于设备收到。 |
-| 截止时间前没有任何报告 | `TIMEOUT`，结果未知。截止时间是命令自身的过期时间；没有过期时间时为 24 小时。 |
+| 截止时间前没有任何报告 | `TIMEOUT`，结果未知。默认等待 24 小时。如果命令提前过期，等待也随之结束。 |
 
 只有应用的 HTTP 集成被设置为发送 `ack` 事件时，ChirpStack 才会报告应答，而且它必须是你在 DeviceChain 中登记的那个集成（上文的 URL 和令牌）：报告通过集成自己的令牌读取，因此只能结束经该集成发出的、发往登记在它名下设备的命令。如果希望记录发射情况，也请启用 `txack` 事件；它是可选的。
 

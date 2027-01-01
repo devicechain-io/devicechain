@@ -161,7 +161,7 @@ enviarse cuando el dispositivo vuelva.
 
 - Una ventana pertenece a un tipo de dispositivo. No hay ventana por grupo, por dispositivo ni
   predeterminada del inquilino, ni ventanas de bloqueo o festivos.
-- El control de las actualizaciones por aire no está construido.
+- Para las actualizaciones por aire, configura una ventana semanal `window` en el despliegue (vista previa). Esta ventana es independiente y determina cuándo se ofrece la actualización y cuándo puede empezar la instalación.
 - Si no se puede alcanzar la gestión de dispositivos al encolar, el comando se rechaza en lugar de
   enviarse sin control.
 

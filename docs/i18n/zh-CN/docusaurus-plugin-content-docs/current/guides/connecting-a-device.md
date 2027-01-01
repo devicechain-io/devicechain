@@ -13,7 +13,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 通过 LoRaWAN 网络服务器（ChirpStack、The Things Stack）或其他系统的 webhook 上报的设备不会自行连接，参见[入站集成](./inbound-integrations.md)。
 
-连接在消息代理处受到保护。MQTT/NATS 监听器使用 TLS，NATS auth-callout 对每个连接进行认证，并将其绑定到该设备自己的主题，因此设备只能发布自己的事件、读取自己的命令。通过 HTTP 时，每个事件中的凭据负责认证设备。通过平台的 MQTT 代理时，已认证的连接就是身份：事件正文不携带凭据，包含凭据的事件会被拒绝。默认设备认证模式为 `required`，因此每个 HTTP 事件和每个 MQTT 连接都需要凭据。参见[设备凭据](./device-credentials.md)。LwM2M 和 Sparkplug B 在传输握手时认证，而不是逐事件认证。
+连接在消息代理处受到保护。MQTT/NATS 监听器使用 TLS，NATS auth-callout 对每个连接进行认证，并授权该设备访问自己的主题。通过 HTTP 时，每个事件中的凭据负责认证设备。通过平台的 MQTT 代理时，已认证的连接就是身份：事件正文不携带凭据，包含凭据的事件会被拒绝。默认设备认证模式为 `required`，因此每个 HTTP 事件和每个 MQTT 连接都需要凭据。参见[设备凭据](./device-credentials.md)。LwM2M 和 Sparkplug B 在传输握手时认证，而不是逐事件认证。
 
 ## 三种标识符 {#three-identifiers}
 
@@ -23,7 +23,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 | --- | --- | --- |
 | **设备 ID** | 注册表中的设备身份，例如 `sensor-001`。由你选择。 | 事件正文的 `device` 字段和主题中的 `{token}` 段。二者必须一致：事件声称的设备与主题不同，就会被拒绝。 |
 | **凭据 ID** | 设备用来证明自身身份的值。对于 `ACCESS_TOKEN` 凭据，控制台标注为**访问令牌**；对于 `MQTT_BASIC`，标注为**用户名**。 | 通过 MQTT 时认证连接，事件正文不携带凭据。通过 HTTP 时从正文认证每个事件。MQTT 用户名为 `{tenant}:{credentialId}`。访问令牌只在设置时显示一次，之后无法读回。 |
-| **MQTT 客户端 ID** | `{instanceId}:{tenant}:{deviceToken}`。它是会话键，不是标签。 | 用于 MQTT 连接，不会出现在控制台中。 |
+| **MQTT 客户端 ID** | `{instanceId}:{tenant}:{deviceToken}`。它是会话键，不是标签。 | 用于 MQTT 连接。**发送数据**中的 MQTT 命令会显示客户端 ID，其中实例 ID 用占位符表示。 |
 
 :::warning MQTT 用户名不是单独的凭据 ID
 它是 **`{tenant}:{credentialId}`**。直接将控制台的“用户名”值复制到客户端，是最常见的连接失败原因。
@@ -35,7 +35,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 设备无法连接时，请按以下顺序检查：
 
-1. 客户端 ID。这是控制台从不显示、需要你自行构造的值。
+1. 客户端 ID。在**发送数据**的 MQTT 命令中，把 `-i` 参数里的 `<instance-id>` 替换为安装时选定的实例 ID。
 2. 用户名中的 `{tenant}:` 前缀。
 3. 凭据本身。
 
@@ -194,7 +194,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devices/{token}/events` 的消息，会由 `event-sources` 以 subject `{instanceId}.{tenant}.devices.{token}.events` 消费。
 
-- 设备只获准发布到**自己的**事件主题。
+- 请将事件发布到设备**自己的**事件主题。命令响应和设备报告各有自己的主题。
 - 主题中的 `{token}` 必须与正文中的 `device` 匹配。声称来自其他设备的事件会被拒绝。
 - 第一段是**实例 ID**（部署时的 `instance.id`，例如 `devicechain`）。它为设备平面提供命名空间，避免共享消息代理的实例发生交叉；设备凭据只授权其自身实例的主题树。
 
@@ -217,7 +217,7 @@ MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devic
 ### 发布事件 {#publishing-an-event}
 
 :::tip 让控制台来写
-控制台设备页面上的 **Send data**（发送数据）部分会为该设备生成这条命令以及下文的 HTTP 命令：包括它的令牌、凭据，以及其已发布配置文件所声明指标的示例读数。参见[发送数据](/user-guide/devices#send-data)。
+控制台设备页面上的 **发送数据** 部分会为该设备生成这条命令以及下文的 HTTP 命令：包括它的令牌、凭据，以及其已发布配置文件所声明指标的示例读数。参见[发送数据](/user-guide/devices#send-data)。
 :::
 
 将事件正文发布到设备自己的事件主题：
@@ -343,7 +343,7 @@ POST https://<instance-host>/api/integrations/{tenant}/{integration}[/{messageTy
 
 摄取监听器限制请求耗时。设备有 **5 秒**发送请求头，有 **60 秒**发送完整请求（包括头和正文）。二者均可在实例的 `event-sources` 功能域 `httpIngest` 设置中配置。
 
-超过任一限制的请求都会被**关闭连接**。服务器在事件创建前关闭连接，因此没有响应、没有事件，也没有流水线记录可供追踪。症状看起来像偶发的设备端不稳定，且只影响最慢的设备。在受限链路（NB-IoT、2G、卫星）上，完成请求耗时数秒很常见，此时应提高限制，而不是让设备静默失败。`total_http_connections_closed_before_request` 指标统计未能提交请求的连接，这正是这类设备留下的痕迹。
+如果未能按时收到请求头，服务器可能会关闭连接而不响应。`total_http_connections_closed_before_request` 统计未能提交请求的连接。读取请求体超时时，服务器会尝试返回 `400`，这类连接不计入该指标。在较慢的链路（NB-IoT、2G、卫星）上，请调高设备超出的那项时限。
 
 ## 接收命令 {#receiving-commands}
 
@@ -353,7 +353,7 @@ POST https://<instance-host>/api/integrations/{tenant}/{integration}[/{messageTy
 {instanceId}/{tenant}/device-commands/{deviceToken}
 ```
 
-设备只获准订阅该主题。它无法看到发给其他设备的命令，也无需自行过滤。使用发布事件时的相同凭据订阅：
+设备通过此主题接收发给它的命令。你还可以订阅设备的期望状态。网关另有用于所分配设备的主题。请使用发布事件时的同一凭据订阅：
 
 ```bash
 mosquitto_sub \
