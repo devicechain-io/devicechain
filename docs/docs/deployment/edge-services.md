@@ -31,14 +31,14 @@ Each component runs as one instance for its own reason; this is not one policy a
 
 | Service | Why exactly one | What a second one would do |
 |---|---|---|
-| **Sparkplug ingestion** | It joins your broker as a Sparkplug **Host Application**, and a Sparkplug environment has one of those. | Publish conflicting host STATE and ingest every message twice. |
+| **Sparkplug ingestion** | Each source joins your broker as a Sparkplug **Host Application**. Sources for one tenant can share a broker with distinct `hostId` values. Use just one source per broker if you enable commands. | Publish conflicting host STATE and ingest every message twice. |
 | **LwM2M ingestion** | DTLS is a **stateful session over one bound UDP socket**. | A standby that also bound the socket would silently receive — and drop — the share of datagrams sent its way. Traffic disappears rather than failing loudly. |
 | **Edge agent** | It owns a local spool directory and one identity on the cloud uplink. | Two on one directory collide on file locks; two sharing an identity kick each other off the uplink in a loop. |
 
 For the two ingest services, the platform enforces this rather than only documenting it:
 
-- **Ownership lease.** Each service takes a lease with a 30-second window. A replacement pod connects
-  nothing and binds nothing until it holds the lease.
+- **Ownership lease.** A pod needs the 30-second lease to connect Sparkplug sources or accept LwM2M
+  registrations. Without credentials, LwM2M binds a socket only for health checks and takes no lease.
 - **Bounded overlap.** The window in which two pods serve is bounded by the lease window plus one
   renewal interval (about ten seconds). A leader that has lost the lease evicts itself only when its
   next renewal notices, and then still has to unwind its broker or DTLS state. The overlap is
@@ -69,15 +69,15 @@ do not recover the same things.
 
 | | Sparkplug ingestion | LwM2M ingestion |
 |---|---|---|
-| **Presence** | **Reconstructed.** The new leader re-establishes the session, asks edge nodes to re-announce themselves, and reconciles which devices are actually live — so a disconnect that happened during the changeover is not missed. | **Reconstructed** from the stored projection and each device's registration lifetime, rather than by probing, so a sleeping queue-mode device is not false-flagged offline. |
+| **Presence** | The new leader asks nodes to re-announce themselves. If it cannot read device state, send the request or finish the probe, a missed disconnect can go undetected until a later check. | The leader restores devices recorded as online that still have a credential binding. Each gets a fresh timer of `maxLifetimeSeconds` plus 30 seconds, so sleeping devices need no probe. |
 | **Telemetry during the window** | Lost. A broker does not hold DATA for a host that is not connected. | Datagrams sent during the window are lost; confirmable CoAP messages are retransmitted by the device. |
 | **Observed resources** | Not applicable. | **Not re-established. See below.** |
 | **Recovery time** | However long the replacement pod needs to schedule and start, plus up to the 30-second lease window. | The same, plus binding the socket. |
 
 :::danger LwM2M observations are lost on failover and nothing re-creates them
 A restart, a rollout or a leadership handover loses every LwM2M observation. Presence comes back;
-telemetry does not, until each device re-registers. With the shipped default that is **up to a day
-of silence from a healthy device** that reads online the whole time. See
+telemetry waits for each device to re-register. With the default lifetime, **a healthy device can
+appear online while sending nothing for a day or more**. See
 [Lost observations](#lost-observations).
 :::
 
@@ -89,17 +89,16 @@ DeviceChain asks an LwM2M device to **Observe** its resources, so the device pus
 own. Those observations live only for the life of the process that established them. A restart, a
 rollout or a leadership handover **loses every one of them, and nothing re-creates them.**
 
-Presence comes back. Telemetry does not. A device starts reporting again only when it next
-**re-registers**. That is the device's own behaviour on its own schedule, bounded by nothing except
-its registration lifetime. With the shipped default of `86400` seconds, that is **up to a day of
-silence from a perfectly healthy device**, with the device online in the console the whole time.
+Telemetry resumes only when the device **re-registers**. An update to the old registration gets
+a `4.04` response. The device decides when to register again. With the default lifetime of `86400`
+seconds, **a healthy device can appear online in the console while sending nothing for a day or more**.
 
 If you cannot tolerate that, shorten the registration lifetime your devices request, at the cost of
 more frequent registration updates. Lowering `maxLifetimeSeconds` does **not** shorten this
-blackout: the device is never told about the clamp and keeps updating on its own schedule. That
-setting bounds how long a dead device reads online (see [LwM2M settings](#lwm2m-settings)), and it
-must stay above the longest lifetime your devices actually request, or they are expired as dead on
-every handover.
+blackout. The device never learns of the cap and keeps its own schedule. Keep the cap at least as
+high as the longest lifetime your devices request. If a device waits longer than the capped lifetime
+plus 30 seconds to update, it can be marked offline even without a handover. See
+[LwM2M settings](#lwm2m-settings).
 
 ## What presence guarantees
 
@@ -117,10 +116,11 @@ over plain MQTT keeps its asserted source, and stays exempt from the inactivity 
 platform stamps each connect/disconnect pair with a session marker it generates. A Sparkplug
 birth/death sequence number is read only to match a death to the birth it belongs to. It is never
 compared by magnitude, because it wraps. An LwM2M registration id is never used as the session
-identity. As a result, a delayed or replayed message from an older session cannot tear down a live
-one, on either transport.
+identity. If a Sparkplug node omits `bdSeq` at birth, a delayed node death from an older session
+can disconnect the live session.
 
-Markers are minted from the clock of the broker node that accepted the connection. Across a
+Sparkplug and LwM2M use the adapter's clock to generate markers. Native MQTT uses the clock of
+the broker node that accepted the connection. Across a
 multi-node cluster, a new session's marker is therefore **not** guaranteed to sort above the one
 before it: a node whose clock trails its peers mints a lower one. The platform reconciles that case
 rather than assuming it away. A device found live on a session that sorts below its stored one is
@@ -140,9 +140,9 @@ is most of the point of demoting one.
 
 Understand this failure mode before you rely on presence for anything that pages a human.
 
-**An asserted device that dies without saying so is not caught by a timeout.** The inactivity sweep
-deliberately skips asserted devices, because on an asserting transport silence is not evidence of
-death. What catches such a device instead differs by transport, and each has a bound you can set:
+**The inactivity sweep skips asserted devices.** On these transports, silence alone cannot tell you
+whether a device has gone offline. Each transport checks for a lost connection in its own way.
+You can adjust the timing for each:
 
 1. **A new signal from the device's own transport, or a question it fails to answer.** Devices
    asserted by DeviceChain's own MQTT broker get one without the device doing anything: a repair pass
@@ -150,20 +150,20 @@ death. What catches such a device instead differs by transport, and each has a b
    corrects the difference. See [Device Presence](../concepts/device-presence.md). Sparkplug devices
    get one too: a connected host periodically asks every node with an asserted device that has gone
    quiet to re-announce itself, and marks a device that does not answer offline. LwM2M devices are
-   marked offline when their registration lifetime lapses without a refresh.
+   marked offline if they fail to refresh before the registration lifetime plus 30 seconds of grace expires.
 2. **A [demotion](#demoting-a-device).** This is the answer when the first will never arrive, because
    the source that would have to produce it is gone. It works on all three asserting transports.
 
-How each transport bounds a death it was never told about:
+How the platform detects a device that goes offline without warning:
 
 - **A lost Sparkplug death certificate.** If the broker never delivers the node's DEATH, the device
   stays online until the next liveness probe. A probe runs when the host connects to the broker, and
   then every `presence.probeSeconds` (thirty minutes by default) for as long as the session lasts. Each
   periodic probe asks the node of every asserted device that has produced nothing within the last
   interval to rebirth, waits `presence.probeWindowSeconds` (ten seconds by default), and marks a
-  device that still produced nothing offline. A
-  device heard from inside the interval is never asked and never judged, and any message from a
-  device also counts for its node, so devices that report more often than the interval cost nothing.
+  device that still produced nothing offline. A message counts for both the device and its node.
+  A recently active device skips the timeout check, but a silent sibling can still trigger a
+  rebirth of the whole node.
   A silent death is therefore noticed within about two intervals (about an hour at the default), on
   evidence (asked, no answer) rather than on silence. Watch
   `presence_probes_total{trigger="periodic"}`: on a connected host it must rise; flat means the probe
@@ -181,26 +181,23 @@ How each transport bounds a death it was never told about:
   answer window to re-announce a device has that device marked offline until its birth arrives, and
   it comes back online on its own when it does; raise `presence.probeWindowSeconds` for large nodes
   on slow links.
-- **A node re-announcing itself.** When an edge node births a new session, its previous session's
-  child devices are replaced along with it. A child device that does not re-announce under the new
-  session keeps showing connected until the next periodic probe, which asks its node to rebirth and
-  marks it offline when it still does not appear.
-- **A long LwM2M registration.** A device that vanishes is marked offline when its registration
-  lifetime lapses. With the default, that is **86400 seconds**, one full day. `maxLifetimeSeconds`
-  clamps every registration's lifetime down to at most that value, so it directly bounds how long a
-  dead LwM2M device can read online; setting it to, say, 3600 caps that at an hour. It must stay above
-  the longest lifetime your fleet actually asks for.
+- **A node re-announcing itself.** When a new session replaces an online one, the Host sends a
+  disconnect for each child of the old session. Each child comes back online when it re-announces itself.
+- **A long LwM2M registration.** The server caps the requested lifetime at `maxLifetimeSeconds`
+  and allows 30 more seconds for renewal. Each handover restarts the timer for restored devices
+  at the full maximum plus 30 seconds. That gives a missing device **a day and 30 seconds** by
+  default, or an hour and 30 seconds if you set the maximum to 3600. Keep the maximum at least
+  as high as the longest lifetime your fleet requests.
 - **A removed asserting transport.** Decommission the Sparkplug source or the LwM2M credential a
   device arrived on, and nothing will ever produce another signal for it, and no probe runs for a
   source that is no longer configured. It is stranded at its last asserted state until someone
   [releases it](#demoting-a-device). That is what the operation is for, since a source that is gone
   will not tell the platform anything more.
 
-The three bounds, side by side: `brokerPresence.reconcileSeconds` for the platform broker,
+The three settings are `brokerPresence.reconcileSeconds` for the platform broker,
 `presence.probeSeconds` for Sparkplug, and `maxLifetimeSeconds` for LwM2M. The first defaults to five
 minutes, the second to thirty, because asking a Sparkplug node costs a full rebirth; the third to a
-day, because it is the device's own registration lifetime, not a
-platform setting. If a device reading online is operationally load-bearing for you, you can still pair
+day, plus 30 seconds of grace. If you rely on online status, pair
 the connectivity signal with a timeout-based [absence rule](../concepts/event-processing.md), which
 fires on silence regardless of what presence says.
 
@@ -235,22 +232,19 @@ for one of these reasons, `event-sources` walks the devices it still has asserte
 
 - it was **deliberately disabled**;
 - the **NATS system-account credential is missing**;
-- **the broker cannot be reached**.
+- **the tap cannot connect to the broker's system account**.
 
 These are three of the six reasons the tap can fail to start, and the line is deliberate. The first
 two are configuration. Every replica of the instance reads the same values and reaches the same
 conclusion, so the release is the instance speaking rather than one replica guessing.
 
-The third is evidence of a different kind. The tap gives its connection thirty seconds to reach the
-broker before reporting it unreachable, so this reason means half a minute with no system-account
-connection, not one failed attempt: a broker that is down, or a credential it refuses. The MQTT
-gateway lives in that same broker, so while it is unreachable no device is connected through it
-either. The release is not a guess about the fleet; it is the only reading consistent with the broker
-being gone.
+The tap waits up to thirty seconds to connect to the NATS system account. A closed connection can
+fail sooner, for example if the broker rejects the credential. **MQTT devices can still be connected
+when the tap releases them.**
 
 It is also the only one of the three whose truth can change while the pod runs, so it is the only one
 that keeps asking. Every release pass re-dials the system account first, the first pass included.
-**If the broker answers, nothing is released**: the service exits and the pod restarts. The
+**If the system-account connection succeeds, this pass releases nothing**: the service exits and the pod restarts. The
 replacement dials the broker normally and runs its tap. A returning broker therefore shows up as a pod
 restart, not as a fleet of released devices. Without that re-check, the release would continue: the
 pass walks whatever is asserted *now* on the reconcile interval. With peers still asserting, the two
@@ -275,18 +269,16 @@ its mounted credential. If the broker still refuses it, the tap turns off with r
 
 Know three properties of the automatic release before relying on it:
 
-- **A missing credential and an unreachable broker wait two minutes first.** A bring-up mints that
-  credential and rolls the broker in the same run that starts the services, so either can be a race
-  with the run rather than a standing condition. A written `enabled: false` is unambiguous, and acts
-  immediately. For the broker, the wait is also a **re-check** (see above). For the credential it
-  cannot be, because configuration is read once at startup and a change rolls the pod.
+- **Each replica waits a random delay of less than 30 seconds before its first pass.** A missing
+  credential or an unreachable system account adds two minutes because the broker and its credential
+  may still be coming up. Only the random delay applies to `enabled: false`. The tap **re-checks** an
+  unreachable system account (see above). A change to the configured credential rolls the pod.
 - **It needs a gateway source and service-to-service configuration of its own**: something to emit
   under, and a way to enumerate tenants and read the projection. Without them it does not run at all.
   It logs that it did not, and points at the manual release, which is then the only way.
-- **It is paced and self-emptying.** Releases go out at 25 devices a second, and a released device
-  leaves the set being walked, so an interrupted pass resumes for free rather than starting again.
-  `presence_still_asserted` is how much is left; a healthy release walks it to zero and leaves it
-  there.
+- **Each replica can release up to 25 devices a second.** Released devices leave the set, so an interrupted
+  pass can pick up where it left off. `presence_still_asserted` shows the count at the start of the
+  last complete pass. Check the next pass to see it fall.
 
 Nothing releases Sparkplug or LwM2M devices automatically. Those sources go away because an operator
 removed them, not because a flag changed, so an operator releases them.
@@ -304,18 +296,17 @@ dcctl presence demote --tenant acme --source sparkplug:plant-a \
 | Flag | |
 |---|---|
 | `--tenant` | Required. A demotion acts on one tenant. |
-| `--email` / `--password` | Required. The identity the demotion is authorized as. It must be a member of the tenant, or a superuser. |
+| `--email` / `--password` | Required. To release devices, sign in as a tenant member with `state:demote` or as a superuser. |
 | `--server` | The instance host for API calls, `localhost` by default. Add `--tls` for HTTPS. |
 | `--source` | Required, and never inferred — the blast radius is an entire event source. Pass it exactly as the device's state reports it: the source's own configured id for MQTT and HTTP (`mqtt1`, `http1`), `sparkplug:{hostId}` for Sparkplug, `lwm2m` for LwM2M. |
 | `--device` | Repeatable. Narrows to named devices *within* the source; omit it to release the whole source. |
 | `--reason` | Required. Recorded with every event the run emits — the only record of a fleet-wide presence write. |
 | `--page` | Devices per call, `200` by default. |
-| `--dry-run` | Reports what would be released, and releases nothing. |
+| `--dry-run` | Counts matching devices and shows up to 20 tokens without releasing anything. A live run skips devices whose presence time is missing or hasn't passed yet. |
 | `--yes` | Skips the confirmation prompt a real run asks for. Without a terminal to confirm on, a real run is refused unless you pass it. |
 
-A source nobody uses is not an error; it matches nothing. A first page that matches zero devices is
-therefore far more likely to be a mistyped `--source` than a finished job, and the command says so
-rather than reporting success.
+An empty first page **returns success with a warning**. Check the spelling of `--source` before
+assuming the job is done. An unused source also matches nothing.
 
 The same operation is available on the API as `device-state`'s `demoteAssertedPresence` mutation. It
 requires the `state:demote` permission. That permission is a write, and is not part of the read-only
@@ -324,11 +315,10 @@ includes this one; give it explicitly to any other role that needs it.
 
 #### Release metering {#a-release-is-metered-like-any-other-presence-event}
 
-A release passes the same per-tenant [ingest ceiling](../concepts/governance.md) as a connect or a
-disconnect. A tenant already at its ceiling can have its *repair* refused along with the churn causing
-the pressure, counted in `presence_events_refused_total`. Nothing is lost: a refused release leaves
-the device asserted, so the next pass finds it again. The repair arrives no sooner than the ceiling
-allows.
+Automatic releases share the per-tenant [ingest ceiling](../concepts/governance.md) with connects
+and disconnects. A refused release increments `presence_events_refused_total` and leaves the device
+asserted for the next pass. Manual demotion writes directly to the inbound stream and bypasses this
+check.
 
 ## Tenancy on both transports
 
@@ -339,14 +329,14 @@ content.** This is the strongest property in this part of the platform.
   arrived on**. The Sparkplug group id in the topic is a customer's own label, not globally unique and
   settable by any publisher, so it never names a tenant. The configuration refuses two tenants on one
   broker endpoint, because the group id would then be the only thing separating them.
-- **LwM2M.** Every device is bound to its tenant by the **authenticated DTLS pre-shared-key identity**
-  it presented at the handshake. The endpoint name the device asserts in its own registration payload
+- **LwM2M.** The service identifies each device and its tenant by the **authenticated DTLS PSK
+  identity or client certificate fingerprint**. The endpoint name the device asserts in its own registration payload
   is never used for identity. An unprovisioned identity fails the handshake, and the refusal does not
   echo the identity back, so a probe cannot enumerate valid credentials by comparing error responses.
 
 :::caution On Sparkplug, device authentication is broker-level
 Under `deviceAuthMode: required`, both transports are trusted for device identity without a second
-per-event credential. On LwM2M that identity is bound to the PSK, so it is per-device. On Sparkplug
+per-event credential. Each LwM2M device uses its own PSK identity or client certificate. On Sparkplug
 it comes from the topic, so required device authentication does *not* stop one publisher sending as
 another device **within the same tenant**. See [Device authentication on
 Sparkplug](#device-authentication-on-sparkplug).
@@ -356,7 +346,7 @@ Sparkplug](#device-authentication-on-sparkplug).
 
 Both transports mark their traffic as authenticated by the transport. That is what lets the platform
 trust a device identity under `deviceAuthMode: required` without a second per-event credential. On
-LwM2M that identity is bound to the authenticated PSK, so it is genuinely per-device.
+LwM2M, each device authenticates with its PSK identity or client certificate.
 
 On Sparkplug the identity is derived from the topic, so the authentication is only as fine-grained
 as **the broker connection**. Turning on required device authentication does *not* stop one publisher
@@ -367,10 +357,11 @@ own broker**, which is where that boundary actually lives.
 
 ### Device identifiers on edge transports {#device-identifiers}
 
-:::danger None of the three identifiers is the one you typed
+:::danger Don't confuse the device token with the external id you configured for LwM2M
 Every device on an edge transport carries three identifiers with three different jobs, and the
 failures from confusing them are silent or misdirected. An auto-provisioned device arrives with **no
-name**, and the console cannot search for it. Read this section before provisioning.
+name**, and the console cannot search for it by external id. Read this section before
+provisioning.
 :::
 
 Two of the identifiers look like names and the third is generated, which is why they are easy to
@@ -378,9 +369,9 @@ confuse.
 
 | Identifier | Its job | Sparkplug | LwM2M |
 |---|---|---|---|
-| **1. Tenancy anchor** | Decides which tenant the data belongs to. Never anything in the message; covered above. | The **broker connection**. | The **authenticated PSK identity**. |
-| **2. Device-resolution key** | Decides *which device*. This is the device's **external id**, and the device does not choose it. | The topic's `group/node[/device]` string, e.g. `plant-a/line-3/press-1`. | The external id you wrote **beside the PSK identity in the service configuration** — not the endpoint name (`ep`) the device sends. |
-| **3. Device token** | What the console, the API and every event actually use. It is **generated**, not chosen. | `sp-…`, e.g. `sp-plant-a-line-3-press-1-9f2c1a8b4d3e`. | `lw-…`. |
+| **1. Tenancy anchor** | Decides which tenant the data belongs to. Never anything in the message; covered above. | The **broker connection**. | The **authenticated PSK identity or client certificate fingerprint**. |
+| **2. Device-resolution key** | Decides *which device*. This is the device's **external id**, and the device does not choose it. | The topic's `group/node[/device]` string, e.g. `plant-a/line-3/press-1`. | The external id you wrote **beside the PSK identity or certificate fingerprint in the service configuration** — not the endpoint name (`ep`) the device sends. |
+| **3. Device token** | What the console, the API and every event actually use. The platform reuses the existing device's token if it finds the external id. It **generates** a token on auto-provisioning. | `sp-…`, e.g. `sp-plant-a-line-3-press-1-9f2c1a8b4d3e`. | `lw-…`. |
 
 On LwM2M, `ep` is logged and otherwise ignored. A device whose firmware sends `ep=urn:imei:35…` will
 never be matched by it, and nothing will say so.
@@ -392,17 +383,17 @@ otherwise reduce to the same string.
 
 The practical consequence is worse than it sounds: an auto-provisioned device arrives with **no name
 at all**. The registration carries only the token, the external id and the device type. The console's
-device list therefore shows the device under its generated `sp-…` / `lw-…` token, with `—` in the Name
-column. There is nothing there to recognise it by.
+device list therefore shows only the generated `sp-…` / `lw-…` token in the Name column. There is
+nothing there to recognise it by.
 
-You also cannot search for it. The console's device list has **no search box**. It is a plain paged
-listing of Status, Token, Name, Type, Description and Created, with no external-id column. The API's
-device search takes a page number and a page size, and can filter by device type, provisioning
-profile or an exact alias, but it has no search on an external id. To find the device:
+You also cannot search for it by external id. The console's device list has a search box that matches
+the name or the ID (the token). There is no external-id column. Only users with unrestricted scope
+see Provisioning. The API's device search can filter by name or token, device type,
+provisioning profile or an exact alias, but it has no search on an external id. To find the device:
 
-- **In the console**, find it by its token. The generated token embeds the external id
-  (`plant-a/line-3/press-1` → `sp-plant-a-line-3-press-1-…`), so paging the list and reading the
-  token column is the whole technique.
+- **In the console**, search for part of its token. The generated token embeds the external id in a
+  simplified form (`plant-a/line-3/press-1` → `sp-plant-a-line-3-press-1-…`), so a search for
+  `plant-a-line-3-press-1` finds it.
 - **Over the API**, use `devicesByExternalId`, which takes exact external ids and returns the
   devices. It is an exact-match lookup, not a search: no prefixes, no substrings. Nothing in the
   console calls it, so this is an API-only route.
@@ -550,7 +541,7 @@ proxy). It must be a path that keeps every datagram of a session going to the on
 | `security.idleTimeoutSeconds` | `0` | Reap a session with no traffic after this long. `0` never reaps. Set it above the wake interval for a queue-mode fleet. |
 | `security.handshakeTimeoutSeconds` | `10` | Bounds one DTLS handshake, so a stalled one cannot pin resources. |
 | `security.maxSessions` | `100000` | Ceiling on the live session table. A handshake past the ceiling is refused and counted, never silently admitted. |
-| `maxLifetimeSeconds` | `86400` | The ceiling every registration lifetime is clamped down to. **This is the lever that bounds how long a dead device reads online.** Must stay above the longest lifetime your devices request. |
+| `maxLifetimeSeconds` | `86400` | Caps the requested lifetime (minimum setting: 60 seconds). **Each handover restarts the full timer for restored devices.** Allow 30 seconds of grace in both cases. Keep the cap at least as high as the longest lifetime your devices request. |
 | `ingestRateLimit.readingsPerSecond` | `1000` | Per-tenant sustained ingest ceiling, counted in readings (decoded samples), and in Notify messages before decode. Unset or zero falls back to this default, never to unlimited; a negative value is refused at startup. |
 | `ingestRateLimit.burst` | `2000` | Burst allowance for the above. |
 | `downlink.timeoutSeconds` | `10` | Bounds one command exchange to a device. On expiry the command is reported failed rather than left hanging. Raise it for slow cellular sleepers. |
@@ -580,7 +571,7 @@ but never acknowledged is therefore replaced rather than left standing. Watch
 **`subscribe_failures_total`**: any increase means a source is down, and the log line names the group
 that was refused.
 
-**A node whose births could not be registered is asked to rebirth.** When a birth cannot be registered (typically the source's device type does not exist yet) the node is remembered and sent an `NCMD` `Node Control/Rebirth` on a growing interval, until it registers. Watch **`birth_recovery_pending`**: a value that stays above zero is a node, or a whole source, that is not registering, and the log line at error level names the device type. Create it and the gauge falls to zero by itself.
+**The Host retries recoverable registration errors.** If the device type is missing or the service is unavailable, it requests a rebirth with `NCMD` `Node Control/Rebirth`. It tracks up to 1,024 nodes per source. **Check the error log** for permanent refusals or nodes over the limit. Fix the cause and trigger a fresh birth for those nodes. Watch **`birth_recovery_pending`**. Create any missing device type named in the log. A node leaves the count when its registrations succeed or it goes offline.
 
 **The platform handles reconnection, not the MQTT client library.** Every reconnection opens a
 genuinely fresh session with a fresh timestamp. Sparkplug requires the host's birth and its death
@@ -662,8 +653,8 @@ functionalAreas:
 | `allowReboot` | `false` | Lets `sparkplug.reboot` reach this source's nodes |
 | `confirmWindowSeconds` | `120` | How long a write is awaited for a report (5 to 900). Raise it for nodes on slow links |
 | `rebootWindowSeconds` | `600` | How long a reboot is awaited for the node's new birth, and the least time between two reboots of one node (30 to 3600) |
-| `clockSkewSeconds` | `30` | How far before the publish a node's own timestamp may be and still count (0 to 300) |
-| `publishPerSecond`, `burst` | `50`, `200` | The most commands put on the wire per second by this source, and the burst |
+| `clockSkewSeconds` | `30` | How far before the publish a node's own timestamp may be and still count (1 to 300 seconds). Zero selects the default of 30. |
+| `publishPerSecond`, `burst` | `50`, `200` | Sustained rate per source and maximum burst. By default a source can send 200 commands at once, then replenishes its allowance at 50 per second. |
 
 Rules the service enforces at start, so a mistake stops it with a message rather than sending something unintended:
 
@@ -718,7 +709,7 @@ and counted in `ingest_failures_total`. That includes a birth's metric values, w
 never sheds: a slow-changing metric lost this way is missing until it next changes or the node is
 reborn. The connect and disconnect transitions that births and deaths assert are still accepted.
 
-**Publishing is windowed, and the window is also a loss bound.** Each connection reads its messages
+**The publish window limits messages in flight.** Each connection reads its messages
 one at a time, in order, because the Host must see every message to keep its sessions correct. It
 does not wait for the platform to store a message before it reads the next: it keeps a window of
 messages waiting for the platform broker's acknowledgement. Before, it waited for each one, so a
@@ -731,14 +722,14 @@ before the lease is released.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `ingest.publishWindow` | `32` | How many messages one Sparkplug connection keeps waiting for the platform broker's acknowledgement at once, from 1 to 1024. A value outside that range, or an explicit 0, stops the service at startup; it is never adjusted. Publishing can go no faster than this number divided by how long an acknowledgement takes (about 2,800 messages a second per connection at 32). A fixed setting, read at startup, the same for every source. **It is also how much more a pod can lose.** The Host is a clean-session client that acknowledges each message to your broker as soon as it has taken it, and a broker does not redeliver to a host that restarted, so a pod that stops suddenly loses what it had taken and not yet stored: up to this many messages per connection, where it used to be one, plus, only while publishes are failing, those waiting to be tried again (about one more window at most). A new leader restores each node's presence and current metric values through rebirths, not the readings lost in between. An edge node's store-and-forward covers the time the Host is offline, not messages already delivered to a Host that then died. Watch `devicechain_<area>_jetstream_publish_window_full_seconds_total{suffix="inbound-events", writer="sparkplug"}`: a rate near 1 means the window is what limits publishing. |
-| `presence.probeSeconds` | `1800` | How often a connected Host re-checks its asserted devices for liveness. Once per interval, the node of each device the platform holds connected that has produced nothing within the last interval is asked to rebirth; a device still silent after the answer window (`presence.probeWindowSeconds`) is marked offline. The nodes are spread across the interval, each asked at its own fixed point in it, rather than all at once. A device heard from inside the interval is never asked and never judged, and a device's messages count for its node too, so only a node with a quiet device is asked, at most every other interval. Each ask makes that node re-send every metric value it has and records a fresh connect for each of its devices; see the cost note under [devices stuck online](#a-device-that-reads-online-and-is-not). This is what catches a death certificate the broker never delivered on a Host that stays connected; see [devices stuck online](#a-device-that-reads-online-and-is-not). Unset or 0 means 1800. A written value below 60 stops the service at startup; it is never adjusted. There is no off switch: a fleet for which a periodic rebirth is expensive sets it long. A fixed setting, read at startup, the same for every source. |
+| `ingest.publishWindow` | `32` | How many messages one Sparkplug connection keeps waiting for the platform broker's acknowledgement at once, from 1 to 1024. A value outside that range, or an explicit 0, stops the service at startup; it is never adjusted. Publishing can go no faster than this number divided by how long an acknowledgement takes (about 2,800 messages a second per connection at 32). A fixed setting, read at startup, the same for every source. **A crash can lose both the publish window and the retry queue.** The Host is a clean-session client that acknowledges each message to your broker as soon as it has taken it, and a broker does not redeliver to a host that restarted, so a pod that stops suddenly loses what it had taken and not yet stored: up to one window per connection plus messages waiting for retry. At the default window the retry queue usually holds at most 32 messages, but it can hold **2,048 at any window size**. A new leader restores each node's presence and current metric values through rebirths, not the readings lost in between. An edge node's store-and-forward covers the time the Host is offline, not messages already delivered to a Host that then died. Watch `devicechain_<area>_jetstream_publish_window_full_seconds_total{suffix="inbound-events", writer="sparkplug"}`: a rate near 1 means the window is what limits publishing. |
+| `presence.probeSeconds` | `1800` | How often a connected Host re-checks its asserted devices for liveness. Once per interval, the node of each device the platform holds connected that has produced nothing within the last interval is asked to rebirth; a device still silent after the answer window (`presence.probeWindowSeconds`) is marked offline. The nodes are spread across the interval, each asked at its own fixed point in it, rather than all at once. Only quiet devices are checked for timeout. A message counts for the device and its node, but one quiet device triggers a rebirth for every device on the node. Each ask makes that node re-send every metric value it has and records a fresh connect for each of its devices; see the cost note under [devices stuck online](#a-device-that-reads-online-and-is-not). This is what catches a death certificate the broker never delivered on a Host that stays connected; see [devices stuck online](#a-device-that-reads-online-and-is-not). Unset or 0 means 1800. A written value below 60 stops the service at startup; it is never adjusted. There is no off switch: a fleet for which a periodic rebirth is expensive sets it long. A fixed setting, read at startup, the same for every source. |
 | `presence.probeWindowSeconds` | `10` | How long a probe waits for a node it asked to rebirth to answer, with its own birth and every device's, before marking the devices it has not heard from offline. Applies to the probe run at connect too. A node slower than this has those devices marked offline until their births arrive, when they come back online on their own, so raise it for large nodes on slow links. Unset or 0 means 10. A written value below 5, or not below `presence.probeSeconds`, stops the service at startup; it is never adjusted. A fixed setting, read at startup, the same for every source. |
 
 **The reading limit is applied by splitting.** The
 [per-event reading limit](../guides/connecting-a-device.md#how-much-one-message-may-carry) is applied
-on this path by splitting a message, not refusing it. A DDATA carrying thousands of metrics becomes
-several events, and still one stored reading per metric: each is its own row, state update and rule
+on this path by splitting a message. A DDATA carrying thousands of metrics can become several
+events. Each admitted numeric reading with a resolved name gets its own row, state update and rule
 evaluation on the detection engine every tenant shares. Splitting bounds each event, and the ceiling
 bounds readings per second. One message is bounded too, at 16,384 metrics: a message carrying more
 has none of its readings stored, its metrics are counted in `samples_skipped_total{reason="oversize"}`,
@@ -794,7 +785,7 @@ An assignment takes effect on the device's next event, within seconds, with no r
 - It keeps up to **64 publishes in flight** and acknowledges each spooled event on its own acknowledgement. An agent that waited for each one before sending the next could not exceed one event per round trip, about 20 a second at 50 ms, and a busy site could never catch up after an outage. Replayed events keep the time they were first stored, and the cloud still folds a duplicate.
 - It subscribes to the gateway's notices topic on every connect. If the broker refuses that subscription, the uplink stays down and the log says why.
 
-**When an event is refused.** The platform refuses an event for a device that is not assigned to the gateway, or that does not exist. It records the event with its payload on the `failed-events` stream with the reason `NotGatewayChild`, counts it in `resolve_not_gateway_child_total`, and sends the gateway a *notice*. The broker has already acknowledged the publish, so nothing else would tell the agent. On a notice the agent logs a warning naming the device (at most once per device every 30 seconds), counts it in `refused_total{reason="not_gateway_child"}`, and writes the event to `refused-events.jsonl` in the store directory. That file is private to the agent's user, holds one JSON object per line, and is rotated once at 16 MiB.
+**When an event is refused.** The platform refuses an event for a device that is not assigned to the gateway, or that does not exist. It records the event with its payload on the `failed-events` stream with the reason `NotGatewayChild`, counts it in `resolve_not_gateway_child_total`, and sends the gateway a *notice*. The broker has already acknowledged the publish, so nothing else would tell the agent. On a notice the agent logs a warning naming the device (at most once per device every 30 seconds), counts it in `refused_total{reason="not_gateway_child"}`, and, if it still has the payload, writes the event to `refused-events.jsonl` in the store directory. That file is private to the agent's user, holds one JSON object per line, and is rotated once at 16 MiB.
 
 Three limits apply. A notice is best effort: a gateway that was offline when it was sent does not get it, so the platform's record and counter are what you can rely on. The agent holds a bounded copy of what it forwarded (the last 8,192 events, and at most 16 MiB) to match a notice against, so a notice that arrives after the copy has rolled out is counted in `refused_unmatched_total` and logged, not kept. And the file holds the payload as forwarded, with credentials already removed. Recovering a refused event after you fix the assignment is a manual replay.
 
@@ -818,7 +809,7 @@ Turn it on in the agent's configuration with `commands.enabled`, and assign the 
 
 The platform uses a gateway only after its agent has reported that it takes commands. If `commands.enabled` is off, or the agent is older than v2.1, nothing goes through the gateway, and commands are handled as if the device had none. An agent with `commands.enabled` does not start when its [status report](#agent-status) is turned off. When you turn commands off, leave the report on, so that the platform learns of it. The **Edge agents** page shows which agents take commands.
 
-A device that has a live session of its own with the platform's broker keeps receiving its commands there. While it is offline, its commands go through the gateway it is assigned to.
+A device with its own live broker session, a pull channel or a known adapter source (Sparkplug, LwM2M or an integration) keeps its own command path. Other devices use their assigned gateway once it is enabled and the agent reports its command store.
 
 What happens to a command:
 
@@ -856,7 +847,7 @@ Configuration through a gateway (Preview) has the same limit, and more: if you r
 The **Edge agents** page and the `edgeAgents` query are a [Preview](./versioning-policy.md) in this release.
 :::
 
-**Connect → Edge agents** lists every gateway: the agent's version, when it last reported, how many devices are behind it, the events it still holds, the events it lost because its store was full, and the commands that wait on the box. An agent that misses three reports in a row shows **No contact**. A gateway whose agent never reported shows **No report**.
+**Connect → Edge agents** lists every gateway: the agent's version, when it last reported, how many devices are behind it, the events it still holds, the events it lost because its store was full, and the commands that wait on the box. A disabled gateway always shows **Disabled**. An enabled gateway shows **No report** until its first report and **No contact** if more than three reporting intervals have passed since its last report.
 
 The agent reports on every connect and then every `status.intervalSeconds`, on its gateway device's own reports topic. Nothing has to be turned on. Reports are not stored while the uplink is down; the next one carries the current state.
 
@@ -1046,26 +1037,29 @@ way to refuse one. The platform can still shed the event after the broker has ac
 often because the tenant is over its ingest ceiling, and an agent that retired the event on the
 acknowledgement has then deleted the only copy.
 
-Set `uplink.retireOn` to `accept` and the agent keeps each event in the spool until the platform says
-it holds it:
+Set `uplink.retireOn` to `accept` to wait for platform acceptance of events with an idempotency key.
+**The agent still retires keyless events on broker acknowledgement** and counts them in `keyless_retired_total`.
+For keyed events:
 
 - The platform sends an **acceptance** naming the event's idempotency key once the event is durably
   stored on a platform stream. The agent then removes it from the spool.
 - If the platform sheds the event at the tenant's ingest ceiling, it tells the agent so. The agent
   counts the refusal in `refused_total{reason="over_ceiling"}`, keeps the event, and offers it again
   after a short delay. Nothing is written to the dead-letter file, because the event is not bad.
-- If the platform refuses the event for good (the device is not assigned to the gateway), the agent
-  writes it to the dead-letter file and removes it from the spool, as before.
-- If no answer arrives within `uplink.acceptTimeoutSeconds`, the spool offers the event again under
-  the same idempotency key, and a JSON event folds into the copy the platform already holds.
+- If the platform permanently refuses an event, the agent removes it from the spool. It writes a
+  dead-letter record if it still holds the payload. Otherwise it increments `refused_unmatched_total`.
+- If no answer arrives, the agent retries with the same idempotency key after the longer of
+  `uplink.acceptTimeoutSeconds` and twice `uplink.connectTimeoutSeconds`. The platform folds a JSON
+  retry into the copy it already holds.
 
-An answer that is lost therefore costs a resend, never an event. The cost of the mode is a slower
+A lost answer can cause a resend. **A full spool can evict an event still awaiting acceptance.**
+Waiting for acceptance slows the
 drain: an event stays in the spool for one round trip plus the platform's ingest time longer, which
 on a satellite link is the difference you can see in `awaiting_accept`.
 
 :::caution Turn this on only against a platform that sends acceptances
-Against a platform that does not, nothing is ever accepted, so the spool never drains and every event
-is re-sent each `uplink.acceptTimeoutSeconds`. The agent subscribes to its acceptances when it
+Without acceptances, **events with keys keep retrying and can fill the spool**. Keyless events still retire
+on broker acknowledgement. The agent subscribes to its acceptances when it
 connects, and a platform that refuses the subscription fails the connection with an error that names
 this setting. Upgrade the platform first, then the agent. Both a platform that sends acceptances and
 an agent that retires on the acknowledgement keep working together, so there is no flag day.
@@ -1123,8 +1117,8 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `uplink.passwordEnv` | — | Required. The environment variable holding the credential's secret. |
 | `uplink.connectTimeoutSeconds` | `30` | Bounds one uplink connection attempt. |
 | `uplink.backoffMinSeconds` / `uplink.backoffMaxSeconds` | `1` / `60` | Reconnection backoff bounds while the link is down. |
-| `uplink.retireOn` | `puback` | What removes an event from the spool: `puback` (the broker acknowledged the publish) or `accept` (the platform said it durably holds the event). See [retiring events on the platform's acceptance](#retire-on-accept). |
-| `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, how long to wait for the platform's answer before offering the event again. Set it above the link's round trip plus the platform's ingest time. |
+| `uplink.retireOn` | `puback` | What removes an event from the spool: `puback` (the broker acknowledged the publish) or `accept` (platform acceptance for keyed events, broker acknowledgement for keyless ones). See [retiring events on the platform's acceptance](#retire-on-accept). |
+| `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, the retry delay is the greater of this value and twice `uplink.connectTimeoutSeconds`. Set it above the link's round trip plus the platform's ingest time. |
 | `commands.enabled` | `false` | Takes commands for the devices behind this agent. See [commands to devices behind the agent](#agent-commands). |
 | `commands.maxAgeSeconds` | `3600` | The longest a command waits on the box for its device. A command that expires earlier is held to its own expiry. At most 604800 (7 days). |
 | `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. Full answer storage deletes the oldest answers. The floor is 1 MiB. |
@@ -1142,18 +1136,18 @@ impossible. Size the spool for the safety traffic of your longest outage.
 
 ## What to watch {#what-to-watch}
 
-Every metric below is on a Grafana board. The chart ships a board for
+Grafana boards cover some of the metrics below. The chart ships a board for
 [Sparkplug ingestion](./grafana-boards.md#sparkplug-ingest-board) and one for
 [LwM2M ingestion](./grafana-boards.md#lwm2m-ingest-board) with every instance. The edge agent's
 metrics never reach the instance's Prometheus, so its board is a
 [dashboard file](./grafana-boards.md#edge-agent-dashboard) you import into your own Grafana.
 
-:::note Ten alerts ship for these two services
-The chart ships ten alert rules for sparkplug-ingest and lwm2m-ingest, described under
+:::note Thirteen alerts ship for these two services
+The chart ships thirteen alert rules for sparkplug-ingest and lwm2m-ingest, described under
 [Alerts that ship](#edge-alerts): whether each transport is being read at all, a LwM2M leader that is
-stuck, the ways the two services drop data, and the Sparkplug command downlink. **Every other metric in the tables below has no alert.**
-It is emitted and shown on a [board](./grafana-boards.md), but nothing will page you about it until you write
-the rule yourself. The edge agent has no shipped alert at all.
+stuck, the ways the two services drop data, and the Sparkplug command downlink. **Check which metrics on the
+[board](./grafana-boards.md) have an alert.** Write rules for the ones you need to add. The edge
+agent has no shipped alerts.
 :::
 
 All metrics carry the `devicechain_` prefix and their service's own segment:
@@ -1176,8 +1170,8 @@ adds no series), so none of them is a cardinality risk to scrape.
 | `SparkplugIngestSubscriptionRefused` | warning | In the last 15 minutes, for 5 minutes, a Sparkplug source has been abandoned and retried because its broker accepted the connection but refused, or never acknowledged, a group subscription. While any group is refused, the source ingests none of its groups and never announces ONLINE. | Compare the broker's access rules for the source's credential with the groups configured for it; the credential most likely may not read one of them. Counted in `subscribe_failures_total`. |
 | `SparkplugIngestDroppingData` | warning | In the last 10 minutes, for 10 minutes, sparkplug-ingest has abandoned messages it accepted: their readings or presence transitions were dropped after the retry budget was spent, at once under backpressure, or at shutdown. A Sparkplug Host gets no broker redelivery, so each one is lost. | Check device-management and the message broker, and the sparkplug-ingest log for `Dropping Sparkplug samples`. Counted in `ingest_failures_total`. |
 | `SparkplugIngestBackpressureDropping` | warning | For at least 15 minutes, sparkplug-ingest has discarded accepted messages at once because the platform refused new events under backpressure (`ingest_drops_total{reason="backpressure"}`). The message broker and device-management are healthy, the Host stays online, and a clean-session Host gets no redelivery, so each message is lost. | Find the reader of the inbound-events stream that is behind and clear its backlog (see [Backpressure on the ingest path](./observability.md#ingest-backpressure)). `SparkplugIngestDroppingData` also fires here, since backpressure drops count in `ingest_failures_total`; this alert says which cause it is. |
-| `SparkplugCommandsUnconfirmed` | warning | For 15 minutes, more than 90% of the Sparkplug commands published in the last 30 minutes (at least 20 of them) ended without the node reporting the requested value. Sparkplug has no command acknowledgement, so this is how a command path that does not work looks. The commands are recorded as TIMEOUT, not as failed. | Check that the source's credential may publish on the `NCMD` and `DCMD` topics, that `commands.hostRole` matches how the nodes are configured (a node may ignore a host that is not its primary), and whether `commands.confirmWindowSeconds` is shorter than the nodes' reporting delay. Counted in `commands_total{result="unconfirmed"}`. |
-| `SparkplugCommandBreakerOpen` | warning | In the last 20 minutes, the command circuit breaker of a source opened. It opens when the customer broker drops the Host session right after a command is published, which almost always means the credential may not publish on `spBv1.0/<group>/NCMD/+` and `spBv1.0/<group>/DCMD/+/+`. While it is open, commands to that source fail at once as not delivered; the source's telemetry is not affected. | Grant the publish permission on the broker. The alert goes quiet 20 minutes after the last time the breaker opened; it does not wait for the breaker to close. After its pause (5 minutes, doubling to 1 hour on each re-open) the breaker is half-open, reading 2 in `command_breaker_state`, and closes only when the next command is published without a disconnect, so a source with no commands waiting stays at 2 without alerting. The alert names the tenant and the source. |
+| `SparkplugCommandsUnconfirmed` | warning | For 15 minutes, the number of unconfirmed Sparkplug commands in the last 30 minutes has exceeded 90% of the number published in that window, with at least 20 publishes. Timeouts can include commands published earlier. Sparkplug has no command acknowledgement, so this is how a command path that does not work looks. The commands are recorded as TIMEOUT, not as failed. | Check that the source's credential may publish on the `NCMD` and `DCMD` topics, that `commands.hostRole` matches how the nodes are configured (a node may ignore a host that is not its primary), and whether `commands.confirmWindowSeconds` is shorter than the nodes' reporting delay. Counted in `commands_total{result="unconfirmed"}`. |
+| `SparkplugCommandBreakerOpen` | warning | For two minutes, every 20-minute lookback has included a sample of the source's breaker in state 1 (open). It opens when the customer broker drops the Host session within five seconds of publishing a command, which almost always means the credential may not publish on `spBv1.0/<group>/NCMD/+` and `spBv1.0/<group>/DCMD/+/+`. While it is open, commands to that source fail at once as not delivered; the source's telemetry is not affected. | Grant the publish permission on the broker. The alert clears 20 minutes after the last open sample. After its pause (5 minutes, doubling to 1 hour on each re-open) the breaker is half-open, reading 2 in `command_breaker_state`, and closes only when the next command is published without a disconnect, so a source with no commands waiting stays at 2 without extending the alert. The alert names the tenant and the source. |
 | `SparkplugCommandResponsesFailing` | warning | For 5 minutes, sparkplug-ingest has counted commands it could not carry through, by `result`: `claim_failed`, `park_failed` and `response_failed` mean command-delivery could not be reached or refused the call; `kv_failed` means the store of commands awaiting confirmation could not be written, so the command was not published; `publish_failed` means a publish may or may not have reached the node. | Check command-delivery and the message broker, and the sparkplug-ingest log. Refusals and unconfirmed commands are outcomes, not faults, and do not count here. Counted in `commands_total`. |
 
 ### The leader alerts {#no-leader-alert}
@@ -1213,11 +1207,11 @@ Prefix: `devicechain_sparkplugingest_`.
 
 | Signal | Means |
 |---|---|
-| `is_leader` | 1 on the serving pod, 0 elsewhere. `SparkplugIngestLeaderCountNotOne` fires when the sum is not 1. |
+| `is_leader` | 1 on the lease holder, even while it connects sources, 0 elsewhere. `SparkplugIngestLeaderCountNotOne` fires after two minutes with a sum other than 1. |
 | `connect_failures_total` | A configured broker is not reachable. Rising means one source is down while the pod looks healthy. Feeds `SparkplugIngestBrokerUnreachable`. |
 | `subscribe_failures_total` | The broker accepted the connection but refused (or never acknowledged) a group subscription, most likely because the source's credential may not read that group. The source stays offline, ingests none of its groups, and retries. `SparkplugIngestSubscriptionRefused` fires on an increase. |
 | `birth_recovery_pending` | Nodes whose births could not be registered (most often because the source's `deviceTypeToken` names a device type that does not exist yet) and that are being asked to rebirth. A standing non-zero value is a node, or a source, that is not registering. |
-| `birth_recovery_rebirths_total` | Rebirth commands sent to those nodes, at doubling intervals up to a minute. A climbing series beside a non-zero `birth_recovery_pending` is a registration that keeps failing. |
+| `birth_recovery_rebirths_total` | Rebirth commands sent to those nodes, with delays doubling from 10 seconds to one minute, then hourly after the fifth request. A climbing series beside a non-zero `birth_recovery_pending` is a registration that keeps failing. |
 | `messages_total` | Inbound Sparkplug traffic. A flat line on a live fleet is the symptom of a lost subscription or a dead source. |
 | `presence_emitted_total` | Connect/disconnect signals produced. |
 | `rebirth_requests_total` | Nodes being asked to re-announce. Steadily rising means a node is failing to resynchronise. The liveness probe's rebirths count here too, so on a fleet with quiet devices expect a steady trickle spread across each `presence.probeSeconds`. |
@@ -1235,7 +1229,7 @@ Prefix: `devicechain_sparkplugingest_`.
 | `commands_awaiting` | Published commands waiting for the node to report the requested value. |
 | `command_confirm_seconds` | How long confirmed commands took from publish to the node's report. Unconfirmed commands are not observed here. |
 | `command_breaker_state` | Per `tenant`, `vpartition` (the tenant's placement lane, 0-63) and `source`: 0 closed, 1 open (commands fail fast), 2 half-open (one command is let through). Feeds `SparkplugCommandBreakerOpen`. |
-| `command_breaker_trips_total` | Times a breaker has opened. A rate here with `SparkplugCommandBreakerOpen` quiet is a broker that dropped the session once. |
+| `command_breaker_trips_total` | Times a breaker has opened. Even a single opening can trigger `SparkplugCommandBreakerOpen` if the open state is sampled. |
 
 ### LwM2M ingestion metrics {#lwm2m-ingestion-metrics}
 
@@ -1281,7 +1275,7 @@ Prefix: `devicechain_edge_`.
 | `tenant_mismatched_total` | Device publishes naming a tenant other than `uplink.tenant`. They are not spooled or forwarded. |
 | `body_credentials_stripped_total` | Credential members removed from event bodies before forwarding. The device should stop sending them. |
 | `refused_total{reason}` | **Events refused for this gateway.** `not_gateway_child`: the platform refused an event because its device is not assigned to the gateway or does not exist. `gateway_self` and `invalid_device_token`: the agent would not send it. `over_ceiling`: the platform shed the event at the tenant's ingest ceiling. `other`: a reason this version of the agent does not know. Any increase needs attention; see [gateway identity](#gateway-identity). |
-| `commands_refused_total{reason}` | Commands from the platform that the agent refused; the cloud is told each one was not delivered. Every reason is present at 0. `inbox_full`: the on-box command inbox reached `commands.inboxMaxBytes`, and an older command is never evicted to make room, so commands are not getting through to this site's devices. This is the one to act on: devices are not draining their commands, or the limit is too small. `bad_envelope`, `device_mismatch`, `too_large` and `gateway_self`: the platform sent a command the agent cannot act on (malformed, naming another device, over 256 KiB, or addressed to the gateway itself); expect 0, and a rise is a platform-side fault. `forged` and `token_reused`: something other than the agent wrote to the agent's command subject, or reused a command token for another device; a local MQTT client is the usual cause. Expect 0. |
+| `commands_refused_total{reason}` | The agent can report non-delivery for `device_mismatch`, `device_replaced` and `inbox_full`. Other refusals send no reply. `another_store` (a different command store) and `device_replaced` (the device was replaced) appear only after the first refusal of that kind. `inbox_full`: the on-box command inbox reached `commands.inboxMaxBytes`, and an older command is never evicted to make room, so commands are not getting through to this site's devices. This is the one to act on: devices are not draining their commands, or the limit is too small. `bad_envelope`, `device_mismatch`, `too_large` and `gateway_self`: the platform sent a command the agent cannot act on (malformed, naming another device, over 256 KiB, or addressed to the gateway itself); expect 0, and a rise is a platform-side fault. `forged` and `token_reused`: something other than the agent wrote to the agent's command subject, or reused a command token for another device; a local MQTT client is the usual cause. Expect 0. |
 | `command_responses_refused_total{reason}` | Command answers from a local device that the agent would not forward to the cloud. Every reason is present at 0. `duplicate` is routine noise: the device answered a command the agent had already settled, and the agent replays its recorded answer instead. `unknown_command` follows a replaced or wiped data directory, or an answer for a command this agent never held. The rest mean a misbehaving device or a local client: `not_owner` (answering another device's command), `not_dispatched` (answering a command the agent never handed it), `nonce_mismatch` (quoting the wrong dispatch), `undecodable`, `bad_subject` and `forged` (not written by this agent). Sustained non-`duplicate` refusals leave commands unanswered until they time out. |
 | `command_inbox_depth` | Commands durable on this box and not yet delivered or expired, refreshed on the agent's periodic sweep. It should return to 0 between commands. A depth that stays up while `uplink_connected` is 1 means local devices are not taking their commands; the depth reaching the inbox limit is what produces `commands_refused_total{reason="inbox_full"}`. |
 | `accepted_total` / `awaiting_accept` | With `retireOn: accept`: events the platform said it holds, and events published and still waiting for its answer. A rising `awaiting_accept` with no `accepted_total` means the platform is not sending acceptances. |

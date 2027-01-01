@@ -4,9 +4,7 @@
 // Package replaymanifest verifies a release's replay protocol manifest before dcctl may act on
 // it: the manifest the release pipeline PUBLISHED, and the release maintainer's separate
 // APPROVAL of that manifest's exact SHA-256. Both signatures are required, each by its own
-// identity, and nothing here can waive either: replay activation has no equivalent of the
-// release's RELEASE_SIGNING=warn hatch. Without both, activation is unavailable, which is the
-// safe state.
+// identity. Without both, activation is unavailable, which is the safe state.
 //
 // dcctl's replay preflight (`dcctl replay preflight`) consumes it through VerifyRelease, against
 // the trust root compiled into dcctl (CompiledTrustedRoot). Failed-event replay stays locked

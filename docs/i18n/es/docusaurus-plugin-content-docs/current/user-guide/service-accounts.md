@@ -20,9 +20,10 @@ página.
 
 ## Qué puede hacer una cuenta {#what-an-account-can-do}
 
-Una cuenta actúa con **exactamente las autoridades de sus roles**. A diferencia de un miembro, no
-recibe además la base de solo lectura de visor: si la integración necesita leer dispositivos,
-dale un rol que conceda `device:read` (el rol integrado **Viewer** lo hace).
+Una cuenta de servicio solo recibe los permisos que sus roles conceden a las integraciones.
+El `scope` puede limitarlos aún más. Una cuenta de agente puede leer y, si se le permite, proponer
+acciones. No puede escribir directamente. Las cuentas de servicio no reciben permisos de lectura
+automáticos. Si la integración necesita leer dispositivos, dale un rol que conceda `device:read` (el rol integrado **Viewer** lo hace).
 
 Como un miembro, una cuenta se puede limitar a **clientes o grupos concretos**. Sus tokens ven
 entonces solo los dispositivos de esos clientes y grupos y sus datos, exactamente como un
@@ -42,8 +43,8 @@ Un inquilino puede tener hasta 200 cuentas de servicio.
 
 Elige **Nueva cuenta de servicio** y rellena:
 
-- **ID**, un identificador único dentro del inquilino (letras, dígitos, guiones y guiones
-  bajos). Da nombre a la cuenta en el registro de auditoría y no se puede cambiar después.
+- **ID**, único dentro del inquilino. Usa de 1 a 128 letras ASCII, dígitos, guiones o guiones bajos.
+  Empieza por una letra o un dígito. El ID identifica la cuenta en el registro de auditoría y no puedes cambiarlo después.
 - **Nombre** y **Descripción**, opcionales.
 - **Roles**, lo que la cuenta puede hacer.
 - **Puede ver**: **Todo el inquilino** o **Clientes o grupos concretos**.
@@ -57,7 +58,7 @@ El secreto se muestra **una sola vez**. DeviceChain guarda un resumen con clave,
 en sí, así que nada puede volver a mostrártelo. Cópialo ahora en el almacén de secretos de tu
 integración. Si se pierde, rota el secreto (más abajo).
 
-El diálogo permanece abierto al pulsar Escape o hacer clic fuera de él. Copia el valor y elige **Done** para cerrarlo. Esto también se aplica al rotar un secreto o volver a emitir una invitación.
+El diálogo permanece abierto al pulsar Escape o hacer clic fuera de él. Copia el valor y elige **Hecho** para cerrarlo. Esto también se aplica al rotar un secreto o volver a emitir una invitación.
 
 Todos los secretos caducan. Un secreto nuevo es válido durante 365 días salvo que se indique otra
 cosa a la API (de 1 a 730 días). La columna **Secretos** muestra cuántos secretos funcionan, sus
@@ -123,7 +124,7 @@ cuentas de servicio.
 
 ## Vincular un token a un recurso {#binding-a-token-to-a-resource}
 
-Sin `resource`, el token no está vinculado a nada y las API de la plataforma lo aceptan, con todas las autoridades de los roles de la cuenta, o con el techo del `scope` que envíes. Es el token adecuado para una integración que llama a las API de la plataforma. El servidor MCP no lo acepta, porque exige un token vinculado a sí mismo.
+Sin `resource`, las API de la plataforma aceptan el token sin vincular. Si envías un `scope`, este limita los permisos de la cuenta. Es el token adecuado para una integración que llama a las API de la plataforma. El servidor MCP no lo acepta, porque exige un token vinculado a sí mismo.
 
 Con `resource`, el token nombra ese recurso como su audiencia. Con `enforce`, el valor por defecto desde `v1.3`, el servidor de autorización solo vincula un token a un recurso que sirve: el servidor MCP, la API de un área en `<origin>/api/<área>` o una dirección que el operador haya enumerado como recurso externo. Consulta [Audiencia del token](../concepts/security-model.md#token-audience). Una API acepta un token vinculado a nada, al área de esa misma API o al servidor MCP. Rechaza un token vinculado a cualquier otra cosa. Desde `v1.4` la instancia siempre aplica la restricción; `enforcement: observe`, aceptado en `v1.2` y `v1.3`, se rechaza.
 
@@ -137,7 +138,7 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-Una solicitud `client_credentials` que indique un `resource` debe incluir un `scope` explícito. El endpoint de tokens devuelve `invalid_scope` si falta el ámbito o está vacío. La plataforma registra el rechazo en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `rejected`. Un token con ámbito lleva las autoridades que este permite. Si la integración necesita acceso directo de escritura, omite `resource` para obtener un token sin vínculo.
+Una solicitud `client_credentials` que indique un `resource` debe incluir un `scope` explícito. El endpoint de tokens devuelve `invalid_scope` si falta el ámbito o está vacío. La plataforma registra el rechazo en `devicechain_usermanagement_oauth_unscoped_client_credentials_total` como `rejected`. Un ámbito de lectura solo permite las lecturas que también conceden los roles de la cuenta. Para escribir directamente, usa una cuenta de servicio normal con el rol necesario y omite tanto `resource` como `scope`.
 
 :::note Para operadores que actualizan desde v1.18
 Antes de actualizar a v2.0, ejecuta `dcctl upgrade` de v1.18 con un archivo de valores que

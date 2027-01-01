@@ -16,15 +16,13 @@ dcctl bootstrap local my-instance
 ```
 
 `dcctl` lleva su propio contenido. La configuración de infraestructura de OpenTofu, el chart
-de Helm y los manifiestos del operador están todos incrustados en él, así que nunca necesitas
-un checkout del árbol de código fuente ni `git` para desplegar.
+de Helm y los manifiestos del operador están integrados. Puedes desplegar imágenes publicadas
+sin descargar el código fuente ni instalar `git`. Para usar `--build`, ejecuta el comando desde una copia del código fuente.
 
 Lo que no lleva son sus propias herramientas. `install` y `bootstrap` ejecutan `kubectl`
-y `tofu` (o `terraform`) como binarios en tu `PATH`, y además `docker` y `kind` cuando
-dcctl gestiona el propio clúster (el proveedor `local`) y `docker` cuando construye imágenes
-(`--build`). Ambos comandos comprueban que estén las que necesita la ejecución antes de empezar
-y se detienen si falta alguna, así que instálalas primero. La lista completa está en
-[Prerrequisitos](#prerequisites).
+y `tofu` (o `terraform`) desde tu `PATH`. Si `dcctl` gestiona el clúster de kind, instala también `docker`
+y `kind`. Para `--build` necesitas `docker` y `ko`. Si falta `ko`, la comprobación previa solo
+te avisa, pero la compilación fallará. Consulta los [Prerrequisitos](#prerequisites).
 
 :::note Estado
 `dcctl install local` y `dcctl bootstrap local`
@@ -57,7 +55,7 @@ En el namespace `dc-system` instala:
 
 Cada uno en un namespace propio, instala:
 
-- el operador CloudNativePG (`cnpg-system`);
+- el operador CloudNativePG (`cnpg-system`), salvo que pases `--no-cnpg`;
 - cert-manager (`cert-manager`);
 - la monitorización (Prometheus y Grafana, en `monitoring` —consulta [Observabilidad](./observability.md));
 - el controlador de ingress: Traefik, con las definiciones de la Gateway API que sirve. `ingress-nginx` está obsoleto y ya no se instala. Un clúster que ya lo ejecuta lo conserva, sirviendo, y recibe Traefik a su lado; consulta [Pasar una instalación existente a Traefik](./ingress-cutover.md).
@@ -75,7 +73,7 @@ En qué clúster instala:
 - **`local`** — `--cluster <name>` (por defecto `devicechain`) nombra un clúster de kind. Si
   no existe ninguno con ese nombre, `install` lo crea, preguntando antes salvo que pases
   `--yes`. Si existe, lo reutiliza.
-- **Cualquier proveedor** — `--kube-context <ctx>` instala en un clúster que ya existe.
+- **Clúster existente** — `dcctl install local --kube-context <ctx>` instala en un clúster que ya existe.
   `dcctl` nunca crea ni elimina un clúster al que se llega de este modo.
 
 Para que la instalación te guíe en pantalla por las comprobaciones, las opciones y una revisión del
@@ -84,9 +82,8 @@ plan antes de instalar nada, ejecuta `dcctl install local --ui=tui`; consulta
 
 ### Volver a ejecutar install {#re-running-install}
 
-Volver a ejecutar `install` contra el mismo clúster lo hace converger: lo que ya está en su
-sitio se deja como está, y lo que falta se añade. Eso incluye el volumen del almacén de objetos de
-respaldo, que conserva el tamaño que tiene; consulta
+Si vuelves a ejecutar `install` en el mismo clúster, se vuelven a aplicar el operador y los
+componentes necesarios del clúster. El volumen del almacén de respaldos conserva su tamaño. Consulta
 [Tamaño del almacén de objetos de respaldo](#backup-store-size).
 
 **Cambiar sus ajustes** —`--ha`, `--compact`, la monitorización, los respaldos,
@@ -96,10 +93,9 @@ externo: un `--backup-credentials-file` que nombre otro endpoint u otro bucket d
 eventos también se rechaza, porque el almacén de eventos de cada instancia sigue archivando en
 el que tenía cuando se construyó.
 
-Hay una excepción: una nueva ejecución puede aumentar `--max-connections` mientras hay
-instancias en marcha (consulta [el presupuesto de conexiones](#connection-budget)). Reducirlo
-se rechaza como cualquier otro cambio. Una nueva ejecución que no pase `--max-connections`
-conserva el presupuesto que ya tiene el clúster.
+Con instancias en marcha puedes [ajustar el WAL](#relational-store-wal) y aumentar
+`--max-connections` (consulta [el presupuesto de conexiones](#connection-budget)). No puedes
+reducirlo. Si vuelves a ejecutar `install` sin `--max-connections`, conservas el presupuesto actual.
 
 **Una ejecución que falló a mitad se repara de la misma forma.** Cuando hayas corregido la
 causa, vuelve a ejecutar el mismo `dcctl install`. Si el almacén de objetos de los respaldos no
@@ -118,7 +114,7 @@ seguir la base de datos, obsérvala con `kubectl`; ejecutar de nuevo el mismo `d
 sigue esperando, pero vuelve a aplicar los requisitos previos y rechaza los bootstraps mientras se
 ejecuta.
 
-Durante la instalación, la actualización o la recuperación, `dcctl` vuelve a intentar la aplicación solo si todos los errores indican un fallo de red al descargar un chart. Hace hasta tres intentos, con esperas de 5 y 15 segundos si caben dentro de los diez minutos desde el primer intento. Antes de reintentar, comprueba de nuevo la identidad del clúster y el bloqueo. Si la instalación sigue fallando, vuelve a ejecutar el mismo comando `dcctl install` para continuar.
+Durante la instalación, la actualización o la recuperación, `dcctl` vuelve a intentar la aplicación si todos los errores indican un fallo de red al descargar un chart. En ese caso hace hasta tres intentos, con esperas de 5 y 15 segundos si caben dentro de los diez minutos desde el primer intento. Antes de reintentar, comprueba de nuevo la identidad del clúster y el bloqueo. Si el webhook de admisión de CloudNativePG no responde, `dcctl` espera a que se recupere. Si se recupera, vuelve a intentar la aplicación una vez. Si la instalación sigue fallando, vuelve a ejecutar el mismo comando `dcctl install` para continuar.
 
 ### Dónde guarda install su estado {#install-state}
 
@@ -215,8 +211,8 @@ posterior en el clúster trabaja a partir de él (consulta
 ### El presupuesto de conexiones {#connection-budget}
 
 La base de datos relacional tiene un número fijo de conexiones, fijado por `--max-connections`
-(por defecto `700`). Cada instancia reserva un límite de conexiones en su login de base de
-datos, dimensionado a partir de las áreas que habilita. `dcctl bootstrap` rechaza una
+(por defecto `700`). Cada instancia reserva conexiones para su login de base de datos y para
+los logins propios de las áreas que habilita. `dcctl bootstrap` rechaza una
 instancia cuya reserva no cabe en lo que queda.
 
 El perfil por defecto ejecuta ocho servicios que usan la base de datos, así que una instancia
@@ -230,27 +226,28 @@ datos, ni login—, así que un arranque rechazado no deja nada que limpiar. Un 
 para alojar muchas instancias, o instancias con muchas áreas habilitadas, necesita un
 presupuesto mayor.
 
-Cada servicio mantiene abiertas entre usos todas las conexiones que ha abierto su pool, hasta el
-tamaño del pool (20 si no se fija `maxOpenConnections`), y cierra cada una una hora después de
-abrirla. La reserva permite a cada área un pod con un pool completo del tamaño predeterminado, más
+Por defecto, cada servicio puede mantener abiertas todas las conexiones del pool entre usos (20 conexiones salvo
+que configures `maxOpenConnections`). Reduce `maxIdleConnections` para conservar menos conexiones inactivas.
+Una hora después de abrir cada conexión, el pool la cierra en cuanto queda libre.
+La reserva permite a cada área un pod con un pool completo del tamaño predeterminado, más
 otro pod durante un despliegue, así que con los valores predeterminados todos los pools caben en ella. Un
 valor de `replicas` o un `maxOpenConnections` mayor fijados mediante `--values` se cuentan en la
 reserva, incluido el pod del despliegue, así que la comprobación de presupuesto anterior los cubre.
 El mismo cambio hecho de otra forma no se cuenta y puede mantener más que la reserva después de un
 periodo de mucha carga, así que compruébalo frente al límite de conexiones de la instancia.
 
-El presupuesto es el único ajuste de instalación que puede cambiar con instancias en marcha, y
-solo hacia arriba: vuelve a ejecutar `dcctl install` con un `--max-connections` mayor. No sale
-gratis. Cambiar el límite de conexiones de la base de datos reinicia sus instancias de base de
+Con instancias en marcha puedes [ajustar el WAL](#relational-store-wal) o aumentar el presupuesto.
+Para aumentarlo, vuelve a ejecutar `dcctl install` con un `--max-connections` mayor. Cambiar el
+límite de conexiones reinicia las instancias de la base de
 datos una a una. En un clúster instalado sin `--ha` solo hay una, así que **todas las
 instancias del clúster pierden brevemente su base de datos** mientras se reinicia. Hazlo en un
 momento tranquilo.
 
-`dcctl upgrade` se admite contra el mismo presupuesto. Una versión puede cambiar lo que
-necesitan las áreas relacionales de una instancia, así que la actualización compara la
-necesidad de esta versión con el límite que ya tiene el login de la instancia, antes de
-escribir nada. Una necesidad que no ha cambiado no se vuelve a admitir. Un aumento que el
-presupuesto no puede admitir se rechaza sin haber movido nada:
+`dcctl upgrade` usa el mismo presupuesto. Una versión puede cambiar el número de conexiones que
+necesitan las áreas de una instancia. Antes de escribir nada, la actualización comprueba los límites
+del login de la instancia y de los logins propios de sus áreas. Si bastan los límites actuales, se omite
+la comprobación del presupuesto. Si el aumento supera el presupuesto, la actualización se detiene
+antes de aplicar cambios:
 
 ```text
 this release needs instance "my-instance"'s database login to hold <n> connections, up from <m>,
@@ -275,12 +272,10 @@ almacén.
 El arranque inicial se ejecuta como una canalización (pipeline) ordenada que construye una
 instancia, y te indica qué paso falló si alguno lo hace.
 
-Es un verbo de creación. Todas las credenciales de la instancia se acuñan aquí —las
-contraseñas de las bases de datos, la autoridad y los logins del broker, el secreto entre
-servicios, la clave raíz del almacén de secretos— porque ninguna de ellas existe todavía.
-Apúntalo a una instancia que ya esté en marcha y se detiene en el paso 3, antes de tocar la
-infraestructura o el chart. Nombra el comando que sí mueve una instancia viva:
-`dcctl upgrade`, descrito en
+Al crear una instancia, `dcctl bootstrap` genera las contraseñas de las bases de datos, la autoridad
+certificadora y los logins del broker, el secreto entre servicios y la clave raíz del almacén de secretos. Si la instancia ya
+está en marcha, una ejecución normal se detiene en el paso 3, antes de tocar la infraestructura
+o el chart. Para actualizar una instancia en marcha, usa `dcctl upgrade`, descrito en
 [Versiones y actualizaciones](./releases-and-upgrades.md#rolling-upgrades).
 
 Una ejecución que *falló* a mitad de camino es un caso distinto, y volver a ejecutarla sigue
@@ -318,9 +313,10 @@ existe una actualización en sitio. La negativa es justamente el objetivo: sin e
 datos antigua se eliminaría y una nueva, vacía, ocuparía el mismo nombre de host, dejando una
 instancia que parece perfectamente sana y no tiene ningún dato.
 
-Esta es la única razón documentada para ejecutar `dcctl bootstrap` contra una instancia que ya
-está viva, así que `--allow-legacy-db-removal` queda exceptuado tanto de la negativa del paso 3
-como de esta. Nada más lo está.
+`--allow-legacy-db-removal` omite esta comprobación y la del paso 3.
+El paso 3 también permite reintentar una recuperación con `--restore-tsdb-from` o `--restore-root-key`.
+El almacén de eventos solo se restaura al crearlo. Si la instancia ya tiene una clave raíz,
+la clave que recuperes del archivo cifrado debe coincidir con ella.
 
 El flag se divide por la misma línea que las bases de datos. La base de datos relacional
 pertenece al clúster, así que la cubre `dcctl install --allow-legacy-db-removal`. El almacén de
@@ -371,7 +367,7 @@ compartido, que se compara en tiempo constante; el ligado a un área, por la cre
 
 Si traes tu propio controlador, debe implementar la Gateway API y servir el Gateway y los HTTPRoutes que genera el chart (`ingress.controller: gateway`, el único valor; el README del chart lista lo que debe hacer ese controlador):
 
-- `/api/<area>` al puerto `graphql` del Service de cada área, quitando el prefijo.
+- Enruta `/api/<area>` al puerto `graphql` del Service de cada área y quita el prefijo. Omite `sparkplug-ingest` y `lwm2m-ingest`, que no tienen API pública.
 - `/` a la consola.
 - `/.well-known/oauth-protected-resource` (a `mcp`) y `/.well-known/oauth-authorization-server` (a `user-management`),
   sin quitar nada, cuando esas áreas están activadas.
@@ -420,7 +416,7 @@ arrancarla.
 
 ### Los pasos del arranque inicial {#bootstrap-steps}
 
-Estos son los pasos que la ejecución va imprimiendo (`[8/10] Install instance (Helm)`), de modo
+Estos son los pasos que la ejecución va imprimiendo (`[8/11] Install instance (Helm)`), de modo
 que un fallo nombra un paso que puedes encontrar aquí:
 
 1. **Ensure local registry** (asegurar el registro local) — solo en la ruta de desarrollo
@@ -432,8 +428,8 @@ que un fallo nombra un paso que puedes encontrar aquí:
    `dcctl bootstrap` contra el mismo clúster se rechaza en lugar de aplicarse silenciosamente
    por encima de este. Consulta [El bloqueo del clúster](./cluster-lock.md), que también
    explica qué hacer cuando resulta que el clúster está reclamado por otra persona.
-3. **Refuse a rebuild** (rechazar una reconstrucción) — pregunta al clúster si esta instancia
-   ya está viva y se detiene si lo está. Su posición es deliberada por ambos lados. Va
+3. **Refuse a rebuild** (rechazar una reconstrucción) — se detiene si la instancia está en marcha,
+   salvo si estás realizando una recuperación o usas `--allow-legacy-db-removal`. Va
    *después* del bloqueo, porque un arranque inicial concurrente es justamente lo que dejaría
    obsoleta la respuesta entre leerla y actuar sobre ella. Va *antes* de que se aplique nada de
    la instancia, porque todos los pasos que vienen debajo escriben en un clúster que puede
@@ -463,21 +459,17 @@ que un fallo nombra un paso que puedes encontrar aquí:
    configuración, o encontró que el primer arranque inicial nunca terminó), la declaración
    lleva además la anotación `core.devicechain.io/bootstrap-unfinished: "true"`. Una ejecución
    que acaba con éxito la retira, en la misma escritura que registra la instancia como `Ready`.
-6. **Render configuration** (renderizar la configuración) — resuelve el id de la instancia, el
-   namespace, el perfil y todas las credenciales generadas: el material de autenticación del
-   broker (una credencial para cada área que usa el broker y la clave del emisor del callout), la
-   autoridad certificadora que firma el propio certificado TLS del broker, el secreto de
-   autenticación entre servicios y la **clave raíz del almacén de secretos**. Todas se acuñan
-   aquí, porque el paso 3 ha establecido que no hay ninguna instancia viva de la que tomarlas.
-   Terminar una instancia a medio construir es la excepción: ahí el paso vuelve a leer lo que
-   una ejecución anterior ya dejó en el clúster en lugar de generar un segundo juego, también
-   cuando esa ejecución llegó a escribir el documento de configuración. La autoridad
-   certificadora del broker es lo único que cada ejecución emite de nuevo.
+6. **Render configuration** (renderizar la configuración) — determina el id de la instancia, el
+   namespace y el perfil. Prepara los logins del broker, la clave del emisor del callout, el secreto
+   de autenticación entre servicios y la **clave raíz del almacén de secretos**. Reutiliza las
+   credenciales guardadas en la ejecución anterior, incluso si llegó a escribir el documento de configuración.
+   Conserva la autoridad certificadora del broker si ya existe y la crea si falta. En cada ejecución
+   emite un nuevo certificado de servidor.
    El paso también registra las credenciales del broker en la máquina desde la que lo
    ejecutas, antes de configurar el broker con ellas. El broker se configura antes que la
    instancia, y sus credenciales ya no se pueden recuperar del clúster una vez están en él, así
    que esto es lo que te permite retomar una ejecución interrumpida con solo volver a
-   ejecutarla. Además, la clave raíz se deposita en un archivo cifrado que tú conservas;
+   ejecutarla. Por defecto, la clave raíz también se guarda en un archivo cifrado que tú conservas;
    consulta [Recuperación ante desastres](./disaster-recovery.md).
 7. **Apply infrastructure** (aplicar la infraestructura) — ejecuta `tofu apply` sobre la
    configuración de OpenTofu incrustada vía
@@ -487,9 +479,9 @@ que un fallo nombra un paso que puedes encontrar aquí:
    base de datos propios de la instancia en la base de datos relacional compartida. Los
    requisitos previos compartidos del clúster no se aplican aquí; los dejó en su sitio
    [`dcctl install`](#install). Las ejecuciones posteriores son incrementales.
-8. **Install instance (Helm)** (instalar la instancia) — escribe el **documento de
-   configuración** de la instancia, del que cada servicio lee sus credenciales y sus
-   endpoints. Después despliega el chart de Helm vía el SDK de Helm para Go, bloqueando hasta
+8. **Install instance (Helm)** (instalar la instancia) — escribe el **documento de configuración**
+   de la instancia. Los servicios con credenciales propias de su área reciben Secrets separados
+   para la ejecución y las migraciones. Después despliega el chart de Helm con el SDK de Helm para Go y espera hasta
    que las cargas de trabajo estén listas. El paso 3 busca ese documento en cualquier
    ejecución posterior. La instancia cuenta como viva cuando, además, una ejecución ha
    terminado con éxito.
@@ -501,11 +493,13 @@ que un fallo nombra un paso que puedes encontrar aquí:
    además a que se observe la nueva plantilla, a que todas las réplicas se hayan recreado sobre
    ella y a que no quede ninguna réplica antigua en ejecución. `dcctl upgrade` usa la misma
    puerta por la misma razón. Después espera, hasta 15 minutos, a que se hayan unido todas las
-   instancias del almacén de eventos de la instancia, porque los servicios están listos solo en el
-   primario. Si alguna no lo ha hecho, el paso falla con un error que nombra la base de datos y
+   instancias del almacén de eventos de la instancia, porque basta con que el primario esté listo
+   para que los servicios indiquen que están listos. Si alguna no lo ha hecho, el paso falla con un error que nombra la base de datos y
    cuántas de sus instancias están listas; nada se deshace, y ejecutar de nuevo el mismo
    `dcctl bootstrap` termina la instancia.
-10. **Report access info** (informar de los datos de acceso) — imprime el namespace, el correo
+10. **Even out broker leadership** (repartir el liderazgo del broker) — intenta distribuir el liderazgo
+    de los streams y consumidores aptos entre los servidores del broker. Si falla, solo verás un aviso.
+11. **Report access info** (informar de los datos de acceso) — imprime el namespace, el correo
     del superusuario y dónde se guarda su contraseña (y la propia contraseña, una sola vez y solo
     cuando la salida es un terminal: en la ejecución que la generó, o en la que termina un arranque
     inicial que falló antes de mostrarla; una salida canalizada o redirigida nombra en su lugar el
@@ -764,8 +758,8 @@ Las alertas de las instantáneas se describen en
   [opentofu.org](https://opentofu.org). Ejecuta `dcctl preflight local` para comprobar que está
   y el resto de tu entorno de antemano. La comprobación previa también rechaza una versión anterior
   a la 1.10, así que un binario antiguo detiene la ejecución antes de que se cree nada.
-- **`kubectl`** en tu `PATH`, y **`docker`** y **`kind`** para el proveedor `local`. La
-  comprobación previa falla si falta alguno de los que necesita la ejecución. Docker solo hace
+- **`kubectl`** en tu `PATH`. Instala **`docker`** y **`kind`** si `dcctl` gestiona el clúster de kind.
+  La comprobación previa falla si falta una herramienta obligatoria. Docker solo hace
   falta para un clúster local de kind o para `--build`: una instalación en un clúster que nombras
   con `--kube-context`, a partir de imágenes publicadas, no lo comprueba ni lo usa. Donde hace
   falta, su daemon tiene que ser accesible: Docker Engine en Linux, Docker Desktop en macOS y
@@ -811,8 +805,8 @@ despliega por referencia:
 dcctl bootstrap local my-instance --build
 ```
 
-La única diferencia entre ambos caminos es el registro desde el que los pods extraen las
-imágenes. La canalización, el chart y el operador son idénticos.
+Por defecto, `--build` usa el registro local y la etiqueta `dev`. El arranque inicial despliega las
+imágenes de la instancia. Para desplegar también el operador desde el código fuente, ejecuta primero `dcctl install local --build`.
 
 ## Flags de bootstrap {#useful-flags}
 
@@ -821,7 +815,7 @@ imágenes. La canalización, el chart y el operador son idénticos.
 | `--cluster <name>` | Proveedor `local`: el clúster de kind en el que crear la instancia (por defecto `devicechain`). Debe estar ya [instalado](#install); el arranque inicial nunca crea un clúster. |
 | `--kube-context <name>` | Apunta en su lugar a un clúster instalado a través de este kube-context. |
 | `--size <size>` | El preajuste de tamaño de la instancia: `base` (por defecto), `perf-12k`, `perf-16k` o `perf-20k`. `perf-20k` apunta al rendimiento; la latencia de confirmación no está validada. Se registra y se aplica en cada actualización. Una superposición `--values` y una variable OpenTofu explícita prevalecen. Consulta [Elegir un tamaño](./sizing.md). |
-| `--profile <profile>` | Perfil de área funcional: `default` (el sistema estándar, usado cuando se omite), `full` (todo: añade inferencia de IA, conectores salientes, MCP, ingesta de Sparkplug B e ingesta de LwM2M; la gestión de actualizaciones over-the-air forma parte de `default`), `telemetry` o `ingest-only`. |
+| `--profile <profile>` | Perfil de área funcional: `default` (el sistema estándar, usado cuando se omite), `full` (todo: añade inferencia de IA, conectores salientes, MCP, ingesta de Sparkplug B, ingesta de LwM2M y `automation`; la gestión de actualizaciones over-the-air forma parte de `default`), `telemetry` o `ingest-only`. |
 | `--enable-area <area>` | Despliega un área funcional además de las del perfil, por ejemplo `--enable-area outbound-connectors`. Repetible. Para añadir una a una instancia que ya está en marcha, consulta [Añadir un área funcional más adelante](#enable-area). |
 | `--build` | Compila las imágenes desde el código fuente en un registro local (ruta para desarrolladores; necesita el árbol de código fuente + Docker + ko). |
 | `--registry` / `--version` | Sobrescribe el registro/etiqueta de imagen (por defecto: `ghcr.io/devicechain-io` publicado, o `localhost:5000` + `dev` con `--build`). |
@@ -876,7 +870,7 @@ una frase de paso, y comprueba uno existente cada vez que se ejecuta. Consulta
 Los logotipos de marca de los tenants y los artefactos de actualización viven en un almacén de
 objetos, no en la base de datos. Sin uno, declarar un artefacto de actualización se rechaza con
 `OBJECT_STORE_NOT_CONFIGURED`, y una subida de logotipo se responde con `503`. El almacén es **configuración fija**: se elige al hacer bootstrap,
-se escribe en la configuración montada de la instancia y se adopta reiniciando los pods. No es un
+se escribe en la configuración montada de la instancia y se adopta reiniciando los pods de forma gradual. No es un
 ajuste en tiempo de ejecución.
 
 | Modo | Qué obtienes |
@@ -1031,8 +1025,8 @@ que ya existen en lugar de añadir un eje de ajuste propio:
 **No** cambia qué servicios se ejecutan. Eso sigue en el `--profile` de cada instancia, donde
 queda nombrado y visible. Un perfil *más grande* que `default` —hoy solo `full`— se rechaza en
 un clúster compacto. Las cifras compactas publicadas se miden sobre `default`, así que no
-describirían una instancia que ejecuta cinco servicios más (inferencia de IA, conectores
-salientes, MCP, ingesta de Sparkplug B e ingesta de LwM2M). Los perfiles más pequeños
+describirían una instancia que ejecuta seis servicios más (inferencia de IA, conectores
+salientes, MCP, ingesta de Sparkplug B, ingesta de LwM2M y `automation`). Los perfiles más pequeños
 (`telemetry`, `ingest-only`) sí se aceptan.
 
 Puedes conservar tanto TLS como la monitorización. Un `--no-tls=false` o
@@ -1049,9 +1043,9 @@ restablece ambos. Hacen falta *ambos* flags de instalación: `dcctl install --no
 abajo, solo cambia cómo se sirve esa instancia.
 :::
 
-El operador CloudNativePG en sí se instala en *todo* clúster, incluido el compacto: un
-Deployment que solicita 100m/128Mi, más sus CRDs. Es un costo de huella que el modo compacto no
-evita, y es deliberado. El respaldo no es una función de alta disponibilidad, así que la capa
+Por defecto, `install` instala el operador CloudNativePG incluso en clústeres compactos. Añade un
+Deployment que solicita 100m/128Mi y sus CRD. Si el clúster ya ejecuta el operador, usa `--no-cnpg`.
+El respaldo no es una función de alta disponibilidad, así que la capa
 de almacenamiento tiene una sola forma en todas partes. Ambas bases de datos se ejecutan ahora
 sobre el operador: tanto el almacén relacional como el de eventos.
 
@@ -1100,8 +1094,10 @@ de JetStream y cada bucket KV replicados a lo largo de él**. La instancia sobre
 la pérdida de cualquier nodo sin perder mensajes, sesiones de dispositivo ni estado en vivo.
 
 ```bash
-dcctl install local --ha
-dcctl bootstrap local my-instance
+# Usa el contexto de un clúster existente con al menos tres nodos aptos para el broker.
+CTX=ha-cluster
+dcctl install local --kube-context "$CTX" --ha
+dcctl bootstrap local my-instance --kube-context "$CTX"
 ```
 
 Ese único ajuste establece ambas mitades, y ese es justamente su propósito. El tamaño del
@@ -1515,10 +1511,10 @@ de datos más cargado.
   instalación.
 - El apply comprueba el mismo recuento contra el número de instancias que ejecuta realmente cada base
   de datos, y lo rechaza antes de crear o cambiar esa base de datos.
-- Un nodo acordonado por mantenimiento, o que no está listo, no cuenta. Mientras una actualización de
-  nodos tiene fuera uno de los nodos de bases de datos, se rechaza volver a ejecutar `install` o un
-  `bootstrap` nuevo; termina la actualización y vuelve a ejecutarlo. Lo que hacen las bases de
-  datos mientras el nodo está fuera se explica en
+- La comprobación de ubicación no evalúa directamente el estado `Ready` de los nodos. Si durante
+  el mantenimiento quedan muy pocos nodos aptos, `install` y `bootstrap` rechazan la ubicación.
+  Termina la actualización y vuelve a intentarlo. Para saber cómo se comportan las bases de datos,
+  consulta
   [Mantenimiento de un nodo de base de datos](#ha-database-node-maintenance).
 - Las primarias de las dos bases de datos siguen
   [prefiriendo nodos distintos](#ha-database-primaries), entre los nodos que elegiste. Si la
@@ -1606,8 +1602,8 @@ y son aproximadas; deja un margen de al menos la mitad sobre ellas.
   (residente de 500 a 571 MiB) con 8 000, 12 000, 16 000 y 20 000 eventos por segundo, frente a un
   límite blando de 576 MiB, así que desde unos 16 000 eventos por segundo sostenidos el pod recolecta
   en su límite blando. **Con sobres activados y 16 000 eventos por segundo o más, fija unos 1Gi.** La
-  protección guarda el ritmo por diez minutos, así que un ritmo que se alcanzó en rampa se lee más
-  alto que el mismo ritmo alcanzado desde reposo. Se fija con
+  protección guarda tantas identidades como la tasa de eventos por segundo multiplicada por 600.
+  Por eso, la memoria medida es mayor si llegas a esa tasa de forma gradual que si partes del reposo. Se fija con
   `functionalAreas.event-processing.resources.limits.memory`. Con ambos ajustes desactivados, los
   384Mi no cambian.
 
@@ -1910,7 +1906,7 @@ resolutores de `device-management` y, más allá de él, los límites de CPU de 
 `device-state` que el dimensionamiento de arriba aumenta. Con ellos aumentados, el límite pasó a
 ser el almacenamiento de eventos: 5 escritores que confirmaban hasta 32 eventos cada uno llenaban
 todos los lotes desde 4400 eventos por segundo, y cada confirmación tardaba unos 38 milisegundos,
-así que el almacenamiento se detenía cerca de 4200 por segundo. Por eso `event-management` usa
+así que la tasa de escritura se estancaba en unos 4200 eventos por segundo. Por eso `event-management` usa
 ahora por defecto 10 escritores y lotes de hasta 64 (ver [Persistencia de
 eventos](./observability.md#event-persistence)).
 
@@ -2021,8 +2017,8 @@ del chart `instance.superuserSecret`. Sin él, user-management se niega a crear 
 ### Iniciar sesión en la consola {#sign-in}
 
 La instancia incluye la **consola web**. El ingress la sirve en la raíz del host
-(`https://<host>/`) y enruta `https://<host>/api/<area>/graphql` a cada servicio de área
-funcional. Abre la consola en un navegador e inicia sesión con el correo electrónico y la
+(`https://<host>/`) y enruta `https://<host>/api/<area>/graphql` a las áreas habilitadas con
+API pública. Abre la consola en un navegador e inicia sesión con el correo electrónico y la
 contraseña del superusuario.
 
 Una instancia recién creada **no tiene tenants**, así que aterrizas en la consola de
@@ -2052,7 +2048,7 @@ el hardware real; consulta
 
 Todos los comandos que hablan con la API de plataforma de una instancia (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` y `device register`) aceptan los mismos indicadores de selección. `--server` (`-s`) indica el host. `--instance` (`-i`) indica la instancia: en `sim` es el id de instancia en la ruta de ingreso de eventos y, en los demás, cuando no se indica `--server`, usa el host (y la configuración de TLS, salvo que se indique `--tls`) con el que se declaró la instancia. Por ejemplo, `dcctl events failed -i my-instance -t acme ...`.
 
-Tres manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest campuspulse` para un campus de ocho edificios con el mismo día de 24 minutos, con paneles de electricidad y de agua y una pantalla de pared que pasa a un edificio cuando se activa una alarma. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
+Prueba estos tres manifiestos integrados para explorar distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest campuspulse` para un campus de ocho edificios con el mismo día de 24 minutos, con paneles de electricidad y de agua y una pantalla de pared que pasa a un edificio cuando se activa una alarma. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
 
 ### Añadir un área funcional más adelante {#enable-area}
 
@@ -2074,8 +2070,9 @@ dcctl enable-area local my-instance outbound-connectors
 - La instancia se aplica como la aplica `dcctl upgrade` (el broker de mensajería y el almacén de
   eventos, el documento de configuración y después los servicios), en la versión que ya ejecuta,
   y el comando espera a que todos los servicios estén listos. Así que, como una actualización, se
-  ejecuta en la máquina que guarda el estado de la instancia, necesita `tofu` y no acuña
-  credenciales.
+  ejecuta en la máquina que guarda el estado de la instancia y necesita `tofu` o `terraform`.
+  Al habilitar `automation`, `dcctl` crea la contraseña de base de datos y la credencial para solicitar
+  tokens de servicio del área si faltan.
 - No cambia de versión. Se niega cuando tu `dcctl` es de una versión distinta a la de la
   instancia; [actualiza](./releases-and-upgrades.md) primero la instancia.
 - Nombrar un área que la instancia ya ejecuta no cambia nada. Si la última ejecución sobre la
@@ -2115,10 +2112,10 @@ dcctl disable-area local my-instance automation
   rechaza indicando el motivo.
 - El Deployment del área y su Job de migración desaparecen con la release, y user-management deja
   de montar la credencial del área. Después, en este orden, el comando quita lo que la release nunca
-  poseyó: los Jobs y pods de migración fallidos que se conservaron para leerlos; el inicio de sesión
-  de base de datos del área; y los cuatro Secrets que dcctl escribió para ella (su credencial de
-  emisión, su inicio de sesión de base de datos y sus documentos de configuración de ejecución y de
-  migración). Solo se elimina un Secret que el `dcctl` de esta instancia escribió; cualquier otro
+  poseyó: los Jobs y pods de migración fallidos que se conservaron para leerlos, el inicio de sesión
+  de base de datos del área y los cinco Secrets de `automation` (su credencial de emisión, su inicio de sesión
+  de base de datos, sus documentos de configuración de ejecución y de migración y la clave del cursor
+  de eventos de intención). Solo se elimina un Secret escrito por el `dcctl` de esta instancia. Cualquier otro
   se rechaza.
 - **El inicio de sesión de base de datos se elimina solo si no posee nada.** El comando comprueba
   que es el que dcctl creó para el área, lo cambia para que nada pueda iniciar sesión con él, cierra

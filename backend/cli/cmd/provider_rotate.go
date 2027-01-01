@@ -45,7 +45,7 @@ func providerRotateCommand(kubeContext, namespace *string) *cobra.Command {
 	flags.StringVar(&o.ExternalCA, "external-ca", "", "Preview. Path to the external issuer CA bundle")
 	flags.StringVar(&o.Credential, "credential", "", "Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)")
 	flags.StringVar(&o.CandidateFile, "candidate-file", "", "Preview. Private file with the new password or adoption JSON")
-	flags.StringVar(&o.CandidateSecret, "candidate-secret", "", "Preview. Immutable Secret with plan, request and candidate")
+	flags.StringVar(&o.CandidateSecret, "candidate-secret", "", "Preview. Immutable Secret with exactly three keys: plan (plan digest), request (request ID) and candidate (new password or adoption JSON)")
 	flags.BoolVar(&o.Compromised, "compromised", false, "Preview. Replace signing trust and invalidate all sessions and built-in grants")
 	flags.BoolVar(&o.Abort, "abort", false, "Preview. Undo an unfinished rotation that has not switched a credential")
 	flags.StringToStringVar(&o.Origins, "confirm-origin", nil, "Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove")

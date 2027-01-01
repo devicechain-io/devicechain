@@ -39,7 +39,7 @@ qué respuestas puede recibir está en [Autorregistro de dispositivos](/guides/d
 Abre **Conectar → Perfiles de aprovisionamiento**. La lista muestra el nombre, el ID, el tipo de
 dispositivo y la estrategia de cada perfil, cuántos dispositivos ha registrado (frente a su límite, si
 lo tiene) y su estado, con insignias para un perfil **Deshabilitado**, **Caducado** o marcado como
-**Rotación necesaria**.
+**Requiere rotación**.
 
 ### Crear un perfil {#creating-a-profile}
 
@@ -50,17 +50,15 @@ Elige **Nuevo perfil de aprovisionamiento** y rellena:
   [Perfiles de aprovisionamiento por certificado](#certificate-profiles)). Se elige al crear el perfil.
 - **Clave de aprovisionamiento** (solo secreto compartido): el nombre público con el que se registran
   los dispositivos. Es única en el inquilino y se guarda tal como la escribes. No es secreta.
-- **Tipo de dispositivo**: el tipo de todos los dispositivos que crea el perfil, y el único que
-  adoptará.
-- **Estrategia**: **Permitir dispositivos nuevos** crea un dispositivo que la plataforma no conocía y
-  también adopta uno que esperabas para este perfil. **Solo dispositivos preregistrados** registra
-  únicamente los dispositivos que creaste antes y esperabas para este perfil; un dispositivo
-  desconocido se rechaza.
+- **Tipo de dispositivo**: el tipo de todos los dispositivos que crea o adopta el perfil.
+- **Estrategia**: elige **Permitir dispositivos nuevos** para registrar dispositivos desconocidos o
+  **Solo dispositivos preregistrados** para rechazarlos. Un perfil de secreto compartido puede adoptar
+  un dispositivo que hayas reservado para él. Si ya creaste el dispositivo y usa un certificado, añade el certificado a mano.
 - **Límite de dispositivos**: el máximo de dispositivos que este perfil puede registrar. Déjalo vacío
   para no tener límite. Bajarlo solo rechaza nuevos registros; no elimina nada.
 - **Caduca**: a partir de ese momento el perfil rechaza nuevos registros. Los dispositivos ya
   registrados no se ven afectados. Déjalo vacío para que nunca caduque.
-- **Aceptando registros**: desactívalo para rechazar nuevos registros de inmediato.
+- **Acepta registros**: desactívalo para rechazar nuevos registros de inmediato.
 
 Elige **Crear perfil de aprovisionamiento**. En un perfil de secreto compartido, el siguiente cuadro
 es **Copia ahora el secreto de aprovisionamiento**. Muestra la clave y el secreto que generó el
@@ -80,7 +78,7 @@ Desde la página del perfil también puedes:
 - **Rotar secreto**: sustituye el secreto. El anterior deja de funcionar de inmediato, sin
   solapamiento, y el nuevo se muestra una sola vez. Los dispositivos ya registrados conservan sus
   credenciales. Un perfil cuyo secreto se eligió antes de que la plataforma generara secretos se marca
-  como **Rotación necesaria** y rechaza todos los registros hasta que lo rotes.
+  como **Requiere rotación** y rechaza todos los registros hasta que lo rotes.
 - **Revocar dispositivos**: deshabilita las credenciales de los dispositivos registrados mediante el
   perfil y cierra sus conexiones activas. Se rechazan hasta que restablezcas el aprovisionamiento de
   cada uno. Hazlo, y rota el secreto, si el secreto pudo filtrarse.
@@ -89,7 +87,7 @@ Desde la página del perfil también puedes:
 
 ### Esperar un dispositivo {#expecting-a-device}
 
-Un perfil adopta un dispositivo existente solo si lo esperabas para ese perfil. Indica **Perfil de
+Un perfil de secreto compartido solo puede adoptar un dispositivo que hayas reservado para él. Indica **Perfil de
 aprovisionamiento esperado** al crear el dispositivo, en el formulario del dispositivo; la lista ofrece
 los perfiles del tipo del dispositivo. Solo se puede indicar al crear el dispositivo. Los motivos, y los
 equivalentes en CSV y API, están en [Marcado previo](/guides/device-self-registration#earmarking).
@@ -139,7 +137,7 @@ y un panel **En uso** con el número de credenciales y perfiles de aprovisionami
 
 Un dispositivo puede tener una credencial que sea un certificado. Abre el dispositivo y su sección
 **Credenciales** (consulta [Credenciales](/user-guide/devices#credentials)). En **Tipo** elige
-**X509_CERTIFICATE** y:
+**Certificado X.509** y:
 
 1. Pega el **Certificado del dispositivo (PEM)**. Es el certificado propio del dispositivo, seguido
    opcionalmente de los certificados intermedios que lo enlazan con el ancla de confianza. Solo
@@ -149,11 +147,11 @@ Un dispositivo puede tener una credencial que sea un certificado. Abre el dispos
 3. Elige **Añadir credencial de certificado**.
 
 La plataforma verifica la cadena en ese momento y rechaza un certificado cuya cadena no podría
-autenticar. Después calcula el **pin SHA-256** del certificado, que pasa a ser el id de la credencial,
-y lo muestra como **Certificado fijado**, con el nombre común y la fecha hasta la que es válido. El pin
-es público; identifica el certificado y no es un secreto.
+autenticar. Después calcula la **huella SHA-256** del certificado, que pasa a ser el id de la credencial,
+y lo muestra como **Certificado fijado**, con el nombre común y la fecha hasta la que es válido. La huella
+es pública; identifica el certificado y no es un secreto.
 
-Cada fila de la sección muestra el nombre común, el pin, el ancla y la primera caducidad de todo el
+Cada fila de la sección muestra el nombre común, la huella, el ancla y la primera caducidad de todo el
 certificado y su cadena, señalada cuando está próxima o vencida. Un dispositivo puede tener como máximo
 **tres** credenciales de certificado; la consola lo indica antes de que intentes añadir una cuarta. Una
 credencial de certificado sin ancla de confianza no puede autenticar; quítala y añádela de nuevo.
@@ -176,7 +174,8 @@ con el permiso `device:write` pueden cambiar la política con **Guardar configur
 - **Periodo de gracia** vale cero por defecto. Se introduce en horas o días, hasta siete días, y se
   guarda en segundos enteros. Permite renovar durante ese tiempo después de que caduque el certificado anterior. El periodo de gracia nunca amplía la validez para autenticarse.
 - **Retirar el certificado anterior cuando el de reemplazo se conecte correctamente por primera vez**
-  está desactivado por defecto. Si está desactivado, el certificado anterior caduca en la fecha prevista.
+  está desactivado por defecto. Si lo dejas desactivado y conservas la clave, el certificado anterior caduca en la fecha prevista.
+  Si cambias de clave, la primera conexión correcta con el certificado nuevo siempre retira el anterior.
 
 Consulta los requisitos del certificado de reemplazo y la restricción para anclas con OCSP en
 [Renovar un certificado en el mismo dispositivo](../guides/device-x509.md#renewal).
@@ -185,7 +184,7 @@ Consulta los requisitos del certificado de reemplazo y la restricción para ancl
 
 - **Un certificado registrado se conecta.** Un dispositivo se conecta al broker MQTT por TLS y presenta
   su certificado de cliente. Su nombre de usuario MQTT es `{tenant}:@x509`, sin contraseña, y su id de
-  cliente es el que la plataforma asigna a ese dispositivo. La plataforma busca el pin del certificado,
+  cliente es el que la plataforma asigna a ese dispositivo. La plataforma busca la huella del certificado,
   comprueba la cadena frente al ancla de confianza de la credencial en cada conexión y termina la sesión
   a más tardar en la primera caducidad de la cadena. Deshabilitar una credencial, un ancla o el
   dispositivo rechaza la siguiente conexión.

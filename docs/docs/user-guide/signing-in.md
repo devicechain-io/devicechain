@@ -78,15 +78,15 @@ If the step times out (five minutes, five attempts), you are returned to the pas
 A tenant is the workspace that holds your organization's devices, rules and dashboards. Your
 account can belong to more than one.
 
-- If you belong to **one** tenant, you go straight into it.
-- If you belong to **several**, the console shows "Choose a tenant to continue" with one button
-  per tenant. Choose the one you want to work in. **Back** returns you to the sign-in form.
-- A tenant that requires single sign-on is still listed, marked "Requires single sign-on", but
-  you cannot enter it after a password sign-in. Sign in with SSO instead.
+- If **all** your tenants require single sign-on, password sign-in skips the picker. Choose **Sign in with SSO**.
+- If you belong to **one** tenant that allows password sign-in, you go straight into it.
+- If you belong to **several** tenants and at least one allows password sign-in, you see
+  "Choose a tenant to continue". Select one or use **Back** to return to sign-in.
+  Tenants marked "Requires single sign-on" are disabled. Use SSO to enter one.
 - If your account belongs to no tenant yet, the console says so. Ask an administrator to add you
   to one.
 
-The tenant picker shows names with copyable IDs underneath. Use the IDs to tell tenants with the same name apart. A tenant without a name appears by ID.
+The picker shows a copyable ID for each tenant. Use it to tell tenants with the same name apart. A tenant appears by ID alone if it has no name or requires another sign-in step.
 
 Instance operators (superusers) do not choose a tenant at sign-in. They land in the admin
 console, which is covered in

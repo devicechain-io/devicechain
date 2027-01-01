@@ -5,6 +5,7 @@ package decoderfuncs
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,4 +111,19 @@ func TestUnknownFunctionFallsInOther(t *testing.T) {
 			t.Fatalf("family %s claims an unknown function", f.id)
 		}
 	}
+}
+
+// TestBase64TextLimitMatchesTheLibrary: the cap has no constant of its own in the library, so
+// the derived number is held to the library's own description.
+func TestBase64TextLimitMatchesTheLibrary(t *testing.T) {
+	for _, f := range payloaddecode.Functions() {
+		if f.Name != "base64.decode" {
+			continue
+		}
+		if want := fmt.Sprintf("at most %d bytes", maxBase64TextBytes); !strings.Contains(f.Doc, want) {
+			t.Fatalf("base64.decode's description does not say %q: %s", want, f.Doc)
+		}
+		return
+	}
+	t.Fatal("the library has no base64.decode")
 }

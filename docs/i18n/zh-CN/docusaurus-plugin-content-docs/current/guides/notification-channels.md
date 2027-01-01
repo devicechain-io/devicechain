@@ -249,7 +249,7 @@ mutation {
 
 **静默时段**用来避免策略在不合适的时间（例如深夜）打扰人员。策略处于静默时段内时，会**暂存**通知而不是发送，并在静默时段结束时发出。每条策略都有自己的静默时段，因此夜班策略和日班团队的策略可以遵循不同的时间表。
 
-静默时段不是[维护窗口](./maintenance-windows.md)。维护窗口属于设备类型，规定破坏性命令何时可以*开始*；静默时段属于通知策略，规定该策略何时*暂存通知*。两者使用相同的时段格式，以及相同的时区和夏令时规则，除此之外互不相关，也不会相互影响。
+静默时段不是[维护窗口](./maintenance-windows.md)。维护窗口属于设备类型，规定中断性命令何时可以*开始*；静默时段属于通知策略，规定该策略何时*暂存通知*。两者使用相同的时段格式，以及相同的时区和夏令时规则，除此之外互不相关，也不会相互影响。
 
 策略通过三个字段获得静默时段。没有静默时段的策略，这三个字段均为 `null`。
 
@@ -332,11 +332,11 @@ mutation {
 | `dropped_exhausted` | 一条暂存的通知在 5 次发送都没有送达任何渠道后被丢弃，并同时记录为死信。 |
 | `superseded` | 一条暂存的通知因策略已针对同一告警的更新事件发出通知而被丢弃。 |
 
-在控制台中，静默时段在 **Monitor → Notification Policies** 页面编辑；参见[通知策略](../user-guide/notification-policies.md)。
+在控制台中，静默时段在 **监控 → 通知策略** 页面编辑；参见[通知策略](../user-guide/notification-policies.md)。
 
 ## 投递记录 {#delivery-ledger}
 
-每次通过某个渠道发送告警通知的尝试，都会记录在租户的**投递记录**中，因此"这个告警是否真的通知到了、通知了谁、没通知到又是为什么"都有答案。使用 `notificationAttempts` 查询（需要 `notification:read`）：
+你可以在租户的**投递记录**中查看告警通知的收件人和投递结果。队列已满或写入失败时，记录可能不完整。使用 `notificationAttempts` 查询（需要 `notification:read`）：
 
 ```graphql
 query {
@@ -349,7 +349,7 @@ query {
 }
 ```
 
-每条记录对应一次尝试，按时间从新到旧排列。一个允许尝试三次的渠道如果失败两次后投递成功，会留下三条记录：`FAILED`（第 1 次）、`FAILED`（第 2 次）和 `SENT`（第 3 次）。可按 `alarmToken`、`channelToken` 或 `status` 过滤，也可用 `since` 和 `until`（RFC 3339）按时间过滤。
+每条记录对应一次尝试，按时间从新到旧排列。一个允许尝试三次的渠道如果失败两次后投递成功，通常会留下三条记录：`FAILED`（第 1 次）、`FAILED`（第 2 次）和 `SENT`（第 3 次）。可按 `alarmToken`、`channelToken` 或 `status` 过滤，也可用 `since` 和 `until`（RFC 3339）按时间过滤。
 
 | `status` | 含义 |
 | --- | --- |
@@ -376,6 +376,6 @@ query {
 2. **创建策略**，将关注的严重程度映射到该渠道。
 3. **触发真实告警。** 在测试设备触发检测规则（参见[事件处理与告警](../concepts/event-processing.md)），确认邮件或 webhook 到达。
 4. **检查投递状态。** 服务为每个告警保存已执行操作的只读记录。查询 `notificationStatesByAlarmToken(alarmTokens: [...])`，或通过 `notificationStates` 搜索。检查 `firstNotifiedAt` 和 `notifyCount`；告警未确认超过升级窗口后，检查 `escalationLevel`。
-5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 列出该告警的每次尝试及其结果。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
+5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 按从新到旧的顺序列出该告警最近的最多 20 条尝试记录。增大 `pageNumber` 即可查看更早的记录。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
 
 确认或解除告警会停止后续升级。状态行在通知历史旁记录 `acknowledgedAt`/`clearedAt`。如果告警解除后其条件再次出现，平台会重新打开同一个告警，其状态行也会为新周期重新开始：在该周期被确认或解除之前，升级会再次进行。

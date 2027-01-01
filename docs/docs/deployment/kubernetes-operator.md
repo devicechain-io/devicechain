@@ -258,13 +258,15 @@ accepted still ends `NotExecutableInThisBuild`.
 
 ### Executor metrics {#executor-metrics}
 
-The executor exports three counters on the metrics endpoint of its own pod in `dc-executor-system`.
-They are not prefixed with `devicechain_` and are not labelled by instance or operation, and the
-chart's Prometheus does not scrape that namespace, so scrape it yourself if you want them.
+The executor has three counters. The deployment in `dc-executor-system` disables its metrics
+endpoint with `--metrics-bind-address=0`. To collect the counters, change that argument to
+`--metrics-bind-address=:8080` and configure Prometheus to scrape the executor pod.
+The chart's Prometheus skips that namespace by default. The counters have no `devicechain_`
+prefix and no instance or operation labels.
 
 | Metric | Means |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Counts `Refused` verdicts written to an `InstanceOperation` in this release. The `reason` label identifies a failed check, such as a stale enrollment or target (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), a release that fails [approval checks](#executor-approved-releases) (`ReleaseNotAllowed`), or a failed [Bootstrap input check](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Requests that no connected runner can perform receive `NotExecutableInThisBuild`. |
+| `dc_executor_decisions_total{verdict,reason}` | Counts each verdict written to an `InstanceOperation`, including `Pending` with reason `Accepted` while waiting for a runner. For `Refused` verdicts, the `reason` label identifies a failed check, such as a stale enrollment or target (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), a release that fails [approval checks](#executor-approved-releases) (`ReleaseNotAllowed`), or a failed [Bootstrap input check](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Requests that no connected runner can perform receive `NotExecutableInThisBuild`. |
 | `dc_executor_operations_skipped_total{reason}` | Operations the executor left untouched because the request specifies a newer protocol (`protocol`) or an unknown action (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Attempts to write status on an `InstanceOperation` or `ExecutorEnrollment` (`kind`), by `result`: `success`, `conflict` (another writer got there first; the executor retries at once) or `error`. Occasional conflicts are normal. A sustained `error` rate means the executor cannot write status, so operations stay without a verdict; check the executor's log and its RBAC. |
 
@@ -634,9 +636,9 @@ removing the local state, after the declaration is already gone. The declaration
 
 :::note Bootstrap and upgrade refuse a half-destroyed instance
 `dcctl bootstrap` and `dcctl upgrade` over such a declaration both refuse rather than
-building half a new instance on top of half an old one. The refusal tells you to finish the
-teardown with `dcctl destroy <id>`, which is resumable, or, if you are certain nothing of the
-instance remains, to drop the declaration with `dcctl instances release <id>`, which destroys
+building half a new instance on top of half an old one. To resume the teardown, run
+`dcctl destroy <provider> <id>`. If you are certain nothing of the instance remains,
+drop the declaration with `dcctl instances release <id>`, which destroys
 nothing.
 :::
 

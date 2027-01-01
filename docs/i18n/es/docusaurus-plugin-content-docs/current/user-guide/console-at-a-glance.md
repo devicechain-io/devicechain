@@ -16,10 +16,10 @@ tendrán más sentido.
 
 ## La página de inicio
 
-Después de iniciar sesión llegas a la página de inicio. Te da la bienvenida por tu nombre y
-muestra cuántos **Dispositivos** tiene tu inquilino. Con `state:read`, también muestra cuántos están
-**En línea** y **Fuera de línea**; los dispositivos que nunca han enviado datos no cuentan en ninguno.
-Con `alarm:read`, muestra el número de alarmas activas de cada severidad. Selecciona un recuento para
+Después de iniciar sesión, la página de inicio te da la bienvenida por tu nombre. Con `device:read`
+para todo el inquilino, ves cuántos **Dispositivos** tiene. Con `state:read` para todo el inquilino,
+ves cuántos están **En línea** y **Fuera de línea**. Los que nunca han enviado datos no cuentan en ninguno.
+Con `alarm:read`, ves el número de alarmas activas de cada severidad. Selecciona un recuento para
 abrir la lista correspondiente.
 
 Debajo de los recuentos están los paneles **Alarmas activas**, **Desconexiones recientes**, **Paneles**,
@@ -108,13 +108,13 @@ incluye, la entrada dice **No disponible** y solo se puede quitar; vuelve a apar
 Todas las páginas tienen una barra de cabecera. A la izquierda indica dónde estás: la sección,
 la lista y, en una página de detalle, el registro abierto. El nombre de la lista te lleva de vuelta a ella.
 
-En el extremo derecho, el distintivo muestra el nombre del inquilino actual. Selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, el distintivo muestra su ID, que puedes copiar.
+En el extremo derecho, el distintivo muestra el nombre del inquilino. En pantallas grandes, selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, verás su ID.
 
 <GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'Acme Properties' y, debajo, el ID 'sim-acme' en letra monoespaciada con un icono para copiarlo." />
 
 Si tu inquilino ha subido un logotipo, el distintivo muestra el logotipo en lugar del icono de
 edificio.
-Si tu acceso está limitado a algunos de los clientes del inquilino, el distintivo también muestra esos clientes y tu rol, por ejemplo **Acme · viewer**.
+Si tu acceso se limita a clientes o grupos de dispositivos, el distintivo también muestra esos clientes o grupos y tus roles, por ejemplo **Acme · viewer**.
 Todo lo que ves y cambias en la consola pertenece a este inquilino. Para trabajar en
 otro inquilino, cierra sesión y elígelo al volver a iniciarla.
 

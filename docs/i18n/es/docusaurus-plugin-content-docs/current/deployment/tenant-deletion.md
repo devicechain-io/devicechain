@@ -32,7 +32,7 @@ Antes de eliminar un tenant, exporta el historial de facturación que necesites 
 | | |
 |---|---|
 | **De inmediato** | El inquilino queda deshabilitado y marcado como en eliminación, y se registra el momento de la eliminación. Se bloquean el inicio de sesión en el inquilino y los intercambios de tokens de actualización para usuarios normales; los JWT de personas ya emitidos pueden seguir siendo válidos hasta que caduquen (15 minutos desde su emisión por defecto). Se publica un evento de cancelación para las acciones automatizadas. Las nuevas conexiones de dispositivos, la nueva ingesta y el nuevo envío de comandos se rechazan en aproximadamente un minuto. |
-| **En uno o dos minutos** | Un coordinador en segundo plano empieza a recuperar los datos del inquilino de todos los sistemas de almacenamiento que los contienen, y continúa hasta que cada uno informa de que no conserva nada. |
+| **En uno o dos minutos** | Un coordinador en segundo plano empieza a borrar los datos del inquilino de todos los sistemas de almacenamiento que los contienen, y continúa hasta que cada uno informa de que no conserva nada. |
 | **Cuando todos los sistemas de almacenamiento llevan limpios toda la ventana de asentamiento** (cinco minutos por defecto) | La eliminación se registra como [borrada](#erased-signal): la plataforma respalda la afirmación de que los datos del inquilino ya no existen. El identificador sigue retenido. |
 | **Tras al menos 12 horas** | Se elimina la fila del inquilino. El registro de eliminación mantiene reservado el identificador. |
 
@@ -64,7 +64,7 @@ terminó de borrar los datos del inquilino. El identificador sigue reservado al 
 
 ## Qué se borra {#erased}
 
-Los datos de un inquilino no residen en un solo lugar, así que la recuperación pregunta a cada
+Los datos de un inquilino no residen en un solo lugar, así que el proceso de borrado consulta a cada
 sistema de almacenamiento por turno:
 
 - la **base de datos principal**, en el esquema de cada área funcional que contiene;
@@ -117,8 +117,9 @@ instantáneas en tu proveedor de nube se podan a la misma ventana mientras el cl
 marcha; si el clúster se borra antes de haberlas borrado, se quedan en el proveedor, con esos
 datos, hasta que las borres allí.
 
-**Tras una restauración**, pueden faltar identificadores usados después del punto de recuperación.
-Mantén suspendida la creación hasta conciliar el registro, las reservas y el historial de eliminaciones.
+**Tras una restauración**, pueden faltar identificadores usados por primera vez después del punto de recuperación.
+Mantén suspendida la creación hasta conciliar el registro, las reservas y el historial de
+eliminaciones del mismo almacenamiento.
 
 ### El diario de auditoría {#audit}
 
@@ -147,9 +148,9 @@ Las entradas conservadas se archivan bajo su eliminación. El campo
 filtro `tenant` de la consulta `auditEvents` de la API de administración para leer las entradas de
 esa eliminación en el diario administrativo.
 
-En la consola, abre **Administración → Auditoría** y usa el filtro de inquilino. Muestra cada eliminación
-completada como `<token> (eliminado el <fecha>)`, y al elegir una se ven las entradas conservadas de esa
-eliminación.
+En la consola, abre **Admin → Auditoría**. El filtro de inquilino carga la primera página con hasta
+1.000 eliminaciones completadas. Elige `<token> (eliminado el <fecha>)` para ver las entradas
+conservadas de esa eliminación.
 
 Si un identificador se reutilizó antes de la actualización, se rechazan los tokens de
 actualización emitidos en un segundo anterior a la creación del inquilino actual.
@@ -256,9 +257,9 @@ como error y la pasada termina bien. Por eso las [métricas de tareas
 programadas](./observability.md#maintenance-passes) que te dirían que el coordinador se ha parado
 siguen sanas todo el tiempo; responden a otra pregunta.
 
-`TenantPurgeStalled` responde a esta. Se dispara cuando la eliminación abierta más antigua lleva
-abierta más del doble de la retención de identificador configurada, bastante más allá del punto en
-que ya han transcurrido todas las esperas obligatorias. La consulta `tenantDeletions` de la API de
+`TenantPurgeStalled` se dispara cuando la eliminación abierta más antigua supera el doble del plazo
+configurado para retener el identificador y esa condición se mantiene durante 15 minutos.
+La consulta `tenantDeletions` de la API de
 administración indica entonces qué inquilino y qué sistema de almacenamiento siguen pendientes.
 Está paginada como las demás listas de la API de administración; para leer las eliminaciones
 abiertas:
@@ -298,8 +299,8 @@ sobreviviría al borrado que describe:
 - `devicechain_usermanagement_tenant_purge_completed_total`, `tenant_purge_failures_total`,
   `tenant_purge_duration_seconds` y `tenant_purge_clean_duration_seconds`: eliminaciones completadas;
   veces que el coordinador no pudo llevar una eliminación a término en una pasada (reintenta en la
-  siguiente), el tiempo hasta que termina la eliminación y el tiempo hasta
-  que el último almacén informó de que estaba limpio. La última excluye las esperas de asentamiento y
+  siguiente), el tiempo desde la solicitud de eliminación hasta que se completa y el tiempo desde la eliminación
+  hasta que el último almacén informa de que está limpio. La última excluye las esperas de asentamiento y
   de retención del identificador, así que mide el borrado en sí.
 
 Tres alertas las usan. `TenantPurgeStoreFailing` se dispara cuando un almacén lleva una hora
@@ -353,7 +354,7 @@ son el tiempo dentro de los almacenes. Excluyen tres cosas:
   llevan limpios la ventana de asentamiento, así que con los valores por defecto el tiempo desde la
   eliminación hasta `erasedAt` es la primera pasada del coordinador (se ejecuta cada minuto) más los
   16 segundos más cinco minutos. La eliminación termina 12 horas después de que el último sistema
-  quedara limpio. Ambas esperas son configuración, no trabajo.
+  quedara limpio. Puedes configurar ambas esperas.
 - **Un clúster real.** Fue un servidor de cada tipo sin replicación. Los flujos replicados, el
   almacenamiento remoto y el tráfico de otros inquilinos costarán más. Las cifras del broker y del
   almacén clave-valor deben leerse como cotas inferiores.
@@ -396,19 +397,19 @@ caduca, hasta 12 horas, y no pueden volver a conectarse cuando eso ocurre. Esta 
 **Si el servicio user-management está inaccesible, estos rechazos dejan de aplicarse** hasta que
 vuelve. Es deliberado: de lo contrario, user-management sería una dependencia estricta de la
 conectividad de los dispositivos para todos los inquilinos de la instancia. Los rechazos detienen el
-tráfico pronto para que la recuperación no persiga datos que siguen llegando. El borrado en sí no
+tráfico pronto para que el proceso de borrado no persiga datos que siguen llegando. El borrado en sí no
 depende de ellos.
 
 ### Rechazo de escrituras en la base de datos {#database-writes}
 
 La escritura en las bases de datos se rechaza por separado, y ese rechazo no depende de ningún otro
-servicio. Desde el momento en que la recuperación alcanza por primera vez la base de datos principal
+servicio. Desde el momento en que el proceso de borrado alcanza por primera vez la base de datos principal
 y la base de datos de telemetría, cada una rechaza toda escritura del inquilino eliminado, llegue
 por la API, por un flujo que consume un servicio o por un trabajo en segundo plano propio. La
 comprobación se ejecuta dentro de la misma transacción de base de datos que la escritura que
 rechaza.
 
-Esto es lo que convierte la garantía en un borrado y no en una limpieza: las filas recuperadas no
+Esto es lo que convierte la garantía en un borrado y no en una limpieza: las filas borradas no
 pueden volver para quedarse, aunque haya fallado todo lo que debía detener el tráfico antes. Una
 escritura tardía se barre de nuevo, y la eliminación no se completa hasta que las escrituras han
 cesado. Ambas bases de datos siguen rechazando las escrituras con el identificador retirado después
@@ -442,7 +443,7 @@ la transacción. La solicitud a la que pertenecía falla con un error, y el trab
 toma de un flujo se le vuelve a entregar.
 
 El rechazo cubre las dos bases de datos, que es donde viven los registros de un inquilino. El
-bróker, el almacén clave-valor y el almacén de objetos se recuperan en las mismas pasadas, pero no
+bróker, el almacén clave-valor y el almacén de objetos se purgan en las mismas pasadas, pero no
 tienen un rechazo equivalente. Un mensaje o un objeto que llegue tarde ahí se recoge en una pasada
 posterior en lugar de rechazarse, y por eso la eliminación tampoco se da por terminada hasta que
 todos ellos se han mantenido limpios durante el periodo de calma.
@@ -451,7 +452,7 @@ todos ellos se han mantenido limpios durante el periodo de calma.
 
 Los conectores de salida están cubiertos por el mismo rechazo, y es ahí donde más importa. En todos
 los demás casos, un mensaje admitido un instante demasiado tarde son datos que permanecen en la
-plataforma hasta que la recuperación llega a ellos. Un conector de salida envía los datos de un
+plataforma hasta que el proceso de borrado llega a ellos. Un conector de salida envía los datos de un
 inquilino a un sistema que tú controlas pero la plataforma no (un endpoint de webhook, un bróker
 MQTT, un tema de Kafka, una cola de SNS o SQS), y una vez enviados, ninguna pasada posterior puede
 recuperarlos. Por eso un despacho de conector para un inquilino eliminado se rechaza y se descarta,
@@ -481,16 +482,16 @@ terminado y, si no, por qué no?*, con:
 - una fila por sistema de almacenamiento que indica si ese sistema está limpio, si todavía retiene
   datos o si está reintentando tras un fallo.
 
-Esos tres estados de fila se mantienen separados a propósito. Los datos que aún se retienen no se
-liberarán hasta que alguien cambie algo, mientras que un fallo se resuelve por sí solo en el
-siguiente barrido.
+Cada barrido vuelve a intentar tanto los borrados aplazados como los fallidos. Los datos retenidos
+pueden desaparecer a medida que avanza la eliminación. Un fallo de almacenamiento puede persistir
+durante varios barridos.
 
 Algunos sistemas añaden una nota breve a una línea limpia, indicando lo que *decidieron no* revisar:
 por ejemplo, una base de datos de telemetría que no existe en esta instancia, o las cachés internas
 que una eliminación exime deliberadamente. Una nota es una aclaración sobre «limpio», no un problema
 sobre el que haya que actuar.
 
-Las eliminaciones completadas están en **Administración → Eliminaciones**, no en la página de un
+Las eliminaciones completadas están en **Admin → Inquilinos → Eliminaciones de inquilinos**, no en la página de un
 inquilino. Al completarse una eliminación se elimina el inquilino, así que una eliminación terminada
 ya no tiene página de inquilino donde aparecer. Esa lista, a nivel de instancia, es el registro
 duradero: el identificador, cuándo se solicitó, cuándo se completó, cuánto se borró y qué informó

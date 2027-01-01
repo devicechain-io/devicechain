@@ -64,7 +64,7 @@ webhook 投递通过以下方式加固：
 
 - **类型**（`mqtt`、`kafka`、`aws_sns`、`aws_sqs`）；
 - 对应类型的**目标配置**：消息代理地址、主题、队列或 ARN，以及 QoS、TLS 等选项；
-- 可选**凭据**，通过句柄引用。值写入密钥存储，**绝不返回明文**，与通知渠道密钥完全相同。
+- 可选**凭据**，通过句柄引用。值写入密钥存储，**绝不返回明文**，与通知渠道密钥完全相同。如果连接器持有已存储凭据，更改类型或凭据目标时必须在同一请求中发送 `secret`；省略时将返回 `SECRET_RESUPPLY_REQUIRED`。请重新提供凭据，或使用 `secret: null` 删除凭据。使用 `dcctl product apply` 更改目标前，请设置清单中的凭据句柄。仅修改主题、QoS 或身份字段时会保留凭据。
 
 由于连接器属于租户，一个租户绝不会看到或使用另一个租户的连接器发送。
 
@@ -88,7 +88,7 @@ webhook 投递通过以下方式加固：
 - **SNS 和 SQS** 的端点覆盖值与其他目标一样被检查。没有覆盖值时，连接器访问 AWS 区域端点，该端点也接受检查。
 - **不会读取服务自身环境。** 它不使用代理变量（`HTTPS_PROXY`、`ALL_PROXY` 等）、`AWS_*` 变量、AWS 配置文件或 Pod 云身份。连接器只到达其指定目标，使用自身携带的凭据。
 
-要允许连接器访问私有目标，运维人员在 `instance.config.infrastructure.egress.allowedDestinations` 下，为每个地址添加独立的 `/32`。私有目标包括集群内消息代理、**Amazon MSK**、**Amazon MQ**，以及通过**启用私有 DNS 的接口 VPC 端点**访问的 SNS/SQS；后者会使默认区域名称也解析为私有地址。接口端点在每个可用区都有一个地址，每个地址都需要自己的条目。允许规则适用于**所有租户、所有连接器和 webhook**，而不仅是添加它时针对的那个对象。
+要允许连接器访问私有目标，运维人员在 `instance.config.infrastructure.egress.allowedDestinations` 下，添加 CIDR 前缀。请为每个地址单独添加一条规则，IPv4 用 `/32`，IPv6 用 `/128`。私有目标包括集群内消息代理、**Amazon MSK**、**Amazon MQ**，以及通过**启用私有 DNS 的接口 VPC 端点**访问的 SNS/SQS；后者会使默认区域名称也解析为私有地址。接口端点在每个可用区都有一个地址。允许规则适用于**所有租户、所有连接器和 webhook**，而不仅是添加它时针对的那个对象。
 
 在**本地开发集群**（kind、minikube、k3d、Docker Desktop 或 Rancher Desktop）上，`dcctl bootstrap` 和 `dcctl upgrade` 支持 `--dev-allow-egress <地址或 CIDR>`（可重复，也可用逗号分隔），让 webhook 或连接器访问你本机或局域网上的服务。它仅用于开发：dcctl 在任何其他集群上都会拒绝它；它会记录在实例上，使后续升级保留该设置；`dcctl instances` 会列出它（`DEV EGRESS ALLOWED`）；每个使用它的服务在启动时都会记录一条警告。请只写你需要的单个地址或较窄的范围。**无论你列出什么，云元数据地址、环回、链路本地和组播范围始终保持阻止**，与其重叠的条目会被拒绝。只接受地址和 CIDR，不接受名称，因为检查针对的是解析后的地址。`dcctl upgrade --dev-allow-egress none` 可将其移除。真实部署请使用上面的 `allowedDestinations`。 仅限本地集群的检查读取的是 kube 上下文名称，因此它只是防止失误的护栏，而不是强制手段。`10.0.0.0/8` 或 `172.16.0.0/12` 这类宽泛条目还会向所有租户开放集群自身的 Pod、Service 和节点网段，请列出具体主机。
 
@@ -118,5 +118,3 @@ outbound-connectors 服务在**独立进程**中运行，与 event-processing �
 - **[事件处理与告警](./event-processing.md)**：规则和动作的编写位置。
 - **[架构](./architecture.md)**：outbound-connectors 在服务体系中的位置。
 - 凭据保存在[密钥处理](./architecture.md#secret-handling)介绍的加密**密钥存储**中。
-
-如果连接器持有已存储凭据，更改类型或凭据目标时必须在同一请求中发送 `secret`；省略时将返回 `SECRET_RESUPPLY_REQUIRED`。请重新提供凭据，或使用 `secret: null` 删除凭据。使用 `dcctl product apply` 更改目标前，请设置清单中的凭据句柄。主题、QoS 和身份字段的编辑会保留凭据。

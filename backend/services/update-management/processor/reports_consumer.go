@@ -118,7 +118,8 @@ func NewUpdateReportsMetrics(ms *core.Microservice) UpdateReportsMetrics {
 		reports: ms.NewCounterVec("update_reports_total",
 			"Update progress and inventory reports from devices, by the report kind (progress or inventory) and the verdict the update state machine gave: "+
 				"APPLIED, or why it was not (DUPLICATE, STALE_ATTEMPT, DIGEST_MISMATCH, REGRESSION, UNCONFIRMED, LATE, "+
-				"CONFLICT, UNKNOWN_ASSIGNMENT, ...). A rising non-applied rate from one fleet is a device-side bug. "+
+				"CONFLICT, UNKNOWN_ASSIGNMENT, ...). DUPLICATE is a harmless retry. Check which other verdicts are "+
+				"rising in a fleet for signs of a device-side bug. "+
 				"Inventory reports routinely answer UNKNOWN_ASSIGNMENT or UNCONFIRMED when a device reconnects with nothing to do, "+
 				"so judge a fleet on kind=progress.",
 			[]string{"verdict", "kind"}),
@@ -129,12 +130,12 @@ func NewUpdateReportsMetrics(ms *core.Microservice) UpdateReportsMetrics {
 			[]string{"result"}),
 		rejected: ms.NewCounterVec("update_reports_rejected_total",
 			"Device messages on the device-reports channel that update-management refused before applying: malformed "+
-				"(did not decode), unattributable (no tenant or device in the subject), throttled (a sync inside "+
-				"the per-device cooldown) and device_disabled (an operator has disabled the device).",
+				"(did not decode), unattributable (no tenant or device in the subject), throttled (a sync during its per-device "+
+				"cooldown or a download request over its per-device limit) and device_disabled (an operator has disabled the device).",
 			[]string{"reason"}),
 		expired: ms.NewCounterVec("update_attempts_expired_total",
-			"Update attempts the deadline sweep moved because the device went quiet: timed_out before installation "+
-				"was reported started, unknown during installation or reboot.",
+			"Update attempts the deadline sweep moved because the device went quiet: TIMED_OUT before installation "+
+				"was reported started, UNKNOWN during installation or reboot.",
 			[]string{"state"}),
 		DesiredFailures: ms.NewCounter("update_desired_publish_failures_total",
 			"Update assignments, download grants and cancels that could not be put on a device's desired channel. "+

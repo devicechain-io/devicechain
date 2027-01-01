@@ -82,7 +82,7 @@ echo "exit status: $?"
 - **日志行只提供信息，从不做决定。** 日志行有上限；输出很多时，最旧的日志行可能在慢速读取方取走之前被丢弃。
 - **进度会被合并。** 当某个阶段报告进度的速度快于事件流被写出或读取的速度时，同一指标的较新值会替换尚未写出的值，因此中间值可能被跳过。阶段结束前报告的最后一个值总会送达，并且早于它的 `step.finished` 或 `step.failed`。
 - **其他任何类型的事件都不会被丢弃。**
-- **在运行开始前就被拒绝的命令**（例如标志相互冲突）只写出一行：一个 `run.summary`，其 `outcome` 为 `failed`，`failed_step` 为 `install.inputs`，`partial_state` 为 `none_observed`。
+- **JSON 流开启后出现输入错误**时，命令只输出一个 `run.summary`，其 `outcome` 为 `failed`，`failed_step` 为 `install.inputs`，`partial_state` 为 `none_observed`。如果你同时指定 `--output json` 和 `--ui tui`，命令会在流开启前失败，不输出任何事件。
 - **宽松地读取。** 后续版本可能在 `dcctl.install.events/v1` 中增加事件类型和字段；请跳过不认识的内容。会破坏读取方的变更将使用新的模式名称。
 
 ## 机密 {#secrets}

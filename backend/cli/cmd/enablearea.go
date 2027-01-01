@@ -44,9 +44,10 @@ the instance is already on, and waits for every area to be ready. The next
 It does not move the instance's version. It refuses when this dcctl belongs to a
 different release than the instance's services, because it would apply this
 release's chart and infrastructure configuration under the old images; upgrade
-the instance first. It needs 'tofu' on PATH and this
-machine's state for the instance. The only credential it creates is an
-area-bound area's own mint credential (automation's), in a Secret of its own.
+the instance first. It needs 'tofu' on PATH and this machine's state for
+the instance. It can create a database login and store its password in a Secret
+for each area that needs one. Automation also gets its own mint credential in a
+separate Secret.
 
 Asking for an area the instance already runs is not an error. When every area
 named is already declared and the instance's last run ended Ready, nothing is
@@ -60,10 +61,10 @@ versioning policy, which also covers opting in to the automation area and using
 its automationInfo query. Intent promotion review and activation remain in
 Preview. Intent activation is unavailable in v2.0.
 
-To take an area out again, see 'dcctl disable-area'. It is limited to the areas
-that keep their data in a schema of their own. Automation is the only area
-that meets this condition today. Every other area stays, because it may hold data,
-and removing it would leave that data with nothing serving it.`,
+To take an area out again, see 'dcctl disable-area'. Only automation can be
+disabled today. It has its own database login and mint credential and keeps its
+data in its own schema. Every other area stays, because it may hold data, and
+removing it would leave that data with nothing serving it.`,
 	Example: `  # Add the outbound connectors area to an instance
   dcctl enable-area local devicechain outbound-connectors
 
@@ -102,7 +103,7 @@ and removing it would leave that data with nothing serving it.`,
 func init() {
 	enableAreaCmd.Flags().StringVar(&enableAreaKubeContext, "kube-context", "", "kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)")
 	enableAreaCmd.Flags().BoolVar(&enableAreaDryRun, "dry-run", false, "print what would happen without changing anything")
-	enableAreaCmd.Flags().StringVar(&enableAreaEscrowFile, "escrow-file", "", "where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on")
+	enableAreaCmd.Flags().StringVar(&enableAreaEscrowFile, "escrow-file", "", "where this instance's root-key escrow artifact lives (default: recorded path, otherwise ~/.devicechain/escrow/<instance>-rootkey.escrow). dcctl checks the header against the running key. Set DCCTL_ESCROW_PASSPHRASE to verify the key inside or create a missing file")
 
 	rootCmd.AddCommand(enableAreaCmd)
 }

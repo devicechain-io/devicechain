@@ -341,7 +341,7 @@ In the console, quiet hours are edited on the **Monitor → Notification policie
 
 ## Delivery ledger {#delivery-ledger}
 
-Every attempt to send an alarm's notification through a channel is recorded in the tenant's **delivery ledger**, so "was this alarm actually paged, to whom, and why not?" has an answer. Query it with `notificationAttempts` (requires `notification:read`):
+Use the tenant's **delivery ledger** to check the recipients and outcome of each recorded notification attempt. A full queue or a failed write can leave gaps. Query it with `notificationAttempts` (requires `notification:read`):
 
 ```graphql
 query {
@@ -354,7 +354,7 @@ query {
 }
 ```
 
-Each record is one try, newest first. A channel allowed three tries that failed twice and then delivered leaves three records: `FAILED` (attempt 1), `FAILED` (attempt 2) and `SENT` (attempt 3). Filter by `alarmToken`, `channelToken` or `status`, and by time with `since` and `until` (RFC 3339).
+Each record is one try, newest first. A channel allowed three tries that failed twice and then delivered normally leaves three records: `FAILED` (attempt 1), `FAILED` (attempt 2) and `SENT` (attempt 3). Filter by `alarmToken`, `channelToken` or `status`, and by time with `since` and `until` (RFC 3339).
 
 | `status` | Meaning |
 | --- | --- |
@@ -381,6 +381,6 @@ Three properties to keep in mind:
 2. **Create a policy** whose rules map the severities you care about to that channel.
 3. **Raise a real alarm.** Trip a detection rule on a test device (see [Event Processing & Alarms](../concepts/event-processing.md)) and confirm the email or webhook call arrives.
 4. **Inspect delivery state.** The service keeps a read-only per-alarm record of what it has done. Query `notificationStatesByAlarmToken(alarmTokens: [...])`, or search with `notificationStates`. Check `firstNotifiedAt` and `notifyCount`, and, once the alarm has sat unacknowledged past the escalation window, `escalationLevel`.
-5. **Read the delivery ledger.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` lists every attempt for the alarm with its outcome. A `FAILED` or `REFUSED` record carries `errorCode` and the provider's `errorMessage`; see [Delivery ledger](#delivery-ledger).
+5. **Read the delivery ledger.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` lists up to 20 recorded attempts for the alarm, newest first. Increase `pageNumber` to see older attempts. A `FAILED` or `REFUSED` record carries `errorCode` and the provider's `errorMessage`; see [Delivery ledger](#delivery-ledger).
 
 Acknowledging or clearing the alarm stops further escalation. The state row records `acknowledgedAt`/`clearedAt` alongside the notification history. If the alarm clears and its condition returns, the platform re-opens the same alarm, and its state row starts over for the new cycle: escalation runs again until that cycle is acknowledged or cleared.

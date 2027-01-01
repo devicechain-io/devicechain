@@ -38,7 +38,7 @@ DeviceChain 由一组基于共享核心库协作的微服务组成：
 | --- | --- |
 | **event-sources** | 可插拔的入站传输（目前支持 MQTT 和 HTTP；计划支持 WebSocket），将原始设备消息解码并送入处理流水线。 |
 | **sparkplug-ingest** _（可选启用）_ | [Eclipse Sparkplug B](./concepts/sparkplug.md) 主机应用。它接入现有的 Sparkplug MQTT 环境，将数据送入同一流水线，并根据上线/离线握手确定设备在线状态。 |
-| **lwm2m-ingest** _（可选启用）_ | 通过 DTLS 终止 CoAP/UDP 连接的 [OMA LwM2M](./concepts/lwm2m.md) 服务器。它使用每台设备的预共享密钥身份进行认证，并根据注册生命周期确定在线状态。 |
+| **lwm2m-ingest** _（可选启用）_ | 通过 DTLS 终止 CoAP/UDP 连接的 [OMA LwM2M](./concepts/lwm2m.md) 服务器。它使用每台设备的预共享密钥身份或已注册的 X.509 客户端证书（预览）进行认证，并根据注册生命周期确定在线状态。 |
 | **device-management** | 管理设备、设备类型、支持版本管理的设备配置文件、关系图、告警对象及其生命周期、事件解析，以及由配置文件声明、由平台下发到每台设备的设备配置。 |
 | **event-processing** | 处理已解析事件的检测与动作流水线。它运行流式规则（阈值、持续时间、重复、变化率、缺失、连接状态、窗口聚合、区域关联），在事件重放时产生相同结果，并执行自动响应（触发告警、发送命令和调用出站连接器）。检测在此运行；它触发的告警对象仍由 device-management 管理。 |
 | **event-management** | 将已解析事件持久化到 TimescaleDB，并提供时序查询，包括通过 graphql-ws 桥接提供的实时订阅。 |

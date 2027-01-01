@@ -39,7 +39,7 @@ To unassign, click **Unassign** on a row. The device's future events stop being 
 
 ## Assign a device (GraphQL) {#assign-a-device-graphql}
 
-An assignment is a relationship edge of the reserved **`assigned`** type. This is a built-in tracked type, provisioned automatically per tenant on first use. Create one with the bulk mutation, addressing source and target by `(type, token)`:
+An assignment is a relationship edge of the reserved **`assigned`** type. This is a built-in tracked type, provisioned automatically per tenant on first use. Create one with the bulk mutation, addressing source and target by `(type, token)`. For each assignment, replace `3f1c…` with a new UUID.
 
 ```graphql
 mutation {

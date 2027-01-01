@@ -165,7 +165,7 @@ de error de la página de inicio de sesión para revisar el ID del cliente y la 
 
 Después de actualizar, usa solo la nueva versión de dcctl para la consola del proveedor.
 
-Usa el dcctl v2.0 correspondiente a la instalación publicada con dcctl. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
+Si instalaste el proveedor con dcctl, usa la versión de dcctl que coincida con la que tiene instalada ahora el proveedor. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

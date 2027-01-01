@@ -82,9 +82,9 @@ Re-issuing with a token already in use does not create a second command; you get
 back unchanged. That makes a retry after a network failure safe. It matters because a command
 is a physical actuation, and a dropped response must not reboot a device twice.
 
-This replay applies only to commands **you** own. If the token is held by a command the
-platform minted for a batch, you get `TOKEN_IN_USE` instead. Handing you another device's
-actuation as though it were your own would be worse than saying no.
+Choose a unique token for each new command. A direct retry matches any non-batch command
+with that token in your tenant, even if someone else created it. If a batch command holds the
+token, you get `TOKEN_IN_USE`.
 
 ## When an enqueue is refused {#when-an-enqueue-is-refused}
 
@@ -116,7 +116,7 @@ change.
 | `COMMAND_NAME_TOO_LONG` | The command name is over 128 bytes. | No |
 | `EXPIRES_AT_INVALID` | `expiresAt` is not an RFC3339 timestamp. | No |
 | `DELIVERY_OPTION_INVALID` / `DELIVERY_OPTION_NOT_APPLICABLE` | `deliveryMode` or `maxAttempts` is not a value the platform knows, or the device is not on the [HTTP pull command channel](../concepts/commands.md#http-command-pull), the only one they apply to. | No |
-| `TOKEN_IN_USE` | The token is held by a command you do not own — in practice one the platform minted for a batch. | No — pick another token |
+| `TOKEN_IN_USE` | A batch command holds the token, or you tried to reissue a command with a token already in use for something else. | No — pick another token |
 | `COMMAND_REJECTED` | A rejection arrived carrying no classification. | No |
 
 The list is open. Treat a code you do not recognize as a refusal you cannot classify, never
@@ -149,7 +149,7 @@ query {
   commands(criteria: {
     pageNumber: 1, pageSize: 50,
     deviceToken: "sensor-001",
-    statuses: ["HELD", "PARKED", "SENT"]
+    statuses: ["QUEUED", "HELD", "PARKED", "SENT"]
   }) {
     results { token name status queuedTime }
     pagination { totalRecords }
@@ -159,6 +159,7 @@ query {
 
 Use `statuses` when you care about a set. "Everything still in flight for this device" is:
 
+- `QUEUED` — waiting for dispatch.
 - `HELD` — withheld because the device is away, or because it is disabled.
 - `PARKED` — published to a device that turned out not to be awake.
 - `SENT` — dispatched and unanswered.
@@ -253,8 +254,8 @@ with the devices [assigned](./managing-assignments.md) to those customers:
   assigned to when it was sent, so reassigning the device later does not move the commands already
   sent to it. Commands sent before your instance recorded this are not shown to such a member.
 - **Sending.** With `command:write`, the member can send a command to a device that is assigned to
-  one of its customers now. Any other device is refused with `DEVICE_NOT_FOUND`, worded exactly as
-  for a device that does not exist, whatever else would have been wrong with the command.
+  one of its customers now. The device check returns `DEVICE_NOT_FOUND` for both out-of-scope
+  and missing devices. You may see an input error such as invalid JSON first.
 - **Holds.** `deviceCommandHold` answers for a device assigned to one of the member's customers now,
   counting every command held for it. Any other device fails with `NOT_FOUND`.
 - **Everything else** fails with `FORBIDDEN`: cancelling, and every fleet command operation.
@@ -289,8 +290,9 @@ of a physical actuation.
 `drainableCommands` is the read those transports do first. It is gated on **`command:claim`**,
 the same authority as `markCommandSent`, rather than a fourth one of its own: a caller entitled
 to claim a device's commands is exactly the caller entitled to find out which ones there are to
-claim. Given a device token, it returns the commands still waiting for that device — `HELD` and
-`PARKED`, minus anything already past its expiry horizon — **oldest first**, bounded by `limit`.
+claim. Given a device token, it returns eligible `HELD` and `PARKED` commands **oldest first**,
+up to `limit`. It skips expired commands, commands outside their dispatch window and commands
+for disabled devices.
 An absent or non-positive `limit` gives 32, and 1000 is the ceiling.
 
 For commands that must run in sequence, [wait for each result before sending the next

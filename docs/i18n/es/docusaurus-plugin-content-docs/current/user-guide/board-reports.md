@@ -30,7 +30,7 @@ Elige **Supervisión → Informes de paneles**. Ves los informes que has configu
 | **Propietario** | La persona con cuyos permisos se lee el informe. |
 | **Programación** | Cuándo se envía, en la zona horaria del propio informe. |
 | **Próximo envío** | La próxima vez que se envía, en tu zona horaria. Un guion significa que no hay nada previsto. |
-| **Estado** | **Activo**, **En pausa** o **Hay que guardarlo de nuevo** (consulta [más abajo](#renew)). **Detenido para ti** significa que no lo recibes. |
+| **Estado** | **Activo**, **En pausa**, **En pausa por un administrador** o **Hay que guardarlo de nuevo** (consulta [más abajo](#renew)). **Detenido para ti** significa que no lo recibes. |
 
 <GuideShot id="board-reports-list" alt="La página Informes de paneles con un informe, Lobby climate, weekly, del panel lobby-climate. Muestra la dirección del propietario, la programación de los lunes a las 07:00 (America/Chicago), el próximo envío y una insignia de activo, con un botón de menú al final de la fila. Arriba a la derecha hay un botón para crear un informe." />
 
@@ -68,7 +68,7 @@ Un informe funciona con el permiso de su propietario, que dura 180 días desde l
 
 ## Por qué alguien no lo recibió {#history}
 
-Elige **Historial** en el menú del informe. Muestra los envíos de los últimos 90 días, qué ocurrió con cada uno y una línea por destinatario. Tras una interrupción se añaden los envíos que no se hicieron, como máximo los de los últimos 31 días, y solo el más reciente tiene líneas de destinatarios.
+Si eres el propietario del informe o tienes tanto `member:write` como `report:write`, puedes elegir **Historial** en el menú del informe. Muestra los envíos de los últimos 90 días, qué ocurrió con cada uno y una línea por destinatario. Tras una interrupción se añaden los envíos que no se hicieron, como máximo los de los últimos 31 días, y solo el más reciente tiene líneas de destinatarios.
 
 | Estado | Qué ocurrió |
 | --- | --- |

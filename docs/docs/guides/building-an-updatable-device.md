@@ -79,7 +79,7 @@ mkdir -p "$ROOT/slots/a" && cp bin/ota-device "$ROOT/slots/a/"
 
 On Windows, build `ota-device.exe`; the launcher expects that name.
 
-Put the signer's public key in a trust file, then start the device under the launcher:
+Put the signer's public key in a trust file, replace `<credentialId>`, brackets included, with your device's credential id, and start the device under the launcher:
 
 ```bash
 openssl pkey -in signer.pem -pubout -out trust.pem

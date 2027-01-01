@@ -29,6 +29,15 @@ type Documents = {
     "\n  mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {\n    deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)\n  }\n": typeof types.DeleteBuildingDocument,
     "\n  mutation PlaceDevice($request: PlaceDeviceRequest!) {\n    placeDevice(request: $request)\n  }\n": typeof types.PlaceDeviceDocument,
     "\n  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {\n    unplaceDevice(request: $request)\n  }\n": typeof types.UnplaceDeviceDocument,
+    "\n  query DevicesToLocate($criteria: DeviceSearchCriteria!) {\n    devices(criteria: $criteria) {\n      results {\n        token\n        name\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n": typeof types.DevicesToLocateDocument,
+    "\n  query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {\n    buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {\n      token\n      version\n      status\n      room\n      position {\n        x\n        y\n      }\n      accuracy\n      fixTime\n    }\n  }\n": typeof types.BuildingReportedPositionsDocument,
+    "\n  query RuleRooms($token: String!) {\n    publishedBuilding(token: $token) {\n      building {\n        publishedVersion\n      }\n      floors {\n        key\n        name\n        z\n        height\n        rooms {\n          key\n          name\n          polygon {\n            x\n            y\n          }\n        }\n      }\n      roomFences {\n        roomKey\n        roomName\n        fenceToken\n      }\n    }\n  }\n": typeof types.RuleRoomsDocument,
+    "\n  query RoomRules($token: String!) {\n    buildingDraft(token: $token) {\n      roomRules\n    }\n  }\n": typeof types.RoomRulesDocument,
+    "\n  query PreviewBuildingPublication($token: String!, $expectedUpdatedAt: String!) {\n    previewBuildingPublication(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {\n      roomKey\n      geometry\n      fenceToken\n      geometryDigest\n      frameId\n      frameToken\n      frameRevision\n      fenceSetVersion\n    }\n  }\n": typeof types.PreviewBuildingPublicationDocument,
+    "\n  mutation BindRoomFence($request: RoomFenceRequest!) {\n    bindRoomFence(request: $request) {\n      token\n    }\n  }\n": typeof types.BindRoomFenceDocument,
+    "\n  mutation RetireRoomFence($request: RoomFenceRequest!) {\n    retireRoomFence(request: $request)\n  }\n": typeof types.RetireRoomFenceDocument,
+    "\n  mutation PublishBuildingRooms($token: String!, $expectedUpdatedAt: String!, $expectedEpoch: ID!, $roomConfirmations: [ZoneConfirmation!]) {\n    publishBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt, expectedEpoch: $expectedEpoch, roomConfirmations: $roomConfirmations) {\n      version\n    }\n  }\n": typeof types.PublishBuildingRoomsDocument,
+    "\n  query RoomOwner($token: String!) {\n    geoFencesByToken(tokens: [$token]) {\n      roomOwner {\n        buildingToken\n        buildingName\n        roomName\n        floorName\n      }\n    }\n  }\n": typeof types.RoomOwnerDocument,
 };
 const documents: Documents = {
     "\n  query Buildings($criteria: PaginationInput!) {\n    buildings(criteria: $criteria) {\n      results {\n        token\n        name\n        updatedAt\n        publishedVersion\n        placementEpoch\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.BuildingsDocument,
@@ -45,6 +54,15 @@ const documents: Documents = {
     "\n  mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {\n    deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)\n  }\n": types.DeleteBuildingDocument,
     "\n  mutation PlaceDevice($request: PlaceDeviceRequest!) {\n    placeDevice(request: $request)\n  }\n": types.PlaceDeviceDocument,
     "\n  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {\n    unplaceDevice(request: $request)\n  }\n": types.UnplaceDeviceDocument,
+    "\n  query DevicesToLocate($criteria: DeviceSearchCriteria!) {\n    devices(criteria: $criteria) {\n      results {\n        token\n        name\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n": types.DevicesToLocateDocument,
+    "\n  query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {\n    buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {\n      token\n      version\n      status\n      room\n      position {\n        x\n        y\n      }\n      accuracy\n      fixTime\n    }\n  }\n": types.BuildingReportedPositionsDocument,
+    "\n  query RuleRooms($token: String!) {\n    publishedBuilding(token: $token) {\n      building {\n        publishedVersion\n      }\n      floors {\n        key\n        name\n        z\n        height\n        rooms {\n          key\n          name\n          polygon {\n            x\n            y\n          }\n        }\n      }\n      roomFences {\n        roomKey\n        roomName\n        fenceToken\n      }\n    }\n  }\n": types.RuleRoomsDocument,
+    "\n  query RoomRules($token: String!) {\n    buildingDraft(token: $token) {\n      roomRules\n    }\n  }\n": types.RoomRulesDocument,
+    "\n  query PreviewBuildingPublication($token: String!, $expectedUpdatedAt: String!) {\n    previewBuildingPublication(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {\n      roomKey\n      geometry\n      fenceToken\n      geometryDigest\n      frameId\n      frameToken\n      frameRevision\n      fenceSetVersion\n    }\n  }\n": types.PreviewBuildingPublicationDocument,
+    "\n  mutation BindRoomFence($request: RoomFenceRequest!) {\n    bindRoomFence(request: $request) {\n      token\n    }\n  }\n": types.BindRoomFenceDocument,
+    "\n  mutation RetireRoomFence($request: RoomFenceRequest!) {\n    retireRoomFence(request: $request)\n  }\n": types.RetireRoomFenceDocument,
+    "\n  mutation PublishBuildingRooms($token: String!, $expectedUpdatedAt: String!, $expectedEpoch: ID!, $roomConfirmations: [ZoneConfirmation!]) {\n    publishBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt, expectedEpoch: $expectedEpoch, roomConfirmations: $roomConfirmations) {\n      version\n    }\n  }\n": types.PublishBuildingRoomsDocument,
+    "\n  query RoomOwner($token: String!) {\n    geoFencesByToken(tokens: [$token]) {\n      roomOwner {\n        buildingToken\n        buildingName\n        roomName\n        floorName\n      }\n    }\n  }\n": types.RoomOwnerDocument,
 };
 
 /**
@@ -103,6 +121,42 @@ export function graphql(source: "\n  mutation PlaceDevice($request: PlaceDeviceR
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {\n    unplaceDevice(request: $request)\n  }\n"): typeof import('./graphql').UnplaceDeviceDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query DevicesToLocate($criteria: DeviceSearchCriteria!) {\n    devices(criteria: $criteria) {\n      results {\n        token\n        name\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n"): typeof import('./graphql').DevicesToLocateDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {\n    buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {\n      token\n      version\n      status\n      room\n      position {\n        x\n        y\n      }\n      accuracy\n      fixTime\n    }\n  }\n"): typeof import('./graphql').BuildingReportedPositionsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query RuleRooms($token: String!) {\n    publishedBuilding(token: $token) {\n      building {\n        publishedVersion\n      }\n      floors {\n        key\n        name\n        z\n        height\n        rooms {\n          key\n          name\n          polygon {\n            x\n            y\n          }\n        }\n      }\n      roomFences {\n        roomKey\n        roomName\n        fenceToken\n      }\n    }\n  }\n"): typeof import('./graphql').RuleRoomsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query RoomRules($token: String!) {\n    buildingDraft(token: $token) {\n      roomRules\n    }\n  }\n"): typeof import('./graphql').RoomRulesDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query PreviewBuildingPublication($token: String!, $expectedUpdatedAt: String!) {\n    previewBuildingPublication(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {\n      roomKey\n      geometry\n      fenceToken\n      geometryDigest\n      frameId\n      frameToken\n      frameRevision\n      fenceSetVersion\n    }\n  }\n"): typeof import('./graphql').PreviewBuildingPublicationDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation BindRoomFence($request: RoomFenceRequest!) {\n    bindRoomFence(request: $request) {\n      token\n    }\n  }\n"): typeof import('./graphql').BindRoomFenceDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation RetireRoomFence($request: RoomFenceRequest!) {\n    retireRoomFence(request: $request)\n  }\n"): typeof import('./graphql').RetireRoomFenceDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation PublishBuildingRooms($token: String!, $expectedUpdatedAt: String!, $expectedEpoch: ID!, $roomConfirmations: [ZoneConfirmation!]) {\n    publishBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt, expectedEpoch: $expectedEpoch, roomConfirmations: $roomConfirmations) {\n      version\n    }\n  }\n"): typeof import('./graphql').PublishBuildingRoomsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query RoomOwner($token: String!) {\n    geoFencesByToken(tokens: [$token]) {\n      roomOwner {\n        buildingToken\n        buildingName\n        roomName\n        floorName\n      }\n    }\n  }\n"): typeof import('./graphql').RoomOwnerDocument;
 
 
 export function graphql(source: string) {

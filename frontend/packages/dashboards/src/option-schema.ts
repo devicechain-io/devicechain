@@ -61,8 +61,9 @@ interface OptionSpecBase {
 // simply falls back. `command-vocabulary` picks a device command and bakes its key, label and
 // parameters together; `slot-target` picks one of the dashboard's slots; `basemap` marks the
 // raster tile source/credit pair; `device-type` picks a device type from the tenant's catalogue and
-// stores its token (on a string option, or a string field of a list item).
-export const HOST_OPTION_CONTROLS = ['command-vocabulary', 'slot-target', 'basemap', 'device-type'] as const;
+// stores its token (on a string option, or a string field of a list item); `building-token` (Preview)
+// picks a building and stores its token alone.
+export const HOST_OPTION_CONTROLS = ['command-vocabulary', 'slot-target', 'basemap', 'device-type', 'building-token'] as const;
 export type HostOptionControl = (typeof HOST_OPTION_CONTROLS)[number];
 
 export interface StringOptionSpec extends OptionSpecBase {

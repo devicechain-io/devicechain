@@ -1,5 +1,5 @@
 {{/*
-Alerting rules for the automation area: the SHADOW intent reconciler and the broker boundary it
+Alerting rules for the automation area: the intent reconciler and the broker boundary it
 runs behind.
 
 A Prometheus-Operator PrometheusRule CRD, gated on metrics.enabled + metrics.alerts AND on the
@@ -8,10 +8,9 @@ full profile, or --enable-area automation), and a rule over series nobody export
 and never fires while looking present and healthy. Every expression is scoped to THIS instance's
 namespace.
 
-WHAT THE RECONCILER IS. Every 15 seconds each automation pod makes a pass: it claims the published
-intents that are due and evaluates each one, which only reads device-management and records what
-the intent would do. No intent acts on a device in this release, so nothing here is a device left
-in the wrong state. Each alert is the record going stale, or wrong, with nobody looking.
+Each automation pod checks for due published intents every 15 seconds. Evaluation reads
+device-management and records what an intent would do. A separate task confirms permits every
+minute. With execution enabled, device-management can start approved bulk changes.
 
 THE SERIES, every one at zero from the pod's start:
 
@@ -145,7 +144,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationsstalled"
             summary: "Intent evaluations are failing more often than they complete"
-            description: "For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent."
+            description: "For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. With execution enabled, approved intents can start bulk changes. Check their permits and any changes in progress. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent."
+            # runbook_summary_es: Las evaluaciones de intenciones fallan más veces de las que se completan
+            # runbook_description_es: Desde hace al menos 30 minutos, en la última hora han fallado más evaluaciones de intenciones de las que se han completado. El estado y los planes de las intenciones publicadas están quedando obsoletos. Si la ejecución está habilitada, las intenciones aprobadas pueden iniciar cambios masivos. Revisa sus permisos y los cambios en curso. Desglosa devicechain_automation_intent_evaluations_total por outcome y code. SEAM_NO_ANSWER, SEAM_BUSY y SEAM_TIMEOUT indican que device-management está inaccesible, sobrecargado o lento (devicechain_automation_intent_seam_calls_total identifica la llamada). SEAM_UNSERVED indica que responde una versión anterior de device-management hasta que termine la actualización. NO_SEAM indica que el pod de automation arrancó sin una credencial válida para device-management. Corrígela y reinicia el pod. EVALUATION_DEADLINE indica que se agotan los cuatro minutos de evaluación. READINESS_UNKNOWN indica que device-management no pudo determinar si el inquilino podía iniciar un cambio masivo. El resultado error indica que la base de datos de automation rechazó una lectura o escritura. Busca el inquilino y la intención en el registro de automation.
+            # runbook_summary_zh-CN: 意图评估失败次数超过完成次数
+            # runbook_description_zh-CN: 过去一小时内，意图评估失败次数超过完成次数，这一情况已持续至少 30 分钟。已发布意图的状态和计划正在过时。启用执行后，已获批准的意图可以发起批量更改。请你检查执行许可和正在进行的更改。按 outcome 和 code 查看 devicechain_automation_intent_evaluations_total。SEAM_NO_ANSWER、SEAM_BUSY 和 SEAM_TIMEOUT 分别表示 device-management 无法访问、过载或响应缓慢（可从 devicechain_automation_intent_seam_calls_total 找到具体调用）。SEAM_UNSERVED 表示仍由旧版 device-management 应答，升级完成后即恢复。NO_SEAM 表示 automation Pod 启动时缺少可用的 device-management 凭据，修复后请重启该 Pod。EVALUATION_DEADLINE 表示评估用尽了四分钟时限。READINESS_UNKNOWN 表示 device-management 无法确定该租户能否发起批量更改。结果为 error 表示 automation 自身的数据库拒绝了读写请求。请在 automation 日志中查找租户和意图。
         - alert: IntentReconcilerBacklogged
           expr: |
             max(devicechain_automation_intent_oldest_due_seconds{namespace="{{ $ns }}"}) > 300

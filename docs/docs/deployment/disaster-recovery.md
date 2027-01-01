@@ -33,10 +33,9 @@ This split is not a policy imposed on one database; it is how the platform alrea
 
 No write spans both stores, so there is nothing to keep transactionally consistent between them.
 
-One thing matters when the two halves carry different recovery points. The tenant's row on the
-relational side drives that deletion, and is removed once the deletion is done. So if you restore
-event data to a point *before* a tenant was purged, next to core data restored to a point *after*
-its row was released, you bring back telemetry that nothing will erase again.
+The relational store keeps a record of each completed tenant deletion after it removes the
+tenant's row. If you restore both stores and the event store predates a deletion recorded as
+complete, the matching deletion fence is missing. `dcctl bootstrap` stops before starting Helm.
 
 Plan around two consequences:
 
@@ -223,7 +222,7 @@ each instance with `--restore-root-key` in step 2.
 
 **2. Rebuild the instance with its root key**, and with its event data.
 
-Before bootstrapping, keep instance workloads at zero and pause external writers and broker clients, including replay consumers. `dcctl` waits for both database primaries and checks tenant deletion fences before starting Helm. If a writer is still running, stop it and rerun `dcctl bootstrap`. If the restore is held for another reason, rerunning `dcctl bootstrap` cannot change the result, because an existing database cluster is never restored again. Rebuild the store that is ahead from an earlier point: the event store with `dcctl destroy --keep-backups`, then `dcctl bootstrap` with `--restore-tsdb-from` and `--restore-tsdb-at` (no `--restore-root-key`); the relational store with `dcctl install` and `--restore-rdb-from` and `--restore-rdb-at`. The check also runs on retries without restore flags.
+Before bootstrapping, keep instance workloads at zero and pause external writers and broker clients, including replay consumers. `dcctl` waits for both database primaries and checks tenant deletion fences before starting Helm. If a writer is still running, stop it and rerun `dcctl bootstrap`. If a database primary was unavailable, retry once it is ready. If the deletion records disagree, a retry checks the same stores again. Rebuild the store that is ahead from an earlier point: the event store with `dcctl destroy <provider> <instance> --keep-backups`, then `dcctl bootstrap` with `--restore-tsdb-from` and `--restore-tsdb-at` (no `--restore-root-key`); the relational store with `dcctl install` and `--restore-rdb-from` and `--restore-rdb-at`. The check also runs on retries without restore flags.
 
 ```bash
 dcctl bootstrap local my-instance \
@@ -264,7 +263,7 @@ archive rather than guessing. `dc-tsdb` alone is the relational-style name and w
 
 :::warning Recovering an instance in a cluster that is still running
 To recover one instance's event store inside the cluster it runs in — for example to a moment
-before a mistaken delete — destroy the instance with `dcctl destroy --keep-backups`, then
+before a mistaken delete — destroy the instance with `dcctl destroy <provider> <instance> --keep-backups`, then
 bootstrap it again with `--restore-tsdb-from` (and `--restore-tsdb-at`), **without
 `--restore-root-key`**.
 
@@ -308,7 +307,14 @@ command uses two names built from the instance id, and they are not the same str
 is `dci-` plus the instance id, while the database is the instance id on its own, with no prefix.
 
 ```bash
-kubectl -n dci-<instance-id> exec -it dc-tsdb-1 -c postgres -- psql -U postgres -d <instance-id>
+instance=my-instance  # Replace with your instance id.
+ns="dci-$instance"
+read -r primary target <<< "$(kubectl -n "$ns" get clusters.postgresql.cnpg.io dc-tsdb -o jsonpath='{.status.currentPrimary}{" "}{.status.targetPrimary}')"
+if [[ -n "$primary" && "$primary" == "$target" ]]; then
+  kubectl -n "$ns" exec -it "$primary" -c postgres -- psql -U postgres -d "$instance"
+else
+  echo "Check the cluster status and retry when the primary is stable." >&2
+fi
 ```
 
 Then ask it two questions. First, are the event tables still hypertables?
@@ -518,8 +524,8 @@ Four kinds of stored data depend on the key:
 there goes with it: tenants, users and roles, device types and profiles, devices and their
 credentials, detection rules, dashboards, outbound connectors, notification channels, alarms and
 last-known state. None of it can be carried across a key change. A relational backup does not
-help: its secrets are sealed under the old key, and restoring it brings the old key back, which is
-the opposite of replacing it. No command exports an instance's configuration as a whole.
+help you replace the key. Its secrets are sealed under the old key. You must recover that key
+separately from the escrow artifact to open them. No command exports an instance's configuration as a whole.
 Dashboards can be exported from the console and imported into the new instance, and devices can be
 imported from a CSV file ([Importing devices](../guides/importing-devices.md)). Everything else
 is created again.
@@ -652,7 +658,7 @@ dcctl restore devicechain --from ./backup-set --plan --blob-directory /mnt/targe
 
 `backup` requires a new destination directory and an installed instance. `--kube-context <context>` selects the cluster; `--nats-url <url>` optionally replaces the default broker port-forward. Both backup and restore planning use deployed broker administrator credentials and TLS; the broker needs this release's snapshot/chunk-ack permissions. Planning's `--blob-directory` reads the target PVC export, not the source backup.
 
-The export includes every declared checkpoint-preserved platform stream, even empty ones, with consumers, plus `$MQTT_msgs` when present and all completed objects under the instance prefix, including unreferenced content. Missing required platform streams fail the export; an absent MQTT gateway stream is recorded explicitly. On an instance with `infrastructure.nats.shardGroups` configured, every group stream of each sharded stream (`<stream>-g1`, `<stream>-g2`, and so on) is exported alongside its base stream, and the layout is recorded in the manifest as `shard_groups`. A configured group stream that is missing or cannot be read fails the export, and so does a group stream on the broker that the deployed configuration does not declare. Stream files contain the native snapshot and configuration/state metadata; the object tar contains content and an index of original references, sizes and SHA-256 hashes (plus S3 content type/version ID when returned). `manifest.json` is published last, after file checks. Failed exports may leave diagnostic files without a manifest; retry into a new directory. These files alone do not establish a coordinated database/stream/object recovery checkpoint.
+The export includes every checkpoint-preserved platform stream present on the broker, even empty ones, with consumers, plus `$MQTT_msgs` when present and all completed objects under the instance prefix, including unreferenced content. Missing required platform streams fail the export; an absent MQTT gateway stream is recorded explicitly. On an instance with `infrastructure.nats.shardGroups` configured, each available group stream of a sharded stream (`<stream>-g1`, `<stream>-g2`, and so on) is exported alongside its base stream, and the layout is recorded in the manifest as `shard_groups`. When the manifest lists enabled areas, check `disabled_streams` for missing streams that are optional, dormant or unused by those areas. This also applies to group streams. The export fails if a required group is missing, a group is unreadable or the broker has an undeclared group. Stream files contain the native snapshot and configuration/state metadata; the object tar contains content and an index of original references, sizes and SHA-256 hashes (plus S3 content type/version ID when returned). `manifest.json` is published last, after file checks. Failed exports may leave diagnostic files without a manifest; retry into a new directory. These files alone do not establish a coordinated database/stream/object recovery checkpoint.
 
 On a clustered broker, `dcctl backup` retries the refusals `500 failed to get consumer state` and `500 stream assignment not present in clustered mode` only while no byte of that stream's archive has arrived. It starts retries for up to ten seconds, and an attempt already running may take longer. Any other refusal, and any refusal after archive bytes have arrived, fails the export.
 
@@ -690,7 +696,9 @@ building plans. The plans themselves are in the database. For an object, the dat
 each object's size and digest, so a database restore on its own brings back a catalogue whose
 contents may be missing.
 
-- **A volume (the default).** Snapshot the volume with your cluster's volume snapshots, or with the
+- **A volume.** A local cluster created by `dcctl` uses a volume by default. An existing
+  cluster defaults to no object store. To use a volume there, set `--object-store filesystem`.
+  Snapshot the volume with your cluster's volume snapshots, or with the
   backup policy your storage class provides (the chart's `blobStorage.persistence.annotations`
   carries one onto the claim).
 - **An S3-compatible bucket.** The bucket is yours, so the platform does not copy it. Turn on

@@ -123,7 +123,7 @@ DeviceChain encuentra el dispositivo al que se refiere un uplink mediante un **a
 
 | Identificador del dispositivo | Esquema del alias | Valor |
 | --- | --- | --- |
-| DevEUI | `lorawan.deveui` (**DevEUI LoRaWAN** en la consola) | Los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. |
+| DevEUI | `lorawan.deveui` (**DevEUI de LoRaWAN** en la consola) | Los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. |
 | Id de dispositivo | `tts.device-id` (**Id de dispositivo del servidor de red** en la consola) | El id del dispositivo final, como `room-4-sensor`. |
 
 En la consola, usa el campo **Alias** del formulario del dispositivo: **Añadir alias**, elige el esquema y escribe el valor. Con GraphQL:
@@ -254,7 +254,7 @@ curl -i -X POST "https://<host>/api/integrations/<tenant>/ttn-eu1/uplink-message
   }'
 ```
 
-`202 Accepted` significa que la petición se leyó y que el token es válido; no significa que se haya guardado nada. Después mira en DeviceChain:
+`202 Accepted` significa que el token pasó la autenticación. Si hay mucha carga, el servicio puede responder antes de leer el cuerpo de la petición. Comprueba que las lecturas llegaron a DeviceChain:
 
 - La página del dispositivo muestra las lecturas: `temperature` 21.5, `humidity` 45, `battery` 3300 y `door` 1.
 - La página de la integración muestra **Token rechazado** si una petición falló en la autenticación, un recuento **sin decodificar** de los uplinks sin nada que guardar y **Dispositivos no registrados vistos** con los identificadores que no tiene ningún dispositivo del ámbito.

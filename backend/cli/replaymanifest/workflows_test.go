@@ -65,7 +65,7 @@ func (j job) run() string {
 }
 
 // waivable reports why a job could pass without doing its work: continue-on-error on the job
-// or a step, or a condition that reads a repository variable (RELEASE_SIGNING=warn is one).
+// or a step, or a condition that reads a repository variable.
 func waivable(j job) []string {
 	var why []string
 	if j.ContinueOnError != nil {
@@ -78,7 +78,7 @@ func waivable(j job) []string {
 		if s.ContinueOnError != nil {
 			why = append(why, "step "+s.Name+" continue-on-error")
 		}
-		if strings.Contains(s.If, "vars.") || strings.Contains(s.Run, "RELEASE_SIGNING") {
+		if strings.Contains(s.If, "vars.") || strings.Contains(s.Run, "vars.") {
 			why = append(why, "step "+s.Name+" reads a repository variable")
 		}
 	}
@@ -158,6 +158,10 @@ func requireBoundHandoff(t *testing.T, w workflow, producer, consumer, file stri
 
 func TestReleaseWorkflowCannotWaiveTheReplayManifest(t *testing.T) {
 	w := readWorkflow(t, PublisherWorkflow)
+	for _, name := range []string{"sign", "verify-signatures"} {
+		require.Contains(t, w.Jobs, name)
+		require.Empty(t, waivable(w.Jobs[name]), "release.yml %s can be waived", name)
+	}
 	for _, name := range []string{"replay-manifest", "replay-manifest-sign", "replay-manifest-verify"} {
 		j, ok := w.Jobs[name]
 		require.True(t, ok, "release.yml has no %s job", name)

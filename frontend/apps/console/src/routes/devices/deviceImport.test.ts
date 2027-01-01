@@ -228,6 +228,24 @@ describe('results and secrets', () => {
     expect(lines[1].startsWith('d3,sensor,')).toBe(true);
   });
 
+  it('leaves an access token out of the failed rows, and keeps an MQTT username', () => {
+    const table = [
+      ['d1', 'ACCESS_TOKEN', 'LIVE-TOKEN-1', ''],
+      ['d2', ' access_token ', 'LIVE-TOKEN-2', ''],
+      ['d3', 'mqtt_basic', 'user-3', 'pw'],
+      ['d4', 'acces token', 'LIVE-TOKEN-4', ''],
+      ['d5', '', 'LIVE-TOKEN-5', ''],
+    ];
+    const mapping = { token: 0, credentialType: 1, credentialId: 2, credentialValue: 3 };
+    const failed = table.map(([token], i): FileRowOutcome => ({ row: i + 1, token, outcome: 'INVALID', code: 'X', message: 'm' }));
+    const csv = failedRowsCsv(table, mapping, 'FACTORY_CREDENTIALS', failed, 'sensor');
+    expect(csv).not.toContain('LIVE-TOKEN');
+    expect(csv).toContain('user-3');
+    expect(csv.trimEnd().split('\r\n')).toHaveLength(6);
+    expect(stripSecrets(table, mapping).map((r) => r[2])).toEqual(['', '', 'user-3', '', '']);
+    expect(failedRowsCsv(table, { token: 0, credentialId: 2 }, 'FACTORY_CREDENTIALS', failed)).not.toContain('LIVE-TOKEN');
+  });
+
   it('blanks the secret column once the import is over', () => {
     const t = [['d1', 'TOP-SECRET']];
     expect(stripSecrets(t, { token: 0, credentialValue: 1 })).toEqual([['d1', '']]);

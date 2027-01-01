@@ -45,10 +45,10 @@ alone. Reloading the page, or opening `/dash/` in another tab, asks you to sign 
 
 ## Loading a dashboard
 
-After you sign in, **Load a dashboard** lists **Your dashboards**: the published dashboards you may
-open. Choose one to open it. If your access is limited to some of the tenant's customers or groups
-of devices, the list holds the published dashboards shared with those customers or groups;
-otherwise it holds every published dashboard in the tenant. The list shows the first 200, and says so when there are more.
+After you sign in, **Load a dashboard** shows **Your dashboards**. Choose a published dashboard to open it.
+If your access is limited to customers or device groups, you see only dashboards shared with them.
+The viewer looks at the first 200 dashboards you can access and lists only the published ones.
+The notice counts dashboards before filtering, so you may see fewer than 200 even when it says there are more.
 
 Below the list, you can also open a dashboard by its **Dashboard ID**, which you can copy from its
 page in the console: type it and choose **Load published**. The viewer fetches the version that was
@@ -170,7 +170,7 @@ apply.
 A `from` and `to` pair that cannot be used (only one of them, no zone, the start not before the end,
 a window outside one minute to 31 days, or an end in the future) is ignored, and a note under the
 time range controls names the values and the reason, so the board is never silently showing
-something else. The board opens live.
+something else. The board opens live unless you also set `paused=1`.
 
 In kiosk mode the board takes the whole page. The connection indicator sits in the top left corner.
 With kiosk controls visible, you can **Download board data** and, on boards that support it,

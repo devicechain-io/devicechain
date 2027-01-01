@@ -135,12 +135,14 @@ assignments; its record and content are kept.
 The device's profile must be on the artifact's compatible list, and the assignment is refused
 (`UNVERIFIED_ARTIFACT_REFUSED`) unless the artifact is [signed](#signers) by an active signer or
 `allowUnverifiedArtifacts` is on. A [disabled device](../guides/device-credentials.md#disabling-a-device)
-is refused with `DEVICE_DISABLED`; while a device is disabled, its update reports and download
-requests are discarded and a download link it was already given stops working, until it is enabled
-again, when it is re-offered its current assignment. An update already in progress is not cancelled by a disable: the [deadlines](#deadlines)
-keep running and may move it to `TIMED_OUT` or `UNKNOWN`; if the device is enabled again before
-the phase deadline passes, its next report continues the update, and a download link it was
-already given works again. A device works toward **one target per component**:
+is refused with `DEVICE_DISABLED`. The service checks the device's current status before issuing a
+download link and again on every download, even with an existing link. While a device is
+disabled, its update reports are discarded and downloads are refused. Update reports and sync
+requests can take up to five seconds to reflect a change in status. Disabling a device does not cancel an
+update in progress. The [deadlines](#deadlines) keep running and may move it to `TIMED_OUT` or `UNKNOWN`.
+If you re-enable the device before the phase deadline, it can resume its current assignment
+and reuse a link that is still valid.
+When you enable the device again, the platform offers it its current assignment again. A device works toward **one target per component**:
 
 - assigning while the component's previous update is still in progress is refused until that update
   is cancelled;
