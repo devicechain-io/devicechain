@@ -901,9 +901,11 @@ The program you installed yourself stays in place and starts the version that is
 **The spool is a drop-oldest ring.** The local store is a durable on-disk buffer, `1 GiB` by default.
 When it is full, it drops the **oldest** un-forwarded events to admit new ones, never the newest.
 
-That direction is deliberate. A device is acknowledged the moment it publishes, from the agent's own
-persistence. Dropping the newest would discard exactly what the agent has just promised to keep, and
-would leave you with a stale buffer at the end of an outage instead of a current one.
+**A full disk is different.** If the agent cannot write an event, it disconnects local MQTT
+clients and returns 503 on `/healthz`. A device may already have received a QoS 1 acknowledgement
+for an event lost before disconnection. Check `devicechain_edge_capture_failed_total` for these
+write failures. Free space outside the store directory. The agent reopens the store automatically
+and resumes forwarding buffered events. Devices must reconnect.
 
 Every drop is counted, as the spool's own first sequence minus the count of events this agent has
 forwarded and acknowledged. The second operand is delivery bookkeeping, and it is *persisted*, which

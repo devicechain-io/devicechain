@@ -91,6 +91,8 @@ type Uplink struct {
 	desired   chan []byte
 	listening chan struct{}
 
+	callbacks sync.RWMutex
+
 	mu     sync.RWMutex
 	client mqtt.Client
 	bridge *configBridge
@@ -284,6 +286,18 @@ func (up *Uplink) Run(ctx context.Context) {
 	}
 }
 
+// Paho can still call a handler after Disconnect returns. Join callbacks
+// already using the local store and fence late arrivals by broker lifetime.
+func (up *Uplink) during(ctx context.Context, handle mqtt.MessageHandler) mqtt.MessageHandler {
+	return func(c mqtt.Client, m mqtt.Message) {
+		up.callbacks.RLock()
+		defer up.callbacks.RUnlock()
+		if ctx.Err() == nil {
+			handle(c, m)
+		}
+	}
+}
+
 // connectOnce attempts a single connection and, on success, records the client.
 func (up *Uplink) connectOnce(ctx context.Context) error {
 	client := mqtt.NewClient(up.clientOptions())
@@ -303,7 +317,7 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 	// confirmed (a refused subscription leaves paho's error nil): a gateway that cannot
 	// hear its refusals is a gateway whose silent loss is back, so a refusal here fails
 	// the connect, loudly, and the backoff retries.
-	if err := messaging.SubscribeMqttConfirmed(client, up.noticesTopic, 0, up.handleNotice, uplinkSubscribeTimeout); err != nil {
+	if err := messaging.SubscribeMqttConfirmed(client, up.noticesTopic, 0, up.during(ctx, up.handleNotice), uplinkSubscribeTimeout); err != nil {
 		client.Disconnect(0)
 		return fmt.Errorf("subscribe to gateway notices: %w (does the platform grant this gateway device its notices subject? the broker and the platform must both be upgraded before an agent uses the gateway uplink)", err)
 	}
@@ -317,7 +331,7 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 		// subscription as success. A platform older than this agent refuses it. Telemetry comes
 		// first, so the uplink stays, the status report says that commands are not taken, and the
 		// next connect asks again. Any other failure leaves the answer unknown and fails the connect.
-		err := messaging.SubscribeMqttConfirmed(client, up.commandsFilter(), 1, up.handleCommand, uplinkSubscribeTimeout)
+		err := messaging.SubscribeMqttConfirmed(client, up.commandsFilter(), 1, up.during(ctx, up.handleCommand), uplinkSubscribeTimeout)
 		if errors.Is(err, messaging.ErrSubscriptionRefused) {
 			up.commandsRefused.Store(true)
 			up.log.Error("the platform does not let this agent listen for commands, so none reach its devices; events are still sent. Upgrade the platform; the agent asks again when it next connects", "err", err)
@@ -329,7 +343,7 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 	// An agent that retires on acceptance and cannot hear acceptances would resend every event
 	// forever, so a refused subscription fails the connect for the same reason the notices do.
 	if up.retireOnAccept {
-		if err := messaging.SubscribeMqttConfirmed(client, up.acceptsTopic, 0, up.handleAccept, uplinkSubscribeTimeout); err != nil {
+		if err := messaging.SubscribeMqttConfirmed(client, up.acceptsTopic, 0, up.during(ctx, up.handleAccept), uplinkSubscribeTimeout); err != nil {
 			client.Disconnect(0)
 			return fmt.Errorf("subscribe to gateway acceptances: %w (retireOn is %q, which needs a platform that grants and sends them: upgrade the platform, or set uplink.retireOn to %q)", err, config.RetireOnAccept, config.RetireOnPuback)
 		}
@@ -402,7 +416,7 @@ func (up *Uplink) waitUntilDisconnected(ctx context.Context) bool {
 		}
 		if pending {
 			filter := messaging.SubjectToMqttTopic(messaging.GatewayDesiredSubject(up.instanceID, up.tenant, up.gateway, "*"))
-			if err := messaging.SubscribeMqttConfirmed(c, filter, 1, up.bridge.desired, uplinkSubscribeTimeout); err != nil {
+			if err := messaging.SubscribeMqttConfirmed(c, filter, 1, up.during(ctx, up.bridge.desired), uplinkSubscribeTimeout); err != nil {
 				up.log.Error("cannot listen for child configuration, will retry", "err", err)
 			} else {
 				up.bridge.activate(c)

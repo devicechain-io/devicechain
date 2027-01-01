@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -485,14 +486,13 @@ func TestQueuedCommandSurvivesARestart(t *testing.T) {
 // command and never finished. Whether the child has it is unknowable, so it is NOT sent again
 // and the cloud is told the command may have been acted on.
 func TestAnAgentThatDiedMidDeliveryDoesNotActuateAgain(t *testing.T) {
-	release := make(chan struct{})
 	var started atomic.Bool
-	hang := &fakeAdapter{fn: func(int, string, []byte) error {
+	crash := &fakeAdapter{fn: func(int, string, []byte) error {
 		started.Store(true)
-		<-release // never returns during this run: the process "dies" holding the claim
+		runtime.Goexit() // kill the worker after claim, before it can record any outcome
 		return nil
 	}}
-	r := newCmdRig(t, hang, nil)
+	r := newCmdRig(t, crash, nil)
 	r.send("dev1", cmdEnvelope("cmd-1", "dev1", "n1", ""))
 	waitUntil(t, 10*time.Second, started.Load)
 	if st := r.ledger("cmd-1").State; st != stDelivering {
@@ -502,7 +502,6 @@ func TestAnAgentThatDiedMidDeliveryDoesNotActuateAgain(t *testing.T) {
 	fresh := &fakeAdapter{}
 	r.restart(fresh, nil)
 	cr, _ := r.nextResponse(30 * time.Second)
-	close(release)
 	if cr.Success || cr.Reach != "UNANSWERED" || cr.DispatchNonce != "n1" {
 		t.Errorf("answer = %+v, want a failed UNANSWERED answer", cr)
 	}
