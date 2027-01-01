@@ -49,11 +49,10 @@ recargas la página, o abres `/dash/` en otra pestaña, tendrás que iniciar ses
 
 ## Cargar un panel
 
-Después de iniciar sesión, **Cargar un panel** lista **Tus paneles**: los paneles publicados que
-puedes abrir. Elige uno para abrirlo. Si tu acceso está limitado a algunos de los clientes del
-inquilino o a grupos de dispositivos, la lista contiene los paneles publicados compartidos con esos
-clientes o grupos; si no, contiene todos los paneles publicados del inquilino. La lista muestra los 200 primeros, y lo indica cuando
-hay más.
+Después de iniciar sesión, elige un panel publicado en **Tus paneles**, dentro de **Cargar un panel**.
+Si tu acceso se limita a clientes o grupos de dispositivos, solo ves los paneles compartidos con ellos.
+El visor muestra los paneles publicados entre los primeros 200 a los que tienes acceso.
+Si te avisa de que hay más, ese recuento incluye los paneles que aún no se han publicado.
 
 Debajo de la lista, también puedes abrir un panel por su **ID del panel**, que puedes copiar de su
 página en la consola: escríbelo y elige **Cargar publicado**. El visor obtiene la versión que se
@@ -182,7 +181,7 @@ aplicando.
 Un par `from` y `to` que no se puede usar (solo uno de los dos, sin zona, el inicio no anterior al
 fin, un intervalo fuera del rango de un minuto a 31 días o un fin en el futuro) se ignora, y una
 nota bajo los controles del intervalo de tiempo indica los valores y el motivo, así que el panel
-nunca muestra algo distinto en silencio. El panel se abre en vivo.
+nunca muestra algo distinto en silencio. El panel se abre en vivo salvo que también indiques `paused=1`.
 
 En modo quiosco el panel ocupa toda la página. El indicador de conexión está en la esquina superior
 izquierda. Con los controles del quiosco visibles, puedes **Descargar datos del panel** y, en los paneles

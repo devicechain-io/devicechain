@@ -81,17 +81,13 @@ Si el paso caduca (cinco minutos, cinco intentos), vuelves a la contraseña. Par
 Un inquilino es el espacio de trabajo que contiene los dispositivos, reglas y paneles de tu
 organización. Tu cuenta puede pertenecer a más de uno.
 
-- Si perteneces a **un** inquilino, entras directamente en él.
-- Si perteneces a **varios**, la consola muestra «Elige un inquilino para continuar» con un botón
-  por inquilino. Elige aquel en el que quieres trabajar. **Volver** te devuelve al formulario de
-  inicio de sesión.
-- Un inquilino que exige el inicio de sesión único sigue en la lista, marcado como «Requiere
-  inicio de sesión único», pero no puedes entrar en él tras iniciar sesión con contraseña. Usa
-  **Iniciar sesión con SSO**.
-- Si tu cuenta aún no pertenece a ningún inquilino, la consola te lo indica. Pide a un
-  administrador que te agregue a uno.
+- Si **todos** tus inquilinos exigen el inicio de sesión único, al usar una contraseña se omite el selector. Elige **Iniciar sesión con SSO**.
+- Si perteneces a **un** inquilino y admite el inicio de sesión con contraseña, entras directamente.
+- Si perteneces a **varios** inquilinos y alguno admite el inicio de sesión con contraseña, la consola muestra «Elige un inquilino para continuar».
+  Elige uno o pulsa **Volver** para regresar al formulario. Los inquilinos marcados con «Requiere inicio de sesión único»
+  están deshabilitados. Usa SSO para entrar en ellos.
 
-El selector muestra los nombres de los inquilinos con sus ID debajo. Puedes copiar los ID y usarlos para distinguir inquilinos con el mismo nombre. Si un inquilino no tiene nombre, verás su ID.
+El selector muestra un ID que puedes copiar para cada inquilino. Usa el ID para distinguir inquilinos con el mismo nombre. Si el inquilino no tiene nombre o te exige otro paso para entrar, solo ves su ID.
 
 Los operadores de la instancia (superusuarios) no eligen inquilino al iniciar sesión: llegan a la
 consola de administración, que se describe en

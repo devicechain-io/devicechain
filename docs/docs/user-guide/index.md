@@ -4,9 +4,9 @@ title: User guide
 
 # User guide
 
-This guide walks through the DeviceChain web console, screen by screen, in the order the
-console's own navigation presents them. Each chapter explains what a screen is for, when you
-would use it, and what to expect, and is illustrated with screenshots of the console as shipped.
+This guide walks through the DeviceChain web console, screen by screen. Each chapter explains
+what a screen is for, when you would use it and what to expect, with screenshots of the
+console as shipped.
 
 This is the guide for working **in the console**. For tasks done through the API or on the
 device side, such as connecting a device or sending a command from code, see the

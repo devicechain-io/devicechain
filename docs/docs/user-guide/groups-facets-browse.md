@@ -45,7 +45,7 @@ There are two kinds of group:
 
 A **facet** is an attribute key you declare as a classification axis for one family, such as `zone`
 for devices. Declaring a facet does two things: it makes the key available as a filter on the
-Browse screen, and it gives the key a value field on each entity's **Facets** tab.
+Browse screen, and it gives the key a value field in each entity's **Facets** section.
 
 The values themselves live on the entities, not on this screen. A facet that is declared but has
 no value on any entity matches nothing.
@@ -84,15 +84,15 @@ dynamic group that uses the facet keeps working.
 
 ### Setting facet values
 
-To give an entity a facet value, open the entity and go to its **Facets** tab. Each facet declared
+On a device, open **Facets** under **Details**. On other entities, open the **Facets** tab. Each facet declared
 for that family is listed with its current value, or **Not set**. Enter a value and click **Save**, or
-click **Clear** to remove it. If dynamic groups depend on the facet, the tab tells you which groups a
-change would move the entity into or out of. The tab is described in
-[Assets, customers and areas](/user-guide/assets-customers-areas#facets); devices have the same tab.
+click **Clear** to remove it. If dynamic groups depend on the facet, the panel tells you which groups a
+change would move the entity into or out of. See
+[Assets, customers and areas](/user-guide/assets-customers-areas#facets).
 
 To set values from a script, use `dcctl attr`. It addresses an entity by kind (`device`, `asset`,
 `area` or `customer`) and ID, signs in as the identity you give it, and writes the same value the
-Facets tab does:
+Facets section does:
 
 ```bash
 dcctl attr set device meter-0042 floor 3 --tenant acme --email you@example.com --password <password>

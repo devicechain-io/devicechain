@@ -50,12 +50,10 @@ Elige **Nuevo perfil de aprovisionamiento** y rellena:
   [Perfiles de aprovisionamiento por certificado](#certificate-profiles)). Se elige al crear el perfil.
 - **Clave de aprovisionamiento** (solo secreto compartido): el nombre público con el que se registran
   los dispositivos. Es única en el inquilino y se guarda tal como la escribes. No es secreta.
-- **Tipo de dispositivo**: el tipo de todos los dispositivos que crea el perfil, y el único que
-  adoptará.
-- **Estrategia**: **Permitir dispositivos nuevos** crea un dispositivo que la plataforma no conocía y
-  también adopta uno que esperabas para este perfil. **Solo dispositivos preregistrados** registra
-  únicamente los dispositivos que creaste antes y esperabas para este perfil; un dispositivo
-  desconocido se rechaza.
+- **Tipo de dispositivo**: el tipo de todos los dispositivos que crea o adopta el perfil.
+- **Estrategia**: elige **Permitir dispositivos nuevos** para registrar dispositivos desconocidos o
+  **Solo dispositivos preregistrados** para rechazarlos. Un perfil de secreto compartido puede adoptar
+  un dispositivo que hayas reservado para él. Si ya creaste el dispositivo y usa un certificado, añade el certificado a mano.
 - **Límite de dispositivos**: el máximo de dispositivos que este perfil puede registrar. Déjalo vacío
   para no tener límite. Bajarlo solo rechaza nuevos registros; no elimina nada.
 - **Caduca**: a partir de ese momento el perfil rechaza nuevos registros. Los dispositivos ya
@@ -89,7 +87,7 @@ Desde la página del perfil también puedes:
 
 ### Esperar un dispositivo {#expecting-a-device}
 
-Un perfil adopta un dispositivo existente solo si lo esperabas para ese perfil. Indica **Perfil de
+Un perfil de secreto compartido solo puede adoptar un dispositivo que hayas reservado para él. Indica **Perfil de
 aprovisionamiento esperado** al crear el dispositivo, en el formulario del dispositivo; la lista ofrece
 los perfiles del tipo del dispositivo. Solo se puede indicar al crear el dispositivo. Los motivos, y los
 equivalentes en CSV y API, están en [Marcado previo](/guides/device-self-registration#earmarking).
@@ -139,7 +137,7 @@ y un panel **En uso** con el número de credenciales y perfiles de aprovisionami
 
 Un dispositivo puede tener una credencial que sea un certificado. Abre el dispositivo y su sección
 **Credenciales** (consulta [Credenciales](/user-guide/devices#credentials)). En **Tipo** elige
-**X509_CERTIFICATE** y:
+**Certificado X.509** y:
 
 1. Pega el **Certificado del dispositivo (PEM)**. Es el certificado propio del dispositivo, seguido
    opcionalmente de los certificados intermedios que lo enlazan con el ancla de confianza. Solo
@@ -176,7 +174,8 @@ con el permiso `device:write` pueden cambiar la política con **Guardar configur
 - **Periodo de gracia** vale cero por defecto. Se introduce en horas o días, hasta siete días, y se
   guarda en segundos enteros. Permite renovar durante ese tiempo después de que caduque el certificado anterior. El periodo de gracia nunca amplía la validez para autenticarse.
 - **Retirar el certificado anterior cuando el de reemplazo se conecte correctamente por primera vez**
-  está desactivado por defecto. Si está desactivado, el certificado anterior caduca en la fecha prevista.
+  está desactivado por defecto. Si lo dejas desactivado y conservas la clave, el certificado anterior caduca en la fecha prevista.
+  Si cambias de clave, la primera conexión correcta con el certificado nuevo siempre retira el anterior.
 
 Consulta los requisitos del certificado de reemplazo y la restricción para anclas con OCSP en
 [Renovar un certificado en el mismo dispositivo](../guides/device-x509.md#renewal).

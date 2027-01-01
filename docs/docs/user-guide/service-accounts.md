@@ -18,9 +18,10 @@ limited to part of the tenant (a customer user) cannot see the page.
 
 ## What an account can do {#what-an-account-can-do}
 
-An account acts with **exactly the authorities of its roles**. Unlike a member, it does not also
-receive the read-only viewer baseline: if the integration needs to read devices, give it a role
-that grants `device:read` (the built-in **Viewer** role does).
+A service account gets only the permissions its roles grant to integrations. A requested `scope`
+can limit them further. Agent accounts can read and, when allowed, propose actions. They cannot write
+directly. Service accounts get no automatic read access. If the integration needs to read devices,
+give it a role that grants `device:read` (the built-in **Viewer** role does).
 
 Like a member, an account can be limited to **specific customers or groups**. Its tokens then see
 only those customers' and groups' devices and their data, exactly as a
@@ -40,8 +41,8 @@ A tenant can hold up to 200 service accounts.
 
 Choose **New service account** and fill in:
 
-- **ID**, a unique identifier within the tenant (letters, digits, hyphens and underscores). It
-  names the account in the audit log and cannot be changed later.
+- **ID**, unique within the tenant. Use 1–128 ASCII letters, digits, hyphens or underscores.
+  Start with a letter or digit. The ID names the account in the audit log and cannot be changed later.
 - **Name** and **Description**, optional.
 - **Roles**, what the account may do.
 - **Can see**: **Whole tenant**, or **Specific customers or groups**.
@@ -115,7 +116,7 @@ The tenant's own single sign-on requirement applies to people, not to service ac
 
 ## Binding a token to a resource {#binding-a-token-to-a-resource}
 
-Without `resource`, the token is bound to nothing and the platform's APIs accept it, with all the authorities of the account's roles, or the ceiling of the `scope` you send. That is the right token for an integration that calls the platform's APIs. The MCP server does not accept it, because it requires a token bound to itself.
+Without `resource`, the platform's APIs accept the unbound token. Any `scope` you send limits what the account can do. That is the right token for an integration that calls the platform's APIs. The MCP server does not accept it, because it requires a token bound to itself.
 
 With `resource`, the token names that resource as its audience. Under `enforce`, the default from `v1.3`, the authorization server binds a token only to a resource it serves: the MCP server, an area's API at `<origin>/api/<area>`, or an address the operator listed as an external resource. See [Token audience](../concepts/security-model.md#token-audience). An API accepts a token that is bound to nothing, to that API's own area, or to the MCP server. It refuses a token bound to anything else. From `v1.4` the instance always enforces; `enforcement: observe`, accepted in `v1.2` and `v1.3`, is refused.
 
@@ -129,7 +130,7 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-A `client_credentials` request that names a `resource` must include an explicit `scope`. The token endpoint refuses a missing or blank scope with `invalid_scope`. The platform counts the refusal in `devicechain_usermanagement_oauth_unscoped_client_credentials_total` as `rejected`. A scoped token carries the authorities allowed by its scope. For integrations that need direct write access, omit `resource` to get an unbound token.
+A `client_credentials` request that names a `resource` must include an explicit `scope`. The token endpoint refuses a missing or blank scope with `invalid_scope`. The platform counts the refusal in `devicechain_usermanagement_oauth_unscoped_client_credentials_total` as `rejected`. A read scope grants only the reads the account's roles also allow. For direct write access, use an ordinary service account with the required role and omit both `resource` and `scope`.
 
 :::note For operators upgrading from v1.18
 Before upgrading to v2.0, use v1.18 `dcctl upgrade` with a values overlay that sets

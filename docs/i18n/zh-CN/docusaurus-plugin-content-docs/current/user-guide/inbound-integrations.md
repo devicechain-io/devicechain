@@ -35,7 +35,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 对于通用发送方，还会出现 **Where the data is**（数据所在位置）部分：
 
-- **Identifier scheme name**（标识符方案名称）：发送方的标识符在设备上存储时使用的名称，即别名 `custom.<name>`。请使用小写字母、数字、连字符和下划线。
+- **标识符方案名称**：发送方的标识符在设备上存储时使用的名称，即别名 `custom.<name>`。名称长度为 1 至 63 个字符。用小写 ASCII 字母或数字开头，后面还可以用连字符和下划线。
 - **Identifier comes from**（标识符来源）：**Header**（请求头）、**Body field**（消息体字段）或 **Query parameter**（查询参数）。二进制消息体没有字段，所以 **Generic binary** 只能用请求头或查询参数。
 - **Identifier location**（标识符位置）：请求头名称（例如 `X-Device-Id`）、指向字段的 JSON 指针（例如 `/device/id`）或查询参数名称。
 - **Items array**（条目数组，可选）：指向消息体中某个数组的 JSON 指针；每个元素是一条上行消息。当消息体本身就是一条上行消息时留空。

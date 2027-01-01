@@ -59,8 +59,8 @@ decodificado al que quieras dar una unidad. Después elige **Nueva integración*
 Para un remitente genérico aparece una sección **Dónde están los datos**:
 
 - **Nombre del esquema de identificador**: el nombre bajo el que se guardan en los dispositivos los
-  identificadores del remitente, como el alias `custom.<nombre>`. Usa minúsculas, dígitos, guion y guion
-  bajo.
+  identificadores del remitente, como el alias `custom.<nombre>`. Usa de 1 a 63 caracteres. Empieza por una
+  letra ASCII minúscula o un dígito. Después también puedes usar guiones y guiones bajos.
 - **El identificador viene de**: **Cabecera**, **Campo del cuerpo** o **Parámetro de consulta**. Un
   cuerpo binario no tiene campos, así que en **Binario genérico** es una cabecera o un parámetro de
   consulta.

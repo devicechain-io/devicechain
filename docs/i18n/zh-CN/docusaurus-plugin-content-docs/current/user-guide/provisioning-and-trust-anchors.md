@@ -32,8 +32,8 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Name**（名称）和 **Description**（描述），与其他实体相同。
 - **Authenticates by**（认证方式）：**Shared secret**（共享机密）或 **Certificate**（证书）（参见[证书预配置文件](#certificate-profiles)）。创建预配置文件时选定。
 - **Provision key**（预配置密钥，仅共享机密）：设备注册时使用的公开名称。它在租户内唯一，并按输入原样保存。它不是机密。
-- **Device type**（设备类型）：该预配置文件创建的所有设备的类型，也是它唯一会接管的类型。
-- **Strategy**（策略）：**Allow new devices**（允许新设备）会创建平台尚不认识的设备，也会接管你预期归于此预配置文件的设备。**Only pre-registered devices**（仅限预先注册的设备）只注册你事先创建、并预期归于此预配置文件的设备；未知设备会被拒绝。
+- **设备类型**：配置文件创建或接管的所有设备的类型。
+- **策略**：选择**允许新设备**可让未知设备注册。选择**仅限预先注册的设备**会拒绝未知设备。使用共享密钥的配置文件可以接管你为它预先创建的设备。如果你已创建设备且设备使用证书，请手动添加证书。
 - **Device limit**（设备上限）：此预配置文件最多可注册的设备数。留空表示不设上限。调低它只会拒绝后续注册，不会删除任何东西。
 - **Expires**（过期时间）：此时间之后，预配置文件拒绝新的注册。已注册的设备不受影响。留空表示永不过期。
 - **Accepting registrations**（接受注册）：关闭后立即拒绝新的注册。
@@ -52,7 +52,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 预期设备 {#expecting-a-device}
 
-只有当你预期某台现有设备归于某个预配置文件时，该预配置文件才会接管它。创建设备时，在设备表单中设置 **Expected provisioning profile**（预期的预配置文件）；该选项会列出与设备类型匹配的预配置文件。它只能在创建设备时设置。原因以及 CSV 和 API 中的对应方式，参见[预先标记](/guides/device-self-registration#earmarking)。
+使用共享密钥的配置文件只能接管你为它预留的设备。创建设备时，在设备表单中设置 **Expected provisioning profile**（预期的预配置文件）；该选项会列出与设备类型匹配的预配置文件。它只能在创建设备时设置。原因以及 CSV 和 API 中的对应方式，参见[预先标记](/guides/device-self-registration#earmarking)。
 
 设备页面会显示它是如何进入平台的，并提供 **Reset provisioning**（重置预配置）。可用它让已被吊销的设备，或丢失了凭据的设备重新注册。
 
@@ -82,7 +82,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 设备上的证书凭据 {#certificate-credentials}
 
-设备可以持有一种证书类型的凭据。打开设备，再打开其 **Credentials** 部分（参见[凭据](/user-guide/devices#credentials)）。在 **Type** 中选择 **X509_CERTIFICATE**，然后：
+设备可以持有一种证书类型的凭据。打开设备，再打开其 **凭据**部分（参见[凭据](/user-guide/devices#credentials)）。在**类型**中选择 **X.509 证书**，然后：
 
 1. 粘贴 **Device certificate (PEM)**（设备证书）。这是设备自己的证书，后面可以附上把它连到信任锚的中间证书。只能是证书，绝不能是私钥。
 2. 选择证书链必须到达的 **Trust anchor**（信任锚）。只会提供已启用且未过期的信任锚。
@@ -103,7 +103,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **允许现有设备就地续期证书**默认关闭。
 - **宽限期**默认为零。可按小时或天输入，最长七天，保存时换算为整秒。允许在旧证书过期后的这段时间内续期。宽限期绝不会延长证书可用于身份验证的时间。
-- **替换证书首次成功连接时停用旧证书**默认关闭。关闭时，旧证书按原定时间到期。
+- **替换证书首次成功连接时停用旧证书。** 默认关闭。关闭此选项并沿用原密钥时，旧证书按原定时间到期。如果你更换密钥，新证书首次成功连接时，旧证书一定会停用。
 
 如需了解替换证书的要求以及启用 OCSP 的信任锚所受的限制，请参阅
 [原地续期证书](../guides/device-x509.md#renewal)。
