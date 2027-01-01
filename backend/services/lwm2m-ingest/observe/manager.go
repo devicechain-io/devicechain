@@ -49,6 +49,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-lwm2m-ingest/config"
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 )
@@ -77,10 +78,10 @@ var errObserveNotSupported = errors.New("lwm2m: resource is not observable (one-
 // from the authenticated PSK binding (config.PskBinding), so a Notify needs no fresh resolve:
 // the ingester resolves+caches the device token from (tenant, externalId, policy).
 type Target struct {
-	Tenant     string
-	ExternalId string
-	Policy     adapter.IngestPolicy
-	PreviewTLV bool
+	Tenant        string
+	ExternalId    string
+	Policy        adapter.IngestPolicy
+	PreviewFormat config.TelemetryFormat
 }
 
 // ingester is the narrow slice of *adapter.Ingester the Manager needs; depending on the
@@ -322,14 +323,18 @@ func (m *Manager) observeOne(conn mux.Conn, identity string, epoch uint64, targe
 		return nil, err
 	}
 	defer conn.ReleaseMessage(req)
-	tlv := target.PreviewTLV && decode.SupportsTLV(path)
-	if tlv {
-		req.SetAccept(message.AppLwm2mTLV)
-	} else {
-		req.SetAccept(message.AppSenmlJSON)
+	accept := message.AppSenmlJSON
+	switch target.PreviewFormat {
+	case config.FormatTLV:
+		if decode.SupportsTLV(path) {
+			accept = message.AppLwm2mTLV
+		}
+	case config.FormatSenMLCBOR:
+		accept = message.AppSenmlCbor
 	}
+	req.SetAccept(accept)
 	obs, err := conn.DoObserve(req, func(msg *pool.Message) {
-		m.onNotify(identity, epoch, conn, path, target, tlv, msg)
+		m.onNotify(identity, epoch, conn, path, target, accept, msg)
 	})
 	if err != nil {
 		incr(m.metrics.ObserveEstablishRefused, 1)
@@ -350,7 +355,7 @@ func (m *Manager) observeOne(conn mux.Conn, identity string, epoch uint64, targe
 
 // onNotify handles one Notify. It fires on go-coap's per-conn read loop, so the blast radius
 // of a synchronous decode+ingest is a single device — no head-of-line concern across devices.
-func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path string, target Target, tlv bool, msg *pool.Message) {
+func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path string, target Target, accept message.MediaType, msg *pool.Message) {
 	incr(m.metrics.NotifiesReceived, 1)
 	code := msg.Code()
 	if code != codes.Content && code != codes.Valid {
@@ -372,20 +377,27 @@ func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path st
 		return
 	}
 	cf, err := msg.ContentFormat()
-	if err != nil {
-		incr(m.metrics.UnknownContentFormat, 1) // no content format ⇒ nothing to decode against
+	// Only the TLV Preview also permits a SenML-JSON fallback.
+	senmlPreview := target.PreviewFormat == config.FormatSenMLCBOR || target.PreviewFormat == config.FormatSenMLJSON
+	if err != nil || (senmlPreview && cf != accept) {
+		incr(m.metrics.UnknownContentFormat, 1)
 		return
 	}
-	body, err := session.LimitFor(target.PreviewTLV).ReadBody(msg)
+	body, err := session.LimitFor(target.PreviewFormat != "").ReadBody(msg)
 	if err != nil {
 		incr(m.metrics.DecodeFailures, 1)
 		return
 	}
 	var samples []adapter.Sample
 	var skips decode.Skips
-	if cf == message.AppLwm2mTLV && tlv {
+	switch {
+	case target.PreviewFormat == config.FormatSenMLCBOR:
+		samples, skips, err = decode.SenMLCBOR(body, m.now)
+	case target.PreviewFormat == config.FormatSenMLJSON:
+		samples, skips, err = decode.PreviewSenMLJSON(body, m.now)
+	case cf == message.AppLwm2mTLV && accept == message.AppLwm2mTLV:
 		samples, skips, err = decode.TLVTelemetry(path, body, m.now())
-	} else {
+	default:
 		samples, skips, err = decode.Samples(cf, body, m.now)
 	}
 	if err != nil {

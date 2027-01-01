@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,6 +82,7 @@ func serveIntegration(t *testing.T, handlers *Handlers) string {
 		Credentials: map[string][]byte{"dev-1": itPSK, "dev-2": itPSK},
 		CIDLength:   8,
 		MaxSessions: 1000,
+		BodyLimit:   handlers.TransportLimit(),
 	}, server.Metrics{}, handlers.Mount)
 	require.NoError(t, err)
 	go func() { _ = srv.Serve() }()
@@ -151,9 +153,15 @@ func TestRegisterRecoversIdentityAndBindsTenancyFromCredential(t *testing.T) {
 }
 
 func TestPreviewSessionBodyLimit(t *testing.T) {
+	for _, format := range []string{"tlv", "senml-cbor", "senml-json"} {
+		t.Run(format, func(t *testing.T) { checkSessionBodyLimit(t, format) })
+	}
+}
+
+func checkSessionBodyLimit(t *testing.T, format string) {
 	cfg := config.NewLwm2mConfiguration()
 	require.NoError(t, json.Unmarshal([]byte(`[
-		{"identity":"dev-1","previewTelemetryFormat":"tlv"},
+		{"identity":"dev-1","previewTelemetryFormat":"`+format+`"},
 		{"identity":"dev-2"}
 	]`), &cfg.Security.Identities))
 	h := NewHandlers(nil, cfg.Bindings(), Metrics{}, nil, nil, decode.DefaultObjectAllowlist, nil, nil)
@@ -232,6 +240,169 @@ func TestPreviewObserveAfterUpdate(t *testing.T) {
 	require.Eventually(t, func() bool { return testutil.ToFloat64(active) == 1 }, time.Second, time.Millisecond)
 	connect("dev-2", "/rd", message.AppSenmlJSON)
 	connect("dev-1", update, message.AppLwm2mTLV)
+}
+
+type wireReading struct {
+	tenant, externalID string
+	samples            []adapter.Sample
+}
+
+type wireSink chan wireReading
+
+func (sink wireSink) Ingest(ctx context.Context, tenant string, _ adapter.IngestPolicy, externalID string, samples []adapter.Sample) error {
+	select {
+	case sink <- wireReading{tenant, externalID, samples}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type wireQuota struct {
+	fakeMessageLimiter
+	shed   atomic.Bool
+	denied prometheus.Counter
+}
+
+func (q *wireQuota) AdmitSamples(tenant string, n int) int {
+	if tenant == "acme" && q.shed.Load() {
+		q.denied.Add(float64(n))
+		return 0
+	}
+	return n
+}
+
+func TestSenMLPreviewWire(t *testing.T) {
+	const resource = "/3303/7/5700"
+	jsonPack := func(v int) string {
+		return fmt.Sprintf(`[{"n":"/3303/7/5700","v":%d}]`, v)
+	}
+	cborPack := func(v int) string {
+		// [{0: "/3303/7/5700", 2: v}], with v < 24.
+		return "\x81\xa2\x00\x6c" + resource + "\x02" + string(rune(v))
+	}
+	for _, tc := range []struct {
+		format string
+		accept message.MediaType
+		pack   func(int) string
+		wrong  message.MediaType
+		other  func(int) string
+	}{
+		{"senml-cbor", 112, cborPack, message.AppSenmlJSON, jsonPack},
+		{"senml-json", message.AppSenmlJSON, jsonPack, 112, cborPack},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			cfg := config.NewLwm2mConfiguration()
+			require.NoError(t, json.Unmarshal([]byte(`[
+				{"identity":"dev-1","pskEnv":"SENSOR","tenant":"acme","externalId":"a","previewTelemetryFormat":"`+tc.format+`"},
+				{"identity":"dev-2","pskEnv":"PEER","tenant":"beta","externalId":"b"}
+			]`), &cfg.Security.Identities))
+			require.NoError(t, cfg.Validate())
+			reg := New(okResolver(), &fakeEmitter{}, adapter.NewEpochSource(nil), Metrics{}, Options{})
+			t.Cleanup(reg.Stop)
+			sink := make(wireSink, 10)
+			metrics := observe.Metrics{
+				ActiveObservations:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "active"}),
+				UnknownContentFormat: prometheus.NewCounter(prometheus.CounterOpts{Name: "unknown"}),
+				DecodeFailures:       prometheus.NewCounter(prometheus.CounterOpts{Name: "malformed"}),
+			}
+			quota := &wireQuota{denied: prometheus.NewCounter(prometheus.CounterOpts{Name: "denied"})}
+			quota.setAllow(true)
+			obs := observe.NewManager(sink, quota, metrics, observe.Options{})
+			addr := serveIntegration(t, NewHandlers(reg, cfg.Bindings(), Metrics{}, obs, nil, decode.DefaultObjectAllowlist, nil, nil))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			reading := func(tenant, id string, value float64) {
+				t.Helper()
+				select {
+				case got := <-sink:
+					require.Equal(t, tenant, got.tenant)
+					require.Equal(t, id, got.externalID)
+					require.Len(t, got.samples, 1)
+					require.Equal(t, resource, got.samples[0].Name)
+					require.Equal(t, value, got.samples[0].Value)
+				case <-ctx.Done():
+					t.Fatalf("missing %s reading %v", tenant, value)
+				}
+			}
+			connect := func(id, path string, want message.MediaType, body string) (string, func(message.MediaType, string)) {
+				t.Helper()
+				router := mux.NewRouter()
+				tokens := make(chan message.Token, 2)
+				require.NoError(t, router.Handle("/3303/7", mux.HandlerFunc(func(w mux.ResponseWriter, r *mux.Message) {
+					if seq, err := r.Observe(); err == nil && seq == 0 {
+						accept, err := r.GetOptionUint32(message.Accept)
+						assert.NoError(t, err)
+						assert.Equal(t, uint32(want), accept, "%s Observe", id)
+						tokens <- append(message.Token(nil), r.Token()...)
+					}
+					_ = w.SetResponse(codes.Content, want, strings.NewReader(body))
+					w.Message().SetObserve(1)
+				})))
+				conn := dial(t, addr, id, options.WithMux(router))
+				resp, err := conn.Post(ctx, path, message.AppLinkFormat, strings.NewReader("</3303/7>"))
+				require.NoError(t, err)
+				defer conn.ReleaseMessage(resp)
+				if path == "/rd" {
+					require.Equal(t, codes.Created, resp.Code())
+					path += "/" + locationRegID(t, resp)
+				} else {
+					require.Equal(t, codes.Changed, resp.Code())
+				}
+				var token message.Token
+				select {
+				case token = <-tokens:
+				case <-ctx.Done():
+					t.Fatal("missing Observe on " + path)
+				}
+				seq := uint32(1)
+				return path, func(cf message.MediaType, pack string) {
+					t.Helper()
+					seq++
+					m := conn.AcquireMessage(ctx)
+					defer conn.ReleaseMessage(m)
+					m.SetCode(codes.Content)
+					m.SetToken(token)
+					m.SetType(message.Confirmable)
+					m.SetObserve(seq)
+					m.SetContentFormat(cf)
+					m.SetBody(strings.NewReader(pack))
+					require.NoError(t, conn.WriteMessage(m))
+				}
+			}
+
+			update, notify := connect("dev-1", "/rd", tc.accept, tc.pack(20))
+			reading("acme", "a", 20)
+			// Duplicate keys are accepted by the legacy JSON decoder only.
+			_, peer := connect("dev-2", "/rd", message.AppSenmlJSON, `[{"n":"/3303/7/5700","v":1,"v":9}]`)
+			reading("beta", "b", 9)
+			require.Eventually(t, func() bool { return testutil.ToFloat64(metrics.ActiveObservations) == 2 }, time.Second, time.Millisecond)
+
+			notify(tc.wrong, tc.other(12))
+			require.Eventually(t, func() bool { return testutil.ToFloat64(metrics.UnknownContentFormat) == 1 }, time.Second, time.Millisecond)
+			bad := tc.pack(13) + "\xff"
+			if tc.format == "senml-json" {
+				bad = `[{"n":"/3303/7/5700","v":13},{"v":1,"v":2}]`
+			}
+			notify(tc.accept, bad)
+			require.Eventually(t, func() bool { return testutil.ToFloat64(metrics.DecodeFailures) == 1 }, time.Second, time.Millisecond)
+			notify(tc.accept, tc.pack(21))
+			reading("acme", "a", 21) // no leaked prefix, same observation still live
+			_, resumed := connect("dev-1", update, tc.accept, tc.pack(22))
+			reading("acme", "a", 22)
+			resumed(tc.accept, tc.pack(23))
+			reading("acme", "a", 23)
+			quota.shed.Store(true)
+			resumed(tc.accept, tc.pack(15))
+			require.Eventually(t, func() bool { return testutil.ToFloat64(quota.denied) == 1 }, time.Second, time.Millisecond)
+			peer(message.AppSenmlJSON, jsonPack(10))
+			reading("beta", "b", 10)
+			require.Empty(t, sink)
+			assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures))
+			assert.Equal(t, 1.0, testutil.ToFloat64(metrics.UnknownContentFormat))
+		})
+	}
 }
 
 // TestRegisterUpdateDeregisterRoundTrip exercises the full CoAP code mapping over a real

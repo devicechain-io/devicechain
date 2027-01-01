@@ -216,17 +216,25 @@ LwM2M 的 `ep` 只记日志，其他用途忽略。固件发送 `ep=urn:imei:35�
 
 ## LwM2M 运维 {#lwm2m-what-an-operator-must-know}
 
-**仅解码 SenML-JSON 遥测。** 其他内容格式的通知被计数并丢弃。实际后果不容易从标准本身发现：
+DeviceChain 默认请求 **SenML-JSON**，从有效数据包中提取有名称的有限数值读数，跳过其他记录。即使设备拒绝 Observe 请求，也可以注册和接收指令。
 
-:::warning 仅支持 LwM2M 1.0 的合规客户端有在线状态和指令，但没有遥测
-SenML 在 LwM2M 1.1 才引入。仅支持 1.0 的设备可注册、维持会话、更新在线状态并接受 Read/Write/Execute 指令，却**不会产生任何测量值**。不会明确失败。应检查 **`observe_establish_refused_total`**，而不是 `notify_unknown_content_format_total`。参见[仅支持 LwM2M 1.0 的客户端](#lwm2m-10-only-clients)。
-:::
+### 遥测格式（预览） {#telemetry-formats-preview}
+
+在[身份文件](#lwm2m-identities)中，为设备的 PSK 或证书条目添加 `"previewTelemetryFormat"`，取值见下。省略该字段即可沿用默认解码器。
+
+对于已有实例，请先在不含该字段的情况下将所有 `lwm2m-ingest` 副本升级到 v2.3 或更高版本：旧 Pod 可能带着新配置重启并拒绝该字段。然后在第二次升级中提交加入该字段的完整文件，例如 `dcctl upgrade local acme --lwm2m-identities identities.json`。回退到旧版本前，请先删除该字段并重新提交文件。服务重启后，设备必须重新注册。
+
+- `senml-cbor` 在注册和重新连接时请求 SenML-CBOR（112）。
+- `senml-json` 请求 SenML-JSON（110），解码限制与 CBOR 预览相同。
+- 两种格式都要求 SenML 基础版本为 10（省略 `bver` 或设为 10）。请使用整数或浮点数。解码器不支持 CBOR 十进制小数（标签 4）。格式错误会导致整个数据包被丢弃，`notify_decode_failures_total` 增加一次。响应格式与请求不符时，服务跳过该消息并增加 `notify_unknown_content_format_total`。
+
+启用任一预览选项后，该身份的每个 CoAP 消息体上限为 64 KiB，包括注册和通知。传输层会丢弃过大的分块，发送方可能因此超时。
 
 ### 仅支持 LwM2M 1.0 的客户端 {#lwm2m-10-only-clients}
 
-此类设备可以注册、保持会话、正确更新在线状态并接受 Read/Write/Execute 指令，但不会产生任何测量值，也不会明确报错，读数只是始终不出现。
+对于支持 OMA TLV 的温度传感器，设置 `"previewTelemetryFormat": "tlv"`。注册和重新连接时，DeviceChain 为温度实例请求 TLV（11542），以浮点数读取传感器值（5700），并记录接收时间。其他实例仍请求 SenML-JSON。此选项在两种情况下都接受 SenML-JSON。请在 `/3303/{instance}/5700` 下检查初始读数和变化后的读数。
 
-应检查 **`observe_establish_refused_total`**。DeviceChain 在 Observe 请求中要求 SenML-JSON，所以合规的 1.0 客户端用 `4.06 Not Acceptable` 拒绝 Observe，此后根本不发送通知。该拒绝在此计数，也是主要原因。设备的 `notify_unknown_content_format_total` 保持 **零**，因为它统计另一种情况：设备确实通知，但格式适配器无法解码。
+设备拒绝 Observe（例如返回 `4.06 Not Acceptable`）、交换失败或仅响应一次时，`observe_establish_refused_total` 会增加。拒绝 Observe 的设备可能不会发送任何通知。
 
 ### 观察限制 {#observation-limits}
 

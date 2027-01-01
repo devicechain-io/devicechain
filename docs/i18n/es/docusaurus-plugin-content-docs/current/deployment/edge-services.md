@@ -438,28 +438,45 @@ registro, y el rechazo deliberadamente no te dice nada.
 
 ## Operación de LwM2M {#lwm2m-what-an-operator-must-know}
 
-**Solo se decodifica telemetría en SenML-JSON.** Las notificaciones en cualquier otro formato de
-contenido se cuentan y se descartan. La consecuencia práctica no es evidente a partir del estándar:
+DeviceChain solicita **SenML-JSON** de forma predeterminada. De cada paquete válido toma las
+lecturas numéricas finitas con nombre y omite los demás registros. Un cliente puede registrarse
+y aceptar comandos aunque rechace la solicitud Observe.
 
-:::warning Un cliente conforme solo con LwM2M 1.0 obtiene presencia y comandos, pero ninguna telemetría
-SenML llegó con LwM2M 1.1. Un dispositivo que solo habla 1.0 se registra, mantiene su sesión, impulsa
-la presencia y acepta comandos Read/Write/Execute, y **nunca produce una sola medición**. Nada falla de
-forma visible. Revisa **`observe_establish_refused_total`**, no
-`notify_unknown_content_format_total`. Consulta [Clientes solo LwM2M 1.0](#lwm2m-10-only-clients).
-:::
+### Formatos de telemetría (vista previa) {#telemetry-formats-preview}
+
+Añade `"previewTelemetryFormat"` con uno de los valores siguientes a la entrada PSK o de certificado
+del dispositivo en el [archivo de identidades](#lwm2m-identities). Omite el campo para conservar el
+decodificador predeterminado.
+
+En una instancia existente, primero actualiza todas las réplicas de `lwm2m-ingest` a la v2.3 o
+posterior sin el campo: un pod antiguo puede reiniciarse con la configuración nueva y rechazarlo.
+Después pasa el archivo completo con el campo añadido en una segunda actualización, por ejemplo
+`dcctl upgrade local acme --lwm2m-identities identities.json`. Para volver a una versión anterior,
+elimina antes el campo y aplica de nuevo el archivo. Tras reiniciar el servicio, el dispositivo
+debe registrarse de nuevo.
+
+- `senml-cbor` solicita SenML-CBOR (112) al registrarse y al volver a conectarse.
+- `senml-json` solicita SenML-JSON (110) con los mismos límites de vista previa que CBOR.
+- Ambas opciones requieren la versión base 10 de SenML (omite `bver` o asígnale el valor 10).
+  Usa enteros o números de coma flotante. El decodificador no lee fracciones decimales CBOR
+  (etiqueta 4). Un paquete mal formado se descarta entero y suma uno a `notify_decode_failures_total`.
+  Si el formato difiere del solicitado, se descarta el mensaje y aumenta `notify_unknown_content_format_total`.
+
+Cada opción de vista previa limita a 64 KiB el cuerpo de cada mensaje CoAP de esa identidad,
+incluidos el registro y las notificaciones. El transporte descarta bloques demasiado grandes,
+por lo que el emisor puede agotar el tiempo de espera.
 
 ### Clientes solo LwM2M 1.0 {#lwm2m-10-only-clients}
 
-Un dispositivo que solo habla LwM2M 1.0 se registrará, mantendrá su sesión, impulsará la presencia
-correctamente y aceptará comandos Read/Write/Execute, y nunca producirá una sola medición. Nada falla
-de forma visible; las lecturas sencillamente no aparecen nunca.
+Para sensores de temperatura compatibles con OMA TLV, usa `"previewTelemetryFormat": "tlv"`.
+Al registrarse y reconectarse, DeviceChain solicita TLV (11542) para las instancias de temperatura.
+Lee el valor del sensor (5700) en coma flotante con la hora de recepción. Para otras instancias
+solicita SenML-JSON. Con esta opción acepta SenML-JSON en ambos casos. Comprueba la lectura
+inicial y un cambio de valor en `/3303/{instance}/5700`.
 
-La métrica que hay que revisar es **`observe_establish_refused_total`**. DeviceChain pide SenML-JSON
-en el propio Observe, así que un cliente conforme solo con 1.0 rechaza el Observe con
-`4.06 Not Acceptable` y luego no envía notificación alguna. Ese rechazo se cuenta aquí, y es la causa
-dominante de este contador. `notify_unknown_content_format_total` se queda en **cero** para ese
-dispositivo, porque cuenta el *otro* caso: un dispositivo que sí notifica, en un formato de contenido
-que este adaptador no puede decodificar.
+Un rechazo de Observe (por ejemplo, `4.06 Not Acceptable`), un intercambio fallido o una respuesta
+única incrementa `observe_establish_refused_total`. Si el dispositivo rechaza Observe, puede dejar
+de enviar notificaciones.
 
 ### Límites de las observaciones {#observation-limits}
 

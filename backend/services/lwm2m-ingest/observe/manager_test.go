@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-lwm2m-ingest/config"
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 )
 
@@ -351,7 +352,7 @@ func TestPreviewUnknownObjectKeepsSenML(t *testing.T) {
 	m, ing, metrics := newHarness(t)
 	c := newFakeConn(1)
 	target := testTarget
-	target.PreviewTLV = true
+	target.PreviewFormat = config.FormatTLV
 	require.True(t, m.Establish("id", 1, c, target, []string{"/3303/7", "/3304/7"}))
 	assert.Equal(t, uint32(message.AppLwm2mTLV), c.accept["/3303/7"])
 	assert.Equal(t, uint32(message.AppSenmlJSON), c.accept["/3304/7"])
@@ -378,7 +379,7 @@ func TestPreviewNotifyAtomic(t *testing.T) {
 	m, ing, _, metrics := newGatedHarness(t, lim)
 	c := newFakeConn(1)
 	target := testTarget
-	target.PreviewTLV = true
+	target.PreviewFormat = config.FormatTLV
 	const path = "/3303/7"
 	require.True(t, m.Establish("id", 1, c, target, []string{path}))
 	c.deliver(path, temperatureNotify(0xff))
@@ -399,17 +400,56 @@ func TestPreviewNotifyAtomic(t *testing.T) {
 	require.Equal(t, []adapter.Sample{{Name: path + "/5700", Value: 21.5, Time: m.now().UnixMilli()}}, ing.last().samples)
 }
 
+func TestSenMLPreviewObservation(t *testing.T) {
+	const path = "/3303/7"
+	target := testTarget
+	target.PreviewFormat = config.FormatSenMLCBOR
+	lim := &fakeLimiter{allowSamples: true}
+	m, ing, _, metrics := newGatedHarness(t, lim)
+	first := newFakeConn(1)
+	require.True(t, m.Establish("id", 1, first, target, []string{path}))
+	require.Equal(t, uint32(112), first.accept[path])
+	first.close()
+	c := newFakeConn(2)
+	m.Reestablish("id", c, target)
+	require.Equal(t, uint32(112), c.accept[path])
+
+	// A valid JSON response must never be used to infer a different decoder.
+	c.deliver(path, senmlNotify(`[{"n":"temperature","v":10}]`))
+	assert.Zero(t, testutil.ToFloat64(metrics.UnknownContentFormat), "shed before format check")
+	lim.allowMessage = true
+	c.deliver(path, senmlNotify(`[{"n":"temperature","v":10}]`))
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.UnknownContentFormat))
+	bad := senmlNotify("broken")
+	bad.SetContentFormat(112)
+	c.deliver(path, bad)
+	require.Empty(t, lim.sampleCharge)
+	require.Zero(t, ing.callCount())
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures))
+	assert.False(t, c.observation(path).Canceled())
+	assert.Equal(t, 1, slotObsCount(m, "id"))
+}
+
 func TestPreviewNotifyBodyLimit(t *testing.T) {
-	m, ing, metrics := newHarness(t)
 	body := `[{"n":"temperature","v":20}]` + strings.Repeat(" ", int(session.MaxBodyBytes))
-	for i, preview := range []bool{true, false} {
+	for _, format := range []config.TelemetryFormat{config.FormatTLV, config.FormatSenMLCBOR, config.FormatSenMLJSON, ""} {
+		m, ing, metrics := newHarness(t)
 		target := testTarget
-		target.PreviewTLV = preview
-		c := newFakeConn(i)
-		require.True(t, m.Establish("id", uint64(i+1), c, target, []string{"/3304/0"}))
-		c.deliver("/3304/0", senmlNotify(body))
-		assert.Equal(t, i, ing.callCount())
-		assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures))
+		target.PreviewFormat = format
+		c := newFakeConn(1)
+		require.True(t, m.Establish("id", 1, c, target, []string{"/3304/0"}))
+		msg := senmlNotify(body)
+		if format == config.FormatSenMLCBOR {
+			msg.SetContentFormat(message.AppSenmlCbor)
+		}
+		c.deliver("/3304/0", msg)
+		if format == "" {
+			assert.Equal(t, 1, ing.callCount())
+			assert.Zero(t, testutil.ToFloat64(metrics.DecodeFailures))
+		} else {
+			assert.Zero(t, ing.callCount(), format)
+			assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures), format)
+		}
 	}
 }
 
