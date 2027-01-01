@@ -24,7 +24,7 @@ func newIntentSession(cmd *cobra.Command) (intent.Client, string, error) {
 }
 
 func newIntentCommand() *cobra.Command {
-	parent := &cobra.Command{Use: "intent", Short: "Read and change tenant intents", Long: "Read and change tenant intents using your own tenant identity. Reading requires intent:read and changing requires intent:write; scoped members and service tokens are refused. Intents observe the desired record and never act on devices in this release."}
+	parent := &cobra.Command{Use: "intent", Short: "Read and change tenant intents", Long: "Read and change tenant intents using your own tenant identity. Reading requires intent:read. Changes require intent:write. To suspend an intent you can use alarm:write instead. Scoped members and service tokens are refused. In SHADOW, intents observe the desired record. An intent can change device settings only after separate authorization and an explicit start."}
 	flags := parent.PersistentFlags()
 	flags.StringP("tenant", "t", "", "tenant ID or visible name (exact ID required for changes without a terminal)")
 	flags.StringP("server", "s", "localhost", "instance host for platform API calls")
@@ -78,7 +78,7 @@ func addIntentShadowReadCommands(parent *cobra.Command) {
 		c.Flags().StringP("output", "o", "table", "Output format: table or json")
 		switch read.name {
 		case "status":
-			c.Flags().Bool("watch", false, "Pull new events after printing the current snapshot")
+			c.Flags().Bool("watch", false, "Pull new events. Print the current snapshot first unless you resume with --after")
 			c.Flags().String("after", "", "Resume a watch after this saved cursor")
 		case "plans":
 			c.Flags().Int("page-number", 1, "Page to read (starting at 1)")
@@ -97,11 +97,11 @@ func addIntentShadowReadCommands(parent *cobra.Command) {
 // code and nothing is retried.
 var intentWrites = []struct{ use, short, long string }{
 	{"create", "Create a DRAFT intent from a file",
-		"Reads the intent file strictly and creates the intent as a DRAFT owned by you. A file with an unknown key, a missing key, another apiVersion or kind, or a spec the platform refuses is rejected before anything is sent. A token the tenant has ever used is refused CONFLICT."},
+		"Reads the intent file strictly and creates the intent as a DRAFT owned by you. Before signing in, dcctl rejects unknown or missing keys, a different apiVersion or kind, or a spec that fails local checks. The server can enforce a lower limit on devices per intent. A token the tenant has ever used is refused CONFLICT."},
 	{"edit TOKEN", "Replace an intent's draft spec from a file",
 		"Reads the intent, then replaces its draft spec with the file's, naming the draft digest it read. If the draft changed in between the server refuses CONFLICT; the command prints that and does not try again. Read the intent again and decide. Only the spec is replaced: a file whose token, name or description differs from the intent's is rejected before anything is changed."},
 	{"publish TOKEN", "Publish an intent's draft as a new version",
-		"Publishes the draft as a new version and puts the intent in SHADOW, where it is observed and reported on. Also requires device:read. With --draft-digest the server publishes only that draft and refuses CONFLICT if the draft is another; without it the command reads the intent and publishes the draft held at that moment. An intent with no draft digest is rejected before anything is sent. Refused DEPENDENCY_UNAVAILABLE whenever the instance cannot check the target."},
+		"Publishes the draft as a new version and puts the intent in SHADOW, where it is observed and reported on. Also requires device:read. With --draft-digest the server publishes only that draft. If the digest differs, it refuses CONFLICT. Without it the command uses intent:read to fetch the current digest and publishes that draft. If that read returns no digest, dcctl stops before requesting publication. Refused DEPENDENCY_UNAVAILABLE whenever the instance cannot check the target."},
 	{"rollback TOKEN", "Publish an earlier version of an intent again",
 		"Publishes the version named by --version again, as the next version, with the same checks as publish. Also requires device:read. Allowed for a SHADOW intent only."},
 	{"suspend TOKEN", "Suspend a SHADOW intent",
