@@ -83,7 +83,7 @@ functionalAreas:
 
 ## 需要监控什么 {#monitoring}
 
-计数器 `callout_x509_total{result}` 按结果统计每一次证书连接，所有结果从启动起即以零存在。结果包括 `ok`、`no_cert`、`chain_invalid`、`anchor_disabled`、`revoked`、`client_id_mismatch`、`unknown_pin`、`issuer_unpinned`、`issuer_pin_pending`、`issuer_pin_unavailable`、`x509_cert_ignored`、`jit_created`、`jit_replayed`、`jit_rate_limited`、`jit_busy`、`jit_ambiguous`，以及每种注册拒绝对应的一个 `jit_<code>`。`callout_jit_in_flight` 是当前正在进行的注册数，`device_trust_anchors_expiring{window="30d"}` 是整个实例中 30 天内到期的已启用信任锚的计数。
+计数器 `callout_x509_total{result}` 按结果统计每一次证书连接，所有结果从启动起即以零存在。结果包括 `ok`、`no_cert`、`chain_invalid`、`anchor_disabled`、`revoked`、`client_id_mismatch`、`unknown_pin`、`issuer_unpinned`、`issuer_pin_pending`、`issuer_pin_unavailable`、`x509_cert_ignored`、`jit_created`、`jit_replayed`、`jit_rate_limited`、`jit_busy`、`jit_ambiguous`，以及每种注册拒绝对应的一个 `jit_<code>`。`callout_issuer_pin_servers` 表示签发方固定机制当前认定在线的消息代理服务器数，系统账户连接正常时 `callout_issuer_pin_connected` 为 `1`，`callout_issuer_pin_refresh_total{result}` 按结果统计刷新次数。`callout_jit_in_flight` 是当前正在进行的注册数，`device_trust_anchors_expiring{window="30d"}` 是整个实例中 30 天内到期的已启用信任锚的计数。
 
 [告警](./observability.md#certificate-alerts)包括 `DeviceX509ChainFailuresSustained`、`DeviceX509JitRefusedSustained`、`DeviceX509JitMisconfigured`、`DeviceX509IssuerPinUnavailable`、`DeviceTrustAnchorsExpiringSoon`，以及消息代理一侧的 `BrokerMqttClientAuthLost`。
 

@@ -24,7 +24,7 @@ ordena como las usa un operador y añade el registro de uso y su exportación.
 | Incorporar un inquilino | **Inquilinos → Lista** y luego **Identidades → Lista** | [Crear un inquilino](../user-guide/administering-the-instance.md#crear-un-inquilino) |
 | Cambiar su servicio | La página del inquilino | [Los ajustes de un inquilino](../user-guide/administering-the-instance.md#a-tenants-settings) |
 | Informar de lo que usó | `dcctl usage export` | [Exportar el uso](#exporting-usage) más abajo |
-| Terminar su servicio | La página del inquilino y luego **Inquilinos → Eliminaciones** | [Eliminación de inquilinos](./tenant-deletion.md) |
+| Terminar su servicio | La página del inquilino y luego **Inquilinos → Eliminaciones de inquilinos** | [Eliminación de inquilinos](./tenant-deletion.md) |
 
 Inicia sesión como superusuario para llegar a estas pantallas. Entras en la consola de
 administración sin elegir un inquilino.
@@ -265,7 +265,7 @@ después con los ajustes por defecto.
 
 ### Seguir una eliminación {#following-a-deletion}
 
-La pestaña **Eliminación** del inquilino y **Inquilinos → Eliminaciones** muestran a qué espera la
+La pestaña **Eliminación** del inquilino y **Inquilinos → Eliminaciones de inquilinos** muestran a qué espera la
 eliminación y el estado de cada sistema de almacenamiento; consulta
 [Eliminar un inquilino](../user-guide/administering-the-instance.md#eliminar-un-inquilino). Dos
 hitos importan al cerrar la cuenta de un cliente:
@@ -274,7 +274,7 @@ hitos importan al cerrar la cuenta de un cliente:
   siguen limpios durante la ventana de asentamiento, cinco minutos por defecto. El token sigue
   reservado.
 - **Completada** (*complete*): la eliminación ha terminado y el token queda retirado de forma permanente.
-  El registro se conserva en **Inquilinos → Eliminaciones**, donde **Completadas** lo filtra.
+  El registro se conserva en **Inquilinos → Eliminaciones de inquilinos**, donde **Completadas** lo filtra.
 
 La misma comprobación se ejecuta desde la línea de comandos, y sale con un estado distinto de cero
 salvo que se alcance el objetivo:

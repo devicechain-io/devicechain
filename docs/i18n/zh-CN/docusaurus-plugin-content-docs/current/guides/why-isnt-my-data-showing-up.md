@@ -9,7 +9,7 @@ title: 为什么我的设备数据没有出现
 控制台中对应这些记录的页面在[摄取失败](../user-guide/ingest-failures.md)中介绍。
 
 :::note 状态
-已提供。在控制台的 **Monitor** 部分打开**摄取失败（Ingest failures）**，或在 event-management 的 GraphQL API 上查询 `failedEvents` 和 `failedEventSummary`。两者都需要 `device:write`（管理设备、因而能对拒绝采取行动的成员所持有的授权），而不是每个成员都拥有的只读基线；也不向访问范围仅限于部分客户的成员提供：被拒绝的事件常常指向一个并不存在的设备，因此不属于任何客户。
+已提供。在控制台的 **Monitor** 部分打开**数据接收失败（Ingest failures）**，或在 event-management 的 GraphQL API 上查询 `failedEvents` 和 `failedEventSummary`。两者都需要 `device:write`（管理设备、因而能对拒绝采取行动的成员所持有的授权），而不是每个成员都拥有的只读基线；也不向访问范围仅限于部分客户的成员提供：被拒绝的事件常常指向一个并不存在的设备，因此不属于任何客户。
 :::
 
 ## 你看到的是什么 {#what}

@@ -26,7 +26,7 @@ title: 设备自注册
 
 ## 设置配置 {#setup}
 
-1. **创建配置**：在控制台的 **Connect → 自动注册配置（Provisioning profiles）**下，或使用 `createProvisioningProfile`。选择设备类型、策略、可选的上限，以及（如果设备群分批出厂）过期时间。
+1. **创建配置**：在控制台的 **连接 → 预配配置文件（Provisioning profiles）**下，或使用 `createProvisioningProfile`。选择设备类型、策略、可选的上限，以及（如果设备群分批出厂）过期时间。
 2. **复制密文**：从随后弹出的对话框中复制。它只显示一次。如果丢失，请轮换它；旧密文会立即失效。
 3. **确认已启用 API Ingress。**该端点与 GraphQL API 位于同一条 `/api/device-management` 路由。`ingress.enabled: false` 时，实例没有通往它的公开路径。
 4. **检查客户端地址设置**，如果你运行自己的 Ingress 控制器或云负载均衡器：[客户端地址与受信任代理](../deployment/bootstrap.md#trusted-proxies)。那里出错不会阻止注册，但所有设备会因此共用同一份请求配额。
@@ -41,7 +41,7 @@ title: 设备自注册
 
 创建设备时预指定：
 
-- 在控制台中，使用设备表单的**预期自动注册配置（Expected provisioning profile）**字段；
+- 在控制台中，使用设备表单的**预期的预配配置文件（Expected provisioning profile）**字段；
 - 在 CSV 导入中，使用 `provisioningProfileToken` 列（[列说明](./importing-devices.md#columns)）；
 - 通过 GraphQL，在 `createDevice` 或 `importDevices` 上使用 `provisioningProfileToken`。
 
@@ -86,7 +86,7 @@ dcctl device register --server dc.example.com --tenant acme \
 
 ## 轮换与重叠 {#rotation}
 
-`rotateProvisioningProfileSecret`（控制台的**轮换密文（Rotate secret）**）是硬切换：旧密文在下一个请求起就失效，没有重叠。已经注册的设备不受影响，因为它们用自己的凭据连接，而不是用设备群密文。
+`rotateProvisioningProfileSecret`（控制台的**轮换机密（Rotate secret）**）是硬切换：旧密文在下一个请求起就失效，没有重叠。已经注册的设备不受影响，因为它们用自己的凭据连接，而不是用设备群密文。
 
 如果轮换需要重叠，例如工厂仍在烧录旧密文，请创建**第二个配置**，使用它自己的密钥和密文，并为旧配置设置过期时间。
 

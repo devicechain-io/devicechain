@@ -501,8 +501,8 @@ que un fallo nombra un paso que puedes encontrar aquí:
    además a que se observe la nueva plantilla, a que todas las réplicas se hayan recreado sobre
    ella y a que no quede ninguna réplica antigua en ejecución. `dcctl upgrade` usa la misma
    puerta por la misma razón. Después espera, hasta 15 minutos, a que se hayan unido todas las
-   instancias del almacén de eventos de la instancia, porque los servicios están listos solo en el
-   primario. Si alguna no lo ha hecho, el paso falla con un error que nombra la base de datos y
+   instancias del almacén de eventos de la instancia, porque basta con que el primario esté listo
+   para que los servicios indiquen que están listos. Si alguna no lo ha hecho, el paso falla con un error que nombra la base de datos y
    cuántas de sus instancias están listas; nada se deshace, y ejecutar de nuevo el mismo
    `dcctl bootstrap` termina la instancia.
 10. **Report access info** (informar de los datos de acceso) — imprime el namespace, el correo
@@ -876,7 +876,7 @@ una frase de paso, y comprueba uno existente cada vez que se ejecuta. Consulta
 Los logotipos de marca de los tenants y los artefactos de actualización viven en un almacén de
 objetos, no en la base de datos. Sin uno, declarar un artefacto de actualización se rechaza con
 `OBJECT_STORE_NOT_CONFIGURED`, y una subida de logotipo se responde con `503`. El almacén es **configuración fija**: se elige al hacer bootstrap,
-se escribe en la configuración montada de la instancia y se adopta reiniciando los pods. No es un
+se escribe en la configuración montada de la instancia y se adopta reiniciando los pods de forma gradual. No es un
 ajuste en tiempo de ejecución.
 
 | Modo | Qué obtienes |
@@ -1606,8 +1606,8 @@ y son aproximadas; deja un margen de al menos la mitad sobre ellas.
   (residente de 500 a 571 MiB) con 8 000, 12 000, 16 000 y 20 000 eventos por segundo, frente a un
   límite blando de 576 MiB, así que desde unos 16 000 eventos por segundo sostenidos el pod recolecta
   en su límite blando. **Con sobres activados y 16 000 eventos por segundo o más, fija unos 1Gi.** La
-  protección guarda el ritmo por diez minutos, así que un ritmo que se alcanzó en rampa se lee más
-  alto que el mismo ritmo alcanzado desde reposo. Se fija con
+  protección guarda tantas identidades como la tasa de eventos por segundo multiplicada por 600.
+  Por eso, la memoria medida es mayor si llegas a esa tasa de forma gradual que si partes del reposo. Se fija con
   `functionalAreas.event-processing.resources.limits.memory`. Con ambos ajustes desactivados, los
   384Mi no cambian.
 
@@ -1910,7 +1910,7 @@ resolutores de `device-management` y, más allá de él, los límites de CPU de 
 `device-state` que el dimensionamiento de arriba aumenta. Con ellos aumentados, el límite pasó a
 ser el almacenamiento de eventos: 5 escritores que confirmaban hasta 32 eventos cada uno llenaban
 todos los lotes desde 4400 eventos por segundo, y cada confirmación tardaba unos 38 milisegundos,
-así que el almacenamiento se detenía cerca de 4200 por segundo. Por eso `event-management` usa
+así que la tasa de escritura se estancaba en unos 4200 eventos por segundo. Por eso `event-management` usa
 ahora por defecto 10 escritores y lotes de hasta 64 (ver [Persistencia de
 eventos](./observability.md#event-persistence)).
 

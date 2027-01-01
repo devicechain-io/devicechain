@@ -34,7 +34,7 @@ Fija las variables de infraestructura `server_image_repository = "nats"` y `serv
 
 ## Ajustes {#settings}
 
-El registro en la primera conexión y el anclaje del emisor tienen estos ajustes fijos, que se leen al arrancar device-management, bajo el `config` del área:
+El registro en la primera conexión y el [anclaje del emisor](#issuer-pin) tienen estos ajustes fijos, que se leen al arrancar device-management, bajo el `config` del área:
 
 ```yaml
 functionalAreas:
@@ -83,7 +83,7 @@ Una conexión por certificado no necesita ningún secreto del dispositivo: el ce
 
 ## Qué vigilar {#monitoring}
 
-El contador `callout_x509_total{result}` cuenta cada conexión con certificado por resultado, y todos los resultados existen a cero desde el arranque. Los resultados incluyen `ok`, `no_cert`, `chain_invalid`, `anchor_disabled`, `revoked`, `client_id_mismatch`, `unknown_pin`, `issuer_unpinned`, `issuer_pin_pending`, `issuer_pin_unavailable`, `x509_cert_ignored`, `jit_created`, `jit_replayed`, `jit_rate_limited`, `jit_busy`, `jit_ambiguous` y un `jit_<code>` por cada rechazo de registro. `callout_jit_in_flight` son los registros en curso ahora, y `device_trust_anchors_expiring{window="30d"}` es un recuento de toda la instancia de anclas habilitadas que caducan en 30 días.
+El contador `callout_x509_total{result}` cuenta cada conexión con certificado por resultado, y todos los resultados existen a cero desde el arranque. Los resultados incluyen `ok`, `no_cert`, `chain_invalid`, `anchor_disabled`, `revoked`, `client_id_mismatch`, `unknown_pin`, `issuer_unpinned`, `issuer_pin_pending`, `issuer_pin_unavailable`, `x509_cert_ignored`, `jit_created`, `jit_replayed`, `jit_rate_limited`, `jit_busy`, `jit_ambiguous` y un `jit_<code>` por cada rechazo de registro. `callout_issuer_pin_servers` indica cuántos servidores activos del bróker reconoce el anclaje, `callout_issuer_pin_connected` vale `1` mientras esté activa su conexión a la cuenta del sistema y `callout_issuer_pin_refresh_total{result}` cuenta las actualizaciones. `callout_jit_in_flight` son los registros en curso ahora, y `device_trust_anchors_expiring{window="30d"}` es un recuento de toda la instancia de anclas habilitadas que caducan en 30 días.
 
 Las [alertas](./observability.md#certificate-alerts) son `DeviceX509ChainFailuresSustained`, `DeviceX509JitRefusedSustained`, `DeviceX509JitMisconfigured`, `DeviceX509IssuerPinUnavailable`, `DeviceTrustAnchorsExpiringSoon` y, para el broker, `BrokerMqttClientAuthLost`.
 
@@ -107,4 +107,4 @@ La autenticación con certificados está disponible por MQTT. Los
 [límites de los certificados](../concepts/device-certificates.md#not-supported) cubren también
 las restricciones de nombre, las listas de revocación y las comprobaciones OCSP.
 
-Tras desplegar la versión v1.12, un operador puede habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal) en un perfil de aprovisionamiento por certificado. Consulta los [límites de la autenticación por certificado](../concepts/device-certificates.md#not-supported).
+Tras desplegar la versión v1.12, un operador puede habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal) en un perfil de aprovisionamiento por certificado.
