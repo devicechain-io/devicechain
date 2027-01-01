@@ -145,7 +145,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
   事件存储按 `event-management` 配置中的 `lifecycle.compressAfterDays`（默认 7 天）无损压缩
   较旧的分块。近期窗口按未压缩数据规划，较旧数据的压缩收益应先实测再计入。
 - **额外测量行。** 适用于配置文件的每个[计算指标](../user-guide/calculated-metrics.md)
-  每次读数增加一行测量数据，而不是另一个完整事件。请实测您的数据每增加一行测量数据所需的字节数，
+  每次读数增加一行测量数据，而不是另一个完整事件。请实测你的数据每增加一行测量数据所需的字节数，
   并单独计入；756 B 不能确定这项增量。层级上限 `calculatedMetricsPerProfile` 默认为 8，
   最大为 32（0 表示关闭）；实际成本取决于使用的公式。
 - **保留期。** `lifecycle.retentionDays` 默认为 0，即永久保留。长期运行时请设置保留窗口，
@@ -160,7 +160,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 
 事件列表读取在 60 秒后停止（作用域受限的调用者指定锚点时为 15 秒）；对于大量历史数据，请缩小时间范围或按设备筛选，以免每页的精确计数耗尽时限。
 
-三条告警按您希望收到的顺序监视该卷：`DatabaseVolumeFillsWithinDay`（将在 24 小时内写满）、
+三条告警按你希望收到的顺序监视该卷：`DatabaseVolumeFillsWithinDay`（将在 24 小时内写满）、
 `DatabaseVolumeFillingFast`（一小时内）和 `DatabaseVolumeCritical`（已满 95%）。如果数据库仍然停止写入，
 `EventStoreRefusingWrites` 会触发，`event-management` 会保留无法存储的事件而不是丢弃它们
 （见[事件库无法写入时](./observability.md#event-store-down)）。
@@ -180,13 +180,13 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
   **规划规则。** 当自上一次检查点以来写入的日志达到约 `max_wal_size` / (1 +
   `checkpoint_completion_target`)（大致是 `max_wal_size` 除以 1.9）时，Postgres 会在计时器之前就请求
   检查点。要让事件库的检查点保持按时钟触发，请把 `max_wal_size` 设为至少 1.9 ×
-  `checkpoint_timeout`（默认 900 秒）× 日志速率（字节每秒）。请在您自己的事件库上测量该速率
-  （`pg_stat_wal` 的 `wal_bytes` 在某个时间窗口内的增量），它取决于行宽和索引。GKE 基准测试中的实例：
+  `checkpoint_timeout`（默认 900 秒）× 日志速率（字节每秒）。请在你自己的事件库上测量该速率
+  （用 `pg_stat_wal` 的 `wal_bytes` 在测量窗口内的增量除以窗口时长，单位为秒），它取决于行宽和索引。GKE 基准测试中的实例：
   在默认的 13 GiB 上限下，事件库在每秒 8,000 个 MQTT 事件（日志 9.4 MB/s）时按时钟做检查点，但在
   每秒 12,000 个（15.3 MB/s）时会提前请求检查点，而不是等待计时器，因为 15 MB/s 不到八分钟就会写出
   约 7 GB。这里的 MB/s 指每秒 10^6 字节。按 15.3 MB/s，该规则给出 1.9 × 900 × 15.3 MB/s = 26.2 GB，即
   24.4 GiB，因此在每秒 12,000 个时设为约 25 GiB。把实测速率按比例放大到每秒 20,000 个（约
-  25.5 MB/s）得到约 40.6 GiB，即约 41 GiB；后一个数字是外推而非实测。两种情况都请向上取整，并测量您
+  25.5 MB/s）得到约 40.6 GiB，即约 41 GiB；后一个数字是外推而非实测。两种情况都请向上取整，并测量你
   自己的速率。日志位于数据卷上，因此
   规划卷容量时除数据外还要容纳这个上限。上文的三倍是在此最小值之上应保留的余量。
   这些设置只调优事件库。关系型数据库保持自己的默认值（`max_wal_size` 为 1 GB，`checkpoint_timeout`
@@ -198,7 +198,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
   分块的索引应能放进内存，活跃分块的索引应能放进数据库内存的约四分之一。每秒 1,000 次读数时，
   一个按天的分块有几十 GB，默认值是合适的；达到每秒 10,000 次及以上时，请使用 1 到 6 小时。
 - **压缩延迟。** `lifecycle.compressAfterDays` 默认为 7，即保留一周未压缩的数据。每秒 10,000 次
-  读数时，这是数 TB 的热数据。如果您不读取一两天之前的原始数据，请把它设为 1，并据此规划卷容量。
+  读数时，这是数 TB 的热数据。如果你不读取一两天之前的原始数据，请把它设为 1，并据此规划卷容量。
 
 ### 在线扩卷 {#event-store-expand}
 
@@ -211,7 +211,7 @@ kubectl -n <instance namespace> get pvc -w
 ```
 
 如果数据库 Pod 已因磁盘写满而反复崩溃重启，请在其卷声明扩容后删除该 Pod，让它在更大的文件系统上重启。
-随后被保留的事件及其后的积压会入库，告警也会随空闲比例上升而恢复。还要把安装时 OpenTofu 配置中的 `timescale_storage` 设为新容量。Cluster 由该值应用：只要配置值不变，Helm 的三方合并就会保留手工修改的容量；配置值更小会让数据库算子拒绝缩容并使直接应用失败（`dcctl upgrade` 本身会保留卷当前的容量，不会缩小它）；灾难恢复重建则会回到配置的容量。
+随后被保留的事件及其后的积压会入库，告警也会随空闲比例上升而恢复。还要把安装时 OpenTofu 配置中的 `timescale_storage` 设为新容量。Cluster 由该值应用：只要配置值不变，Helm 的三方合并就会保留手工修改的容量；配置值更小会让数据库算子拒绝缩容并使直接应用失败（`dcctl upgrade` 本身会保留卷当前的容量，不会缩小它）；灾难恢复重建则会回到配置的容量。如果 StorageClass 不支持扩容，就无法扩大卷。此时只能缩短保留期（删除分块时会释放空间），或将数据恢复到更大的集群中。
 
 ### 调整容量没有传到卷上时 {#event-store-expand-pvc}
 
@@ -239,7 +239,7 @@ pvc` 仍显示旧容量，请自行扩容卷声明。关系型数据库（Cluste
    ```
 
 3. 让 Cluster 的 `spec.storage.size` 和 `timescale_storage` 设置保持同一容量（见上文），使算子和下一次
-   应用与您的操作一致。
+   应用与你的操作一致。
 
 确认完成之前请验证：
 
@@ -290,6 +290,8 @@ dcctl upgrade local my-instance --reset-values
 ## 升级拒绝已记录的覆盖层时 {#stale}
 
 新版本可能重命名某个值，或收紧其可接受的范围。升级会在更改任何内容之前，对照目标版本检查已记录的覆盖层，不再适用时会点名相关的键并停止。可用 `--values <修正后的文件>` 修正，或用 `--reset-values` 移除。
+
+如果完全无法读取已记录的覆盖层，升级时两个标志都不传就会停止，以免在缺少覆盖层的情况下继续升级。传入 `--values` 或 `--reset-values` 即可替换原记录。
 
 ## 应用它会发生什么 {#rollout}
 

@@ -16,7 +16,7 @@ title: 设备 API 一览
 | [LwM2M](#lwm2m) | 遥测上行，写入下行 | DTLS 预共享密钥 | [LwM2M](../concepts/lwm2m.md) |
 | [Sparkplug B](#sparkplug) | 遥测上行，命令下行 | 数据源的 broker 凭据 | [Sparkplug B](../concepts/sparkplug.md) |
 | [X.509 证书](#x509) | 同 MQTT | 客户端证书 | [证书设备](../guides/device-x509.md) |
-| [自注册](#self-registration) | 获取设备和凭据 | 预配密钥和密文 | [自注册](../guides/device-self-registration.md) |
+| [自注册](#self-registration) | 获取设备和凭据 | 预配密钥（`provisionKey`）和预配机密（`provisionSecret`） | [自注册](../guides/device-self-registration.md) |
 
 ## MQTT {#mqtt}
 
@@ -82,7 +82,7 @@ mosquitto_pub --cafile instance-ca.crt --cert device.crt --key device.key \
 
 ## 自注册 {#self-registration}
 
-持有预配密钥和密文的设备可以自行创建设备及其凭据。发送前先生成并保存凭据，然后注册：
+持有预配密钥（`provisionKey`）和预配机密（`provisionSecret`）的设备可以自行创建设备及其凭据。发送前先生成并保存凭据，然后注册：
 
 ```bash
 curl -sS https://<instance-host>/api/device-management/provisioning/acme/register \

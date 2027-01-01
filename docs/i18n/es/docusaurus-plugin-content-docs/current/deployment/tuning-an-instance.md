@@ -277,7 +277,9 @@ kubectl -n <instance namespace> get pvc -w
 Si el pod de la base de datos ya estaba en bucle de reinicios
 por el disco lleno, elimina ese pod cuando su reclamación haya crecido para que reinicie sobre el
 sistema de archivos mayor. Entonces se almacenan los eventos retenidos y la acumulación detrás de
-ellos, y las alertas se resuelven al subir la fracción libre. Fija también `timescale_storage` al nuevo tamaño en la configuración OpenTofu de la instalación. El Cluster se aplica desde ese valor: la fusión de tres vías de Helm conserva un tamaño modificado a mano solo mientras el valor configurado no cambie, un valor configurado menor hace que el operador de la base de datos rechace la reducción y falle una aplicación directa (la propia `dcctl upgrade` conserva el tamaño actual del volumen y nunca lo reduce), y una reconstrucción de recuperación ante desastres vuelve al tamaño configurado.
+ellos, y las alertas se resuelven al subir la fracción libre. Fija también `timescale_storage` al nuevo tamaño en la configuración OpenTofu de la instalación. El Cluster se aplica desde ese valor: la fusión de tres vías de Helm conserva un tamaño modificado a mano solo mientras el valor configurado no cambie, un valor configurado menor hace que el operador de la base de datos rechace la reducción y falle una aplicación directa (la propia `dcctl upgrade` conserva el tamaño actual del volumen y nunca lo reduce), y una reconstrucción de recuperación ante desastres vuelve al tamaño configurado. Una StorageClass sin expansión no permite
+ampliar un volumen: las únicas salidas son acortar la retención (lo que libera espacio a medida que
+se eliminan chunks) o restaurar en un clúster más grande.
 
 ### Cuando el cambio de tamaño no llega a los volúmenes {#event-store-expand-pvc}
 
@@ -382,6 +384,9 @@ Una versión nueva puede renombrar un valor o endurecer lo que acepta. Una actua
 la superposición registrada contra la versión a la que se mueve, antes de cambiar nada, y se
 detiene nombrando la clave si ya no encaja. Corrígela con `--values <archivo-corregido>` o quítala
 con `--reset-values`.
+
+Si no se puede leer en absoluto la superposición registrada, una actualización sin ninguna de las dos
+opciones se detiene en lugar de ejecutarse sin ella; `--values` o `--reset-values` la sustituye.
 
 ## Qué hace aplicarla {#rollout}
 

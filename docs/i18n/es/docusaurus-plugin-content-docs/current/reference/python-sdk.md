@@ -91,7 +91,8 @@ Una excepción genera una respuesta de fallo. Los números no enteros de `comman
 `decimal.Decimal`, sin perder dígitos; los enteros siguen siendo `int` exactos. Un `payload` de resultado de tipo `str`
 se envía como cadena literal. Para devolver datos estructurados, devuelve un `dict`, `list`, número o `bool`.
 Un comando ya iniciado cuando se llama a `close()` termina de ejecutarse, pero no se envía su respuesta. El SDK conserva en memoria los últimos 256 resultados por token
-de comando y combina una entrega repetida de un comando en cola o en ejecución con él, y la única respuesta lleva el `dispatchNonce` más reciente.
+de comando. Si vuelve a recibir uno de esos comandos, responde con el resultado guardado y el nuevo `dispatchNonce`.
+Si el comando está en cola o en ejecución, el SDK combina ambas entregas y envía una sola respuesta con el `dispatchNonce` más reciente.
 Diseña operaciones idempotentes que toleren reinicios. Puedes perder comandos enviados durante una desconexión.
 
 Al salir del contexto se llama a `close()`, se detienen los reintentos de conexión y se descartan los comandos en cola.

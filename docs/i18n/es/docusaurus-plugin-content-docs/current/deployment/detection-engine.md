@@ -449,7 +449,7 @@ Cuatro causas más que conviene revisar:
   alarma levantada. Los cambios de alcance surten efecto en el siguiente evento del dispositivo (en todas las réplicas de `device-management`; una réplica que no recibió el aviso del cambio se pone al día cuando caduca su copia en caché, en cinco minutos como máximo por defecto), y un dispositivo en
   silencio no tiene siguiente evento.
 - **La regla que la levantó ya no se ejecuta.** Una regla que se omite al cargarse —la pestaña
-  **Rule Health** del perfil la muestra como un error de compilación— no se evalúa, así que nada
+  **Estado de reglas** del perfil la muestra como un error de compilación— no se evalúa, así que nada
   resuelve la alarma que levantó antes. Limpia la alarma a mano cuando hayas corregido o retirado la
   regla.
 - **Una alarma de silencio (ausencia) que sigue levantada después de que cambió el dispositivo o la
@@ -485,7 +485,7 @@ Por orden de frecuencia con la que resulta ser la respuesta:
    device-management (ve más abajo).
 8. **La regla dejó de compilar tras una actualización.** Una actualización puede rechazar una regla
    que una versión anterior aceptaba. Esa regla se omite cuando el motor la carga, y la pestaña
-   **Rule Health** del perfil la muestra como un error de compilación con el motivo. Las notas de la
+   **Estado de reglas** del perfil la muestra como un error de compilación con el motivo. Las notas de la
    versión enumeran cada uno de esos cambios.
 
 :::note Una notificación de cambio perdida se repara, no se pierde
@@ -705,7 +705,7 @@ aplica igualmente, para que una duración signifique lo mismo que cualquier otra
 El techo se aplica cuando el motor **carga** una regla, no solo cuando se publica una. Una regla
 cuya ventana supere el techo vigente falla al compilar durante la carga y **se omite**: no se
 ejecuta. La evidencia es una línea de error en el registro del motor y un estado **Error de
-compilación**, con el diagnóstico del compilador, en la pestaña **Rule Health** del perfil, que
+compilación**, con el diagnóstico del compilador, en la pestaña **Estado de reglas** del perfil, que
 recompila cada regla publicada bajo el techo vigente. No se dispara ninguna alerta ni se mueve
 ninguna métrica —una regla omitida no retiene estado que medir.
 
@@ -719,7 +719,7 @@ Hay dos situaciones que producen esto, y ambas son silenciosas:
 
 Antes de bajar el límite o de actualizar, inventaríe las reglas publicadas con lapsos superiores al
 nuevo valor y acórtelas o retíralas de forma deliberada. Después, revisa el registro del motor en
-busca de `failed to compile; skipping` y confirma en la pestaña **Rule Health** del perfil que se
+busca de `failed to compile; skipping` y confirma en la pestaña **Estado de reglas** del perfil que se
 están ejecutando las reglas que espera.
 :::
 
@@ -739,7 +739,7 @@ que comparten todos los inquilinos. Una expresión que recorre las mediciones de
 mediciones que necesita.
 
 :::note Presupuestos del motor y techos explícitos del nivel
-Los umbrales del motor para reglas, claves vivas y muestras retenidas generan métricas y logs al superarse. Las claves vivas y muestras retenidas solo se miden. Device-management aplica `rulesPerTenant` al publicar y revertir solo si el nivel lo fija explícitamente. Cuenta las reglas habilitadas en las instantáneas activas de todo el inquilino; no cuenta borradores ni versiones sustituidas. Mantener o reducir el número de reglas del perfil siempre se permite sin consultar el techo, incluso si se supera. Un valor ausente o `null` no aplica el umbral informativo de 500. Durante una actualización gradual, un esquema antiguo de user-management también significa que no hay techo explícito. Otros fallos de consulta solo rechazan cambios que añaden reglas. Vigila `DetectTenantOverStateBudget` para detectar presión sobre el estado del motor.
+Los umbrales del motor para reglas, claves vivas y muestras retenidas generan métricas y logs al superarse. Las claves vivas y muestras retenidas solo se miden. Device-management aplica `rulesPerTenant` al publicar y revertir solo si el nivel lo fija explícitamente. Cuenta las reglas habilitadas en las instantáneas activas de todo el inquilino; no cuenta borradores ni versiones sustituidas. Mantener o reducir el número de reglas activas del perfil siempre se permite sin consultar el techo, incluso si se supera. Un valor ausente o `null` no aplica el umbral informativo de 500. Durante una actualización gradual, un esquema antiguo de user-management también significa que no hay techo explícito. Otros fallos de consulta solo rechazan cambios que añaden reglas. Vigila `DetectTenantOverStateBudget` para detectar presión sobre el estado del motor.
 
 Vigila **las cuatro** dimensiones de memoria. Fallan en direcciones distintas y ninguna implica a las
 otras, así que cualquiera de ellas leída por separado puede parecer sana mientras el motor se llena:
@@ -832,7 +832,7 @@ rechazó por obsoleto. Si ninguna réplica tiene la partición durante dos minut
 :::
 
 El estado por regla, la hora del último disparo y el conteo de disparos están disponibles en la
-consola, en la pestaña **Salud de las reglas** del perfil de dispositivo, junto a un feed en vivo de
+consola, en la pestaña **Estado de reglas** del perfil de dispositivo, junto a un feed en vivo de
 las detecciones a medida que ocurren.
 
 ### En qué se va el tiempo del bucle de detección {#loop-phases}

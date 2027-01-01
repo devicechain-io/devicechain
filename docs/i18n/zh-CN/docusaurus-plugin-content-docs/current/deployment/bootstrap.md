@@ -263,7 +263,7 @@ MinIO 采用 AGPL-3.0 许可证。社区 MinIO 于 2026 年 4 月归档，不再
 
 #### 恢复窗口 {#backup-retention}
 
-每个数据库独立保留恢复窗口，即可恢复到其中任意时间点的范围。保存租户、用户、设备、规则、密钥及设备最后已知状态的关系型数据库保留 **30 天**，由集群 OpenTofu 配置中的 `backup_retention_rdb` 设置。每个实例的事件存储保留 **7 天**；在实例 OpenTofu 状态目录（`~/.devicechain/instances/<instance>/infra/instance/`）旁的 `terraform.tfvars` 中设置 `backup_retention_tsdb`。所有实例 `dcctl` 应用操作，包括升级，都会读取它。关系型数据库窗口较长，因为缺少它就无法重建实例，错误迁移或误删除往往数天后才被发现。事件历史量大，有独立的[数据生命周期](../concepts/architecture.md)，其日志会占用备份存储。
+每个数据库独立保留恢复窗口，即可恢复到其中任意时间点的范围。保存租户、用户、设备、规则、密钥及设备最后已知状态的关系型数据库保留 **30 天**，由集群 OpenTofu 配置中的 `backup_retention_rdb` 设置。每个实例的事件存储保留 **7 天**；在实例 OpenTofu 状态目录（`~/.devicechain/instances/<instance>/infra/instance/`）内的 `terraform.tfvars` 中设置 `backup_retention_tsdb`。所有实例 `dcctl` 应用操作，包括升级，都会读取它。关系型数据库窗口较长，因为缺少它就无法重建实例，错误迁移或误删除往往数天后才被发现。事件历史量大，有独立的[数据生命周期](../concepts/architecture.md)，其日志会占用备份存储。
 
 窗口格式为整数加单位：`d` 表示天，`w` 表示周，`m` 表示**月**而非分钟。其他格式在应用之前被拒绝。空窗口保留所有备份。扩大窗口需要更多备份容量，见下文。
 
@@ -775,7 +775,7 @@ kubectl get pods -A -l cnpg.io/cluster -o wide
 - **CPU 请求低于负载下用量。** 每秒 6,000 个事件时三个服务器合计约 4.4 核，入站事件流领导者占 1.6 至 1.8 核。三节点高可用下每节点恰一个服务器，请求不改变放置，但使服务器不属于最先驱逐类别，并在繁忙节点获得 CPU 份额。请求完整用量会从三节点集群预留超过 4 核，却不移动任何服务器。非高可用下单服务器承载全部事件，未测量其用量，500m 低估需求。不设置 CPU 上限，因为所有事件经过代理，上限会同时拖慢所有服务。
 - **每节点需容纳一个服务器。** 高可用下三服务器必须位于不同节点。若某节点无法再容纳 500m、768Mi，该服务器保持 `Pending`，初始化最多等待 15 分钟后失败。`kubectl get pods -n <instance namespace>` 显示状态，`kubectl describe pod` 说明原因。
 - **现有实例升级时获得此配置。** `dcctl upgrade` 应用实例代理配置，早期版本实例升级后获得这些请求和上限，服务器重启生效，高可用下逐个重启。详见[升级应用哪些基础设施配置](./releases-and-upgrades.md#upgrade-infrastructure)。
-- 更改时，在实例 OpenTofu 状态目录（`~/.devicechain/instances/<instance>/infra/instance/`）旁的 `terraform.tfvars` 中设置 `nats_cpu_request`、`nats_memory_request`、`nats_memory_limit`。每次实例 `dcctl` 应用，包括升级，均读取文件。内存单位为 `Mi` 或 `Gi`。`--compact` 实例每次应用由 dcctl 自行传入两个请求，覆盖文件，所以此时仅 `nats_memory_limit` 可用文件修改。
+- 更改时，在实例 OpenTofu 状态目录（`~/.devicechain/instances/<instance>/infra/instance/`）内的 `terraform.tfvars` 中设置 `nats_cpu_request`、`nats_memory_request`、`nats_memory_limit`。每次实例 `dcctl` 应用，包括升级，均读取文件。内存单位为 `Mi` 或 `Gi`。`--compact` 实例每次应用由 dcctl 自行传入两个请求，覆盖文件，所以此时仅 `nats_memory_limit` 可用文件修改。
 
 #### 代理服务器之间的压缩 {#route-compression}
 
@@ -786,7 +786,7 @@ kubectl get pods -A -l cnpg.io/cluster -o wide
 - **只影响代理服务器之间的流量。** 设备和服务的连接不压缩，代理写入磁盘的数据也不压缩。
 - **实测效果。** 在三节点 Google Kubernetes Engine 集群上、代理开启 TLS、提供 18,000 事件/秒时，`s2_fast` 使每个事件在代理服务器之间的流量减少 60%，代理 Pod 的网络流量减少 37%。压缩使每个代理服务器多消耗 2.6% 至 2.9% 的 CPU，而经 TLS 写出的数据减少所节省的更多：代理每个事件的总 CPU 约降低 4%。吞吐量约提高 5%，处于该测量的运行间波动范围内，因此可依赖的是字节和 CPU 的节省，而非吞吐量。
 - **升级带 `--ha` 的实例**到采用此默认值的版本时，除非已设置该变量，代理服务器会逐个重启一次以开启压缩。重启期间，新旧设置的服务器按每条连接协商：尚未重启的服务器会跟随请求压缩的对端。
-- **关闭方法**：在实例 OpenTofu 状态目录（`~/.devicechain/instances/<instance>/infra/instance/`）旁的 `terraform.tfvars` 中设置 `nats_route_compression = "off"`，然后运行 `dcctl upgrade`。删除该行不会关闭压缩，而是恢复默认值。同一文件也可设置其他模式。每次更改都会使代理服务器逐个重启。
+- **关闭方法**：在实例 OpenTofu 状态目录（`~/.devicechain/instances/<instance>/infra/instance/`）内的 `terraform.tfvars` 中设置 `nats_route_compression = "off"`，然后运行 `dcctl upgrade`。删除该行不会关闭压缩，而是恢复默认值。同一文件也可设置其他模式。每次更改都会使代理服务器逐个重启。
 - **不带 `--ha` 的代理会拒绝 `off` 以外的模式。** 单个服务器没有路由，该设置不会起任何作用。
 - **检查方法**：读取代理监控端口 8222 上的 `/routez`，每条路由的 `compression` 字段显示正在使用的模式。其中的字节计数统计的是压缩前的消息，因此看不出节省量；代理 Pod 的网络字节数可以体现。
 
