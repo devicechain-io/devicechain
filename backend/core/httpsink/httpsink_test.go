@@ -5,6 +5,7 @@ package httpsink
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -263,5 +264,28 @@ func TestSendRejectsAndRedactsURLCredentials(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "sup3rsecret") {
 		t.Fatalf("error leaked the URL password: %v", err)
+	}
+}
+
+// A caller that must not repeat a request tells an answer from no answer by the error's type.
+func TestSendReportsTheStatusOfARefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte("short and stout"))
+	}))
+	req := Request{URL: srv.URL, Auth: Auth{Mode: AuthNone}}
+	err := Send(context.Background(), srv.Client(), req)
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != http.StatusTeapot || err.Error() != "returned 418: short and stout" {
+		t.Fatalf("got %v", err)
+	}
+	req.SuppressBody = true
+	if err = Send(context.Background(), srv.Client(), req); err == nil || err.Error() != "returned 418" {
+		t.Fatalf("got %v", err)
+	}
+	srv.Close()
+	var none *StatusError
+	if err = Send(context.Background(), srv.Client(), req); err == nil || errors.As(err, &none) {
+		t.Fatalf("a transport error claims an answer: %v", err)
 	}
 }
