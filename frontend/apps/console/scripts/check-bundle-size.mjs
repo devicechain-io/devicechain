@@ -130,6 +130,9 @@ export function lazyBoundaries() {
     { what: 'the favourites list', chunk: 'Favourites', markers: ['max-h-[60dvh]'] },
     { what: 'the favourites requests', chunk: 'favourites', markers: ['FavouriteDevices', 'SetFavourite('] },
     { what: 'dashboard state authoring', chunk: 'StateEditor', markers: ['stateWidgetAction'] },
+    // The reader of the building widget, and the texts of the building pages, one chunk per language.
+    { what: 'the reader of the building widget', chunk: 'building', markers: ['DashboardBuildingView'] },
+    { what: 'the building API', chunk: 'buildings', markers: ['PublishedBuilding('] },
   ];
 }
 

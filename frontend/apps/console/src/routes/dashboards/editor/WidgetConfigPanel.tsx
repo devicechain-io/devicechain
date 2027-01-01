@@ -158,6 +158,8 @@ export interface WidgetConfigPanelProps {
   // extension) is configurable here; a placeholder gets UnknownWidgetPanel instead.
   widget: ResolvedWidgetInstance;
   depth?: boolean;
+  // The canvas shows made-up data.
+  preview?: boolean;
   // The widget's data source resolved to a slot-free entity view (device/anchor +
   // measurements), or undefined when unbound. The panel edits THIS; the workspace
   // maps changes back to slot storage (find-or-create slot, prune).
@@ -198,6 +200,7 @@ export interface WidgetConfigPanelProps {
 function WidgetConfigPanelBody({
   widget,
   depth,
+  preview,
   datasource,
   slotName,
   slotScoped,
@@ -307,7 +310,7 @@ function WidgetConfigPanelBody({
     deviceToken: datasource?.kind === 'device' ? datasource.deviceToken : undefined,
     ...(declaresCommands ? { commandChoices: commandChoicesService } : {}),
   };
-  const fieldContext: OptionFieldContext = { widget, descriptor, setOption, setOptions, services };
+  const fieldContext: OptionFieldContext = { widget, descriptor, setOption, setOptions, services, preview };
   // A package's own editor for the whole widget, when its registration ships one. It takes
   // the place of the generic option fields; the datasource block, the slot-scope block and
   // the notices stay the host's.
