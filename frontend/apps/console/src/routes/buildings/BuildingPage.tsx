@@ -30,6 +30,8 @@ import { useLiveEquipment, useLivePipes } from './live-equipment';
 import { useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
 import { PlanView } from './PlanView';
+import { useReported } from './reported';
+import { ReportedList } from './ReportedList';
 import { RoomDeviceList } from './RoomDeviceList';
 import { FLAT, PlanViews, type Shown } from './stack/PlanViews';
 import { useFloorPicture } from './useFloorPicture';
@@ -95,6 +97,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const names = useDeviceNames({ floors: plan.floors, placements: sources });
   const live = usePlanDevices({ placements, sources, names, chosen, several, session });
   const { devices, alarmsOn } = live;
+  const reported = useReported({ building: plan.building.token, version: String(plan.building.publishedVersion), floors, first: placements, names, session, keep: true });
   const bodies = useLiveEquipment(equipment, live.readings, live.mayReadState, live.alarms.data?.of);
   const runs = useLivePipes(pipes, live.readings, live.mayReadState, live.alarms.data?.of);
 
@@ -127,6 +130,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
                 <PlanView
                   rooms={floor.rooms}
                   devices={devices.filter((device) => device.floor === floor.key)}
+                  reported={reported?.seen.filter((device) => device.floor === floor.key)}
                   equipment={bodies.filter(({ floorKey }) => floorKey === floor.key)}
                   pipes={runs.filter(({ floorKey }) => floorKey === floor.key)}
                   picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
@@ -143,6 +147,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
         <div className="min-w-0 lg:row-span-2">
           <RoomDeviceList floors={floors} devices={devices} equipment={bodies} pipes={runs} names={names} chosen={chosen} onChoose={chooseInList} />
         </div>
+        {reported && <ReportedList reported={reported} floors={floors} />}
       </div>
     </div>
   );
