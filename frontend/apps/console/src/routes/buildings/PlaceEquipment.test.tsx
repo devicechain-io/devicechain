@@ -14,7 +14,7 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { username: 'a
 import { stopTenantWork } from '@/auth/tenantSession';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import BuildingEditorPage from './BuildingEditorPage';
-import { bindingProblem, equipmentAt, equipmentProblem, footprint, newEquipment, newPipe, pipeProblem, unlinked, withEquipment, type Binding, type Equipment, type Kind, type Pipe } from './equipment';
+import { bindingProblem, equipmentAt, equipmentProblem, footprint, newEquipment, newPipe, pipeAt, pipeProblem, portPlace, unlinked, withEquipment, type Binding, type Equipment, type Kind, type Pipe } from './equipment';
 import { draft, plan } from './fixtures.testutil';
 import { trimmed, type PlanDocument, type PlanWork } from './plan-document';
 import { mm, toPixels } from './transform';
@@ -180,6 +180,138 @@ it('equipment with a pipe goes only after a yes, and takes that pipe along', asy
   expect(await save()).toEqual({ ...want, equipment: [want.equipment![0], want.equipment![2]], pipes: [] });
 });
 
+const pipeNamed = (name: RegExp) => fireEvent.click(within(screen.getByRole('list', { name: 'Pipes' })).getByRole('button', { name }));
+/** Opens a closed choice with the keyboard and takes an option with it. */
+const pick = async (field: RegExp, option: string) => {
+  const box = screen.getByRole('combobox', { name: field });
+  box.focus();
+  fireEvent.keyDown(box, { key: 'Enter' });
+  const item = await screen.findByRole('option', { name: option });
+  item.focus();
+  fireEvent.keyDown(item, { key: 'Enter' });
+  await waitFor(() => expect(screen.queryByRole('option')).toBeNull());
+};
+
+it('a pipe is drawn with clicks, from a port over its bends to a port of something else, and saved beside all the rest', async () => {
+  await open();
+  click('Pipe');
+  expect(saveButton().disabled).toBe(true);
+  at(1, 3);
+  expect(screen.getByText(/^The pipe starts here: Inlet of Feed pump\./)).toBeTruthy();
+  // The second click of a double click means nothing else, however near or far that is.
+  at(1, 3); at(2, 3);
+  expect(screen.getAllByRole('status').map((said) => said.textContent)).toContain('Click the inlet or outlet where the pipe ends, or choose it in the list.');
+  expect(saveButton().disabled).toBe(true);
+  at(6.2, 3);
+  expect(screen.getByText('The pipe ends here: Inlet of Buffer tank.')).toBeTruthy();
+  click('Add bend');
+  expect(saveButton().disabled).toBe(true);
+  at(1, 6);
+  expect(field('Bend 1, metres above the floor').value).toBe('1');
+  click('Add bend');
+  type('Bend 2, metres to the right', '6.00049'); type('Bend 2, metres ahead', '6'); type('Bend 2, metres above the floor', '2.5');
+  type('Diameter (m)', '0.05');
+  const sent = await save();
+  expect(sent).toEqual({ ...equipped(), pipes: [pipe, {
+    key: expect.stringMatching(/^pipe-/), label: 'Pipe 1', floorKey: 'g', diameter: 0.05, from: { equipmentKey: 'p1', port: 'in' }, to: { equipmentKey: 't1', port: 'in' },
+    bends: [[expect.closeTo(1, 1), expect.closeTo(6, 1), 1], [6, 6, 2.5]], binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 },
+  }] });
+});
+
+it('the same without the drawing: ends from a list, the page says what is still missing, and a pipe back to its start is refused', async () => {
+  await open();
+  click('Pipe');
+  const says = (text: RegExp) => expect(screen.getByText(new RegExp(`needs work before.*${text.source}`))).toBeTruthy();
+  says(/where the pipe starts/);
+  await pick(/^From/, 'Outlet of Buffer tank');
+  says(/where the pipe ends/);
+  await pick(/^To/, 'Inlet of Buffer tank');
+  says(/two different pieces/);
+  expect(saveButton().disabled).toBe(true);
+  await pick(/^To/, 'Outlet of Feed pump');
+  const added = (await save()).pipes![1];
+  expect([added.from, added.to]).toEqual([{ equipmentKey: 't1', port: 'out' }, { equipmentKey: 'p1', port: 'out' }]);
+});
+
+it('a pipe is chosen on the drawing, edited and removed, and nothing else changes', async () => {
+  await open();
+  at(4.5, 3);
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Supply pipe');
+  click('Remove bend 1');
+  type('Flows from', '0.5');
+  expect((await save()).pipes).toEqual([{ ...pipe, bends: [], binding: { ...bound, onAt: 0.5 } }]);
+  click('Remove');
+  expect(await save()).toEqual({ ...equipped(), pipes: [] });
+});
+
+it('the ends of a pipe go along when its equipment is moved and turned', async () => {
+  await open();
+  const start = () => document.querySelector('[data-pipe=pipe-1] polyline')!.getAttribute('points')!.split(' ')[0].split(',').map(Number);
+  const front = () => document.querySelector('[data-mark=p1] [data-outline]')!.getAttribute('points')!.split(' ').slice(2).map((p) => p.split(',').map(Number)).reduce((a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+  const near = () => start().forEach((n, axis) => expect(n).toBeCloseTo(front()[axis], 1));
+  near();
+  const before = start();
+  click(/^Feed pump/);
+  type('Right (m)', '3'); type('Turned to the right (°)', '200');
+  near();
+  expect(start()).not.toEqual(before);
+  // What is saved of the pipe names its equipment and no place of its own.
+  expect((await save()).pipes).toEqual([pipe]);
+});
+
+it('a pipe without both ends stays when something else is removed, and goes with what it starts at', async () => {
+  await open();
+  click('Pipe');
+  at(7, 3);
+  click(/^Feed pump/);
+  click('Remove');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove with pipes' }));
+  await waitFor(() => expect(listed()).toHaveLength(1));
+  pipeNamed(/^Pipe 1/);
+  expect(screen.getByRole('combobox', { name: /^From/ }).textContent).toBe('Outlet of Buffer tank');
+  click(/^Buffer tank/);
+  click('Remove');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove with pipes' }));
+  await waitFor(() => expect(screen.queryByRole('list')).toBeNull());
+  expect((await save()).pipes).toEqual([]);
+});
+
+it('a pipe needs two pieces of equipment on its floor, and only those of its floor are offered', async () => {
+  await open();
+  toFloor(/First floor/);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Pipe' }).disabled).toBe(true);
+  expect(screen.getByText(/^A pipe joins two pieces of equipment on the same floor/)).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Pipes' })).toBeNull();
+  toFloor(/Ground floor/);
+  click('Pipe');
+  fireEvent.keyDown(screen.getByRole('combobox', { name: /^From/ }), { key: 'Enter' });
+  expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['Choose a port', 'Inlet of Feed pump', 'Outlet of Feed pump', 'Inlet of Buffer tank', 'Outlet of Buffer tank']);
+});
+
+it('when the server no longer finds the device of a pipe, the pipe is opened', async () => {
+  await open();
+  click(/^Feed pump/);
+  type('Turned to the right (°)', '180');
+  answerSave = () => ({ errors: [{ message: 'unknown device for pipe-1', extensions: { code: 'INVALID_VALUE' } }] });
+  click('Save');
+  expect(await screen.findByText(/the device linked to “Supply pipe” was deleted or replaced/)).toBeTruthy();
+  answerSave = undefined;
+  click('Remove link');
+  expect((await save()).pipes![0].binding.device).toBeUndefined();
+});
+
+it('a port is where the server puts it', () => {
+  // The numbers of TestPipeClockwiseYaw and TestPipeCollapsedSegment in building_pipes_test.go.
+  const pump = body({ base: [1, 2, 1], size: [0.1, 10, 2], yawDegrees: 90 });
+  expect([portPlace(pump, 'out'), portPlace(pump, 'in')]).toEqual([[6, 2, 2], [-4, 2, 2]]);
+  expect(portPlace(body({ kind: 'valve', base: [3, 3, 0], size: [1, 2, 1], yawDegrees: 0 }), 'in')).toEqual([3, 2, 0.5]);
+  const tank = body({ kind: 'tank', base: [6, 3, 0.2], size: [2, 2, 2], yawDegrees: 180 });
+  expect([portPlace(tank, 'in'), portPlace(tank, 'out')]).toEqual([[6, 3, 2.2], [6, 2, 1.2]]);
+  // Place and size are rounded before the port is, and half a millimetre goes away from zero.
+  const straight = (y: number, depth: number) => portPlace(body({ base: [1, y, 0], size: [1, depth, 1], yawDegrees: 0 }), 'out')[1];
+  expect([straight(1.5004, 1.0004), straight(-1, 0.101)]).toEqual([2, -0.95]);
+});
+
 it('rounds to the millimetre as the server does', () => {
   // What roundToScale of the server answers. 1.0005 times 1000 is a little less than 1000.5 in a float.
   const [given, want] = [[1.0005, -1.0005, -0.0005, 0.0004, -0.0004, 1e-7, 8.0245, -8.0245, 9999.9995, 1.6864999999999999], [1.001, -1.001, -0.001, 0, 0, 0, 8.025, -8.025, 10000, 1.686]];
@@ -199,6 +331,25 @@ it.each<[string, Partial<Pipe>, string | null]>([
   // Wide enough that only the distance counts for a bend out there.
   const wide = { ...ground, backdrop: { ...ground.backdrop, widthPx: (over.bends?.[0]?.[0] ?? 0) > 1000 ? 1e6 : 1000 } };
   expect(pipeProblem({ ...pipe, ...over }, wide, equipped().equipment!)).toBe(want);
+});
+
+it('a click on a pipe means the pipe, also close beside something small', async () => {
+  // Drawn at 34 pixels a metre: seven pixels are 0.2 metres.
+  server.document.equipment!.push(body({ key: 'v1', label: 'Bypass valve', kind: 'valve', base: [4.5, 3.2, 0], size: [0.1, 0.1, 0.1] }));
+  await open();
+  at(4.5, 3);
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Supply pipe');
+  at(4.5, 3.2);
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Bypass valve');
+  at(4.5, 3.35);
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Bypass valve');
+});
+
+it('the pipe nearest to a point is meant, within reach', () => {
+  const bodies = equipped().equipment!;
+  expect(pipeAt([pipe], bodies, [5, 3.2], 0.2)?.key).toBe('pipe-1');
+  expect(pipeAt([pipe], bodies, [5, 3.2], 0.1)).toBeUndefined();
+  expect(pipeAt([{ ...pipe, bends: [[3, 3, 2]], to: { equipmentKey: '', port: '' } }], bodies, [3, 3], 0.1)?.key).toBe('pipe-1');
 });
 
 it('without equipment a plan keeps its version, also when something was placed and removed again', async () => {
@@ -234,6 +385,18 @@ it('what names a floor that is not there is not sent, so that it cannot hold up 
   const begun = newPipe('Pipe 1', { ...draft().floors[0], key: 'gone' });
   const work = { plan: { ...equipped(), pipes: [pipe, begun] }, saved: equipped() } as unknown as PlanWork;
   expect(withEquipment(work, (all) => all).plan.pipes).toEqual([pipe]);
+});
+
+it('a pipe that was only begun goes with its floor too', async () => {
+  server.document.equipment!.push(body({ key: 'f2', label: 'Roof pump', floorKey: 'up', roomKey: 'office', base: [6, 3, 0] }));
+  await open();
+  toFloor(/First floor/);
+  click('Pipe');
+  await tab('Picture and scale');
+  click('Remove floor');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove floor' }));
+  await waitFor(() => expect(screen.queryByRole('radio')).toBeNull());
+  expect((await save()).pipes).toEqual([pipe]);
 });
 
 it('where the server takes no equipment none is offered, and a plan that has some says why it cannot be changed', async () => {
