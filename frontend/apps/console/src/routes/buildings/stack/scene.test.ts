@@ -3,8 +3,11 @@
 
 // The real scene with real three.js shapes and a clock of our own. Only the graphics card is replaced.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP, extentOf, type Marked, type StackFloor } from './geometry';
+import { footprint, type Kind } from '../equipment';
+import type { Body } from './bodies';
+import { DESKTOP, PHONE, extentOf, type Marked, type StackFloor } from './geometry';
 import type { Palette } from './palette';
+import { tubeParts, type Tube } from './pipes';
 import { mount, type Frame, type SceneState, type StackStage } from './scene';
 
 const gpu = vi.hoisted(() => ({ lost: vi.fn(), opened: 0, world: undefined as unknown as Scene }));
@@ -59,7 +62,7 @@ beforeEach(() => {
   Object.defineProperties(canvas, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
   stage = mount(canvas, (frame) => { last = frame; });
   resized();
-  state = { floors, extent: extentOf(floors), kind: 'stack', chosen: { floor: 'g' }, rooms: new Map(), dots: [], palette, limits: DESKTOP, motion: true };
+  state = { floors, extent: extentOf(floors), kind: 'stack', chosen: { floor: 'g' }, rooms: new Map(), dots: [], bodies: [], pipes: [], palette, limits: DESKTOP, motion: true };
   stage.update(state);
   rest();
 });
@@ -133,4 +136,161 @@ it('draws with other pixels in the same graphics context', () => {
   rest();
   expect(gpu.opened).toBe(1);
   expect(gpu.lost).not.toHaveBeenCalled();
+});
+
+describe('equipment', () => {
+  const body = (key: string, x: number, y: number, more: Partial<Body> = {}): Body =>
+    ({ key, kind: 'pump', floorKey: '2', roomKey: `2-${x < 10 ? 'west' : 'east'}`, base: [x, y, 0], yawDegrees: 0, size: [1, 2, 1.5], look: 'running', ...more });
+  const instanced = () => gpu.world.children.filter((mesh) => mesh.isInstancedMesh);
+  /** Where a point of the unit box of the first piece is drawn, up being y. */
+  const drawnAt = ([x, y, z]: number[]) => {
+    const m = instanced()[0].instanceMatrix.array;
+    return [0, 1, 2].map((i) => m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i]);
+  };
+  const { centre } = extentOf(floors);
+
+  it('stands as high as its floor and its own height over it, each once', () => {
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: [body('a', 5, 5, { base: [5, 5, 0.7] })] });
+    rest();
+    expect(drawnAt([0, 0, 0])[1]).toBeCloseTo(6.7, 4);
+    expect(drawnAt([0, 1, 0])[1]).toBeCloseTo(8.2, 4);
+  });
+
+  it.each([0, 90, 200, 315])('is turned as the plan turns it: %s degrees', (yawDegrees) => {
+    const it = body('a', 5, 4, { yawDegrees });
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: [it] });
+    rest();
+    const [x, y] = footprint(it).front;
+    const front = drawnAt([0, 0, -0.5]);
+    expect([front[0] + centre[0], centre[1] - front[2]]).toEqual([expect.closeTo(x, 4), expect.closeTo(y, 4)]);
+  });
+
+  it('answers with the piece that is pressed and not the one beside it, whichever kind stands between', () => {
+    const kinds: Kind[] = ['pump', 'pump', 'tank', 'pump', 'valve', 'fan'];
+    const row = kinds.map((kind, i) => body(`e${i}`, 2 + i * 1.3, 5, { kind, look: i % 2 ? 'stopped' : 'fault' }));
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: row });
+    rest();
+    for (const { key, base: [x, y] } of row) expect(stage.pick(...seen(x - 0.05, y, 0.7, '2'))).toEqual({ floor: '2', room: '2-west', equipment: key });
+    expect(stage.pick(...seen(15, 2, 0, '2'))).toEqual({ floor: '2', room: '2-east' });
+  });
+
+  it('is not found behind a wall, and in the whole building only on the floor that is looked into', () => {
+    change({ kind: 'full', chosen: { floor: 'g' } });
+    stage.move({ yaw: Math.PI / 2, pitch: -2, held: true });
+    change({ bodies: [body('near', 19, 5, { floorKey: 'g' }), body('far', 9, 5, { floorKey: 'g' }), body('above', 15, 5)] });
+    rest();
+    const hit = [19, 9].map((x) => stage.pick(...seen(x, 5, 0.7, 'g'))?.equipment);
+    expect(hit.filter(Boolean)).toHaveLength(1);
+    expect(last.topOf('near')).not.toBeNull();
+    expect(last.topOf('above')).toBeNull();
+  });
+
+  it('stays below the floor above when the floors are pulled apart, and on a phone is on the chosen floor alone', () => {
+    const tall = body('a', 5, 5, { floorKey: 'g', size: [1, 1, 3] });
+    const many = Array.from({ length: 40 }, (_, i) => floor(`f${i}`, i, i * 3));
+    change({ floors: many, extent: extentOf(many), chosen: { floor: 'f9' }, bodies: [{ ...tall, floorKey: 'f3' }] });
+    rest();
+    expect(drawnAt([0, 1, 0])[1]).toBeLessThan(drawnAt([0, 0, 0])[1] + last.level(4) - last.level(3));
+    change({ limits: PHONE });
+    rest();
+    expect(instanced()).toHaveLength(0);
+  });
+
+  it('shows each state by another form, not by colour alone', () => {
+    const form = (more: Partial<Body>) => { change({ kind: 'full', chosen: { floor: '2' }, bodies: [body('a', 5, 5, more)] }); rest(); return instanced().slice(1).map(({ geometry }) => geometry.getAttribute('position').count).join(); };
+    for (const kind of ['pump', 'fan', 'valve'] as const) {
+      const array = () => Array.from((instanced()[1].geometry.getAttribute('position') as unknown as { array: Float32Array }).array).join();
+      const forms = (['running', 'stopped', 'fault', 'unknown'] as const).map((look) => { form({ kind, look }); return array(); });
+      expect(new Set(forms).size).toBe(4);
+    }
+    form({ kind: 'tank', fill: 0.25 });
+    const low = instanced()[1].instanceMatrix.array[5];
+    form({ kind: 'tank', fill: 0.75 });
+    expect(instanced()[1].instanceMatrix.array[5]).toBeCloseTo(low * 3, 4);
+  });
+
+  it('two hundred of them take few triangles and few drawings', () => {
+    const kinds: Kind[] = ['pump', 'fan', 'valve', 'tank'];
+    const looks = ['running', 'stopped', 'fault', 'unknown'] as const;
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: Array.from({ length: 200 }, (_, i) => body(`e${i}`, 1 + (i % 18), 1 + (i % 7), { kind: kinds[i % 4], look: looks[(i >> 2) % 4], fill: 0.5 })) });
+    rest();
+    expect(instanced().length).toBeLessThanOrEqual(12);
+    expect(instanced().reduce((sum, { geometry, count }) => sum + (geometry.getAttribute('position').count / 3) * count, 0)).toBeLessThan(60_000);
+  });
+});
+
+describe('pipes', () => {
+  const { centre } = extentOf(floors);
+  /** Along the floor, up, and along again. */
+  const tube = (more: Partial<Tube> = {}): Tube => ({ key: 'p', floorKey: '2', way: [[2, 5, 0.5], [6, 5, 0.5], [6, 5, 2], [6, 9, 2]], diameter: 0.2, look: 'running', flow: 'forward', ...more });
+  const full = (...pipes: Tube[]) => { change({ kind: 'full', chosen: { floor: '2' }, pipes }); rest(); };
+  const instanced = () => gpu.world.children.filter((mesh) => mesh.isInstancedMesh);
+  /** Both ends of every part of the nth form that is drawn, on the plan and over its floor. */
+  const laid = (form: number) => {
+    const { count, instanceMatrix: { array: m } } = instanced()[form];
+    return Array.from({ length: count }, (_, i) => [0, 1].map((up) => [m[i * 16 + 12] + m[i * 16 + 4] * up + centre[0], centre[1] - m[i * 16 + 14] - m[i * 16 + 6] * up, m[i * 16 + 13] + m[i * 16 + 5] * up - 6].map((n) => Math.round(n * 1000) / 1000)));
+  };
+  const [TUBE, BALL, ARROW] = [0, 1, 2];
+
+  it('lead from port to port through every bend, a riser straight up, with a round joint at each', () => {
+    full(tube());
+    expect(laid(TUBE)).toEqual([[[2, 5, 0.5], [6, 5, 0.5]], [[6, 5, 0.5], [6, 5, 2]], [[6, 5, 2], [6, 9, 2]]]);
+    expect(laid(BALL)).toHaveLength(4);
+    expect(laid(BALL)[1]).toEqual([[6, 5, 0.4], [6, 5, 0.6]]);
+  });
+
+  it('point where it flows, and the other way for reverse flow', () => {
+    const along = () => laid(ARROW).map(([tail, tip]) => tip.map((n, i) => Math.sign(Math.round((n - tail[i]) * 100))));
+    full(tube());
+    expect(along()).toEqual([[1, 0, 0], [0, 0, 1], [0, 1, 0]]);
+    full(tube({ flow: 'reverse' }));
+    expect(along().map((way) => way.map((n) => n + 0))).toEqual([[-1, 0, 0], [0, 0, -1], [0, -1, 0]]);
+  });
+
+  it('show each state by another form, and no flow where none is known', () => {
+    const forms = (more: Partial<Tube>) => [...new Set(tubeParts(tube(more), 0.6, false).map(({ part }) => part))].join();
+    expect([forms({}), forms({ look: 'stopped', flow: 'none' }), forms({ look: 'fault' }), forms({ look: 'unknown', flow: 'none' })])
+      .toEqual(['tube,ball,arrow', 'tube,ball,pause', 'tube,ball,arrow,cross', 'tube,ring']);
+    const dashes = tubeParts(tube({ look: 'unknown', flow: 'none' }), 0.6, false).filter(({ part }) => part === 'tube');
+    expect(dashes.length).toBeGreaterThan(10);
+  });
+
+  it('are found on and just beside them, and not behind a floor', () => {
+    full(tube());
+    expect(stage.pick(...seen(4, 5, 0.5, '2'))).toEqual({ floor: '2', equipment: 'p' });
+    const [x, y] = seen(6, 7, 2, '2');
+    expect(stage.pick(x + 6, y)).toEqual({ floor: '2', equipment: 'p' });
+    expect(stage.pick(...seen(15, 2, 0, '2'))).toEqual({ floor: '2', room: '2-east' });
+    change({ kind: 'stack', pipes: [tube({ floorKey: 'g' })] });
+    stage.move({ pitch: 2, held: true });
+    rest();
+    expect(stage.pick(...seen(4, 5, 0, 'g'))?.equipment).toBeUndefined();
+  });
+
+  it('are drawn once for each change and never for the same again, and what was drawn is given back', () => {
+    full(tube());
+    const old = instanced().map((mesh) => vi.spyOn(mesh, 'dispose'));
+    change({ pipes: [tube()] });
+    expect(jobs.size).toBe(0);
+    expect(old.every((dispose) => dispose.mock.calls.length === 0)).toBe(true);
+    full(tube({ flow: 'reverse' }));
+    expect(old.length).toBeGreaterThan(2);
+    expect(old.every((dispose) => dispose.mock.calls.length === 1)).toBe(true);
+  });
+
+  it('a thousand straight pieces take few drawings, whatever is known about them', () => {
+    const looks = [['running', 'forward'], ['stopped', 'none'], ['fault', 'reverse'], ['unknown', 'none']] as const;
+    const many = (each: number) => Array.from({ length: 100 }, (_, i) => {
+      const [look, flow] = looks[each < 0 ? i % 4 : each];
+      return tube({ key: `p${i}`, look, flow, way: Array.from({ length: 11 }, (_v, k) => [1 + k * 1.7, 0.5 + (i % 18) / 2 + (k % 2) * 0.3, 0.5 + (k % 3)]) });
+    });
+    const begun = performance.now();
+    full(...many(-1));
+    if (process.env.STACK_MEASURE) console.log(`built in ${(performance.now() - begun).toFixed(1)} ms`);
+    expect(instanced().length).toBeLessThanOrEqual(6);
+    for (const each of [0, 1, 2, 3]) {
+      full(...many(each));
+      expect(instanced().reduce((sum, { geometry, count }) => sum + (geometry.getAttribute('position').count / 3) * count, 0)).toBeLessThan(100_000);
+    }
+  });
 });
