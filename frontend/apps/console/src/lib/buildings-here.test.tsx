@@ -60,7 +60,7 @@ describe('the entry points to buildings', () => {
     h.ask.mockResolvedValue({ buildingsByToken: [] });
     render(<Entries masks={rows} />);
     await settle();
-    expect(await offered()).toEqual({ page: false, widget: false, mask: true });
+    expect(await offered()).toEqual({ page: true, widget: false, mask: true });
     expect(h.ask).toHaveBeenCalledTimes(1);
   });
 
@@ -101,6 +101,19 @@ describe('the entry points to buildings', () => {
     expect(screen.getByTestId('pages').textContent).not.toContain('/buildings');
     await settle();
     expect(await offered()).toEqual({ page: false, widget: false, mask: false });
+    expect(h.ask).toHaveBeenCalledTimes(2);
+  });
+
+  it('ask again on the next page after a failed check, but not after an answer', async () => {
+    h.ask.mockRejectedValueOnce(new GraphQLRequestError('unreachable', 0)).mockResolvedValueOnce({ buildingsByToken: [] });
+    const { rerender } = render(<Entries />);
+    await settle();
+    for (const page of ['/devices', '/alarms']) {
+      window.history.replaceState(null, '', page);
+      rerender(<Entries />);
+      await settle();
+    }
+    expect(screen.getByTestId('pages').textContent).toContain('/buildings');
     expect(h.ask).toHaveBeenCalledTimes(2);
   });
 });
