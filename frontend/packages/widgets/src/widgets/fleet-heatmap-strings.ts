@@ -18,14 +18,14 @@ const en = {
 const strings: Record<string, typeof en> = {
   en,
   es: {
-    chooseSource: 'Elija un ancla, un grupo de dispositivos o un tipo de dispositivo para este widget.',
+    chooseSource: 'Elige un ancla, un grupo de dispositivos o un tipo de dispositivo para este widget.',
     noDevices: 'El origen elegido no tiene dispositivos.',
     unsupported: 'Esta fuente de datos no puede listar los dispositivos ni leer el historial necesario para este gráfico.',
     shown: (shown, total) => `Se muestran ${shown} de ${total} dispositivos.`,
     rowFailed: 'No se pudo leer',
     rowsFailed: (n) => `Dispositivos que no se pudieron leer: ${n}.`,
     stale: (time) => `La última actualización falló. Los valores son de ${time}.`,
-    hint: 'Señale una celda o use las teclas de flecha para leerla.',
+    hint: 'Señala una celda o usa las teclas de flecha para leerla.',
     device: 'Dispositivo',
     partial: 'intervalo parcial',
     noReading: 'Sin lectura',
