@@ -70,7 +70,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Metrics**（指标）列出该配置文件的设备上报的带类型的测量值。
 
-<GuideShot id="profile-metrics" alt="设备配置文件 Building Pulse Thermostat Profile 的页面，ID bp-thermostat-profile，选项卡为 Basic、Metrics、Commands、Configuration、Decoder、Detection rules、Rule health、Versions 和 Change review。Metrics 选项卡已打开，带有 New metric 按钮。表格的列为 Key、Type、Unit、Range 和 Actions，列出 co2（DOUBLE，ppm）、setpoint（DOUBLE，C）、humidity（DOUBLE，%）和 temperature（DOUBLE，C），每行都有 Edit 和删除按钮。" />
+<GuideShot id="profile-metrics" alt="设备配置文件 Building Pulse Thermostat Profile 的页面，ID bp-thermostat-profile，选项卡为 Basic、Metrics、Commands、Configuration、Decoder、Outcome limits、Detection rules、Rule health、Versions 和 Change review。Metrics 选项卡已打开，带有 New metric 按钮。表格的列为 Key、Type、Unit、Range 和 Actions，列出 co2（DOUBLE，ppm）、setpoint（DOUBLE，C）、humidity（DOUBLE，%）和 temperature（DOUBLE，C），每行都有 Edit 和删除按钮。" />
 
 选择 **New metric**（新建指标）添加指标，或选择某一行的 **Edit**（编辑）进行修改。一个指标包含：
 
@@ -119,7 +119,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Versions**（版本）按从新到旧的顺序列出配置文件的每个已发布版本，并标明哪个是生效版本。
 
-<GuideShot id="profile-versions" alt="Versions 选项卡。内容为“Active version: 3”，并说明发布会把当前草稿快照为新版本，设备解析的是生效版本。右上角是 Publish 按钮。表格的列为 Version、Label、Published、By 和 Actions，列出版本 3（生效，“Building Pulse Thermostat Profile”）、版本 2（“Remote setpoint”）和版本 1（“Building Pulse Thermostat Profile”），均由 dana.okafor@acme-properties.example 发布。每行都有 WoT Thing Model 下载按钮和 Roll back 按钮；生效版本的 Roll back 为灰色。表格下方的 Backfilling history 部分说明此版本没有可回填的计算指标。" />
+<GuideShot id="profile-versions" alt="Versions 选项卡。内容为“Active version: 2”，并说明发布会把当前草稿快照为新版本，设备解析的是生效版本。右上角是 Publish 按钮。表格的列为 Version、Label、Published、By 和 Actions，列出版本 2（生效，“Remote setpoint”）和版本 1（“Building Pulse Thermostat Profile”），均由 dana.okafor@acme-properties.example 发布。每行都有 WoT Thing Model 下载按钮和 Roll back 按钮；生效版本的 Roll back 为灰色。表格下方的 Backfilling history 部分说明此版本没有可回填的计算指标。" />
 
 要发布草稿，请选择 **Publish**（发布）。
 
@@ -133,7 +133,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 如果新版本引发问题，可以让较早的版本重新生效。在该版本所在行选择 **Roll back**（回滚），然后确认。
 
-<GuideShot id="profile-version-rollback" alt="Versions 选项卡上方的确认对话框，标题为“Roll back”。内容为“Make version 2 the active version devices resolve? The draft is unchanged.”，带有 Cancel 和 Roll back 按钮。" />
+<GuideShot id="profile-version-rollback" alt="Versions 选项卡上方的确认对话框，标题为“Roll back”。内容为“Make version 1 the active version devices resolve? The draft is unchanged.”，带有 Cancel 和 Roll back 按钮。" />
 
 回滚只改变哪个版本生效，不会改变你的草稿，因此你正在进行的编辑仍然保留。生效版本的 **Roll back** 按钮是灰色的，因为它已经处于生效状态。
 

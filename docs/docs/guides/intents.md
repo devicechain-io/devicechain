@@ -2,9 +2,13 @@
 title: Read and change intents
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Read and change intents
 
 Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Configuration intents are managed through GraphQL and `dcctl`, command line only. Outcome intents (Preview) have their own Console page, **Operate > Outcome intents**. The trial of an outcome intent counts only readings the device sends as itself, signed in to the platform with its own login, certificate or credential; readings that arrive through a gateway, an integration, Sparkplug or LwM2M do not count, and after a device's physical unit is replaced its readings over an ordinary MQTT login do not count either. These commands require the automation area to be enabled. Intents observe and report what they would change. A Preview, off by default, lets a tenant administrator allow [one approved intent to act](#acting-intents). A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+
+<GuideShot id="outcome-intent-trial" alt="The page of the outcome intent ahu-201-supply-air, marked Trial, changes nothing. Where it stands lists what is still missing before a review can be asked for. What it may do states the wanted range of the supply air temperature, the setting it would change and its limits. Trial shows how many minutes have usable readings and what the platform decided, and why." />
 
 ## What an intent is, and is not {#what-an-intent-is}
 

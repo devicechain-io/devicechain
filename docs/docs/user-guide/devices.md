@@ -393,7 +393,7 @@ sent to it.
 The **Command** picker offers the commands the device's profile declares. Pick one, and the
 console shows a form for its parameters.
 
-<GuideShot id="device-commands-parameter-form" alt="The Commands section with 'Set temperature setpoint (set-setpoint)' chosen. Two parameter fields appear: setpoint, marked required, with the hint 'Target temperature · in Cel · 10–30', and mode, a picker reading 'Select a value' with the hint 'Operating mode'. The Issue command button is now enabled." />
+<GuideShot id="device-commands-parameter-form" alt="The Commands section with 'Set temperature setpoint (set-setpoint)' chosen. Two parameter fields appear: setpoint, marked required, with the hint 'Target temperature · in °C · 10–30', and mode, a picker reading 'Select a value' with the hint 'Operating mode'. The Issue command button is now enabled." />
 
 Fill in the parameters and choose **Issue command**. The form checks each value against the
 profile, for example the allowed range, before anything is sent. If the profile declares no

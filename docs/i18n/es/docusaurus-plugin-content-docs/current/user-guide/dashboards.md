@@ -300,6 +300,10 @@ como widget no compatible.
 
 <GuideShot id="dashboards-flow-diagram" alt="El diagrama de flujo Where the water went: Water main se reparte entre ocho edificios, cada uno con sus litros y su proporción, el de Pool el más ancho, y un flujo rayado Sin explicar para lo que no explica ningún contador de edificio. Debajo hay una indicación para leer un flujo y el botón Mostrar como tabla." />
 
+Un panel puede reunirlos. Este sigue el agua de un campus, desde el contador principal hasta cada edificio:
+
+<GuideShot id="dashboards-campus-water" alt="Un panel del agua de un campus a página completa: una imagen del campus con el caudal de cada edificio, el agua suministrada en un día del campus frente al anterior, un gráfico del agua por edificio, una tabla de los edificios ordenada por caudal, el diagrama de flujo Where the water went y el mapa de calor del agua por edificio a lo largo del día." />
+
 Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
 vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
 panel, hasta 31 días. Un control bajo el mapa lo reproduce de principio a fin en unos 30 segundos, o cuatro

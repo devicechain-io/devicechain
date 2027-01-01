@@ -138,6 +138,8 @@ Si alguien cambia el perfil después de tu comparación, no se añade nada y ves
 se corta la conexión mientras se añade una regla, elige **Enviar de nuevo**: la regla nunca se añade
 dos veces.
 
+<GuideShot id="solution-import-compare" alt="Importar reglas de alarma después de Comparar con este perfil. Cada lectura del archivo está asociada a una lectura del perfil. La primera regla se muestra junto a una regla que el perfil ya tiene, con el límite distinto en negrita: 30 C en el archivo y 35 C en el perfil. Cada regla muestra cómo se comportó al probarla y tiene un botón Añadir al borrador." />
+
 ## Desde la API {#api}
 
 La página usa dos operaciones que también están en vista previa. `compileSolution`, en la API de

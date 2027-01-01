@@ -3,6 +3,8 @@ title: 计算指标
 sidebar_position: 5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # 计算指标 {#calculated-metrics}
 
 **计算指标**是设备配置文件上的一种指标，它的值由公式计算得出，而不是由设备上报。上报 `voltage` 和 `current` 的电表，可以有一个计算指标 `power_kw`，公式为 `voltage * current / 1000`。此后 `power_kw` 会像设备自己上报的测量值一样被存储、绘制成图表、触发告警并显示在设备上。本章面向编写设备配置文件的人员，介绍什么是计算指标、如何编写、公式语言，以及公式无法产生值时会发生什么。
@@ -186,6 +188,8 @@ sidebar_position: 5
 - 窗口内的读数超过 1,024 条。对于上报频繁的设备，请使用较短的窗口。
 
 [回填](#backfilling-history)不会为平均值补值。在该预览功能关闭时，已保存的指标在 Metrics（指标）列表中带有**仅限历史数据**徽标，**创建仪表板**和规则建议会忽略它，`dcctl product apply` 会[拒绝发布它](../guides/product-as-code.md#apply)。
+
+<GuideShot id="profile-formula-average" alt="新建指标面板，公式为 window.avg(temperature, &quot;15m&quot;)。面板显示公式可以编译，并带有关于时间窗口平均值的预览说明。在用最近的历史数据试算下，对设备 bp-therm-001 最近 24 小时的试算列出每个已存储的温度及其得到的平均值。" />
 
 ### 类型 {#types}
 
