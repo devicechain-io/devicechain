@@ -1007,8 +1007,8 @@ const devAllowEgressUsage = "DEVELOPMENT ONLY, local clusters only (kind, miniku
 
 // mqttExposureUsage and mqttHostUsage are the help for --mqtt-exposure and --mqtt-host on bootstrap and upgrade.
 const (
-	mqttExposureUsage = "how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. " +
-		"The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted"
+	mqttExposureUsage = "how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install local --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default. An upgrade keeps the recorded mode if you omit this flag. " +
+		"The broker terminates TLS itself and plaintext MQTT is never exposed. For gateway or loadbalancer, set --mqtt-host unless 'dcctl upgrade' can reuse the recorded host. Omit --mqtt-host with none"
 	mqttHostUsage = "the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)"
 )
 

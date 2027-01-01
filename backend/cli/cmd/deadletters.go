@@ -31,17 +31,16 @@ var (
 
 var deadLettersCmd = &cobra.Command{
 	Use:   "dead-letters",
-	Short: "Inspect work the platform accepted and then gave up on",
-	Long: `Inspect work the platform accepted and then gave up on.
+	Short: "Inspect dead letters for failed, refused or unconfirmed work",
+	Long: `Inspect dead letters for failed, refused or unconfirmed work.
 
-Four consumers record a dead letter when they have retried a message to its delivery
-cap and it still cannot be completed: a detection whose actions could not be
-dispatched, an alarm that reached nobody, a device's answer that could not be
-recorded against its command, and an alarm edge that could not be applied.
+Dead letters cover detection actions, alarm notifications, device replies to commands,
+connector dispatches, device events, commands and control-plane updates. The platform
+can refuse work before the delivery cap. A no-outcome record means deliveries ran
+out without confirmation. The work may have succeeded.
 
-NOTHING REPLAYS THESE. The record exists so a failure is visible and diagnosable
-instead of being a log line nobody read; the consequences of the failure itself stand
-either way. An alarm that was not raised was not raised.
+NOTHING REPLAYS THESE. The record helps you diagnose the problem. The consequences
+of a failure still stand. An alarm that was not raised was not raised.
 
 This reads the operator plane and authenticates as an identity, not as a tenant.`,
 }
