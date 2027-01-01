@@ -377,6 +377,55 @@ desactivada, una métrica guardada lleva la insignia **Solo historial** en la li
 **Crear panel** y las sugerencias de reglas la dejan fuera, y `dcctl product apply`
 [rechaza publicarla](../guides/product-as-code.md#apply).
 
+### Fuera de lo habitual (Vista previa) {#unlike-its-own-past}
+
+Puedes generar una alarma cuando una lectura está lejos de la media reciente del propio dispositivo,
+por encima o por debajo, sin escribir una fórmula. Solo se ofrece donde tu operador ha activado los
+[promedios en una ventana de tiempo](#time-window-averages).
+
+En la pestaña **Reglas de detección** de un perfil, empieza una regla nueva y elige el preajuste
+**Fuera de lo habitual (Vista previa)**. Escoge un número medido, la duración de la media y a qué
+distancia de ella algo se considera inusual, en las unidades de la métrica. La consola te lleva
+entonces por dos formularios normales, y no guarda nada hasta que tú lo haces:
+
+1. Una métrica calculada que guarda la distancia. Revísala y selecciona **Crear métrica**.
+2. Una regla de umbral sobre esa métrica con una acción de alarma. Revísala y créala.
+
+Si la regla no se guarda, la métrica se queda en el borrador del perfil. Elige otra vez el preajuste y
+selecciona **Usar una guardada**. Publica el perfil para que ambas surtan efecto.
+
+Para una temperatura `temp`, una ventana de 15 minutos y una distancia de 5, la métrica es
+
+```
+math.abs(double(m["temp"]) - window.avg(m["temp"], "15m"))
+```
+
+y la regla genera la alarma cuando es mayor que 5. Con una lectura por minuto:
+
+| Lectura | Media | Distancia | Alarma |
+| --- | --- | --- | --- |
+| 20 | 20 | 0 | no |
+| 20 | 20 | 0 | no |
+| 32 | 24 | 8 | generada |
+| 20 | 23 | 3 | resuelta |
+
+Una distancia de exactamente 5 no genera la alarma. En el editor de fórmulas, **Distancia a la
+media…** escribe la misma fórmula en una fórmula Double vacía.
+
+Qué puedes esperar:
+
+- **La media incluye la propia lectura**, así que un pico parece menor de lo que es.
+- **Una ventana con una sola lectura tiene distancia cero**, como la primera lectura tras un periodo
+  sin datos. Con dos lecturas la regla ya puede activarse.
+- **Un cambio que se mantiene pasa a ser lo normal**, y una deriva lenta se sigue, no se notifica.
+- **Un dispositivo en silencio conserva su alarma abierta** hasta que llega una lectura válida. Para
+  el silencio en sí, usa el preajuste **Dispositivo en silencio**.
+- No aprende patrones diarios, así que una subida y bajada habitual puede dar falsas alarmas, y no
+  puede saber que un sensor siempre ha medido mal.
+
+Antes de publicar, prueba la métrica con lecturas almacenadas y usa en la regla **Preview against
+history** (vista previa con el historial), con un pico y con un día normal.
+
 ### Tipos {#types}
 
 Una fórmula se comprueba contra el tipo de datos de la métrica, y las comprobaciones son estrictas:
