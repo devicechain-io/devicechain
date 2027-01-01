@@ -1,6 +1,7 @@
 ALTER SEQUENCE "event-management".audit_events_id_seq OWNED BY "event-management".audit_events.id;
 ALTER SEQUENCE "event-management".calculated_backfills_id_seq OWNED BY "event-management".calculated_backfills.id;
 ALTER SEQUENCE "event-management".export_batch_seq OWNED BY "event-management".parquet_markers.batch_id;
+ALTER SEQUENCE "event-management".secrets_id_seq OWNED BY "event-management".secrets.id;
 ALTER TABLE ONLY "event-management".analytics_surface_generation
  ADD CONSTRAINT analytics_surface_generation_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "event-management".audit_events
@@ -17,10 +18,18 @@ ALTER TABLE ONLY "event-management".event_management_migrations
  ADD CONSTRAINT event_management_migrations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "event-management".events
  ADD CONSTRAINT events_pkey PRIMARY KEY (tenant_id, occurred_time, event_id);
+ALTER TABLE ONLY "event-management".parquet_destinations
+ ADD CONSTRAINT parquet_destinations_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "event-management".parquet_exports
  ADD CONSTRAINT parquet_exports_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".parquet_jobs
+ ADD CONSTRAINT parquet_jobs_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "event-management".parquet_markers
  ADD CONSTRAINT parquet_markers_pkey PRIMARY KEY (tenant_id, export_id, batch_id);
+ALTER TABLE ONLY "event-management".parquet_run_markers
+ ADD CONSTRAINT parquet_run_markers_pkey PRIMARY KEY (tenant_id, export_id, batch_id);
+ALTER TABLE ONLY "event-management".parquet_runs
+ ADD CONSTRAINT parquet_runs_pkey PRIMARY KEY (tenant_id, run_id);
 ALTER TABLE ONLY "event-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY "event-management".replay_budgets
@@ -57,6 +66,9 @@ ALTER TABLE ONLY "event-management".replay_receipts
  ADD CONSTRAINT replay_receipts_pkey PRIMARY KEY (tenant_id, incarnation, source);
 ALTER TABLE ONLY "event-management".rollup_levels
  ADD CONSTRAINT rollup_levels_pkey PRIMARY KEY (level);
+ALTER TABLE ONLY "event-management".secrets
+ ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "event-management".secrets ALTER COLUMN id SET DEFAULT nextval('"event-management".secrets_id_seq'::regclass);
 ALTER TABLE ONLY "event-management".tenant_usage_coverage_generations
  ADD CONSTRAINT tenant_usage_coverage_generations_pkey PRIMARY KEY (tenant_id, epoch, generation);
 ALTER TABLE ONLY "event-management".tenant_usage_coverage_hours
@@ -84,6 +96,10 @@ CREATE FUNCTION analytics.reader_tenant() RETURNS text
  THEN substring(session_user::text from 11)
  END
  $$;
+CREATE INDEX "idx_event-management_secrets_deleted_at" ON "event-management".secrets USING btree (deleted_at);
+CREATE INDEX "idx_event-management_secrets_name" ON "event-management".secrets USING btree (name);
+CREATE INDEX "idx_event-management_secrets_scope" ON "event-management".secrets USING btree (scope);
+CREATE INDEX "idx_event-management_secrets_tenant_id" ON "event-management".secrets USING btree (tenant_id);
 CREATE INDEX idx_audit_tenant_time ON "event-management".audit_events USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_calculated_backfills_status_updated ON "event-management".calculated_backfills USING btree (status, updated_at);
 CREATE INDEX idx_calculated_backfills_tenant_profile ON "event-management".calculated_backfills USING btree (tenant_id, profile_token, created_at DESC);
@@ -94,6 +110,8 @@ CREATE INDEX idx_events_tenant_device_time ON "event-management".events USING bt
 CREATE INDEX idx_failed_event_records_device ON "event-management".failed_event_records USING btree (tenant_id, device_token, reason, occurred_time DESC);
 CREATE INDEX idx_failed_event_records_tenant_time ON "event-management".failed_event_records USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_measurement_tenant_device_name_time ON "event-management".measurement_events USING btree (tenant_id, device_token, name, occurred_time DESC);
+CREATE INDEX idx_parquet_markers_pending ON "event-management".parquet_markers USING btree (tenant_id, export_id, batch_id) WHERE (assigned IS NULL);
+CREATE INDEX idx_parquet_run_markers_run ON "event-management".parquet_run_markers USING btree (tenant_id, run_id);
 CREATE INDEX idx_replay_coverage_proofs_stream ON "event-management".replay_coverage_proofs USING btree (tenant_id, stream);
 CREATE INDEX idx_replay_coverage_replica_routes_route ON "event-management".replay_coverage_replica_routes USING btree (tenant_id, owner, route_key);
 CREATE INDEX idx_replay_items_pending ON "event-management".replay_items USING btree (tenant_id, claim_until) WHERE (status = 'PENDING'::text);
@@ -118,6 +136,12 @@ CREATE SEQUENCE "event-management".calculated_backfills_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "event-management".export_batch_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "event-management".secrets_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -284,6 +308,19 @@ CREATE TABLE "event-management".measurement_events (
  text_value text,
  batch_id bigint
 );
+CREATE TABLE "event-management".parquet_destinations (
+ tenant_id character varying(128) NOT NULL,
+ incarnation timestamp with time zone NOT NULL,
+ destination_id text NOT NULL,
+ endpoint text NOT NULL,
+ region text NOT NULL,
+ bucket text NOT NULL,
+ prefix text NOT NULL,
+ generation bigint NOT NULL,
+ credential_ref text NOT NULL,
+ probed_generation bigint NOT NULL,
+ probed_at timestamp with time zone
+);
 CREATE TABLE "event-management".parquet_exports (
  tenant_id character varying(128) NOT NULL,
  token text NOT NULL,
@@ -292,6 +329,17 @@ CREATE TABLE "event-management".parquet_exports (
  revision bigint NOT NULL,
  incarnation timestamp with time zone NOT NULL
 );
+CREATE TABLE "event-management".parquet_jobs (
+ tenant_id character varying(128) NOT NULL,
+ incarnation timestamp with time zone NOT NULL,
+ export_id text NOT NULL,
+ revision bigint NOT NULL,
+ destination_id text NOT NULL,
+ schedule text NOT NULL,
+ next_cycle timestamp with time zone NOT NULL,
+ last_turn timestamp with time zone,
+ CONSTRAINT parquet_jobs_schedule CHECK ((schedule = ANY (ARRAY['HOURLY'::text, 'DAILY'::text])))
+);
 CREATE TABLE "event-management".parquet_markers (
  tenant_id character varying(128) NOT NULL,
  export_id text NOT NULL,
@@ -299,7 +347,33 @@ CREATE TABLE "event-management".parquet_markers (
  earliest timestamp with time zone NOT NULL,
  latest timestamp with time zone NOT NULL,
  count bigint NOT NULL,
+ assigned boolean,
  CONSTRAINT parquet_markers_positive CHECK ((count > 0))
+);
+CREATE TABLE "event-management".parquet_run_markers (
+ tenant_id character varying(128) NOT NULL,
+ export_id text NOT NULL,
+ batch_id bigint NOT NULL,
+ run_id text NOT NULL
+);
+CREATE TABLE "event-management".parquet_runs (
+ tenant_id character varying(128) NOT NULL,
+ run_id text NOT NULL,
+ incarnation timestamp with time zone NOT NULL,
+ export_id text NOT NULL,
+ revision bigint NOT NULL,
+ destination_id text NOT NULL,
+ cycle timestamp with time zone NOT NULL,
+ part bigint NOT NULL,
+ state text NOT NULL,
+ lease_owner text NOT NULL,
+ epoch bigint NOT NULL,
+ lease_until timestamp with time zone NOT NULL,
+ next_retry timestamp with time zone,
+ error_class character varying(64) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ finished_at timestamp with time zone,
+ CONSTRAINT parquet_runs_state CHECK ((state = ANY (ARRAY['ACTIVE'::text, 'HOLD'::text, 'PUBLISHED'::text])))
 );
 CREATE TABLE "event-management".purged_tenants (
  token character varying(128) NOT NULL,
@@ -448,6 +522,20 @@ CREATE TABLE "event-management".rollup_levels (
  level character varying(32) NOT NULL,
  complete_from timestamp with time zone NOT NULL
 );
+CREATE TABLE "event-management".secrets (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ deleted_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ scope character varying(16) NOT NULL,
+ name character varying(256) NOT NULL,
+ ciphertext bytea NOT NULL,
+ nonce bytea NOT NULL,
+ wrapped_dek bytea NOT NULL,
+ kek_version bigint NOT NULL,
+ alg character varying(32) NOT NULL
+);
 CREATE TABLE "event-management".state_change_events (
  tenant_id character varying(128) NOT NULL,
  event_id bytea NOT NULL,
@@ -525,6 +613,9 @@ CREATE TABLE "event-management".tenant_usage_state (
 CREATE UNIQUE INDEX idx_events_tenant_device_alt_id ON "event-management".events USING btree (tenant_id, device_token, alt_id, occurred_time) WHERE (alt_id IS NOT NULL);
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_active ON "event-management".calculated_backfills USING btree (tenant_id) WHERE (status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text]));
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_token ON "event-management".calculated_backfills USING btree (tenant_id, token);
+CREATE UNIQUE INDEX uix_parquet_runs_active ON "event-management".parquet_runs USING btree (tenant_id) WHERE (state <> 'PUBLISHED'::text);
+CREATE UNIQUE INDEX uix_parquet_runs_cycle ON "event-management".parquet_runs USING btree (tenant_id, export_id, cycle, part);
+CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "event-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uq_alert_events_idem ON "event-management".alert_events USING btree (tenant_id, occurred_time, payload_id);
 CREATE UNIQUE INDEX uq_event_anchors_idem ON "event-management".event_anchors USING btree (tenant_id, occurred_time, event_id, anchor_type, anchor_token);
 CREATE UNIQUE INDEX uq_failed_event_records_seq ON "event-management".failed_event_records USING btree (tenant_id, record_seq, occurred_time);

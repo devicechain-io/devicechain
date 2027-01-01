@@ -20,6 +20,21 @@ func seedTenantEventManagement(t *testing.T, db *gorm.DB, tenant string, base in
 	mustExec(t, db, `INSERT INTO "event-management".parquet_markers
 		(tenant_id, export_id, batch_id, earliest, latest, count)
 		VALUES (?, 'drill', ?, now(), now(), 1)`, tenant, base+1)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_jobs
+		(tenant_id, incarnation, export_id, revision, destination_id, schedule, next_cycle)
+		VALUES (?, '0001-01-01 UTC', 'drill', 1, 'dest', 'HOURLY', now())`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_runs
+		(tenant_id, run_id, incarnation, export_id, revision, destination_id, cycle, part, state,
+		 lease_owner, epoch, lease_until, error_class, created_at)
+		VALUES (?, 'run', '0001-01-01 UTC', 'drill', 1, 'dest', now(), 0, 'ACTIVE', 'pod', 1, now(), '', now())`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_destinations
+		(tenant_id, incarnation, destination_id, endpoint, region, bucket, prefix, generation, credential_ref, probed_generation)
+		VALUES (?, '0001-01-01 UTC', 'dest', 'https://drill.invalid', 'r', 'b', 'exports/dest/', 1, 'parquet/dest/1', 0)`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".secrets
+		(created_at, updated_at, tenant_id, scope, name, ciphertext, nonce, wrapped_dek, kek_version, alg)
+		VALUES (now(), now(), ?, 'tenant', 'parquet/dest/1', '\x01', '\x01', '\x01', 1, 'drill')`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_run_markers
+		(tenant_id, export_id, batch_id, run_id) VALUES (?, 'drill', ?, 'run')`, tenant, base+1)
 	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_dimensions (tenant_id, day, kind, epoch, count)
 		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
 		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
