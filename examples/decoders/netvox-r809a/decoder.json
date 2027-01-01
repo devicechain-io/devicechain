@@ -1,0 +1,58 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "state and energy",
+      "when": "fPort in [6, -1] && size(frame) == 11 && u8(frame, 0) == 1 && u8(frame, 1) == 14 && u8(frame, 2) == 1",
+      "outputs": [
+        {"key": "switch_on", "expr": "u8(frame, 3)"},
+        {"key": "energy", "expr": "u32be(frame, 4)"},
+        {"key": "over_current", "expr": "u8(frame, 8)"},
+        {"key": "surge_current", "expr": "u8(frame, 9)"}
+      ]
+    },
+    {
+      "name": "voltage, current and power",
+      "when": "fPort in [6, -1] && size(frame) == 11 && u8(frame, 0) == 1 && u8(frame, 1) == 14 && u8(frame, 2) == 2",
+      "outputs": [
+        {"key": "voltage", "expr": "u16be(frame, 3)"},
+        {"key": "current", "expr": "u16be(frame, 5)"},
+        {"key": "power", "expr": "u16be(frame, 7)"}
+      ]
+    },
+    {
+      "name": "version report",
+      "when": "size(frame) == 11 && u8(frame, 2) == 0",
+      "ignore": true
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 6",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "switched off",
+      "input": {"frameHex": "010E010000000006000000", "fPort": 6},
+      "expect": {"switch_on": 0, "energy": 6, "over_current": 0, "surge_current": 0}
+    },
+    {
+      "name": "voltage and current",
+      "input": {"frameHex": "010E0200DB006400160000", "fPort": 6},
+      "expect": {"voltage": 219, "current": 100, "power": 22}
+    },
+    {
+      "name": "on, over current",
+      "input": {"frameHex": "010E010101020304010100", "fPort": 6},
+      "expect": {"switch_on": 1, "energy": 16909060, "over_current": 1, "surge_current": 1}
+    },
+    {
+      "name": "heavy load",
+      "input": {"frameHex": "010E0200E6271008980000", "fPort": 6},
+      "expect": {"voltage": 230, "current": 10000, "power": 2200}
+    }
+  ]
+}
