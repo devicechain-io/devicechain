@@ -5,7 +5,7 @@ title: GraphQL API
 
 # GraphQL API
 
-每个向外提供 API 的 DeviceChain 服务都使用 **GraphQL**。
+DeviceChain 提供 **GraphQL** API 和用于上传、下载制品的 HTTP 路由。
 本页列出端点、获取 Schema 的方法、所有变更遵循的约定，以及每个请求受到的限制。
 
 :::note 状态
@@ -15,15 +15,15 @@ title: GraphQL API
 
 ## 下载 Schema {#download-the-schemas}
 
-所有 Schema 都在这里发布，根据服务启动时解析的文件生成：
+你可以在这里下载服务启动时解析的部分 Schema：
 
 | | |
 |---|---|
-| **参考页面** | [GraphQL Schema 参考](/reference/graphql/)：每个 Schema 一页，列出所有查询、变更、订阅和类型及其说明 |
-| **索引** | [`/schema/index.json`](pathname:///schema/index.json)：列出所有功能区、认证平面、端点和 Schema 文件 |
+| **参考页面** | [GraphQL Schema 参考](/reference/graphql/)：每个已发布的 Schema 一页，列出所有查询、变更、订阅和类型及其说明 |
+| **索引** | [`/schema/index.json`](pathname:///schema/index.json)：列出每个已发布 API 的认证平面、端点和 Schema 文件。其他条目标有 `api: false`，并附有说明。 |
 | **Schema** | `/schema/<area>.graphql`；提供管理平面的五个功能区（`user-management`、`ai-inference`、`outbound-connectors`、`event-management` 和 `device-management`）还包含 `-admin` 文件，user-management 还包含 `-settings` 文件 |
 
-请先查看索引。它集中列出每个功能区的 Schema 所属认证平面，以及该平面接受的令牌。
+请先查看索引，了解每个已发布 API 的认证平面和接受的令牌。
 每个发布的 Schema 文件开头也有注释，说明自身的平面、端点和令牌。
 认证平面很重要：向租户开发者提供管理员变更接口，会让他们面对永远无法获得授权的调用。
 
@@ -63,7 +63,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `outbound-connectors` | 每租户出站连接器增删改查 |
 | `notification-management` | 通知渠道和策略 |
 | `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
-| `ai-inference` | 规则起草（`inferRuleCandidate`）、解决方案起草（预览，`inferSolutionCandidate`，仅 event-processing 服务可以调用），以及控制台助手（预览）（`askAssistant`、`assistantStatus`、`setAssistantEnabled`）；仅在启用可选推理服务时存在 |
+| `ai-inference` | 启用服务后，你可以用 `inferRuleCandidate` 根据自然语言描述起草规则，需要 `ai:infer` 权限。服务还提供 `aiInferenceInfo`。只有 `event-processing` 能调用 `inferSolutionCandidate`。要起草解决方案，请调用 `event-processing` 的 `draftSolutionFromText`（预览）。控制台助手（预览）另提供 `askAssistant`、`assistantStatus` 和 `setAssistantEnabled`。 |
 | `automation` | 部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
 
 `device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
@@ -72,7 +72,11 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 `device-management` 的**委派告警确认（Preview）**允许你为单个客户提议确认告警。先调用 `previewDelegatedAlarmAck`，再将相同的输入、返回的摘要和唯一的请求 ID 传给 `submitDelegatedAlarmAck`。使用 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。另一人通过 `delegatedAlarmAckForReview` 审核后，调用 `approveDelegatedAlarmAck` 或 `rejectDelegatedAlarmAck`。只有批准后才会确认告警。
 
-启用建筑预览后，`buildingView` 仅返回调用者可见的房间和设备。房间轮廓使用各房间内的局部坐标，单位为米。调用者无权读取安装位置时，每个设备的位置均为 null，`positionWithheld` 为 true。`buildingReportedPositions` 最多接受 100 个设备令牌，并将每个设备最近上报的位置对应到房间。除 `device:read` 外，还需要 `location:read`。只有在位置确定时才会给出房间：判断楼层需要上报 `elevation`，并且其 `verticalAccuracy` 误差范围完全落在该楼层内。否则楼层保持未知。每个位置都带有查找时所用平面图的 `version`。只应将其绘制在版本相同的平面图上：即 `buildingView` 的版本，或拥有整个租户读取权限的用户所见的 `publishedVersion`。
+要启用建筑预览，请通过 `dcctl` 的 `--values` 传入 chart 值 `buildingsPreview.enabled: true` 和 `fleetSnapshotScalePreview.enabled: true`。
+`buildingView` 需要 `device:read` 权限，仅返回你可见的房间和设备。房间轮廓使用各房间内的局部坐标，单位为米。如果你无权读取安装位置，每个设备的位置均为 null，`positionWithheld` 为 true。
+`buildingReportedPositions` 最多接受 100 个设备令牌，会略过你无权查看的设备。除 `device:read` 外，还需要 `location:read`。
+如果未启用预览或你看不到任何房间，两个查询都返回 `null`。
+只有当 `status` 为 `PLACED` 时，结果才会给出最近上报位置所在的房间和坐标。判断楼层需要上报 `elevation`，并且其 `verticalAccuracy` 误差范围完全落在该楼层内。否则楼层保持未知。每个位置都带有查找时所用平面图的 `version`。只应将其绘制在版本相同的平面图上：即 `buildingView` 的版本，或拥有整个租户读取权限的用户所见的 `publishedVersion`。
 
 本地坐标系移动后，使用建筑令牌和草稿时间戳调用 `refreshBuildingFrame`，只更新草稿中的坐标系。发布前请重新检查变更的围栏。
 
@@ -80,7 +84,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 拥有整个租户建筑读取权限的用户可通过 `GeoFence` 的 `roomOwner` 字段查看所属建筑及已发布的房间和楼层。关闭房间围栏或三维区域创建功能后，仍可列出现有绑定。作者可预览变更并解除绑定。解除绑定需要近期的双因素验证，在关闭带有机械设备的平面图时也可进行。`buildingDraft` 的 `roomRules` 说明现在能否绑定其他房间。
 
-另有六个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：
+另有六个端点使用**独立的身份令牌平面**。请查看每项操作所需的权限。车队管理器可以用服务令牌执行下文所述的那一项查询。
 
 | 端点 | 覆盖内容 |
 |---|---|
@@ -88,10 +92,10 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `/api/user-management/settings/graphql` | 实例设置 |
 | `/api/ai-inference/admin/graphql` | 运维人员注册的推理提供商和每日接纳的推理请求数（`tenantInferenceUsage`） |
 | `/api/outbound-connectors/admin/graphql` | 连接器每日尝试发送的次数（`tenantConnectorUsage`） |
-| `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读，供运维人员使用 |
+| `/api/event-management/admin/graphql` | 每个租户的事件用量（`tenantEventUsage`），只读 |
 | `/api/device-management/admin/graphql` | 初始化批量变更证据签发者并发布其公开信任文档 |
 
-这两项用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。每个 `count` 都是按回执日期统计的整数下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
+这三项用量查询都需要 `usage:read` 权限。传入 `tenant`、`from` 和 `to`，最多查询 366 个 UTC 日，包含起止日期（`YYYY-MM-DD`）。在推理和出站连接器用量查询中，每个 `count` 都是按回执日期统计的整数下限（`quality` 为 `LOWER_BOUND`）。计数为零也可能是因为回执缺失。
 
 每个 `tenantEventUsage` 请求都从同一个数据库快照读取每日总量和 `complete`。`complete=true` 表示 24 个小时汇总均已定稿；在其所属小时定稿之后才存储的事件不计入。
 
@@ -101,7 +105,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 部分权限可能与直觉不同：
 
 - 读取设备凭据需要 `device:write`，不是 `device:read`。
-- `latestLocation` 需要 `location:read`，其他同属 `device-state` 的接口需要 `state:read`。
+- `latestLocation` 和 `latestLocations` 需要 `location:read`。`device-state` 的其他查询大多需要 `state:read`。`fleetLatestMeasurement` 同时需要 `state:read` 和 `device:read`。
 - 由检测地理围栏包含关系的规则触发的告警，只有同时拥有 `location:read` 的调用方才能读取：其触发和清除时间就是设备进入和离开围栏的时间。
   没有该权限时，告警查询、告警计数、`alarmDispositions` 和 `alarmStream` 都会略去该告警，`acknowledgeAlarm`、`clearAlarm`
   和 `setAlarmDisposition` 的响应与未知令牌相同。同一规则的检测结果也按相同条件从 `detectionStream` 中略去，
@@ -136,11 +140,11 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
   它重新解析令牌、重连、重新订阅，并通过 `connected(true)` 向接收端报告重连。
   .NET SDK 会让 `SubscribeAsync` 抛出包含关闭代码的异常；需要重新订阅才能继续。
 - **打开的订阅按连接和按租户设有上限。**一个连接同时最多承载 1,000 个订阅。
-  一个租户同时最多打开 20,000 个订阅，统计范围包括该租户的所有连接、所有提供订阅的服务以及每个服务的所有副本。
+  在租户等级中设置 `subscriptionsPerTenant` 即可限制租户的订阅数。若省略该值或值不为正，则使用实例上限（默认为 20,000）。统计范围包括该租户的所有连接、所有提供订阅的服务以及每个服务的所有副本。
   所有 pod 都升级到 v1.11 或更高版本后，仅使用 chart 的安装可以在 Helm values 中设置
   `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant`，或在其外部管理的实例配置文档中设置
   `infrastructure.graphql.maxSubscriptionsPerTenant`。`dcctl --values` 会拒绝该键。
-  缺失、为零或为负的值表示默认值，没有任何值可以关闭该上限。
+  实例上限缺失、为零或为负时使用默认值 20,000。任何值都不能关闭该上限。
   超出任一上限的 `subscribe` 会收到针对该操作的 `error` 消息，其 `extensions.code` 为 `LIMIT_EXCEEDED`，
   消息中指明是哪个上限（`subscriptions per connection` 或 `subscriptions per tenant`）。
   不会启动任何数据流，连接及其上的其他订阅继续工作。
@@ -203,20 +207,25 @@ query {
 }
 ```
 
-:::caution 深度回填的读数不会出现在 `bucketedMeasurements` 中
+:::caution `bucketedMeasurements` 可能暂时缺少回填的旧读数
 **现在写入，但按设备控制的 `occurredTime` 计算，读数时间距写入时已超过 30 天**的读数，
-会由 `measurementEvents` 立即返回，而 `bucketedMeasurements` 要等到下一次清扫（通常在大约一小时内）后才会显示。
-这只影响缓冲超过一个月的设备，或时钟存在如此大偏差的设备。
+可能会立即出现在 `measurementEvents` 中。如果 `bucketedMeasurements` 使用汇总，可能要等到下一次清扫成功后才能看到这条读数，通常在一小时左右。
+设备缓存了一个多月的数据或时钟偏差超过一个月时，可能会遇到这种情况。
 参见[回填读数和汇总](#backfilled-readings-and-the-rollup)。
 :::
 
 ### 回填读数和汇总 {#backfilled-readings-and-the-rollup}
 
-`intervalSeconds` 为 60 的整倍数且没有锚点过滤的分桶查询，使用预聚合汇总，而非原始读数。
+如果 `intervalSeconds` 是 60 的正整数倍，且你未设置锚点过滤条件，`bucketedMeasurements` 可以使用汇总。以下情况会使用原始读数：
+
+- 你只能访问租户的部分数据。
+- 设备被删除后，其令牌又被重新使用。
+- 实例已禁用汇总读取。
+
 汇总每分钟会更新**最近 30 天的窗口**。更早的数据在数据库创建时物化过一次，此后由每小时运行一次（重启后几分钟内也会运行）的清扫再次刷新：每次处理一个数据块的历史，范围从平台保留（或接受）的最早读数到该窗口。
 
-现在写入但读数时间距写入时已超过 30 天的读数会立即存储，因此 `measurementEvents` 马上返回它，而 `bucketedMeasurements` 要等到下一次清扫后才会显示，通常在大约一小时内。有三种情况会推迟：正在进行的计算指标回填会占用汇总，清扫每五分钟重试一次直到其空闲；事件存储连接池没有空闲连接的实例根本不运行清扫（服务在启动时会记录这一点），这类读数要等连接池扩大后才会出现；持续刷新失败的数据块会被跳过，并在逐渐加长的等待后重试，`devicechain_eventmanagement_calc_backfill_rollup_tail_windows_skipped_total{reason}` 会统计这些情况。标记在最近 30 天内的读数在一分钟内被纳入。标记为一年以前的读数在到达时就会被拒绝。
-小于一分钟的间隔，以及按锚点限定的查询使用原始读数，不受影响。
+时间戳距今超过 30 天的读数可能先出现在 `measurementEvents` 中。使用汇总的 `bucketedMeasurements` 通常会在下一次清扫成功后显示该读数，一般要等一小时左右。有三种情况会推迟：正在进行的计算指标回填会占用汇总，清扫每五分钟重试一次直到其空闲；事件存储连接池没有空闲连接的实例根本不运行清扫（服务在启动时会记录这一点），连接池扩大后，汇总才能显示这些读数；持续刷新失败的数据块会被跳过，并在逐渐加长的等待后重试，`devicechain_eventmanagement_calc_backfill_rollup_tail_windows_skipped_total{reason}` 会统计这些情况。最近 30 天内的读数可能要等到下一次刷新成功后才会出现在汇总中。如果读数的时间戳比接收时间早了超过 366 天，平台会拒绝该读数。
+间隔不是 60 秒整数倍的查询和按锚点过滤的查询都使用原始读数，不受影响。
 
 ## 探索 Schema {#exploring-the-schema}
 
@@ -294,11 +303,12 @@ mutation {
 传入最近读取的 `updatedAt`，或省略以采用最后写入者获胜的语义。
 不要直接发送 `create*` 响应中的 `updatedAt`：先重新读取记录，否则即使没有其他修改，第一次受保护更新也可能被判定过时。
 
-#### `token` 参数指定记录 {#the-token-argument-names-the-record}
+#### 更新时如何指定记录 {#the-token-argument-names-the-record}
 
-每个 `update*` 都通过**参数**而非载荷指定记录，且**参数决定写入哪条记录**。
-除两个特例外都是 `token: String!`；`updateRole` 还接受 `scope: String!`，由 scope 与 token 共同定位角色。
-`updateOauthClient` 改用 `clientId: String!`；`updateProfile` 不接受定位参数，因为它修改当前登录身份。
+大多数 `update*` 变更都用**参数** `token: String!` 指定记录。
+`updateRole` 还接受 `scope: String!`，由 scope 与 token 共同定位角色。
+`updateOauthClient` 使用 `clientId: String!`，`updateDashboardNote` 使用 `id: ID!`。
+`updateProfile` 修改当前登录身份，无需指定记录。
 
 载荷不携带 token。每个[部分更新](#which-mutations-are-partial-updates)输入都没有 `token` 字段，
 因此载荷 token 与参数不一致的情况无法表达：Schema 会拒绝它。
@@ -309,7 +319,7 @@ mutation {
 - 载荷 token 表示记录的新 token，过去用于重命名配置文件、连接器、提供商和通知渠道。
   现在四者都有[独立的重命名变更](#renaming-a-record)，平台最后一个携带 token 的更新输入也随之消失。
 
-所有更新现在有两点一致：载荷 token 不能再**清空**记录，也不能让变更写入 `token:` 指定记录之外的记录。
+载荷中的 token 不能再**清空**记录，也不能让变更写入其他记录。
 
 #### 重命名记录 {#renaming-a-record}
 
@@ -411,8 +421,10 @@ renameNotificationChannel(token: String!, newToken: String!): NotificationChanne
 旧版本保存的带首尾空格的值，例如人名，会在更新第一次指定该字段时去除空格。
 `metadata`、渠道 `config`、仪表盘 `definition` 等结构化文本不作这种处理。
 
-设备凭据的 `credentialValue` 同样不去除空格：按照发送内容原样存储，包含所有空格，
-因为设备逐字节提供密码。只有空 `credentialValue` 或更新时明确的 `null` 才表示不存储密码；无密码的凭据无法认证。
+对于 `MQTT_BASIC`，请在 `credentialValue` 中发送密码。新密码的长度必须在 **16 到 4096 字节**之间（含上下限）。
+首尾空格也计入长度。服务器按你发送的原始字节计算带密钥的摘要，只存储该摘要。以前设置的较短密码在你更改之前仍然有效。
+
+将凭据类型改为 `MQTT_BASIC` 时，必须在同一请求中提供密码。更新已有的 `MQTT_BASIC` 凭据时，省略 `credentialValue` 会保留密码，传入空字符串或显式 `null` 会清除密码。没有密码时，该凭据无法通过认证。
 
 ### 哪些变更是部分更新 {#which-mutations-are-partial-updates}
 
@@ -425,7 +437,8 @@ renameNotificationChannel(token: String!, newToken: String!): NotificationChanne
 `updateCustomer` · `updateAreaType` · `updateArea` · `updateMetricDefinition` ·
 `updateCommandDefinition` · `updateDetectionRule` · `updateGeoFence` · `updateEntityGroup` ·
 `updateDeviceCredential` · `updateProvisioningProfile` · `updateEntityRelationshipType` ·
-`updateDeviceProfile` · `updateIntegration`
+`updateDeviceProfile` · `updateIntegration` · `updateDeviceTrustAnchor` · `updateLocalFrame` ·
+`updateMaintenanceWindow` · `updateAlarmSuppressionWindow`
 
 **出站连接器和 AI 推理。**各自转换了一个更新：`updateConnector` 和 `updateAiProvider`。
 原来通过载荷 token 重命名的能力都迁移到[专用重命名变更](#renaming-a-record)，没有被移除。
@@ -454,7 +467,7 @@ renameNotificationChannel(token: String!, newToken: String!): NotificationChanne
 **user-management。**每个 `update*` 同样接受专用请求：
 
 `updateRole` · `updateTenant` · `updateTenantTier` · `updateOauthClient` · `updateProfile` ·
-`updateTenantRole`
+`updateTenantRole` · `updateIdpConnection`
 
 **这就是全部更新接口。**没有任何 `update*` 使用对应 `create*` 的输入，
 因此本页不再提供供你逐项核对的变更清单。早期版本曾两次提供：
@@ -558,7 +571,7 @@ OAuth 客户端的重定向 URI 和 scope 不可清空：空重定向允许列�
 
 在类型上，`Integration` 带有 `undecodedCount`、`lastUndecodedAt`、`lastUndecodedSample` 和 `lastAuthFailureAt`。设备新增 `aliases`（`{scheme, value}` 的列表），`DeviceCreateRequest`、`DeviceUpdateRequest` 以及 `importDevices` 的行都接受 `aliases`。更新时，该列表会替换设备的别名，`null` 或空列表会将其全部移除。`DeviceSearchCriteria` 接受 `alias`。值在写入时会按其方案规范化，因此 DevEUI 以大写形式存储，格式错误的值会被以 `INVALID_VALUE` 拒绝。
 
-`integrationAuth`、`resolveIntegrationDevice` 和 `recordIntegrationUndecoded` 供接入服务使用。它们只接受服务令牌，对用户的访问令牌会被拒绝。
+`integrationAuth`、`resolveIntegrationDevice`、`recordIntegrationUndecoded` 和 `recordIntegrationAuthFailure` 供接入服务使用。它们要求带有 `device:read` 权限的服务令牌，会拒绝用户的访问令牌。
 
 ## 输入验证 {#input-validation}
 
@@ -622,9 +635,10 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 数据库自身的冲突文本会被上面的句子取代，所以消息不暴露数据库索引或列名称。
 服务自己的说明可能重复你发送的 token。
 
-`CONFLICT` 表示写入与必须唯一的值冲突。通常是你发送的值，也可能是服务器写入时分配的值，
-例如两个并发发布竞争同一记录的下一个版本号；后一种情况重试会成功。
-所以仅凭该代码不能认定请求的记录已存在。只有唯一值本身由你提供时才有此含义，例如正在创建的租户 token。
+`CONFLICT` 通常表示写入时某个值违反了唯一性要求。这个值通常由你提供，也可能由服务器分配，
+例如两次并发发布争用同一记录的下一个版本号。这时重试可能成功。
+仅凭该代码不能认定你请求的记录已经存在。如果唯一性要求只涉及你提供的值，例如正在创建的租户 token，冲突说明该值已被占用。
+如果你用同一个快照令牌请求不同的组或版本，也会收到 `CONFLICT`。
 
 一些类似的拒绝不携带 `CONFLICT`：
 
@@ -635,7 +649,7 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 
 对设备属性的写入如果发现其中某个属性被另一次写入占用，并且在五次短暂重试后仍然如此，会被拒绝，并将 `errors[*].extensions.code` 设为 `ATTRIBUTE_WRITE_BUSY`。它可能来自 `setEntityAttribute`、`deleteEntityAttribute`、`restoreDeviceConfiguration` 和 `copyDeviceConfiguration`。此时没有写入任何内容，可以安全地重试该请求。在升级滚动进行期间最可能出现这种情况，因为尚未升级的 pod 可能正在写入同一个属性。
 
-如果更新的前置条件（例如 `expectedUpdatedAt`）与记录不再一致（即在你读取之后有人修改了它），该更新会被拒绝，并将 `errors[*].extensions.code` 设为 `STALE_WRITE`。所有服务都以这种方式响应过时写入：连接器、仪表盘、AI 提供方、通知策略、客户类型、实体组、角色和告警均是如此。不会写入任何内容，消息与引入该代码之前相同：`<记录> was modified by another writer; reload and try again`，例如 `dashboard was modified by another writer; reload and try again`。`CONFLICT` 仍表示唯一值冲突，从不用于过时写入。请根据代码而非消息文本分类；`@devicechain/client` 中的 `isStaleWrite(err)` 会这样做，并在较旧的服务器上回退为匹配消息。控制台在所有带前置条件的保存中都会识别该代码。
+如果更新的前置条件（例如 `expectedUpdatedAt`）与记录不再一致（即在你读取之后有人修改了它），该更新会被拒绝，并将 `errors[*].extensions.code` 设为 `STALE_WRITE`。所有服务都以这种方式响应过时写入：连接器、仪表盘、AI 提供方、通知策略、客户类型、实体组、角色和告警均是如此。不会写入任何内容，消息与引入该代码之前相同：`<记录> was modified by another writer; reload and try again`，例如 `dashboard was modified by another writer; reload and try again`。`CONFLICT` 可能表示唯一值冲突，从不用于过时写入。请根据代码而非消息文本分类；`@devicechain/client` 中的 `isStaleWrite(err)` 会这样做，并在较旧的服务器上回退为匹配消息。控制台在所有带前置条件的保存中都会识别该代码。
 
 ### 引用或值被拒绝 {#reference-and-invalid-values}
 
@@ -705,28 +719,29 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 }
 ```
 
-没有有效令牌的请求不会得到这种响应。无效或已过期的令牌会在任何操作执行之前以 HTTP 401 被拒绝。
-完全没有令牌时，需要令牌的操作会失败，消息以 `unauthenticated` 开头，且不带代码。
+没有有效令牌时，响应会有所不同。无效或已过期的令牌会在任何操作执行之前以 HTTP 401 被拒绝。
+如果你省略令牌，管理和设置端点也会返回 HTTP 401。在租户端点上，需要令牌的操作可能会失败，消息以 `unauthenticated` 开头，且不带代码。
 
 对同一操作而言，拒绝优先于其他任何响应。如果你无权执行某个操作，即使它指定的记录不存在，你得到的也是 `FORBIDDEN`，因此响应不会透露该记录是否存在。
 部分拒绝会附带 `extensions.reason` 说明原因。请根据 `code` 进行判断，并把 `reason` 视为补充信息：没有原因的 `FORBIDDEN` 同样是拒绝。
 
 ### 访问权限仅限部分客户时 {#limited-access}
 
-租户成员的访问权限可以仅限于该租户的部分客户。设备通过一条指向客户的受跟踪关系归属于该客户，例如内置的 `assigned` 关系：调用 `claimDevice` 时如果不指定 `relationshipType`，写入的就是这种关系。访问权限受限的成员可以调用以下操作，每个操作只返回这些客户拥有的内容：
+租户成员的访问权限可以仅限于该租户的部分客户。设备通过一条指向客户的受跟踪关系归属于该客户，例如内置的 `assigned` 关系：调用 `claimDevice` 时如果不指定 `relationshipType`，写入的就是这种关系。下表列出访问权限受限的成员可以查看的数据和执行的操作：
 
 | 操作 | 访问权限受限的成员能看到的内容 |
 | --- | --- |
-| `devices`、`devicesById`、`devicesByToken`、`devicesByExternalId` | 这些客户当前拥有的设备。设备一旦转给其他客户，就会立即从列表中消失。 |
+| `devices`、`devicesById`、`devicesByToken`、`devicesByExternalId` | 这些客户当前拥有的设备。设备一旦转给其他客户，就会立即从列表中消失。如果你在 `devices` 中使用 `provisioningProfile`、`expectedProvisioningProfile` 或 `alias` 过滤，查询会返回 `FORBIDDEN`，原因为 `SCOPE_UNSUPPORTED`。 |
 | `customers`、`customersById`、`customersByToken` | 仅成员自己的客户记录。 |
 | `alarms`、`alarmsById`、`alarmsByToken`、`alarmStream` | 设备属于其中某个客户期间产生的告警。 |
 | `acknowledgeAlarm`、`acknowledgeAlarms`、`clearAlarm` | 同样的这些告警。 |
 | `alarmDispositions` | 设备属于这些客户之一期间触发的告警周期的标注。`setAlarmDisposition` 会被拒绝：标注是租户衡量其规则的基准事实。 |
 | `events`、`measurementEvents`、`locationEvents`、`alertEvents`、`bucketedMeasurements`、`measurementStream` | 设备属于其中某个客户期间记录的事件。客户保留其拥有设备期间的历史，看不到此前的历史。 |
 | `deviceStates`、`deviceStatesByDeviceToken`、`deviceStatesByExternalId`、`latestMeasurements`、`droppedMeasurements`、`latestLocation`、`latestLocations` | 这些客户当前拥有的设备的实时状态、最新读数和最后已知位置。设备转给其他客户后，其实时状态随之转移，无需等待设备再次上报。`latestLocation` 和 `latestLocations` 还需要 `location:read`，只读基线权限不包含该权限。 |
+| 区域和资产 | 如果你有 `device:read` 权限，就可以查看可见设备所在的区域，以及这些设备归属的资产。 |
 | 设备类型、设备配置文件及其版本、指标和命令定义、客户类型 | 全部可见，因为这些是配置。只能读取，不能修改。 |
 
-成员看不到的记录，其响应与不存在的记录完全相同：要么不出现在列表中，要么操作返回 `NOT_FOUND`。针对不属于这些客户的设备发起的 `measurementStream` 订阅会被接受，但不会推送任何内容。其他所有操作都返回 `FORBIDDEN`，且 `extensions.reason` 为 `SCOPE_UNSUPPORTED`。
+成员看不到的记录，其响应与不存在的记录完全相同：要么不出现在列表中，要么操作返回 `NOT_FOUND`。针对不属于这些客户的设备发起的 `measurementStream` 订阅会被接受，但不会推送任何内容。不支持受限访问的操作会返回 `FORBIDDEN`，且 `extensions.reason` 为 `SCOPE_UNSUPPORTED`。
 
 `measurementStream(deviceTokens: [String!], name: String)` 可在一次订阅中接受最多 1000 个设备令牌，重复令牌会被忽略。列表不能为空，也不能与 `deviceToken` 同时使用。省略这两个设备参数可接收所有设备的读数。每条读数仍应用相同的访问范围和名称过滤条件。
 
@@ -766,7 +781,7 @@ token 会拼入基础设施命名空间：租户 ID 成为 NATS subject 中按 `
 
 访问权限仅限于租户部分客户的成员，在上述所有操作中都会收到带有原因 `SCOPE_UNSUPPORTED` 的 `FORBIDDEN`。查询其他租户的成员会得到 `NOT_FOUND`，与查询不存在账户的地址完全相同。
 
-对成员的更改（包括从其身上移除某些内容：缩小其范围、移除某项权限、禁用或移除该成员）会在该成员下次刷新令牌时生效：15 分钟之内；对于仅限部分客户的访问，5 分钟之内。每次刷新都会读取成员资格的当前状态，因此下一个访问令牌携带的是缩小后的授权；已禁用或已移除的成员在你的租户中的刷新会被拒绝。已经签发的访问令牌会继续有效，直到过期。该成员在其他租户中的会话不受影响。
+对成员的更改（包括从其身上移除某些内容：缩小其范围、移除某项权限、禁用或移除该成员）会在该成员下次刷新令牌时生效，默认最多等 15 分钟。如果访问范围限于客户或组，最多等 5 分钟。若实例设置的有效期更短，则以该有效期为准。每次刷新都会读取成员资格的当前状态，因此下一个访问令牌携带的是缩小后的授权；已禁用或已移除的成员在你的租户中的刷新会被拒绝。已经签发的访问令牌会继续有效，直到过期。该成员在其他租户中的会话不受影响。
 
 ## 使用双重身份验证登录 {#two-factor-sign-in}
 
@@ -900,7 +915,7 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 
 - 每个选择的字段成本为 1。
 - 在返回一页结果的字段下选择的所有内容，成本乘以该页的行数。页大小取请求在查询或变量中指定的值。
-  省略的页大小按 schema 为其声明的默认值计算；未声明默认值时按 1,000 计算，即任何一页返回的最大行数。
+  省略的页大小按 Schema 为其声明的默认值计算。未声明默认值时按 1,000 计算。
   不是正数或超过 1,000 的页大小按 1,000 计算。
 - 在接受列表（例如令牌列表）的查找字段下选择的所有内容，成本乘以列表长度。
 - 按实际执行的方式计算成本：通过片段到达的字段与直接展开书写一样计数；被 `@skip` 或 `@include`
@@ -1091,16 +1106,19 @@ device-management 租户数据平面提供 `bulkChangeReadiness` 查询，需要
 禁用状态均返回 `DISABLED`。缺少或不匹配的强制执行机制返回 `NOT_INSTALLED`。
 该查询会统计行数，因此应将其视为需要答案时才运行的诊断，而不是用于轮询。就绪检查在 v1.9 进入预览阶段，自 v1.11 起受兼容性保障。
 
-自 v1.10 起，当强制执行状态为 `ENFORCED` 且孤立行计数为零时，`executableKinds` 会列出
-`config.set`，这正是 `startBulkChange` 和 `resumeBulkChange` 检查的两项；否则为空。最初提供的批量变更查询和
-变更操作（包括 `planBulkChange`、`createBulkChange` 和 `startBulkChange`）自 v1.12 起受兼容性保障。
+查看 `executableKinds` 可了解哪些操作可用。`startBulkChange` 和 `resumeBulkChange` 使用相同的检查。
+
+- `config.set`、`facets.set` 和 `devices.setEnabled` 要求强制执行状态为 `ENFORCED`，且孤立行计数为零。
+- 即使不满足这些条件，`commands.send` 和 `ota.assign` 仍可能出现在列表中。它们分别取决于执行操作的服务是否可用。
+
+最初的批量变更查询和变更操作（包括 `planBulkChange`、`createBulkChange` 和 `startBulkChange`）自 v1.12 起受兼容性保障。
 参见[设备批量变更](../guides/bulk-changes.md)。
 
 就绪检查命令显示这些信息，仅在状态为 `ENFORCED` 且孤立行数为零时成功退出。
-v1.9 中非零退出码是预期行为。登录及实例选项与 `dcctl attr` 相同：
+v1.9 中非零退出码是预期行为。登录及实例选项与 `dcctl attr` 相同。运行示例前，请将 `DC_PASSWORD` 设为你的登录密码。
 
 ```bash
-dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
+dcctl bulk-change readiness --tenant acme --email ops@example.com --password "$DC_PASSWORD" -o json
 ```
 
 ## 设备群目标快照 {#fleet-target-snapshots}
@@ -1114,8 +1132,8 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
   动态组从已发布的版本读取（当前生效的版本，或 `groupVersion` 指定的版本），绝不从可编辑的草稿读取；
   静态组从其当前成员读取。
 - `fleetTargetSnapshot` 按令牌返回一个快照；租户没有使用该令牌的有效快照时返回 null。
-- `fleetTargetSnapshotMembers` 按固定顺序分页返回设备。将每一页的 `nextCursor` 作为 `after` 传入；
-  每台设备恰好出现在一页中。一页最多包含 5000 台设备。
+- `fleetTargetSnapshotMembers` 按固定顺序分页返回设备。请将 `first` 设为 1 到 5000 之间的整数，将上一页的 `nextCursor` 作为 `after` 传入。
+  如果你能读取整个租户，每台已保存的设备恰好出现一次。如果你的访问范围受限，每次翻页时可见的设备都可能变化。
 
 快照包含什么以及保留多久：
 
@@ -1179,11 +1197,11 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 目标很大时会读取其中的每一台设备。请在需要结果时调用它，不要轮询。
 
 `dcctl bulk-change state` 通过 `--snapshot` 或 `--group` 读取同一份汇总，并使用 `--by config-sync`（默认）
-或 `--by device-type`：
+或 `--by device-type`。请将 `DC_PASSWORD` 设为你的登录密码。
 
 ```bash
-dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password <password>
-dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password <password>
+dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password "$DC_PASSWORD"
+dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password "$DC_PASSWORD"
 ```
 
 表格列出每个值及其设备数量；当 `--first` 省略了部分值时，还会有一行 `(other values)` 包含其余设备。
