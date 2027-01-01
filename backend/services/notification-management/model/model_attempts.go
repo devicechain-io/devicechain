@@ -31,6 +31,9 @@ const (
 	// AttemptStatusNotAttempted — the channel was planned but never tried: its delivery
 	// secret could not be read, or the dispatch's time budget was spent before reaching it.
 	AttemptStatusNotAttempted = "NOT_ATTEMPTED"
+	// AttemptStatusUnknown — a text message the provider may or may not have accepted. It is
+	// not sent again.
+	AttemptStatusUnknown = "UNKNOWN"
 )
 
 // Why an attempt did not end in SENT. Empty on a SENT attempt.
@@ -41,6 +44,8 @@ const (
 	AttemptErrorDelivery          = "DELIVERY_ERROR"
 	AttemptErrorSecretUnavailable = "SECRET_UNAVAILABLE"
 	AttemptErrorBudgetSpent       = "BUDGET_SPENT"
+	AttemptErrorDailyLimit        = "DAILY_LIMIT"
+	AttemptErrorUnconfirmed       = "UNCONFIRMED"
 )
 
 // What caused the delivery an attempt belongs to.
