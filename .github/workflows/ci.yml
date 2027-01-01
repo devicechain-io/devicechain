@@ -3013,6 +3013,13 @@ jobs:
       - name: Console layout gate
         run: npm run test:layout -w @devicechain/console
 
+      # Building file reader gate (apps/console/e2e/import-frame): a production build of the
+      # console, its reader frame served with the headers of its nginx location, in Chromium.
+      # Fails when the frame or its worker reaches the console's origin or the network, when
+      # anything of it is downloaded before a file is chosen, or when a stop leaves it running.
+      - name: Building file reader gate
+        run: npm run test:import -w @devicechain/console
+
       # Share viewer gate (apps/dashboard/e2e): the built anonymous viewer, served with the headers
       # its location in frontend/deploy/nginx.conf sends, in Chromium. Fails when the credential
       # reaches a URL or a Referer or stays in the address bar, author text renders as markup, the

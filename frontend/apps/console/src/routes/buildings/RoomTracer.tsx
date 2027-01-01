@@ -17,7 +17,8 @@ import type { ShownFloorPicture } from './PlanParts';
 import { PlanCanvas } from './PlanCanvas';
 import { PointFields } from './PointFields';
 import { placeText } from './plan-device';
-import { isBlank, ringProblem, type Ring } from './rings';
+import { overlapping } from './ifc/overlapping';
+import { isBlank, ringProblem, type Ring, type RingProblem } from './rings';
 import { reachesOutside, type Backdrop, type Point } from './transform';
 
 export interface TracedRoom {
@@ -42,9 +43,36 @@ export interface Under {
 }
 
 /** What is wrong with a room as it is now. */
-export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[], paper: Paper) {
-  if (!room.name.trim()) return 'unnamed';
-  return ringProblem(room.polygon, rooms.filter((r) => r !== room).map((r) => r.polygon)) ?? (reachesOutside(room.polygon, paper.lie, paper.picture) ? 'outside' : null);
+type RoomProblem = 'unnamed' | 'outside' | RingProblem;
+
+/** What is wrong with each outline by itself: only a changed one is looked at again. */
+const alone = new WeakMap<Ring, { problem: RingProblem | null }>();
+function wrongAlone(ring: Ring) {
+  const known = alone.get(ring) ?? { problem: ringProblem(ring, []) };
+  alone.set(ring, known);
+  return known.problem;
+}
+
+/** The outlines that were last looked at together: the page and its list ask for the same ones, and a new name changes none. */
+let last: { rings: readonly Ring[]; over: ReadonlySet<Ring> } = { rings: [], over: new Set() };
+function overlaid(rings: readonly Ring[]): ReadonlySet<Ring> {
+  if (rings.length === last.rings.length && rings.every((ring, i) => ring === last.rings[i])) return last.over;
+  // One of two rooms is found from the front and the other from the back.
+  const back = [...rings].reverse();
+  const found = overlapping(rings);
+  const all = found.size === 0 ? [] : [rings, back].flatMap((of, i) => [...(i === 0 ? found : overlapping(back))].map(([at, why]) => ({ ring: of[at], why })));
+  const sure = all.filter(({ why }) => why === 'overlaps');
+  last = { rings, over: new Set((sure.length > 0 ? sure : all).map(({ ring }) => ring)) };
+  return last.over;
+}
+
+/** What is wrong with the rooms of a floor as they are now. Those without an entry can stay. */
+export function roomProblems(rooms: readonly TracedRoom[], { lie, picture }: Paper): ReadonlyMap<TracedRoom, RoomProblem> {
+  const over = overlaid(rooms.flatMap(({ polygon }) => (wrongAlone(polygon) ? [] : [polygon])));
+  return new Map(rooms.flatMap((room) => {
+    const problem = !room.name.trim() ? 'unnamed' : wrongAlone(room.polygon) ?? (over.has(room.polygon) ? 'overlaps' : reachesOutside(room.polygon, lie, picture) ? 'outside' : null);
+    return problem ? [[room, problem] as const] : [];
+  }));
 }
 
 /** A room the server refused, as it was then: a changed room is another object, and no longer refused. */
@@ -73,7 +101,8 @@ export function RoomTracer({ picture, lie, under, rooms, refused = null, outline
     see(refused);
     if (refused) choose(refused.room.key);
   }
-  const wrongWith = (r: TracedRoom) => roomProblem(r, rooms, { picture, lie }) ?? (refused?.room === r ? refused.problem : null);
+  const problems = roomProblems(rooms, { picture, lie });
+  const wrongWith = (r: TracedRoom) => problems.get(r) ?? (refused?.room === r ? refused.problem : null);
   const problem = room && wrongWith(room);
   const change = (next: Partial<TracedRoom>) => onChange(rooms.map((r) => (r === room ? { ...r, ...next } : r)));
 

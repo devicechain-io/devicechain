@@ -1,0 +1,14 @@
+{
+  "name": "web-ifc",
+  "version": "0.0.79",
+  "license": "MPL-2.0",
+  "source": "https://github.com/ThatOpen/engine_web-ifc",
+  "commit": "8e9bfebfbc6505960f01376c24f5a8e76ded6042",
+  "emscripten": "4.0.23",
+  "modified": "Under src/cpp/web-ifc/geometry/operations/, DeviceChain's own MPL 2.0 code replaces signOneZero, PlanePlaneIsect and DistancePointToLineSegment2D (boolean-utils/math.h), AABB::Intersect (boolean-utils/aabb.h and bim-geometry/aabb.cpp) and the file boolean-utils/intersect-ray-tri.h. Removed: ToBary (boolean-utils/math.h), which nothing calls. Nothing else is changed. web-ifc.wasm is built by hack/web-ifc/build.sh; web-ifc-api-iife.js comes out of the same build and is byte for byte the published one.",
+  "files": {
+    "web-ifc-api-iife.js": "e472e5d856342ff5be74a9f0906ba7df9cd10a0f1c809715f8315af3c3dbf5c2",
+    "web-ifc.wasm": "888f7281e6de7421aa63ff103bc4e3a404f576191b9c4a7d09375b2a053a1975",
+    "LICENSE.md": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+  }
+}

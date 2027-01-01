@@ -25,6 +25,8 @@ it.each<[string, Ring, Ring[], string | null]>([
   ['around the other', box(-2, -2, 30, 30), [plant], 'overlaps'],
   ['the same room twice', plant, [plant], 'overlaps'],
   ['across it, corners all outside', box(-2, 3, 12, 5), [plant], 'overlaps'],
+  // No corner and no middle of a wall is inside the other: each wall crosses at a corner.
+  ['across it through its corners', [[2, -4], [4, -4], [4, -1], [4, 4], [2, 4], [2, 1]], [[[-6, -1], [2, -1], [8, -1], [8, 1], [4, 1], [-6, 1]]], 'overlaps'],
   ['in the notch of an L', box(2, 2, 4, 4), [[[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]]], null],
 ])('%s', (_, ring, others, problem) => expect(ringProblem(ring, others)).toBe(problem));
 

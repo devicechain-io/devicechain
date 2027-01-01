@@ -11,6 +11,9 @@ import { setAuthTokenGetter } from '@devicechain/client';
 const h = vi.hoisted(() => ({ claims: { username: 'ann', authorities: ['*'] as string[], scopeAnchors: [] as string[] } }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: h.claims, isAuthenticated: true }) }));
 
+const ifc = vi.hoisted(() => ({ answer: undefined as unknown }));
+vi.mock('./ifc/read-file', () => ({ readFile: async () => ifc.answer }));
+
 import { stopTenantWork } from '@/auth/tenantSession';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { uploadPicture, thisSession } from '@/lib/api/buildings';
@@ -418,7 +421,7 @@ it('another picture says what happens to the rooms and joins the plan only with 
   await tab('Picture and scale');
   pick();
   await answer({ picture: cleaned });
-  expect(await screen.findByText(/^The new picture is not part of the plan yet/)).toBeTruthy();
+  expect(await screen.findAllByText(/^The new picture is not part of the plan yet/)).toHaveLength(2);
   expect(screen.getByText(/^The 2 rooms you traced keep their size and place in metres/)).toBeTruthy();
   expect(button('Save').disabled).toBe(true);
   expect(button('Publish').disabled).toBe(true);
@@ -1282,7 +1285,7 @@ it('what was marked on a picture is not kept for the one that replaces it', asyn
   type('True distance between them (m)', '20');
   pick();
   await answer({ picture: cleaned });
-  await screen.findByText(/^The new picture is not part of the plan yet/);
+  await screen.findAllByText(/^The new picture is not part of the plan yet/);
   expect([field('Second point, pixels from the left').value, field('True distance between them (m)').value]).toEqual(['', '']);
 });
 
@@ -1462,4 +1465,357 @@ it('areas that cannot be read are not called gone', async () => {
   on.Areas = read;
   click('Retry');
   await waitFor(() => expect(areaBox().textContent).toBe('Plant'));
+});
+
+// ---- Rooms from a building file. The reader's answer is given; e2e/import-frame reads a real one.
+
+const outline = (x: number, y: number, side = 4) => [[x, y], [x + side, y], [x + side, y + side], [x, y + side]];
+const space = (n: number, name: string | null, over: object) => ({ id: `2aaaaaaaaaaaaaaaaaaaa${n}`, number: null, name, storey: 1, place: null, outline: null, height: null, problem: null, ...over });
+const storey = (name: string, elevation: number) => ({ id: null, name, elevation, building: '0ccccccccccccccccccccc' });
+/** The key of the room with that ID in that building. */
+const keyOf = (n: number) => `ifc-269a69a69a69a69a69a69a69a69a69a6-a492492492492492492492492492490${n}`;
+beforeEach(() => {
+  // In the file everything lies 100 m further to the right than on the plan.
+  ifc.answer = { schema: 'IFC4', storeys: [storey('Upstairs', 103.2), storey('Street level', 100)], spaces: [
+    space(0, 'Archive', { outline: outline(100, 8), height: 2.7 }),
+    space(1, 'Server room', { outline: outline(104, 8), height: 2.5 }),
+    space(2, 'Shaft', { problem: 'holes' }),
+    space(3, 'Over the store', { outline: outline(112, 2), height: 2.7 }),
+    space(4, 'Attic', { storey: 0, outline: outline(100, 0), height: 2 }),
+  ] };
+});
+/** Chooses the file on the first tab and says which storey is the ground floor. */
+async function chooseFile(level = 'Street level', before = () => {}) {
+  show();
+  await tab('Picture and scale');
+  await screen.findByRole('button', { name: 'Choose an IFC file' });
+  before();
+  const file = new File(['ISO-10303-21;'], 'house.ifc');
+  fireEvent.change(document.querySelector('input[accept=".ifc"]')!, { target: { files: [file] } });
+  fireEvent.click(await screen.findByRole('radio', { name: new RegExp(`^${level}`) }));
+}
+function setLandmarks() {
+  const places = { 'Landmark 1, In the file': [100, 0], 'Landmark 1, On the plan': [0, 0], 'Landmark 2, In the file': [118, 0], 'Landmark 2, On the plan': [18, 0] };
+  for (const [name, [right, ahead]] of Object.entries(places)) {
+    type(`${name}, metres to the right`, String(right));
+    type(`${name}, metres ahead`, String(ahead));
+  }
+}
+
+it('rooms of a building file are looked at first, join the draft when someone says so, and are saved beside those that were there', async () => {
+  await chooseFile();
+  expect(screen.getByRole('radio', { name: /Upstairs.*1 room · 3.2 m from the ground floor/ })).toBeTruthy();
+  expect(screen.getByText(/^Set both landmarks/)).toBeTruthy();
+  setLandmarks();
+  expect(within(screen.getByRole('list', { name: '2 rooms come in' })).getAllByRole('listitem').map((row) => row.textContent)).toEqual(['Archive', 'Server room']);
+  expect(within(screen.getByRole('list', { name: '2 rooms stay out' })).getAllByRole('listitem').map((row) => row.textContent))
+    .toEqual(['ShaftIt has a hole, for example around a shaft or a column.', 'Over the storeIt lies partly over another room.']);
+  // Nothing was written or changed, here or there.
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+  expect(theDraft()).toEqual(draft());
+  click('Add 2 rooms to the draft');
+  expect(await screen.findByText(/^2 rooms from the file are in the draft/)).toBeTruthy();
+  expect(calls('SaveBuildingDraft')).toEqual([]);
+  expect(screen.getByText('You have changes that are not saved.')).toBeTruthy();
+  click('Save');
+  await saved();
+  const want = draft();
+  want.floors[0].rooms.push(
+    { key: keyOf(0), name: 'Archive', kind: 'ROOM', polygon: outline(0, 8) as [number, number][] },
+    { key: keyOf(1), name: 'Server room', kind: 'ROOM', polygon: outline(4, 8) as [number, number][] },
+  );
+  expect(theDraft()).toEqual(want);
+});
+
+it('a building file is never sent, and until Save the server is only asked what the page always asks', async () => {
+  await chooseFile();
+  setLandmarks();
+  click('Add 2 rooms to the draft');
+  await screen.findByRole('button', { name: /^Archive/ });
+  const bodies = vi.mocked(fetch).mock.calls.flatMap(([, init]) => init?.body ?? []);
+  expect(bodies.filter((body) => typeof body !== 'string' || body.includes('ISO-10303'))).toEqual([]);
+  expect(sent.map(({ op }) => op).filter((op) => !['BuildingByToken', 'BuildingDraft', 'RuleRooms'].includes(op))).toEqual([]);
+});
+
+it('rooms of a building file do not go over a draft that someone else changed', async () => {
+  await chooseFile();
+  setLandmarks();
+  someoneElse('Their store');
+  click('Add 2 rooms to the draft');
+  click('Save');
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(theDraft().floors[0].rooms.map(({ name }) => name)).toEqual(['Plant room', 'Their store']);
+  expect(screen.getByRole('button', { name: /^Archive/ })).toBeTruthy();
+});
+
+it('an empty plan takes the rooms without landmarks and a picture, and the floor takes their height', async () => {
+  const empty = draft();
+  Object.assign(empty.floors[0], { rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } });
+  server.text = JSON.stringify(empty);
+  await chooseFile();
+  expect(screen.getByText('The ground floor becomes 2.7 m high, like its highest room.')).toBeTruthy();
+  click('Add 3 rooms to the draft');
+  click('Save');
+  await saved();
+  const { height, backdrop, rooms } = theDraft().floors[0];
+  expect([height, backdrop.pictureToken, rooms.map(({ name }) => name)]).toEqual([2.7, 'no-picture', ['Archive', 'Server room', 'Over the store']]);
+  expect(rooms[2].polygon[0]).toEqual([12, 0]);
+  // Without a picture they can still be looked at and changed.
+  expect(await screen.findByRole('button', { name: /^Archive/ })).toBeTruthy();
+});
+
+const bare = { rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0] as [number, number], metresPerPixel: 1, turnDegrees: 0 } };
+
+it('another storey starts with landmarks of its own', async () => {
+  server.text = JSON.stringify({ ...draft(), floors: [{ ...draft().floors[0], ...bare }] });
+  await chooseFile('Street level');
+  click('Set landmarks instead');
+  type('Landmark 1, On the plan, metres to the right', '7');
+  fireEvent.click(screen.getByRole('radio', { name: /^Upstairs/ }));
+  click('Add 1 room to the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].rooms[0].polygon[0]).toEqual([0, 0]);
+});
+
+it('while a new picture has no scale no building file can be chosen', async () => {
+  show();
+  await tab('Picture and scale');
+  pick();
+  await answer({ picture: cleaned });
+  await waitFor(() => expect(button('Choose an IFC file').disabled).toBe(true));
+  expect(screen.getAllByText('The new picture is not part of the plan yet. Set its scale to use it.')).toHaveLength(2);
+});
+
+it('a height that someone gave the empty floor stays', async () => {
+  server.text = JSON.stringify({ ...draft(), floors: [{ ...draft().floors[0], ...bare }] });
+  await chooseFile('Street level', () => type('Height (m)', '4.5'));
+  expect(screen.queryByText(/^The ground floor becomes/)).toBeNull();
+  click('Add 3 rooms to the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].height).toBe(4.5);
+});
+
+it('the rooms of the floor above that show where the new ones go are all in the drawing', async () => {
+  severalFloors = true;
+  const [ground] = draft().floors;
+  server.text = JSON.stringify({ ...draft(), schemaVersion: 2, floors: [{ ...ground, ...bare }, { ...ground, key: 'up', name: 'Up', short: '1', order: 1, z: 4, rooms: [{ key: 'long', name: 'Long', kind: 'ROOM', polygon: [[100, 0], [120, 0], [120, 5], [100, 5]] }], backdrop: { ...ground.backdrop, metresPerPixel: 0.2 } }] });
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByRole('button', { name: 'Add 3 rooms to the draft' })).toBeTruthy();
+  const plan = screen.getByRole('application', { name: 'On the plan' });
+  const across = plan.querySelector('[data-under]')!.getAttribute('points')!.split(' ').map((point) => Number(point.split(',')[0]));
+  expect(Math.min(...across)).toBeGreaterThanOrEqual(0);
+  expect(Math.max(...across)).toBeLessThanOrEqual(720);
+});
+
+it('what was marked for a building file stays through a look at another tab, and stopping leaves the plan as it was', async () => {
+  await chooseFile();
+  setLandmarks();
+  await tab('Rooms');
+  await tab('Picture and scale');
+  expect(await screen.findByRole('button', { name: 'Add 2 rooms to the draft' })).toBeTruthy();
+  click('Stop import');
+  expect(screen.getByRole('button', { name: 'Choose an IFC file' })).toBeTruthy();
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+});
+
+it.each([['large', /larger than 25 MB/], ['slow', /took too long/], ['unavailable', /did not load/], ['failed', /could not be read/]])('a building file that is %s says what to do', async (problem, says) => {
+  ifc.answer = problem;
+  show();
+  await tab('Picture and scale');
+  await screen.findByRole('button', { name: 'Choose an IFC file' });
+  fireEvent.change(document.querySelector('input[accept=".ifc"]')!, { target: { files: [new File(['x'], 'house.ifc')] } });
+  expect(await screen.findByText(says)).toBeTruthy();
+});
+
+/** The draft after a first import, with an Area on the archive, and the same file once more: another name, a room less and a room more. */
+function importedBefore() {
+  const before = draft();
+  const area = { id: '3', token: 'plant-area' };
+  before.floors[0].rooms.push({ key: keyOf(0), name: 'Archive', kind: 'ROOM', polygon: outline(0, 8) as [number, number][], area }, { key: keyOf(1), name: 'Server room', kind: 'ROOM', polygon: outline(4, 8) as [number, number][] });
+  server.text = JSON.stringify(before);
+  Object.assign(ifc.answer as object, { spaces: [space(5, 'Studio', { outline: outline(108, 8), height: 2.7 }), space(0, 'Records', { outline: outline(100, 8), height: 2.7 })] });
+  return before;
+}
+
+it('a file that comes again changes and removes only what someone ticks, and the third time nothing is left to do', async () => {
+  const want = importedBefore();
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByRole('list', { name: '1 room comes in' }).textContent).toBe('Studio');
+  click('Add 1 room to the draft');
+  click('Save');
+  await saved();
+  want.floors[0].rooms.push({ key: keyOf(5), name: 'Studio', kind: 'ROOM', polygon: outline(8, 8) as [number, number][] });
+  expect(theDraft()).toEqual(want);
+  cleanup();
+
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByText('No new rooms')).toBeTruthy();
+  expect(button('Add 0 rooms to the draft').disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Take the name “Records”' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Remove “Server room” from the plan' }));
+  click('Take the changes into the draft');
+  expect(await screen.findByText(/^The changes from the file are in the draft/)).toBeTruthy();
+  click('Save');
+  await waitFor(() => expect(theDraft().floors[0].rooms.map(({ name }) => name)).toEqual(['Plant room', 'Cold store', 'Records', 'Studio']));
+  expect(theDraft().floors[0].rooms[2]).toEqual({ ...want.floors[0].rooms[2], name: 'Records' });
+  cleanup();
+
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByText(/^2 rooms are the same in the file/)).toBeTruthy();
+  expect(screen.queryAllByRole('checkbox')).toEqual([]);
+});
+
+it('what was ticked is forgotten with other landmarks', async () => {
+  importedBefore();
+  await chooseFile();
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Take the name “Records”' }));
+  type('Landmark 2, On the plan, metres to the right', '18.5');
+  expect(screen.getByRole('checkbox', { name: 'Take the name “Records”' }).getAttribute('aria-checked')).toBe('false');
+});
+
+it('after a conflict the file is compared with the plan of the other person', async () => {
+  const theirs = importedBefore();
+  show();
+  await tab('Rooms');
+  click(/^Archive/);
+  type('Name of the room', 'Mine');
+  cleanup();
+  await chooseFile();
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Take the name “Records”' }));
+  theirs.floors[0].rooms[2].name = 'Records';
+  server = { ...server, text: JSON.stringify(theirs), stamp: server.stamp + 1 };
+  click('Save');
+  await screen.findByText('Someone else changed this plan');
+  click('Load their plan');
+  await inDialog('Load their plan');
+  expect(await screen.findByText(/^1 room is the same in the file/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /^Take the name/ })).toBeNull();
+});
+
+it('ticked storeys become floors in one step, with the landmarks of the ground floor or their own, and are saved together', async () => {
+  severalFloors = true;
+  await chooseFile();
+  const storeys = (ifc.answer as { storeys: { id: string | null }[] }).storeys;
+  expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: 'Upstairs' }).disabled).toBe(true);
+  storeys[0].id = '1aaaaaaaaaaaaaaaaaaaa1';
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Upstairs' }));
+  expect(screen.getByText(/^This storey is laid by the landmarks of the ground floor/)).toBeTruthy();
+  expect(screen.getByRole('list', { name: '1 room comes in' }).textContent).toBe('Attic');
+  expect(screen.getByText('The new floor starts 3.2 m from the ground floor and is 2 m high.')).toBeTruthy();
+  // Its own landmarks: until both are set nothing at all is taken, and the ground floor says why.
+  click('Set its own landmarks');
+  type('Landmark 1, On the plan, metres ahead', '');
+  fireEvent.click(screen.getByRole('button', { name: 'Street level' }));
+  expect(screen.getByText(/^“Upstairs” is not ready yet/)).toBeTruthy();
+  expect(button('Add 2 rooms to the draft').disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Upstairs' }));
+  type('Landmark 1, On the plan, metres ahead', '1');
+  type('Landmark 2, On the plan, metres ahead', '1');
+  click('Add 3 rooms to the draft');
+  expect(calls('SaveBuildingDraft')).toEqual([]);
+  click('Save');
+  await saved();
+  expect(calls('SaveBuildingDraft')).toHaveLength(1);
+  const { floors: [ground, up], schemaVersion } = theDraft();
+  expect([schemaVersion, ground.rooms.map(({ name }) => name)]).toEqual([2, ['Plant room', 'Cold store', 'Archive', 'Server room']]);
+  expect([up.name, up.order, up.z, up.height, up.rooms[0].polygon[0]]).toEqual(['Upstairs', 1, 3.2, 2, [0, 1]]);
+});
+
+it('where the server takes one floor only, no other storey is offered', async () => {
+  await chooseFile();
+  expect(screen.queryByText('Take other storeys too')).toBeNull();
+});
+
+it('rooms of one name that are gone are told apart by a number, on the plan too, and the one that is pointed at stands out', async () => {
+  const before = draft();
+  before.floors[0].rooms.push(...[0, 1].map((n) => ({ key: keyOf(n), name: 'Archive', kind: 'ROOM' as const, polygon: outline(n * 4, 8) as [number, number][] })));
+  server.text = JSON.stringify(before);
+  const answer = ifc.answer as { spaces: object[] };
+  answer.spaces = [space(5, 'Studio', { outline: outline(108, 8), height: 2.7 })];
+  await chooseFile();
+  setLandmarks();
+  const plan = screen.getByRole('application', { name: 'On the plan' });
+  expect(within(plan).getByText('Archive (2)')).toBeTruthy();
+  const second = screen.getByRole('checkbox', { name: 'Remove “Archive (2)” from the plan' });
+  const looks = () => plan.innerHTML;
+  const plain = looks();
+  fireEvent.focus(second);
+  const focused = looks();
+  expect(focused).not.toBe(plain);
+  fireEvent.blur(second);
+  expect(looks()).toBe(plain);
+  fireEvent.mouseEnter(second.closest('li')!);
+  expect(looks()).toBe(focused);
+  fireEvent.click(second);
+  click('Take the changes into the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].rooms.map(({ key }) => key)).toEqual(['plant', 'cold', keyOf(0), keyOf(5)]);
+});
+
+it('while a room of the file cannot be identified no room can be removed, and one line says so', async () => {
+  importedBefore();
+  (ifc.answer as { spaces: object[] }).spaces.push(space(1, 'Server room', { id: null, outline: outline(104, 8), height: 2.7 }));
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByRole('list', { name: '1 room is no longer in the file' }).textContent).toBe('Server room');
+  expect(screen.getByText(/^The file has rooms without a clear ID/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /^Remove/ })).toBeNull();
+});
+
+it('a storey whose building is not clear is not compared, and the page says why', async () => {
+  importedBefore();
+  const answer = ifc.answer as { storeys: object[] };
+  answer.storeys = answer.storeys.map((storey) => ({ ...storey, building: null }));
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByText(/^The file does not say clearly which building this storey is in/)).toBeTruthy();
+  expect(screen.queryAllByRole('checkbox')).toEqual([]);
+});
+
+it('the zero point of an empty plan does not depend on which storeys are ticked', async () => {
+  severalFloors = true;
+  server.text = JSON.stringify({ ...draft(), floors: [{ ...draft().floors[0], ...bare }] });
+  const of = (n: number, name: string, elevation: number) => ({ ...storey(name, elevation), id: `1aaaaaaaaaaaaaaaaaaaa${n}` });
+  ifc.answer = { schema: 'IFC4', storeys: [of(0, 'Street level', 100), of(1, 'A', 103), of(2, 'B', 106), of(3, 'C', 109)], spaces: [
+    space(1, 'Room A', { storey: 1, outline: outline(0, 0), height: 2.5 }), space(2, 'Room B', { storey: 2, outline: outline(20, 0), height: 2.5 }), space(3, 'Room C', { storey: 3, outline: outline(20, 0), height: 2.5 }),
+  ] };
+  await chooseFile();
+  for (const name of ['A', 'C', 'B']) fireEvent.click(screen.getByRole('checkbox', { name }));
+  click('Set its own landmarks');
+  fireEvent.click(screen.getByRole('checkbox', { name: 'A' }));
+  click('Add 2 rooms to the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors.slice(1).map(({ name, rooms }) => [name, rooms[0].polygon[0]])).toEqual([['B', [20, 0]], ['C', [20, 0]]]);
+});
+
+it('a storey that is on several floors is not taken, and a plan over a limit names it', async () => {
+  severalFloors = true;
+  const [ground] = draft().floors;
+  const up = (n: number, rooms: typeof ground.rooms = []) => ({ ...ground, key: `up${n}`, name: `Up ${n}`, short: String(n), order: n, z: n * 5, rooms });
+  const first = (ifc.answer as { storeys: { id: string | null }[]; spaces: object[] });
+  first.storeys[0].id = '1aaaaaaaaaaaaaaaaaaaa1';
+  first.spaces.push(space(5, 'Loft', { storey: 0, outline: outline(104, 0), height: 2 }));
+  const of = (n: number, x: number) => ({ key: keyOf(n), name: 'Attic', kind: 'ROOM' as const, polygon: outline(x, 0) as [number, number][] });
+  server.text = JSON.stringify({ ...draft(), schemaVersion: 2, floors: [ground, up(1, [of(4, 0)]), up(2, [of(5, 4)])] });
+  await chooseFile();
+  expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: 'Upstairs' }).disabled).toBe(true);
+  expect(screen.getByText(/^The plan does not show clearly which floor this storey is/)).toBeTruthy();
+  cleanup();
+  server.text = JSON.stringify({ ...draft(), schemaVersion: 2, floors: [ground, ...Array.from({ length: 59 }, (_, i) => up(i + 1))] });
+  await chooseFile();
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Upstairs' }));
+  expect(screen.getByText(/^A building can have 60 floors/)).toBeTruthy();
+  expect(button('Add 4 rooms to the draft').disabled).toBe(true);
 });

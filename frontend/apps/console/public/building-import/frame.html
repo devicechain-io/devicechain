@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Copyright The DeviceChain Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Reads one building file away from the console. The console opens this page in a sandboxed frame
+  waits for it to say it is ready, and hands it
+  everything it needs in one message: the reader's code, its WebAssembly and the file.
+  The page has no session, no storage and no network. nginx.conf allows the script below by its
+  hash, so a change here needs the new hash there; frame-nginx.test.ts prints it.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Building file reader</title>
+  </head>
+  <body>
+    <script>
+      addEventListener('message', function start({ source, data, ports: [port] }) {
+        if (source !== parent || !port) return;
+        removeEventListener('message', start);
+        let address, worker;
+        const done = (answer) => {
+          worker?.terminate();
+          if (address) URL.revokeObjectURL(address);
+          port.postMessage(answer);
+          port.close();
+        };
+        try {
+          const { code, wasm, file } = data;
+          if (![code, wasm, file].every((part) => part instanceof ArrayBuffer)) return done(null);
+          address = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+          worker = new Worker(address);
+          // One answer, of text no longer than this: the console reads what it says, and nothing else the
+          // worker sends reaches it.
+          worker.onmessage = ({ data: said }) => {
+            worker.onmessage = null;
+            done(typeof said === 'string' && said.length <= 4_194_304 ? said : null);
+          };
+          worker.onerror = worker.onmessageerror = () => done(null);
+          worker.postMessage({ wasm, file }, [wasm, file]);
+        } catch {
+          done(null);
+        }
+      });
+      parent.postMessage({ ready: true }, '*');
+    </script>
+  </body>
+</html>

@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { useState } from 'react';
 import { afterEach, expect, it } from 'vitest';
 import { picture } from './fixtures.testutil';
-import { RoomTracer, type TracedRoom } from './RoomTracer';
+import { RoomTracer, roomProblems, type TracedRoom } from './RoomTracer';
 import { toPixels, toScreen, zoomed, type Point } from './transform';
 
 const shown = { ...picture, url: 'blob:floor' };
@@ -133,3 +133,15 @@ it('a dragged picture moves and sets no point', () => {
   fireEvent.pointerUp(canvas(), at([8, 5]));
   expect(screen.queryByText(/Corner 1 set/)).toBeNull();
 });
+
+it('looks at two thousand rooms whose bounds all cross together, not each beside every other', () => {
+  const strips = Array.from({ length: 2000 }, (_, i): TracedRoom => ({ key: `r${i}`, name: 'R', kind: 'ROOM', polygon: [[i * 0.2, 0], [i * 0.2 + 0.1, 0], [i * 0.2 + 1000.1, 1000], [i * 0.2 + 1000, 1000]] }));
+  const wide = { picture: { url: null, widthPx: 6000, heightPx: 6000 }, lie: { originX: 100, originY: 5900, metresPerPixel: 0.25, turnDegrees: 0 } };
+  const start = performance.now();
+  expect(roomProblems(strips, wide).size).toBe(0);
+  expect(performance.now() - start).toBeLessThan(5000); // about 30 s beside every other
+  // Both of a pair are named, whichever came first.
+  const over = { ...strips[7], key: 'over', polygon: strips[1500].polygon };
+  const found = roomProblems([...strips, over], wide);
+  expect([...found].map(([{ key }, problem]) => [key, problem]).sort()).toEqual([['over', 'overlaps'], ['r1500', 'overlaps']]);
+}, 60_000);
