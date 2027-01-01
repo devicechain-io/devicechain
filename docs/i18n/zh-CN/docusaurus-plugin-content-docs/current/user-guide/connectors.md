@@ -40,7 +40,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 密码或密钥是连接器的**凭据**。它是只写的：一旦保存，控制台只会告诉你已配置凭据，不会再次显示它。要更改它，点击 **Replace**（替换）并输入新值；要移除它，点击 **Clear**（清除），在保存之前可以用 **Undo**（撤销）撤回 Clear。当类型要求必须有凭据时不提供 **Clear**：AWS 始终如此，Kafka 在启用 SASL 时如此。如果更改了消息代理的 URL 或其他凭据目标，请在保存前选择 **Replace** 并重新输入凭据。
 
-已知限制：为新目标重新提供的凭据也会被当前已发布的版本使用，直到新草稿发布，因此请尽快发布。
+如果你更改凭据的目标并保存草稿，已发布版本的投递就会中断。平台会重试失败的投递。请尽快发布草稿，或恢复原来的目标和凭据。
 
 控制台会在你输入时检查必填字段，但服务器会在你保存时以及连接器发送时再次检查整个配置。连接器发送时，平台还会拒绝解析到私有或内部地址的目的地，除非你的运维人员允许。参见[连接器可以向哪里发送](/concepts/outbound-connectors#destinations)。
 
@@ -52,7 +52,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="connector-config" alt="Facilities event broker 连接器的 Configuration 选项卡：Name、Description、只读的 Type（MQTT）、包含一个 8883 端口 mqtts 地址的 Broker URLs、Topic 为 acme/building-ops/alarms，以及 QoS 设为 2（恰好一次）。" />
 
-编辑字段后点击 **Save draft**（保存草稿）。存在未保存的修改时，控制台会在按钮旁显示 **Unsaved changes**（有未保存的更改）。保存只会更改草稿。在你再次发布之前，规则继续通过最近一次发布的版本发布消息。
+编辑字段后点击 **Save draft**（保存草稿）。如果还有未保存的修改，控制台会在按钮旁显示 **Unsaved changes**（未保存的更改）。规则继续使用最近发布的配置。如果凭据的目标不变，替换或清除凭据会在保存时立即生效。
 
 ## 版本 {#versions}
 

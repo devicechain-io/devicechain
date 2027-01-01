@@ -138,9 +138,9 @@ tienes en una hoja de cálculo, o un archivo que te entregó el fabricante.
    **Descargar filas fallidas** guarda solo las filas que hay que corregir. Corrígelas e importa
    ese archivo. Los dispositivos ya creados aparecen como existentes y no se tocan.
 
-Con **Credenciales de fábrica**, el archivo contiene secretos. Se envían una sola vez, nunca se
-muestran ni se escriben en los resultados, y se borran de la página cuando termina la
-importación. El archivo en sí queda bajo tu responsabilidad.
+Con **Credenciales de fábrica**, el archivo contiene secretos. La consola los envía tanto al comprobar
+el archivo como al importarlo. Nunca los muestra ni los incluye en los resultados y los borra de la página
+al terminar la importación. El archivo en sí queda bajo tu responsabilidad.
 
 Las columnas, los modos de credenciales y todos los resultados se describen en detalle en
 [Importar dispositivos desde CSV](../guides/importing-devices.md).
@@ -549,9 +549,8 @@ qué corregir:
 
 - El dispositivo está **deshabilitado**. Los eventos de un dispositivo deshabilitado se descartan
   al llegar.
-- El dispositivo no tiene ninguna credencial habilitada y sin caducar. Por defecto, la plataforma
-  exige una credencial en cada conexión y en cada evento. Añade una primero en la sección
-  **Credenciales**.
+- El dispositivo necesita un **Token de acceso** o una **Contraseña MQTT** en **Credenciales**.
+  Comprueba que la credencial esté habilitada y vigente. Los ejemplos no admiten certificados X.509.
 
 Un dispositivo que no está asignado a nada puede enviar datos; sus eventos se almacenan.
 
@@ -601,8 +600,9 @@ de firmware destinados a la unidad anterior y termina su conexión. Esto puede t
 No coloques hardware nuevo detrás de un dispositivo existente emitiéndole credenciales nuevas por
 tu cuenta. Eso omite el cierre que realiza una sustitución: los comandos y las actualizaciones
 destinados a la unidad anterior todavía pueden llegar a la nueva, y el inventario eSIM de la unidad
-anterior permanece en el dispositivo. Para aislar una unidad averiada o perdida, deshabilita sus
-credenciales en la sección **Credenciales**. Eso le impide conectarse y no hace nada más.
+anterior permanece en el dispositivo. Para aislar una unidad averiada o perdida, elige **Deshabilitar**
+en su página y confirma. La plataforma bloquea las conexiones nuevas, descarta los eventos entrantes y retiene
+los comandos en cola. Pueden enviarse cuando vuelvas a habilitar el dispositivo.
 
 Tras una sustitución, una lectura que la unidad anterior envió con QoS 2, o que tu propio broker
 retuvo, todavía puede activar una regla para la unidad nueva.

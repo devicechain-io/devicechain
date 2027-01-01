@@ -27,9 +27,10 @@ integrado. Para saber cómo funcionan los paneles por dentro, consulta [Paneles]
 <YouTubeLite id="nCxsli5rwzI" title="Crea paneles de IoT en DeviceChain: lienzo, ranuras, widgets y /dash" />
 
 :::note Quién puede hacer qué
-Cualquier miembro del inquilino puede abrir un panel. Crear, editar, publicar y eliminar uno requiere
-el permiso de escritura de paneles. A un miembro sin ese permiso se le muestra la versión publicada,
-nunca el borrador. Si un panel nunca se ha publicado, se le indica que pida a un autor que lo publique.
+Necesitas `dashboard:read` para abrir un panel. Si tu acceso se limita a clientes o grupos de dispositivos,
+solo puedes abrir los paneles publicados que se hayan compartido con ellos. Para crear, editar, publicar
+y eliminar paneles necesitas `dashboard:write` para todo el inquilino. Sin permiso de escritura, ves la
+versión publicada, nunca el borrador. Si el panel aún no se ha publicado, se te indica que pidas a un autor que lo publique.
 :::
 
 ## La lista de paneles
@@ -742,7 +743,7 @@ Los enlaces públicos de paneles están desactivados de forma
 predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
 
 - **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
-  como una lista YAML de ID de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
+  como una lista YAML de ID de tenant. Aplícala con `dcctl upgrade <provider> <instance> --values <file>` e incluye todos
   los ajustes que quieras conservar, incluidas las entradas existentes en la lista.
 - **Proxies de confianza.** Incluye los rangos CIDR del Gateway o controlador de Ingress y de los
   proxies anteriores que reenvían la dirección del cliente. Dashboard-management necesita estos
@@ -760,7 +761,7 @@ predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
   un valor nuevo a `functionalAreas.dashboard-management.shareLinks.epoch` para invalidar los
   enlaces de la copia restaurada. El primer valor es `"1"`, así que usa `"2"` si nunca lo has
   definido. Escribe el valor entre comillas, conserva en el archivo los ajustes que ya tengas y
-  aplícalo con `dcctl upgrade --values`.
+  aplícalo con `dcctl upgrade <provider> <instance> --values <file>`.
 
 Un miembro del tenant sin restricciones de alcance y con los permisos `dashboard:write` y
 `member:write` puede crear un enlace de solo lectura para un cliente con el que ya se comparte el

@@ -7,7 +7,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 # 向设备群下发命令
 
-**命令批次**会把一条命令作为一次带记录的操作发送给许多设备：为一栋楼里的每台恒温器设置新的设定点，或重启一组网关。批次会记录尝试了什么、哪些设备接受了命令、哪些被拒绝以及原因。你可以跟踪它的命令、终止它，并对未成功的设备重试。
+**命令批次**会把一条命令作为一次带记录的操作发送给许多设备：为一栋楼里的每台恒温器设置新的设定点，或重启一组网关。批次会记录尝试了什么、平台接受或拒绝了哪些设备以及原因。你可以跟踪它的命令、终止它，并对未成功的设备重试。
 
 本章面向批量向设备下发命令的运维人员。它假定你已了解单条命令的工作方式，参见[发送命令](/guides/sending-commands)。批次背后的完整规则，参见指南中的[向设备群下发命令](/guides/commanding-a-fleet)。
 
@@ -22,7 +22,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Fired**（发出时间）：批次发送的时间。
 - **Command**（命令）：它发送的命令键。
 - **Target**（目标）：如果指定了设备，则为 **Device list**（设备列表）；如果解析的是设备分组，则为 **Group**（分组）。
-- **Accepted / resolved**（已接受 / 已解析）：目标解析出的设备中，有多少台接受了命令。
+- **Accepted / resolved**（已接受 / 已解析）：目标解析出的设备中，平台接受了多少台。
 - **Refused**（已拒绝）：有多少台设备被拒绝。
 - **Cancelled**（已取消）：批次被终止时显示的徽章。
 
@@ -51,7 +51,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="batch-detail-completed" alt="identify 批次 batch-identify-rooftop 的详情页，带有 Device list 和 All or nothing 徽章以及 Retry… 和 Cancel batch 按钮。Summary 显示 Fired、Resolved 2、Accepted 2、Refused 0，一行 resolved = accepted + refused — 2 = 2 + 0，0 of 2 waiting for a maintenance window when this batch fired，以及载荷。Refusals 部分写着：Every device the target resolved to was accepted。Commands 部分从下方开始。" />
 
-**Summary** 记录批次发出那一刻的情况：目标解析出多少台设备、多少台接受、多少台被拒绝。这些数字之后不会变化，并且总是满足：已解析 = 已接受 + 已拒绝。摘要还会说明有多少条已接受的命令在等待维护窗口（参见下方的[维护窗口](#maintenance-windows)）。
+**Summary** 记录批次发出那一刻的情况：目标解析出多少台设备、平台接受了多少台、拒绝了多少台。这些数字之后不会变化，并且总是满足：已解析 = 已接受 + 已拒绝。摘要还会说明有多少条已接受的命令在等待维护窗口（参见下方的[维护窗口](#maintenance-windows)）。
 
 若要了解命令**现在**的位置，请查看 **Commands**。它按设备被接纳的顺序列出每台设备的命令，包括其状态、结果、排队时间和返回结果。可以按状态筛选，并使用 **Export CSV**（导出 CSV）保存符合筛选条件的所有命令，最多 10,000 行。
 
@@ -65,11 +65,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 取消批次 {#cancelling-a-batch}
 
-**Cancel batch**（取消批次）会终止该批次，停止平台仍为该批次暂存的所有命令。它无法召回已经交给设备的命令：设备仍会执行它。
+**Cancel batch**（取消批次）会停止排队中的命令。已发送的命令无法召回。取消期间，命令可能重新排队。请检查批次中是否还有等待中的命令。
 
 <GuideShot id="batch-cancel-confirm" alt="标题为 Call off “identify”? 的确认对话框。内容说明平台目前没有暂存该批次的任何命令，因此这可能不会停止任何内容，并且已经交给设备的命令无法召回。按钮为 Leave it running 和 Cancel batch。" />
 
-确认之前，对话框会告诉你平台仍在暂存该批次的多少条命令，让你知道取消能停止多少。选择 **Cancel batch** 继续，或选择 **Leave it running**（让它继续运行）。之后控制台会报告结果：停止了多少条命令、多少条已到达设备、多少条已经完成。
+对话框会显示平台当前暂存的命令数。你确认前，这个数字可能会变。选择 **Cancel batch** 继续，或选择 **Leave it running**（让它继续运行）。之后控制台会报告结果：停止了多少条命令、多少条已到达设备、多少条已经完成。
 
 被取消的批次会标注取消时间以及因此停止的命令数。
 

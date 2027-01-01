@@ -87,14 +87,14 @@ nombre y el ID, la categoría, cuántos tipos de dispositivo lo usan, la descrip
 funcional como termostato o contador) y una descripción.
 
 Selecciona un perfil para abrirlo. Sus pestañas son **Básico**, **Métricas**, **Comandos**,
-**Configuración**, **Decodificador**, **Reglas de detección**, **Estado de reglas** y **Versiones**. Las reglas de
-detección y su estado tienen su propio capítulo.
+**Configuración**, **Decodificador**, **Límites de resultado**, **Reglas de detección**, **Estado de reglas**,
+**Versiones** y **Revisión de cambios**. Las reglas de detección y su estado tienen su propio capítulo.
 
 ### Borradores y versiones
 
-Un perfil tiene versiones. Todo lo que cambias en sus pestañas modifica un **borrador**. Los
-dispositivos no ven el borrador: usan la **versión activa** del perfil, una copia congelada que se
-crea al **publicar**. Así, un cambio en una métrica, un comando o una clave de configuración solo
+El nombre y la descripción del perfil se actualizan en cuanto guardas. Los cambios en las métricas,
+los comandos y las claves de configuración van a un **borrador**. Los dispositivos usan la **versión activa**
+del perfil, una copia congelada que se crea al **publicar**. Un cambio en el borrador solo
 llega a los dispositivos cuando publicas el perfil. Consulta
 [Publicar una versión](#publishing-a-version).
 
@@ -133,7 +133,8 @@ Elige **Nuevo comando** para añadir uno.
   destructivos esperan la ventana de mantenimiento del tipo de dispositivo. Los normales nunca se
   retienen.
 - **Esquema de parámetros** (opcional): un arreglo JSON que describe los parámetros del comando,
-  cada uno con un `name` y un `dataType`. Déjalo vacío para no declarar parámetros; la plataforma entonces no comprueba los parámetros con que se envía un comando. La consola
+  cada uno con un `name` y un `dataType`. Déjalo vacío para no declarar parámetros. En ese caso puedes enviar
+  cualquier objeto JSON válido como carga del comando. La consola
   construye el formulario de parámetros de la pestaña Comandos de un dispositivo a partir de este
   esquema.
 

@@ -27,9 +27,10 @@ every built-in widget. For how dashboards work underneath, see [Dashboards](/con
 <YouTubeLite id="nCxsli5rwzI" title="Build IoT dashboards in DeviceChain: canvas, slots, widgets, /dash" />
 
 :::note Who can do what
-Every member of the tenant can open a dashboard. Creating, editing, publishing and deleting one
-needs the dashboard write permission. A member without it is shown the published version, never the
-draft. If a dashboard has never been published, they are told to ask an author to publish it.
+You need `dashboard:read` to open a dashboard. If your access is limited to customers or device groups,
+you can open only published dashboards shared with them. To create, edit, publish or delete a dashboard,
+you need tenant-wide `dashboard:write`. Without write access, you see only the published version.
+If a dashboard has never been published, you are told to ask an author to publish it.
 :::
 
 ## The dashboard list
@@ -887,8 +888,8 @@ mutation {
 Public dashboard share links are off by default (`tenants: []`). Before enabling them for named tenants:
 
 - **Tenant allowlist.** Set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list
-  of tenant tokens. Apply it with `dcctl upgrade --values` and include all existing overrides you
-  want to keep, including existing allowlist entries.
+  of tenant tokens. Keep all overrides you need, including existing allowlist entries. Apply the
+  file with `dcctl upgrade <provider> <instance> --values <file>`.
 - **Trusted proxies.** Include the CIDR ranges of the Gateway or ingress controller and any upstream
   proxy that forwards the client address. Dashboard-management requires these ranges at startup
   when sharing is enabled so per-source limits can use the viewer's address. Use
@@ -903,7 +904,7 @@ Public dashboard share links are off by default (`tenants: []`). Before enabling
 - **After a restore.** Before reopening share links, set
   `functionalAreas.dashboard-management.shareLinks.epoch` to a new value to invalidate links from
   the restored backup. The first value is `"1"`, so use `"2"` if you never set it. Quote the value,
-  keep your existing overrides in the file, and apply it with `dcctl upgrade --values`.
+  keep your existing overrides in the file, and apply it with `dcctl upgrade <provider> <instance> --values <file>`.
 
 An unscoped tenant member with `dashboard:write` and `member:write` can issue a read-only link for
 a customer the dashboard is already shared with. Anyone with the link can open

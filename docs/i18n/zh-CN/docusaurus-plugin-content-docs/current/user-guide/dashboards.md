@@ -21,7 +21,7 @@ import GuideShot from '@site/src/components/GuideShot';
 <YouTubeLite id="nCxsli5rwzI" title="在 DeviceChain 中构建 IoT 仪表板:画布、槽位、小部件和 /dash" />
 
 :::note 谁能做什么
-租户的每位成员都可以打开仪表板。创建、编辑、发布和删除仪表板需要仪表板写入权限。没有该权限的成员看到的是已发布版本，而不是草稿。如果仪表板从未发布过，系统会告诉他们请作者发布。
+打开仪表板需要 `dashboard:read` 权限。如果你只能访问部分客户或设备组，就只能打开已发布并共享给这些客户或设备组的仪表板。创建、编辑、发布和删除仪表板需要整个租户的 `dashboard:write` 权限。没有写入权限时，你只能看到已发布的版本。如果仪表板从未发布过，系统会提示你请作者发布。
 :::
 
 ## 仪表板列表 {#the-dashboard-list}
@@ -423,7 +423,7 @@ mutation {
 公开仪表板分享链接默认关闭（`tenants: []`）。为指定租户启用前，请完成以下配置：
 
 - **租户允许列表。** 将 `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的
-  YAML 列表，通过 `dcctl upgrade --values` 应用。请保留所有需要沿用的自定义设置和已有的允许列表条目。
+  YAML 列表，通过 `dcctl upgrade <provider> <instance> --values <file>` 应用。请保留所有需要沿用的自定义设置和已有的允许列表条目。
 - **可信代理。** 纳入 Gateway 或 Ingress 控制器以及转发客户端地址的上游代理的 CIDR 范围。
   启用分享链接时，dashboard-management 启动需要这些范围，以便按访问者地址限制请求速率。
   可在 `dcctl bootstrap` 或 `dcctl upgrade` 时使用 `--trusted-proxies`。
@@ -436,7 +436,7 @@ mutation {
 - **恢复备份后。** 重新开放分享链接前，将
   `functionalAreas.dashboard-management.shareLinks.epoch` 改为新值，使恢复的备份中的链接失效。
   初始值为 `"1"`，因此如果从未设置过，请使用 `"2"`。该值需加引号；请在文件中保留已有的自定义设置，
-  并用 `dcctl upgrade --values` 应用。
+  并用 `dcctl upgrade <provider> <instance> --values <file>` 应用。
 
 拥有 `dashboard:write` 和 `member:write` 权限且访问范围不受限制的租户成员，可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以打开
 `/dash/share.html#<credential>`，无需登录即可查看仪表板和链接允许查看的设备读数。参见
