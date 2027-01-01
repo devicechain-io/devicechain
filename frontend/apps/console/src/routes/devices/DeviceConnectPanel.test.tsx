@@ -21,8 +21,12 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { tenant: 'acm
 
 import { DeviceConnectPanel } from './DeviceConnectPanel';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
   gqlMock.mockReset();
   toastMock.mockReset();
 });
@@ -128,6 +132,38 @@ describe('DeviceConnectPanel', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Event (JSON)' }));
     await waitFor(() => expect(command()).toContain('/events'));
+  });
+
+  it.each([
+    ['no address', () => Response.json({})],
+    ['an older Console', () => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } })],
+    ['an address with credentials', () => Response.json({ mqttWebSocketUrl: 'wss://user@devices.example.org/mqtt' })],
+  ] as const)('hides the WebSocket hint for %s', async (_, response) => {
+    vi.mocked(fetch).mockImplementation(async () => response());
+    route([tokenRow]);
+    render(<DeviceConnectPanel deviceToken="dev-1" deviceEnabled />);
+    await screen.findByTestId('connect-command');
+    expect(fetch).toHaveBeenCalledWith('/console-settings/settings.json', { cache: 'no-store' });
+    expect(screen.queryByText(/MQTT over WebSocket/)).toBeNull();
+    expect(screen.queryByText(/wss:\/\//)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy WSS URL' })).toBeNull();
+  });
+
+  it('copies only the configured WSS address, even with an access token selected', async () => {
+    route([tokenRow]);
+    const address = 'wss://devices.example.org/mqtt';
+    vi.mocked(fetch).mockResolvedValue(Response.json({ mqttWebSocketUrl: address }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<DeviceConnectPanel deviceToken="dev-1" deviceEnabled />);
+    expect(await screen.findByText(address)).toBeTruthy();
+    expect(screen.getByText('MQTT over WebSocket (Preview)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy WSS URL' }));
+    expect(writeText.mock.calls).toEqual([[address]]);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'HTTP' }));
+    expect(screen.queryByText(address)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy WSS URL' })).toBeNull();
   });
 
   it('copies the command shown', async () => {
