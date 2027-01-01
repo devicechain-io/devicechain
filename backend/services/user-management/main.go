@@ -466,7 +466,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// absent token is allowed through, see the auth handler).
 	Microservice.MarkReady(IdentityManager.Validator())
 
-	parsed := gqlcore.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{})
+	parsed := gqlcore.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{
+		AlarmOwnersPreview: os.Getenv("DC_ALARM_OWNERS_PREVIEW") == "true",
+	})
 	GraphQLManager = gqlcore.NewGraphQLManager(Microservice, core.NewNoOpLifecycleCallbacks(), parsed,
 		providers, Microservice.Readiness)
 	if err := GraphQLManager.Initialize(ctx); err != nil {
