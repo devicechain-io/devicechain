@@ -17,8 +17,8 @@ import (
 // invalidated one, fails here rather than at an operator's publish.
 func TestConsoleAlertPresetsCompile(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("testdata", "presets", "*.json"))
-	if err != nil || len(files) != 3 {
-		t.Fatalf("want the 3 preset goldens, got %d (err=%v)", len(files), err)
+	if err != nil || len(files) != 4 {
+		t.Fatalf("want the 4 preset goldens, got %d (err=%v)", len(files), err)
 	}
 	for _, f := range files {
 		t.Run(filepath.Base(f), func(t *testing.T) {

@@ -1,0 +1,5 @@
+temp	DOUBLE	15m	math.abs(double(m["temp"]) - window.avg(m["temp"], "15m"))
+count	INTEGER	1h	math.abs(double(int(m["count"])) - window.avg(m["count"], "1h"))
+flow-rate	DOUBLE	24h	math.abs(double(m["flow-rate"]) - window.avg(m["flow-rate"], "24h"))
+flow-rate	INTEGER	15m	math.abs(double(int(m["flow-rate"])) - window.avg(m["flow-rate"], "15m"))
+device	DOUBLE	15m	math.abs(double(m["device"]) - window.avg(m["device"], "15m"))

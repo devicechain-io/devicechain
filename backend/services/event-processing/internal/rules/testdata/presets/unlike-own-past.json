@@ -1,0 +1,1 @@
+{"name":"Unusual temp reading","type":"threshold","description":"Raises an alarm when a reading is far from this device's own recent average.","severity":"warning","when":{"metric":"temp_gap","op":"gt","threshold":5},"actions":[{"type":"raiseAlarm","raiseAlarm":{"alarmKey":"unusual-temp"}}]}
