@@ -161,12 +161,13 @@ func TestModbusKnownValues(t *testing.T) {
 // a closed connection. A refusal costs the values of that request.
 func TestModbusFaultsStayWhereTheyAre(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		silent := true
-		asked := 0
+		var silent atomic.Bool
+		var asked atomic.Int32
+		silent.Store(true)
 		p := &plc{answer: func(r []byte) []byte {
 			switch {
-			case r[6] == 2 && silent:
-				asked++
+			case r[6] == 2 && silent.Load():
+				asked.Add(1)
 				time.Sleep(modbusTimeout + time.Second)
 			case r[6] == 3 && r[9] == 5:
 				return append(append([]byte{}, r[:4]...), 0, 3, 3, 0x84, 2)
@@ -175,9 +176,9 @@ func TestModbusFaultsStayWhereTheyAre(t *testing.T) {
 		}}
 		got, _ := rounds(t, p, 5, points(t, 1, 10, 2, 20, 2, 30, 3, 5, 3, 7))
 		require.Equal(t, "0=10 1=x 2=x 3=x 4=7", brief(<-got))
-		require.Equal(t, 1, asked)
+		require.Equal(t, int32(1), asked.Load())
 		require.Equal(t, int32(2), p.conns.Load())
-		silent = false
+		silent.Store(false)
 		require.Equal(t, "0=10 1=20 2=30 3=x 4=7", brief(<-got))
 		require.Equal(t, int32(2), p.conns.Load())
 	})
