@@ -378,7 +378,7 @@ func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path st
 		incr(m.metrics.UnknownContentFormat, 1) // no content format ⇒ nothing to decode against
 		return
 	}
-	body, err := msg.ReadBody()
+	body, err := session.PreviewBodyLimit.ReadBody(msg)
 	if err != nil {
 		incr(m.metrics.DecodeFailures, 1)
 		return

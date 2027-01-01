@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
 	"github.com/plgd-dev/go-coap/v3/message/pool"
@@ -94,10 +95,10 @@ func commandBlocks(ctx context.Context, req *pool.Message, body string,
 			}
 			total = length
 		}
-		part, err := resp.ReadBody()
+		remaining := int64(maxReadPayloadBytes - len(data))
+		part, err := session.BodyLimit(min(size.Size(), remaining)).ReadBody(resp)
 		if err != nil || size != szx || !bytes.Equal(tag, etag) || current != format ||
-			int64(len(part)) > size.Size() || more && int64(len(part)) != size.Size() ||
-			len(data)+len(part) > maxReadPayloadBytes {
+			more && int64(len(part)) != size.Size() {
 			return nil, errCommandBlock
 		}
 		data = append(data, part...)

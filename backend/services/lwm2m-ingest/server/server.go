@@ -124,10 +124,10 @@ type RouteMount func(*mux.Router) error
 // that. A bad bind address, listener construction, or mount fails here so a
 // misconfiguration crashes startup rather than a silent non-serving pod.
 func New(cfg Config, metrics Metrics, mounts ...RouteMount) (*Server, error) {
-	return newServer(cfg, metrics, control.Enforced, mounts...)
+	return newServer(cfg, metrics, control.Enforced, session.PreviewBodyLimit, mounts...)
 }
 
-func newServer(cfg Config, metrics Metrics, fenceCommands bool, mounts ...RouteMount) (*Server, error) {
+func newServer(cfg Config, metrics Metrics, fenceCommands bool, limit session.BodyLimit, mounts ...RouteMount) (*Server, error) {
 	if cfg.MaxSessions < 1 {
 		return nil, fmt.Errorf("server: MaxSessions must be >= 1 (got %d)", cfg.MaxSessions)
 	}
@@ -162,6 +162,9 @@ func newServer(cfg Config, metrics Metrics, fenceCommands bool, mounts ...RouteM
 		options.WithErrors(func(err error) {
 			log.Debug().Err(err).Msg("LwM2M CoAP/DTLS transport error (a handshake refusal or a transport-level error).")
 		}),
+	}
+	if limit > 0 {
+		opts = append(opts, options.WithRequestMonitor(limit.Monitor))
 	}
 	if fenceCommands {
 		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))
