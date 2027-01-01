@@ -5,7 +5,7 @@ title: GraphQL API
 
 # GraphQL API
 
-Every DeviceChain service that exposes an external API does so through **GraphQL**. This page lists
+DeviceChain offers **GraphQL** APIs and HTTP routes for artifact uploads and downloads. This page lists
 the endpoints, how to get the schemas, the conventions every mutation follows, and the limits every
 request is held to.
 
@@ -17,16 +17,16 @@ a major release. The published schema files are the authoritative reference. Int
 
 ## Download the schemas {#download-the-schemas}
 
-Every schema is published here, generated from the files the services parse at startup:
+Here you can download a selection of the schemas the services parse at startup:
 
 | | |
 |---|---|
-| **Reference pages** | [GraphQL schema reference](/reference/graphql/) — one page per schema: every query, mutation, subscription and type, with its description |
-| **Index** | [`/schema/index.json`](pathname:///schema/index.json) — every area, its auth plane, its endpoint and its schema file |
+| **Reference pages** | [GraphQL schema reference](/reference/graphql/) — one page per published schema: every query, mutation, subscription and type, with its description |
+| **Index** | [`/schema/index.json`](pathname:///schema/index.json) — auth plane, endpoint and schema file for each published API. Other entries have `api: false` and a note. |
 | **Schemas** | `/schema/<area>.graphql`, plus `-admin` for the five areas that serve an admin plane (`user-management`, `ai-inference`, `outbound-connectors`, `event-management` and `device-management`) and `-settings` for user-management |
 
-Start with the index. It names the auth plane each schema sits on, and the token that plane takes,
-for every area in one place. Each published schema file also opens with a comment naming its own plane,
+Start with the index. It lists the auth plane and accepted token for each published API.
+Each published schema file also opens with a comment naming its own plane,
 endpoint and token. The plane matters because an admin mutation offered to a tenant developer is a
 call they can never authorize.
 
@@ -68,14 +68,18 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `outbound-connectors` | per-tenant outbound connector CRUD |
 | `notification-management` | notification channels and policies |
 | `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts. The `default` and `full` profiles include the area; deployments using `telemetry` or `ingest-only` must opt in (see below) |
-| `ai-inference` | rule drafting (`inferRuleCandidate`), solution drafting in Preview (`inferSolutionCandidate`, which only the event-processing service may call), and the Console assistant in Preview (`askAssistant`, `assistantStatus`, `setAssistantEnabled`) — present only when the optional inference service is enabled |
+| `ai-inference` | When you enable the service, `inferRuleCandidate` drafts rules from natural language and requires `ai:infer`. The service also offers `aiInferenceInfo`. Only `event-processing` can call `inferSolutionCandidate`. To draft a solution, call `draftSolutionFromText` (Preview) on `event-processing`. The Console assistant (Preview) adds `askAssistant`, `assistantStatus` and `setAssistantEnabled`. |
 | `automation` | When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
 
 `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
 **Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
 
-With buildings Preview enabled, `buildingView` returns only rooms and devices visible to the caller. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true. `buildingReportedPositions` takes up to 100 device tokens and places the latest reported position of each device in a room. It requires `location:read` in addition to `device:read`. A room is named only when the position is certain: a floor needs a reported `elevation` with a `verticalAccuracy` that fits inside that floor. Without it the floor stays unknown. Each position has the `version` of the plan it was looked up in. Draw it only on a plan with the same version: that of `buildingView`, or `publishedVersion` for tenant-wide readers.
+To enable the buildings Preview, pass the chart values `buildingsPreview.enabled: true` and `fleetSnapshotScalePreview.enabled: true` to `dcctl` with `--values`.
+`buildingView` requires `device:read` and shows only rooms and devices you can see. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true.
+`buildingReportedPositions` takes up to 100 device tokens and omits devices you cannot see. It requires both `device:read` and `location:read`.
+Both queries return `null` if the Preview is off or no room is visible to you. The latest reported position includes a room and a point only when `status` is `PLACED`.
+A floor needs a reported `elevation` with a `verticalAccuracy` that fits inside that floor. Without it the floor stays unknown. Each position has the `version` of the plan it was looked up in. Draw it only on a plan with the same version: that of `buildingView`, or `publishedVersion` for tenant-wide readers.
 
 After a local frame moves, use `refreshBuildingFrame` with the building token and draft timestamp to update only the draft’s frame. Review the changed fences again before publishing.
 
@@ -83,8 +87,8 @@ With the room fence Preview enabled, tenant-wide readers can list `roomFences` o
 
 Tenant-wide building readers can ask for `GeoFence` field `roomOwner` to see the building, published room and floor. With room or 3D zone authoring off, they can still list existing bindings. Authors can preview changes and retire bindings. Retirement requires a fresh second factor and also works while plans with equipment are switched off. `roomRules` on `buildingDraft` says whether another room can be bound now.
 
-Six more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
-are authorized for the superuser or operator:
+Six more endpoints use a **separate identity-token plane**. Check the permissions for each operation.
+The fleet manager can use a service token for the one query described below.
 
 | Endpoint | Covers |
 |---|---|
@@ -92,10 +96,10 @@ are authorized for the superuser or operator:
 | `/api/user-management/settings/graphql` | instance settings |
 | `/api/ai-inference/admin/graphql` | operator-registered inference providers and daily inference admissions (`tenantInferenceUsage`) |
 | `/api/outbound-connectors/admin/graphql` | daily connector dispatch attempts (`tenantConnectorUsage`) |
-| `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only, for operators |
+| `/api/event-management/admin/graphql` | per-tenant event usage (`tenantEventUsage`), read-only |
 | `/api/device-management/admin/graphql` | initialization of the bulk-change evidence issuer and publication of its public trust document |
 
-Both usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). Each `count` is a whole-number lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
+All three usage queries require `usage:read`. Pass `tenant`, `from` and `to` for up to 366 UTC days, including both dates (`YYYY-MM-DD`). For inference and outbound connectors, each `count` is a whole-number lower bound by receipt date (`quality` is `LOWER_BOUND`). A zero can mean that receipts are missing.
 
 Each `tenantEventUsage` request reads the daily totals and `complete` from the same database snapshot. `complete=true` means all 24 hourly rollups are final; an event stored after its hour was finalized is not counted.
 
@@ -106,7 +110,8 @@ specific authority (for example `device:write`) carried on the caller's tenant t
 authorities do not line up with intuition:
 
 - Reading device credentials requires `device:write`, not `device:read`.
-- `latestLocation` requires `location:read`, while its `device-state` siblings require `state:read`.
+- `latestLocation` and `latestLocations` require `location:read`. Most other `device-state` queries
+  require `state:read`. `fleetLatestMeasurement` requires both `state:read` and `device:read`.
 - An alarm raised by a rule that tests geofence containment is read only by a caller that also holds
   `location:read`: its raise and clear times are the device entering and leaving the fence. Without it, the
   alarm queries, the alarm counts, `alarmDispositions` and `alarmStream` leave the alarm out, and
@@ -176,11 +181,13 @@ token is checked once, when the connection opens.
   .NET SDK raises the close from `SubscribeAsync` as an exception that names the code; subscribe
   again to continue.
 - **Open subscriptions are bounded per connection and per tenant.** One connection carries at most
-  1,000 subscriptions at a time. A tenant may have at most 20,000 open at once, counted across all of
-  its connections, every service that offers subscriptions and every replica of each. After every pod is on v1.11 or
+  1,000 subscriptions at a time. Set `subscriptionsPerTenant` on the tenant's tier to limit its open
+  subscriptions across all connections, services and replicas. If the tier has no positive limit,
+  the instance limit applies (20,000 by default). After every pod is on v1.11 or
   later, a chart-only installation can set `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant`
   in Helm values, or set `infrastructure.graphql.maxSubscriptionsPerTenant` in its externally managed
-  instance configuration document. `dcctl --values` rejects this key. A missing, zero or negative value means the default, and no value
+  instance configuration document. `dcctl --values` rejects this key. A missing, zero or negative
+  instance limit restores the default of 20,000, and no value
   turns the bound off. A `subscribe` past either bound gets an `error` message for that operation
   with `extensions.code` `LIMIT_EXCEEDED` and a message that names the bound (`subscriptions per
   connection` or `subscriptions per tenant`). No stream starts, and the connection and its other
@@ -251,31 +258,38 @@ query {
 }
 ```
 
-:::caution Deeply backfilled readings are missing from `bucketedMeasurements`
+:::caution Backfilled readings can be missing from `bucketedMeasurements`
 A reading **written now but stamped more than 30 days in the past** (by its own `occurredTime`,
-which a device controls) is returned by `measurementEvents` at once but appears in
-`bucketedMeasurements` only after the next sweep, usually within about an hour. This only reaches a device that buffered for
-over a month, or one whose clock is wrong by that much. See [Backfilled readings and the rollup](#backfilled-readings-and-the-rollup).
+which a device controls) can appear in `measurementEvents` at once. If `bucketedMeasurements` uses
+the rollup, it may miss that reading until the next successful sweep, usually within about an hour.
+This can affect a device that buffered for over a month or whose clock is wrong by that much.
+See [Backfilled readings and the rollup](#backfilled-readings-and-the-rollup).
 :::
 
 ### Backfilled readings and the rollup {#backfilled-readings-and-the-rollup}
 
-A bucketed read whose `intervalSeconds` is a whole multiple of 60 and which carries no anchor filter
-is served from a pre-aggregated rollup rather than from the raw readings. The rollup keeps itself
-current over a **trailing 30-day window**, every minute. Everything older than that was materialized
+`bucketedMeasurements` can use the rollup when `intervalSeconds` is a positive multiple of 60 and you
+omit the anchor filter. The query uses raw readings in these cases:
+
+- Your access is limited to part of the tenant.
+- The device token was reused after deletion.
+- The instance has rollup reads disabled.
+
+The rollup refreshes a **trailing 30-day window** every minute. Everything older than that was materialized
 once, when the database was created, and is refreshed again by a sweep that runs hourly (and a few
 minutes after a restart), one chunk of history at a time, from the oldest reading the platform keeps
 (or accepts) up to that window.
 
-A reading written now but stamped more than 30 days back is stored at once, so `measurementEvents`
-returns it, but `bucketedMeasurements` shows it only after the next sweep, usually within about an
-hour. Three things delay it. A calculated-metric backfill in progress holds the rollup, and the sweep
+A reading stamped more than 30 days back can appear in `measurementEvents` before a bucketed query
+that uses the rollup includes it. The next successful sweep usually picks it up within about an
+hour. Three things can delay it. A calculated-metric backfill in progress holds the rollup, and the sweep
 retries every five minutes until it is free. An instance whose event-store connection pool has no
 connection to spare does not run the sweep at all (the service logs that at start), so such readings
-never appear until the pool is enlarged. And a chunk that keeps failing to refresh is skipped and
+stay out of the rollup until the pool is enlarged. And a chunk that keeps failing to refresh is skipped and
 retried after a growing delay; `devicechain_eventmanagement_calc_backfill_rollup_tail_windows_skipped_total{reason}`
-counts those. A reading stamped within 30 days is picked up within a minute. A reading stamped more than a year back is refused when it arrives.
-Sub-minute intervals and anchor-scoped reads are served from the raw readings and are unaffected.
+counts those. Readings from the last 30 days may wait until the next successful refresh.
+The platform rejects a reading if its timestamp is more than 366 days before receipt.
+Intervals that are not whole minutes and reads with an anchor filter always use raw readings and are unaffected.
 
 ## Exploring the schema {#exploring-the-schema}
 
@@ -362,13 +376,12 @@ it. Pass the `updatedAt` you last read, or omit it for last-write-wins. The `upd
 response carries is not one to send: read the record back first, or the first guarded update may be
 refused as stale although nothing changed it.
 
-#### The `token` argument names the record {#the-token-argument-names-the-record}
+#### How an update identifies the record {#the-token-argument-names-the-record}
 
-Every `update*` names the record by an **argument**, never by the payload, and **that argument
-decides which record is written.** On all of them but two it is `token: String!`; `updateRole`
-also takes `scope: String!`, and names the role by scope and token together. `updateOauthClient`
-takes `clientId: String!` instead, and `updateProfile` takes no locator at all, because the record
-it edits is the signed-in identity.
+Most `update*` mutations identify the record by the **argument** `token: String!`.
+`updateRole` also takes `scope: String!` and identifies the role by scope and token together.
+`updateOauthClient` takes `clientId: String!` instead. `updateDashboardNote` takes `id: ID!`.
+`updateProfile` needs no locator because it edits the signed-in identity.
 
 The payload carries no token. On every [partial update](#which-mutations-are-partial-updates), the
 input has no `token` field, so a payload token that disagrees with the argument is unrepresentable:
@@ -383,8 +396,7 @@ Two other behaviours existed before and are gone:
   [rename mutation of their own](#renaming-a-record), and with that the last update input on the
   platform that carried a token is gone.
 
-Every update now agrees on two things: a payload token can no longer **blank** a record, and it can
-never make the mutation write a record other than the one `token:` names.
+A payload token can no longer **blank** a record or make the mutation write to a different record.
 
 #### Renaming a record {#renaming-a-record}
 
@@ -503,10 +515,13 @@ value saved with surrounding spaces by an earlier release, such as a person's na
 first time an update names that field. Structured text, such as `metadata`, a
 channel's `config` or a dashboard `definition`, is not trimmed.
 
-A device credential's `credentialValue` is not trimmed either: it is stored exactly as you send
-it, spaces included, because a device presents its password byte for byte. Only an empty
-`credentialValue`, or an explicit `null` on update, stores no password, and a credential with no
-password cannot authenticate.
+For `MQTT_BASIC`, send the password in `credentialValue`. Each new password must be **16 to 4,096 bytes**, inclusive.
+Spaces count, even at either end. The server stores only a keyed digest of the exact bytes you send.
+An older, shorter password keeps working until you change it.
+
+When switching to `MQTT_BASIC`, include the password in the same request. For an existing `MQTT_BASIC`
+credential, omit `credentialValue` to keep the password. An empty string or explicit `null` clears it.
+Without a password, the credential cannot authenticate.
 
 ### Which mutations are partial updates {#which-mutations-are-partial-updates}
 
@@ -519,7 +534,9 @@ what changed in each area, because a client written against the old behaviour ne
 `updateCustomer` · `updateAreaType` · `updateArea` · `updateMetricDefinition` ·
 `updateCommandDefinition` · `updateDetectionRule` · `updateGeoFence` · `updateEntityGroup` ·
 `updateDeviceCredential` · `updateProvisioningProfile` · `updateEntityRelationshipType` ·
-`updateDeviceProfile` · `updateIntegration`
+`updateDeviceProfile` · `updateIntegration` ·
+`updateDeviceTrustAnchor` · `updateLocalFrame` ·
+`updateMaintenanceWindow` · `updateAlarmSuppressionWindow`
 
 **Outbound connectors and AI inference.** Each converted its one update: `updateConnector` and
 `updateAiProvider`. Every rename channel those areas' payload tokens carried moved to a
@@ -555,7 +572,7 @@ refused, because a dashboard with no definition is not a thing. It keeps its opt
 **user-management.** Every `update*` takes a dedicated request too:
 
 `updateRole` · `updateTenant` · `updateTenantTier` · `updateOauthClient` · `updateProfile` ·
-`updateTenantRole`
+`updateTenantRole` · `updateIdpConnection`
 
 **That is the whole update surface.** No `update*` mutation anywhere takes a `create*` sibling's
 input, so this page no longer carries a list for you to check a mutation against. Earlier releases
@@ -672,7 +689,7 @@ The integration operations belong to [inbound integrations](../guides/inbound-in
 
 On the types, `Integration` carries `undecodedCount`, `lastUndecodedAt`, `lastUndecodedSample` and `lastAuthFailureAt`. A device gains `aliases`, a list of `{scheme, value}`, and `DeviceCreateRequest`, `DeviceUpdateRequest` and the `importDevices` rows take `aliases`. On an update the list replaces the device's aliases, and `null` or an empty list removes them. `DeviceSearchCriteria` takes `alias`. A value is normalized by its scheme when it is written, so a DevEUI is stored in upper case, and a malformed one is refused with `INVALID_VALUE`.
 
-`integrationAuth`, `resolveIntegrationDevice` and `recordIntegrationUndecoded` are for the ingest service. They accept a service token only and are refused for a user's access token.
+`integrationAuth`, `resolveIntegrationDevice`, `recordIntegrationUndecoded` and `recordIntegrationAuthFailure` are for the ingest service. They require a service token with `device:read` and reject a user's access token.
 
 ## Input validation {#input-validation}
 
@@ -743,11 +760,12 @@ sentence instead, for example a rename onto a token already in use, and the code
 database's own wording for the collision is replaced by the sentence above, so the message does not
 name a database index or column. A service's own sentence may repeat the token you sent.
 
-`CONFLICT` means the write collided with a value that must be unique. That is usually a value you
+`CONFLICT` often means the write collided with a value that must be unique. That is usually a value you
 sent, but it can be one the server assigns during the write, such as the next version number when
-two publishes of the same record run at once, and then a retry succeeds. So the code does not by
-itself mean that the record you asked for already exists. It means that only where the one unique
-value involved is yours, such as the token of a tenant you are creating.
+two publishes of the same record run at once. A retry can succeed in that case. The code alone does
+not prove that the record you asked for already exists. If the only unique value involved is yours,
+such as the token of a tenant you are creating, a collision means that value is taken.
+You also get `CONFLICT` if you reuse a snapshot token for a different group or requested version.
 
 Some refusals look similar and do not carry `CONFLICT`:
 
@@ -762,7 +780,7 @@ Some refusals look similar and do not carry `CONFLICT`:
 
 A write of a device's attributes that finds one of them held by another write, and keeps finding it after five short retries, is refused with `errors[*].extensions.code` set to `ATTRIBUTE_WRITE_BUSY`. It can come from `setEntityAttribute`, `deleteEntityAttribute`, `restoreDeviceConfiguration` and `copyDeviceConfiguration`. Nothing was written, and the request is safe to retry. It is most likely while an upgrade is rolling out, when a pod that has not been upgraded yet may be writing the same attribute.
 
-An update whose precondition, such as `expectedUpdatedAt`, no longer matches the record because someone changed it after you read it is refused with `errors[*].extensions.code` set to `STALE_WRITE`. Every service answers a stale write this way: connectors, dashboards, AI providers, notification policies, customer types, entity groups, roles and alarms alike. Nothing is written, and the message is the same as before the code existed: `<record> was modified by another writer; reload and try again`, such as `dashboard was modified by another writer; reload and try again`. `CONFLICT` continues to mean a uniqueness collision and is never used for a stale write. Classify by code rather than message text; `isStaleWrite(err)` in `@devicechain/client` does that, and falls back to the message for an older server. The console recognizes the code wherever it saves with a precondition.
+An update whose precondition, such as `expectedUpdatedAt`, no longer matches the record because someone changed it after you read it is refused with `errors[*].extensions.code` set to `STALE_WRITE`. Every service answers a stale write this way: connectors, dashboards, AI providers, notification policies, customer types, entity groups, roles and alarms alike. Nothing is written, and the message is the same as before the code existed: `<record> was modified by another writer; reload and try again`, such as `dashboard was modified by another writer; reload and try again`. `CONFLICT` can indicate a uniqueness collision. It is never used for a stale write. Classify by code rather than message text; `isStaleWrite(err)` in `@devicechain/client` does that, and falls back to the message for an older server. The console recognizes the code wherever it saves with a precondition.
 
 ### A reference or a value that is refused {#reference-and-invalid-values}
 
@@ -841,9 +859,10 @@ Your token is valid, but it does not hold the authority the operation requires:
 }
 ```
 
-A request without a valid token is not answered this way. An invalid or expired token is refused
-with HTTP 401 before any operation runs. With no token at all, an operation that needs one fails
-with a message starting `unauthenticated` and no code.
+A request without a valid token is answered differently. An invalid or expired token is refused
+with HTTP 401 before any operation runs. With no token, the admin and settings endpoints also return
+HTTP 401. On a tenant endpoint, an operation that needs a token can fail with a message starting
+`unauthenticated` and no code.
 
 A refusal takes precedence over every other answer to the same operation. If you may not perform
 an operation, you get `FORBIDDEN` even when the record it names does not exist, so the answer never
@@ -854,23 +873,24 @@ tells you whether the record is there. Some refusals add `extensions.reason` to 
 
 A tenant member's access can be limited to some of the tenant's customers. A device belongs to a
 customer through a tracked relationship to it, such as the built-in `assigned` relationship that
-`claimDevice` writes when you name no `relationshipType`. A member with limited access can call
-these operations, and each answers only with what those customers own:
+`claimDevice` writes when you name no `relationshipType`. The table shows what a member with
+limited access can see and do:
 
 | Operation | What a member with limited access sees |
 | --- | --- |
-| `devices`, `devicesById`, `devicesByToken`, `devicesByExternalId` | The devices the customers own now. A device moved to another customer leaves the list at once. |
+| `devices`, `devicesById`, `devicesByToken`, `devicesByExternalId` | The devices the customers own now. A device moved to another customer leaves the list at once. For `devices`, using `provisioningProfile`, `expectedProvisioningProfile` or `alias` as a filter returns `FORBIDDEN` with reason `SCOPE_UNSUPPORTED`. |
 | `customers`, `customersById`, `customersByToken` | Only the member's own customer records. |
 | `alarms`, `alarmsById`, `alarmsByToken`, `alarmStream` | Alarms raised while the device belonged to one of the customers. |
 | `acknowledgeAlarm`, `acknowledgeAlarms`, `clearAlarm` | The same alarms. |
 | `alarmDispositions` | The labels of alarm cycles raised while the device belonged to one of the customers. `setAlarmDisposition` is refused: labels are the tenant's ground truth for its rules. |
 | `events`, `measurementEvents`, `locationEvents`, `alertEvents`, `bucketedMeasurements`, `measurementStream` | Events recorded while the device belonged to one of the customers. A customer keeps the history from the time it owned a device, and does not see the history from before. |
 | `deviceStates`, `deviceStatesByDeviceToken`, `deviceStatesByExternalId`, `latestMeasurements`, `droppedMeasurements`, `latestLocation`, `latestLocations` | The live state, latest readings and last-known position of the devices the customers own now. When a device moves to another customer, its live state moves with it, without waiting for the device to report again. `latestLocation` and `latestLocations` also require `location:read`, which the read-only baseline does not include. |
+| Areas and assets | With `device:read`, you can see the areas that contain devices you can read and the assets those devices are assigned to. |
 | Device types, device profiles and their versions, metric and command definitions, customer types | Everything, because this is configuration. These can be read but not changed. |
 
 A record the member cannot see is answered exactly as one that does not exist: it is left out of a
 list, or the operation answers `NOT_FOUND`. A `measurementStream` subscription for a device outside
-the member's customers is accepted and delivers nothing. Every other operation answers `FORBIDDEN`
+the member's customers is accepted and delivers nothing. An operation that does not support limited access answers `FORBIDDEN`
 with `extensions.reason` set to `SCOPE_UNSUPPORTED`.
 
 `measurementStream(deviceTokens: [String!], name: String)` accepts up to 1000 device tokens on one subscription; duplicates are ignored. The list must not be empty and cannot be combined with `deviceToken`. Omit both device arguments to stream all devices. The same access-scope and name filters apply to every reading.
@@ -944,8 +964,10 @@ A member whose access is limited to some of the tenant's customers is refused al
 `NOT_FOUND`, exactly as for an address with no account.
 
 A change to a member, including taking something away (narrowing their scope, removing an
-authority, disabling or removing them), takes effect at the member's next token refresh: within 15
-minutes, or 5 minutes for customer-scoped access. Every refresh reads the membership as it is now,
+authority, disabling or removing them), takes effect at the member's next token refresh.
+By default this takes up to 15 minutes. For access limited to customers or groups, it takes at most
+5 minutes, or less if the instance sets a shorter lifetime.
+Every refresh reads the membership as it is now,
 so the next access token carries the narrower grant, and a disabled or removed member's refresh for
 your tenant is refused. An access token already issued keeps working until it expires. The member's
 sessions in other tenants are not affected.
@@ -1087,8 +1109,8 @@ cost is above `DC_GRAPHQL_MAX_QUERY_COST` (100,000 by default):
 - Every selected field costs 1.
 - Everything selected under a field that returns a page of results costs as many times over as the
   page holds. The page size is the one the request names, in the query or in its variables. A page
-  size that is left out counts as the default the schema declares for it, or as 1,000, the most any
-  page returns, when it declares none. A page size that is not a positive number, or is above
+  size that is left out counts as the default the schema declares for it, or as 1,000 when it
+  declares none. A page size that is not a positive number, or is above
   1,000, counts as 1,000.
 - Everything selected under a lookup that takes a list, such as a list of tokens, costs as many
   times over as the list is long.
@@ -1309,18 +1331,22 @@ the other facts. Only a trigger enabled `ALWAYS` counts as `ENFORCED`; ordinary,
 and disabled triggers report `DISABLED`. Missing or mismatched enforcement reports `NOT_INSTALLED`.
 The query counts rows, so treat it as a diagnostic to run when you need the answer, not something to poll. Readiness entered Preview in v1.9 and has been covered since v1.11.
 
-From v1.10, `executableKinds` lists `config.set` when enforcement is `ENFORCED` and the orphan
-count is zero, the same two facts `startBulkChange` and `resumeBulkChange` check; otherwise it is
-empty. The original bulk-change queries and mutations, including `planBulkChange`,
+Check `executableKinds` to see which operations are available. `startBulkChange` and `resumeBulkChange`
+use the same checks.
+
+- `config.set`, `facets.set` and `devices.setEnabled` require `ENFORCED` and an orphan count of zero.
+- `commands.send` and `ota.assign` can still appear if those checks fail. Each depends on the service that carries it out.
+
+The original bulk-change queries and mutations, including `planBulkChange`,
 `createBulkChange` and `startBulkChange`, have been covered since v1.12.
 See [Device bulk changes](../guides/bulk-changes.md).
 
 The readiness command reports these facts and exits successfully only when enforcement is
 `ENFORCED` and the orphan count is zero. The v1.9 non-zero exit is expected. Use the same login
-and instance flags as `dcctl attr`:
+and instance flags as `dcctl attr`. Set `DC_PASSWORD` to your sign-in password before running the examples.
 
 ```bash
-dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
+dcctl bulk-change readiness --tenant acme --email ops@example.com --password "$DC_PASSWORD" -o json
 ```
 
 ## Fleet target snapshots {#fleet-target-snapshots}
@@ -1338,8 +1364,8 @@ requiring `device:read`:
 - `fleetTargetSnapshot` returns one snapshot by token, or null when the tenant has no live snapshot
   with that token.
 - `fleetTargetSnapshotMembers` returns the devices a page at a time, in a fixed order. Pass each
-  page's `nextCursor` as `after`; every device is on exactly one page. A page holds up to 5000
-  devices.
+  page's `nextCursor` as `after`. Set `first` to a value from 1 to 5,000. With tenant-wide access,
+  you see each stored device once. With limited access, the devices you can see may change between pages.
 
 What a snapshot holds and how long:
 
@@ -1417,11 +1443,11 @@ Reading the result:
 A large target reads every device in it. Call it when you need the answer, and do not poll it.
 
 `dcctl bulk-change state` reads the same summary with `--snapshot` or `--group`, and
-`--by config-sync` (the default) or `--by device-type`:
+`--by config-sync` (the default) or `--by device-type`. Set `DC_PASSWORD` to your sign-in password.
 
 ```bash
-dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password <password>
-dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password <password>
+dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password "$DC_PASSWORD"
+dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password "$DC_PASSWORD"
 ```
 
 The table lists each value with its device count and, when values were left out by `--first`, one
