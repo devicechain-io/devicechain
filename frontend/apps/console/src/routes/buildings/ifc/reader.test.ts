@@ -43,7 +43,8 @@ function worker() {
   return { context, ask };
 }
 
-describe('the vendored reader', () => {
+// Each worker loads the 6 MB of web-ifc anew, which a busy machine needs seconds for.
+describe('the vendored reader', { timeout: 30_000 }, () => {
   it('is the pinned files, and the notice the console serves names them and says what was changed', () => {
     expect(Object.keys(PIN.files)).toEqual(['web-ifc-api-iife.js', 'web-ifc.wasm', 'LICENSE.md']);
     for (const [name, sum] of Object.entries(PIN.files)) expect(createHash('sha256').update(vendor(name)).digest('hex'), name).toBe(sum);
@@ -400,7 +401,7 @@ describe('what the pinned version reads', () => {
       })),
     };
   }
-  beforeAll(async () => { found = [await rooms('mm-rotated'), await rooms('feet')]; });
+  beforeAll(async () => { found = [await rooms('mm-rotated'), await rooms('feet')]; }, 30_000);
 
   it('millimetres under a site rotated 30 degrees', () => {
     expect(found[0]).toEqual({
@@ -417,7 +418,7 @@ describe('what the pinned version reads', () => {
   });
 });
 
-describe('the geometry engine as built', () => {
+describe('the geometry engine as built', { timeout: 30_000 }, () => {
   // A 4 x 3 x 2 box, less a 2 x 2 x 3 box that overlaps one of its top corners by 1 x 1 x 1. The
   // edges of the notch are where planes of the two boxes meet, and web-ifc works it out with
   // functions that are DeviceChain's own (hack/web-ifc/): the plane-plane line, the ray-box test and

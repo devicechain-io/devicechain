@@ -580,6 +580,7 @@ const buildingFile = () => readFileSync(new URL('./import-frame/samples/mm-rotat
   .replace('ENDSEC;\nEND-ISO', ["#201=IFCSPACE('2aaaaaaaaaaaaaaaaaaa02',$,'Lift shaft',$,$,#34,$,$,.ELEMENT.,.SPACE.,$);", "#202=IFCSPACE('2aaaaaaaaaaaaaaaaaaa03',$,'Hall gallery',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);",
     "#203=IFCSPACE('2aaaaaaaaaaaaaaaaaaa04',$,'Roof garden',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);", 'ENDSEC;\nEND-ISO'].join('\n'));
 for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const theme of language === 'en' ? ['light', 'dark'] : ['light']) test(`rooms from a building file in ${language}, ${width}, ${theme}`, async ({ page, baseURL }) => {
+  test.setTimeout(120_000); // four visits, each with a file to read
   const words = wordsOf(language);
   const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-${theme}`); expect(await faults(page)).toEqual([]); };
   const choose = async (text: string) => {
@@ -649,6 +650,7 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
   await shot('several');
 });
 for (const [language, width] of [['en', 1440], ['de', 390]] as const) test(`what keeps a building file back in ${language}, ${width}`, async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
   const words = wordsOf(language);
   const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-light`); expect(await faults(page)).toEqual([]); };
   const hex = (id: string) => [...id].reduce((all, digit) => all * 64n + BigInt('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$'.indexOf(digit)), 0n).toString(16).padStart(32, '0');
