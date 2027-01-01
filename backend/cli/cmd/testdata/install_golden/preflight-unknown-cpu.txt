@@ -38,7 +38,7 @@ Preflight: ready, with 1 warning(s) — review above.
 
 -- stderr (0 bytes) --
 
--- engine (1727 bytes) --
+-- engine (1754 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -59,6 +59,7 @@ Preflight: ready, with 1 warning(s) — review above.
     "EnableAreas": null,
     "MqttFailClosed": null,
     "MqttDeviceUplinks": null,
+    "MQTTWebSocket": null,
     "Size": "",
     "Sharding": "",
     "MQTTExposure": "",

@@ -80,6 +80,9 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 		if existing != nil {
 			st.ShardGroups = existing.Spec.ShardGroups.DeepCopy()
 		}
+		if existing != nil && st.MQTTWebSocket == nil {
+			st.MQTTWebSocket = copyBoolPtr(existing.Spec.MQTTWebSocket)
+		}
 		if existing != nil && st.MqttDeviceUplinks == nil {
 			st.MqttDeviceUplinks = copyBoolPtr(existing.Spec.MQTTDeviceUplinks)
 		}
@@ -112,6 +115,9 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 	// Which front end serves the host: the Gateway on a cluster with Traefik, the Ingress
 	// objects on one without. After the overlay is adopted, which the answer retires keys from.
 	if err := settleFrontEnd(ctx, st); err != nil {
+		return err
+	}
+	if err := checkMQTTWebSocket(st); err != nil {
 		return err
 	}
 	// The MQTT exposure: this run's flags over the declaration's, judged while nothing has been
@@ -229,6 +235,9 @@ func stepDeclareInstance(ctx context.Context, st *State) error {
 		return fmt.Errorf("the declaration for instance %q was not there immediately after being written; "+
 			"something else is deleting it", st.Instance)
 	}
+	if err := verifyMQTTWebSocketRecorded(st, inst.Spec.MQTTWebSocket); err != nil {
+		return err
+	}
 	if err := verifyDeviceUplinksRecorded(st.MqttDeviceUplinks, inst.Spec.MQTTDeviceUplinks); err != nil {
 		return err
 	}
@@ -331,6 +340,7 @@ func applyDeclaration(st *State, spec dcv1beta1.InstanceSpec) {
 	// real answer (never chose), taken as one -- an instance declared before this field
 	// existed keeps the platform default rather than being handed a decision.
 	st.MqttFailClosed = copyBoolPtr(spec.MQTTFailClosed)
+	st.MQTTWebSocket = copyBoolPtr(spec.MQTTWebSocket)
 	st.MqttDeviceUplinks = copyBoolPtr(spec.MQTTDeviceUplinks)
 	st.ShardGroups = spec.ShardGroups.DeepCopy()
 	st.TrustedProxies = append([]string(nil), spec.TrustedProxies...)

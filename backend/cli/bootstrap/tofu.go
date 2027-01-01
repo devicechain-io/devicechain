@@ -135,7 +135,9 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 		return err
 	}
 
-	return applyInstanceInfra(ctx, st, inst.tf, instanceVars)
+	return applyMQTTInfrastructure(ctx, dyn, st, func() error {
+		return applyInstanceInfra(ctx, st, inst.tf, instanceVars)
+	})
 }
 
 // instanceRootVars is every `-var` an apply of the instance root runs with. A bootstrap
@@ -617,6 +619,12 @@ func infraVarsIn(st *State, rootdir string) []string {
 	// The broker image: DeviceChain's own nats-server build, at the release this run
 	// deploys. See brokerImageVars.
 	vars = append(vars, brokerImageVars(st)...)
+	if st.MQTTWebSocket != nil {
+		vars = append(vars, fmt.Sprintf("nats_mqtt_websocket=%t", mqttWebSocketEnabled(st)))
+		if mqttWebSocketEnabled(st) {
+			vars = append(vars, "nats_mqtt_websocket_origin=https://"+ingressHostFor(st), "traefik_namespace="+traefikNamespace)
+		}
+	}
 	// The opt-in adds independent R1 groups inside one odd-sized server cluster.
 	topology := brokerTopology(st)
 	if topology.ServerReplicas != haFor(st.HA).ServerReplicas {
