@@ -120,6 +120,8 @@ export interface OptionFieldContext {
   setOptions: (patch: Record<string, unknown>) => void;
   // The host services a registered editor is handed, passed explicitly.
   services: WidgetEditorServices;
+  // The board is previewed on made-up data, so nothing of the tenant is loaded for a building.
+  preview?: boolean;
 }
 
 // WidgetOptionFields renders one half of the derived field list — the leading fields above
@@ -193,6 +195,24 @@ function SchemaField({
         return (
           <FormField label={label} description={hint}>
             <Textarea value={optString(ctx.widget, option)} onChange={(e) => ctx.setOption(option, e.target.value)} />
+          </FormField>
+        );
+      }
+      if (spec.control === BUILDING_CONTROL) {
+        return (
+          <FormField label={label} description={hint}>
+            {/* The ID alone is stored. The building's name is read for whoever opens the board. */}
+            {ctx.preview ? (
+              <BuildingInPreview token={optString(ctx.widget, option)} />
+            ) : (
+              <EntityPicker
+                kind={BUILDING_KIND}
+                ariaLabel={label}
+                typedLabel={label}
+                value={optString(ctx.widget, option)}
+                onChange={(token) => ctx.setOption(option, token)}
+              />
+            )}
           </FormField>
         );
       }
@@ -270,6 +290,18 @@ const CLEARABLE_ENUMS: readonly string[] = ['compareTo', 'energySymbol'];
 
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
+export const BUILDING_CONTROL = 'building-token';
+const BUILDING_KIND: EntityKind = 'buildingPlan';
+
+function BuildingInPreview({ token }: { token: string }) {
+  const { t } = useTranslation('dashboards');
+  return (
+    <div className="space-y-1 text-sm">
+      {token && <p className="break-all font-mono">{token}</p>}
+      <p className="text-muted-foreground">{t('pickerBuildingInPreview')}</p>
+    </div>
+  );
+}
 
 // The stored rows, read defensively: a hand-edited bag may hold anything, and a row that is not
 // an object is shown as an empty row rather than crashing the panel.

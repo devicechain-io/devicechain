@@ -137,7 +137,7 @@ MQTT 5 QoS 0 监听器是预览代码，在此版本中不会部署。设备继�
 
 ### 自注册 {#self-registration}
 
-它不是读数的传输方式，而是尚无凭据的设备获取凭据的途径。使用密文时仅限 HTTPS。
+它不是读数的传输方式，而是尚无凭据的设备获取凭据的途径。使用机密时仅限 HTTPS。
 
 | 入口 | 能否注册设备？ |
 | --- | :---: |
@@ -146,8 +146,8 @@ MQTT 5 QoS 0 监听器是预览代码，在此版本中不会部署。设备继�
 | MQTT，其他任何方式 | 不能 |
 | HTTP 事件接入、Sparkplug B、LwM2M | 不能 |
 
-- 设备出示自动注册配置的密钥和密文、自己的序列号以及自己生成的凭据，然后收到它的设备令牌和 MQTT 客户端 ID。见[设备自注册](../guides/device-self-registration.md)和[端点约定](./device-protocol.md#self-registration)。
-- **不存在使用密文、通过 MQTT 连接来注册。**代理认证的是已经存在的凭据。例外是持有客户端证书的设备：[证书配置](../guides/device-x509.md#registration)会在它首次连接时为其注册，无需密文，也不经过此端点。
+- 设备出示自动注册配置的密钥和机密、自己的序列号以及自己生成的凭据，然后收到它的设备令牌和 MQTT 客户端 ID。见[设备自注册](../guides/device-self-registration.md)和[端点约定](./device-protocol.md#self-registration)。
+- **不存在使用机密、通过 MQTT 连接来注册。**代理认证的是已经存在的凭据。例外是持有客户端证书的设备：[证书配置](../guides/device-x509.md#registration)会在它首次连接时为其注册，无需机密，也不经过此端点。
 - 它需要实例的 API Ingress，并按客户端地址和按租户限速，超限时返回带 `Retry-After` 的 `429`。
 - Sparkplug B 和 LwM2M 通过它们各自的自动注册设置创建设备，这是独立的机制，不使用自动注册配置。
 
@@ -194,7 +194,7 @@ MQTT 5 QoS 0 监听器是预览代码，在此版本中不会部署。设备继�
     服务启动时负责读取来源的 Pod 遇到这两种错误仍会使启动失败，与此前相同。
   - **扩容不会分摊负载。**增加 `event-sources` Pod 增加的是待命者，不是外部来源的读取者。
   - **监控。**`devicechain_eventsources_external_mqtt_owner{source}` 在读取来源的 Pod 上为 1，在其他 Pod 上为 0。
-    当某来源两分钟内没有 Pod 读取，或被多个 Pod 读取时，`ExternalMqttSourceNotReadByOnePod` 告警会触发。
+    当某来源连续两分钟没有任何 Pod 读取，或连续两分钟被多个 Pod 读取时，`ExternalMqttSourceNotReadByOnePod` 告警会触发。
   - **重叠。**仍连接着但失去来源所有权的 Pod 会丢弃继续收到的消息，并计入
     `devicechain_eventsources_total_msg_not_owner{source}`，而非存储。
     两个 Pod 都可能存储同一消息的窗口只占一秒的一小部分，不是整个 30 秒租约期。

@@ -210,7 +210,7 @@ Una relación que la plataforma no puede crear (un tipo de destino desconocido, 
 
 ## La carga útil propia de un dispositivo {#raw-payload}
 
-Un dispositivo que no puede enviar el [JSON de evento](#device-event), porque publica una trama binaria compacta o un JSON con una forma propia, puede publicar esa carga útil tal cual y hacer que el [decodificador](../guides/payload-decoders.md) del perfil de su tipo de dispositivo la convierta en eventos. El decodificador es el que se redacta en la pestaña **Decoder** de la consola; el mismo decodificador sirve a una [integración de entrada](../guides/inbound-integrations.md) y a la conexión propia de un dispositivo.
+Un dispositivo que no puede enviar el [JSON de evento](#device-event), porque publica una trama binaria compacta o un JSON con una forma propia, puede publicar esa carga útil tal cual y hacer que el [decodificador](../guides/payload-decoders.md) del perfil de su tipo de dispositivo la convierta en eventos. El decodificador es el que se redacta en la pestaña **Decodificador** de la consola; el mismo decodificador sirve a una [integración de entrada](../guides/inbound-integrations.md) y a la conexión propia de un dispositivo.
 
 Publica los bytes, sin envoltorio, en el topic de carga útil propia del dispositivo:
 
@@ -424,7 +424,7 @@ Lo comprueba `event-sources` al recibir y decodificar el mensaje.
 | Una marca de tiempo que no es RFC 3339, es `0001-01-01T00:00:00Z` o tiene más de 366 días | `400`, nombrando el campo | Se envía a `failed-decode` | `total_msg_failed_decode`, `total_msg_invalid_event_time` |
 | Más de 256 lecturas | `400`, indicando el número y el límite | Se envía a `failed-decode` | `total_msg_failed_decode`, `total_msg_too_many_readings` |
 | El `device` del cuerpo no es el dispositivo del topic | — | Se envía a `failed-decode` | `total_msg_failed_decode` |
-| El cuerpo lleva `credentialType`, `credentialId` o `credentialSecret`, en el broker MQTT de la plataforma | — | Se envía a `failed-decode` (redactado) | `total_msg_failed_decode`, `total_msg_credential_in_mqtt_body` |
+| El cuerpo lleva `credentialType`, `credentialId` o `credentialSecret`, en el broker MQTT de la plataforma | — | Se envía a `failed-decode` (con los datos confidenciales ocultos) | `total_msg_failed_decode`, `total_msg_credential_in_mqtt_body` |
 | La plataforma está aplicando [contrapresión](../deployment/observability.md#ingest-backpressure) | `503` **con** `Retry-After`: no se almacenó, envíalo de nuevo | No se rechaza: espera en el stream de captura; los mensajes capturados más antiguos solo se descartan si ese stream se llena | |
 | No se pudo construir el mensaje del evento: una credencial que presentó no se pudo sellar, o el evento no se pudo codificar | `500`: no se almacena, y reenviarlo falla igual | Descartado | `total_msg_build_dropped`, por `cause` |
 | El evento no se pudo entregar a la cadena de proceso | `503` **sin** `Retry-After`: puede haberse almacenado, así que reenviarlo lo almacena dos veces salvo que lleve un [`altId`](#altid) | — | |

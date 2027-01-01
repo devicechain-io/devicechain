@@ -60,7 +60,7 @@ GraphQL 变量或文档正文。记录内容包括租户 ID、传输方式、操
 
 每个功能领域服务使用 Prometheus 客户端指标，并提供两个标准 Kubernetes 探针：
 
-- **`/healthz`**：存活检查，判断进程是否仍能工作，还是需要重启。服务与消息代理的连接永久关闭后，检查失败，Kubernetes 会重启 Pod。流读取循环若连续两分钟读取失败，期间没有代理响应，也会结束进程并由 Kubernetes 重启。此前按逐渐增加、最长五秒的间隔重试。空闲流的循环每几秒检查代理是否仍响应，重连成功也算响应。等待不可达的代理不算读取失败，持续断开连接另有时限。参见[容器重启](#container-restarts)。
+- **`/healthz`**：存活检查，判断进程是否仍能工作，还是需要重启。服务与消息代理的连接永久关闭后，检查失败，Kubernetes 会重启 Pod。流读取循环若连续两分钟读取失败，期间没有代理响应，也会结束进程并由 Kubernetes 重启。此前按逐渐增加、最长五秒的间隔重试。空闲流的循环每几秒检查代理是否仍响应，重连成功也算响应，因此相隔几分钟的两次失败会分别计数，不会合并为一次持续故障。等待不可达的代理不算读取失败，持续断开连接另有时限。参见[容器重启](#container-restarts)。
 - **`/readyz`**：就绪检查，判断是否可接收流量。未就绪服务会被 Kubernetes Service 从流量轮转中排除，参见[部署与 Operator](./kubernetes-operator.md)。
 
 所有 Pod 使用同一约定，因此监控栈统一抓取整个实例，无需逐服务集成。
@@ -227,7 +227,7 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
 kubectl -n monitoring get secret dc-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
-安装报告打印相同两条命令。Grafana **每集群运行一次**，因此这是*集群*登录，由其全部实例共用，不是每实例一个密码。轮换会让该集群所有实例的运营人员需要重新登录，不只影响你的实例。
+安装报告打印相同两条命令。Grafana **每集群运行一次**，因此这是*集群*登录，由其全部实例共用，不是每实例一个密码。轮换会让该集群所有实例的运营人员无法再用旧密码登录，不只影响你的实例。
 
 ### 轮换密码 {#rotating-it}
 
@@ -625,7 +625,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 
 当代理 MQTT 网关的某个流（`$MQTT_msgs`、`$MQTT_out` 或 `$MQTT_qos2in`）持续十分钟没有大小上限，且 `event-sources` 无法设置上限（`devicechain_eventsources_mqtt_gateway_stream_unbounded` 为 1）时，`MqttGatewayStreamUnbounded`（warning）触发。第一个 MQTT 设备连接时，代理会以无上限方式创建这些流，在新实例上这远晚于 `event-sources` 启动，因此每个副本每 30 秒检查一次，流一出现就设置上限；`devicechain_eventsources_mqtt_gateway_stream_bounded_late_total` 记录这种事后设置的次数。该告警表示上限设置失败，最常见的原因是代理已没有可供预留的存储。无上限的流可能写满代理存储并使整个实例宕机，请释放代理上的存储，并在 `event-sources` 日志中查找 `Could not bound the MQTT gateway`。
 
-当过去十分钟内每十分钟都有超过 30 个请求，因令牌错误、令牌未知，或该集成自身的失败额度已用尽而在入站集成路由上被拒绝（`devicechain_eventsources_integration_requests_total` 中 `result` 为 `unauthorized` 或 `bad_auth_limited`），且持续十分钟时，`IntegrationAuthFailuresSustained`（warning）触发。轮换令牌后仍使用旧令牌的网络服务器或 webhook 看起来与此完全一样，知道 URL 的人在尝试令牌时也是如此。如果您轮换过令牌，请在发送方更新；否则集成的最近一次认证失败时间会显示被尝试的是哪一个。被您停用的集成会以 `disabled` 被拒绝，不计入这里。
+当过去十分钟内每分钟都有超过 30 个请求，因令牌错误、令牌未知，或该集成自身的失败额度已用尽而在入站集成路由上被拒绝（`devicechain_eventsources_integration_requests_total` 中 `result` 为 `unauthorized` 或 `bad_auth_limited`），且持续十分钟时，`IntegrationAuthFailuresSustained`（warning）触发。轮换令牌后仍使用旧令牌的网络服务器或 webhook 看起来与此完全一样，知道 URL 的人在尝试令牌时也是如此。如果你轮换过令牌，请在发送方更新；否则集成的最近一次认证失败时间会显示被尝试的是哪一个。被你停用的集成会以 `disabled` 被拒绝，不计入这里。
 
 当过去十分钟内，经入站集成到达的上行数据因租户超出其摄入上限而被丢弃（`devicechain_eventsources_integration_requests_total` 中 `result="shed_accepted"`，或 `devicechain_eventsources_integration_uplinks_total` 中 `result="shed"`）时，`IntegrationShedAccepted`（warning）触发。这些路由对此类请求回答 202 而不是 429，因为拒绝同样会丢失消息，而且有些网络服务器会暂停被拒绝的 webhook，从而丢掉本来在上限之内的流量。因此发送方会以为数据已到达，实际并没有。请提高该租户的摄入上限，或减少该集成发送的数据。
 
@@ -703,7 +703,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 
 ### 其他服务的数据库无法写入时 {#service-store-down}
 
-不只 `event-management` 会在数据库故障期间丢消息。下表中的每个消费者原本在消息第五次投递之后（约四分钟）
+过去不只 `event-management` 会在数据库故障期间丢消息。下表中的每个消费者原本在消息第五次投递之后（约四分钟）
 就会放弃它：写入死信或直接丢弃，然后确认。数据库若持续立即返回错误（已满、只读、连接耗尽）超过这个时间，
 平台已经确认的数据会被丢掉；若每次尝试都挂起，消费者只是变慢，丢失来得更晚。丢失的是：
 尚未解析的设备事件、告警边沿（被丢掉的触发不会再次发送，直到条件再次变化）、设备上报、命令响应，以及某个告警的通知。
@@ -869,7 +869,7 @@ UPDATE "event-management".calculated_backfills
 
 **设备凭据。** 各副本将刚验证的凭据及其设备从读取起内存缓存五分钟，因包含密码，绝不放键值桶。每副本最多保留 `inMemoryCache.credentialCacheMiB`（默认 32 MiB）。每次使用仍比较密码及到期时间，验证失败不缓存。凭据或设备变更使执行变更的副本立即清缓存，并用 NATS 通知其他副本。因此撤销或跨副本设备删除，所有副本下个事件即生效；通知丢失时，则在副本到期时生效。MQTT 连接始终读数据库。
 
-**按设备群规模设定上限。** 内容从读取起在内存保留五分钟，因此上报间隔不超过该时长的设备，首个事件之后每个事件都由内存回答。上报更稀疏的设备永不内存命中，每事件一次桶读取，另加一次数据库凭据读取。无论哪种情况，每个事件在被接纳前仍会通过一次新的数据库读取确认设备令牌；同一租户正在等待的检查共用一次读取。请让每个副本按整个活跃设备群设定上限，而不是按设备群除以副本数：入站流是所有副本共享的单个持久消费者，事件不会按设备在副本之间分配，当副本数乘以设备上报间隔小于该时间时，每个副本几乎看到每一台设备。缓存小于设备群时会循环淘汰，几乎没有命中。例如 60,000 台设备每 10 秒上报，每台有一条追踪关系并出示凭据，则每个副本需要 `inMemoryCache.credentialCacheMiB` 约 80（每条约 1.1 KB）和 `inMemoryCache.perDeviceCacheMiB` 约 180（一组关系按计约 2.4 KB），并将内存上限提高到 1.4Gi；同一设备群按令牌解析则需要 `perDeviceCacheMiB` 240 和 1.7Gi（见上面的规则）。特征是 `kv_cache_local_lookups_total{cache="relationships-by-source", result="miss"}`（或 `cache="device-by-token"`）接近事件率，而条目数远低上限。缓存容不下设备群则 `kv_cache_local_evictions_total{reason="capacity"}` 接近事件率，条目数或字节数到上限；凭据缓存的同类信号在 `credential_cache_evictions_total{reason="capacity"}`。chart 用 `DeviceCredentialCacheTooSmall` 和 `DeviceLookupCacheTooSmall`（warning）对此告警：某副本因容量淘汰的比例连续 15 分钟超过其查找的 5%。告警触发时，提高边界（`inMemoryCache.credentialCacheMiB` 或 `inMemoryCache.perDeviceCacheMiB`）并同步提高内存限制。默认六个内存缓存共最多 308 MiB。`device-management` 以 `GOGC=400` 运行，并把软内存上限（`GOMEMLIMIT`）设为其内存上限的 75%，因此回收器允许堆增长到持有量的约五倍，接近软上限时更努力地回收；未设置 `GOMEMLIMIT` 的地方，回收前堆可增长至持有量约两倍。想更快解析设备群，也可增加池范围内 `resolution.workers` 或设备管理副本。
+**按设备群规模设定上限。** 内容从读取起在内存保留五分钟，因此上报间隔不超过该时长的设备，首个事件之后每个事件都由内存回答。上报更稀疏的设备永不内存命中，每事件一次桶读取，另加一次数据库凭据读取。无论哪种情况，每个事件在被接纳前仍会通过一次新的数据库读取确认设备令牌；同一租户正在等待的检查共用一次读取。请让每个副本按整个活跃设备群设定上限，而不是按设备群除以副本数：入站流是所有副本共享的单个持久消费者，事件不会按设备在副本之间分配，当副本数乘以设备上报间隔小于该时间时，每个副本几乎看到每一台设备。缓存小于设备群时会循环淘汰，几乎没有命中。例如 60,000 台设备每 10 秒上报，每台有一条追踪关系并出示凭据，则每个副本需要 `inMemoryCache.credentialCacheMiB` 约 80（每条约 1.1 KB）和 `inMemoryCache.perDeviceCacheMiB` 约 180（一组关系按计约 2.4 KB），并将内存上限提高到 1.4Gi；同一设备群按令牌解析则需要 `perDeviceCacheMiB` 240 和 1.7Gi（见上面的规则）。特征是 `kv_cache_local_lookups_total{cache="relationships-by-source", result="miss"}`（或 `cache="device-by-token"`）接近事件率，而`kv_cache_local_entries` 远低于 `kv_cache_local_max_entries`。缓存容不下设备群则 `kv_cache_local_evictions_total{reason="capacity"}` 接近事件率，`kv_cache_local_entries` 达到 `kv_cache_local_max_entries`，或 `kv_cache_local_bytes` 达到 `kv_cache_local_max_bytes`；凭据缓存的同类信号在 `credential_cache_evictions_total{reason="capacity"}`。chart 用 `DeviceCredentialCacheTooSmall` 和 `DeviceLookupCacheTooSmall`（warning）对此告警：某副本因容量淘汰的比例连续 15 分钟超过其查找的 5%。告警触发时，提高边界（`inMemoryCache.credentialCacheMiB` 或 `inMemoryCache.perDeviceCacheMiB`）并同步提高内存限制。默认六个内存缓存共最多 308 MiB。`device-management` 以 `GOGC=400` 运行，并把软内存上限（`GOMEMLIMIT`）设为其内存上限的 75%，因此回收器允许堆增长到持有量的约五倍，接近软上限时更努力地回收；未设置 `GOMEMLIMIT` 的地方，回收前堆可增长至持有量约两倍。想更快解析设备群，也可增加池范围内 `resolution.workers` 或设备管理副本。
 
 载荷解码器在读取设备类型的解析结果且未保留其解码副本时编译，大型解码器需要数十毫秒，所以被丢弃后又重新编译的解码器会拖慢事件本身。`payload_decoder_compiles_total` 统计编译次数，当某副本连续 15 分钟每秒编译超过一次，且其解析缓存同时在因空间不足而驱逐条目（`reason` 为 `capacity` 或 `tenant_share`）时，`PayloadDecoderRecompileSustained`（警告）触发，从而与许多小型解码器仅仅按存活时间过期相区分。原因是租户同时使用的解码器放不进它在解析缓存中的份额（最大的解码器约 6 MiB，默认份额为 8 MiB）：按 `reason` 比较 `kv_cache_local_evictions_total{cache="profile-resolution-by-type"}`，`tenant_share` 指向份额，`capacity` 指向整个缓存。请调高 `inMemoryCache.profileResolutionCacheMiB` 或 `inMemoryCache.profileResolutionTenantSharePercent`，并同步调高内存上限。
 
@@ -968,7 +968,7 @@ chart 覆盖链条各环节：
 | `DatabaseVolumeFillingFast` | 事件库卷超过一半，按最近十五分钟速率将在一小时内满，持续三分钟。 | 仅主实例增长是未归档 WAL，先修复归档；全部成员增长是数据，扩卷或缩短保留。 |
 | `DatabaseVolumeFillingUp` | 某数据库卷持续一小时超过 75%。这里的数据库存储不会自行恢复：有几张表按设计只追加，没有任何东西清理它们（审计日志，以及设备档案、实体组、仪表盘、连接器和地理围栏集的版本历史，外加地理围栏几何归档），因为已存储的事件会指明它被解析时所依据的版本，而回滚会回到某个已存储的版本。保留设置不适用于它们；那些设置清理的是时序存储。 | 趁还有余地时扩卷，并找出是什么在产生版本。在关系型主库上，统计某张历史表中每个租户的行数，例如 `SELECT tenant_id, count(*) FROM "device-management".geo_fence_set_versions GROUP BY tenant_id ORDER BY 2 DESC LIMIT 10;`。通常的答案是某个租户在循环中反复编写。对于事件库卷，检查数据生命周期保留设置；对于 `-wal` 卷，原因要看上面的归档告警。 |
 | `DatabaseVolumeAlmostFull` | 数据库卷超过 85% 持续十五分钟。 | 立即扩卷。 |
-| `DatabaseVolumeFillsWithinDay` | 事件库卷空闲不足 80%，且按过去 2 小时的速率将在 24 小时内写满，持续 15 分钟。 | 您还有一天时间：扩卷、缩短保留期，或确认压缩在生效。见[事件库容量规划](./tuning-an-instance.md#event-store-sizing)。 |
+| `DatabaseVolumeFillsWithinDay` | 事件库卷空闲不足 80%，且按过去 2 小时的速率将在 24 小时内写满，持续 15 分钟。 | 你还有一天时间：扩卷、缩短保留期，或确认压缩在生效。见[事件库容量规划](./tuning-an-instance.md#event-store-sizing)。 |
 | `DatabaseVolumeCritical` | 数据库卷超过 95% 已满，持续 2 分钟。它不依赖历史数据，因此也能发现骤然变满的卷。 | 立即扩卷。若是事件库卷，它暂时无法写入的事件会先保留在消息代理中（`EventStoreRefusingWrites`），但这个缓冲是有限的。 |
 
 速率告警是因为固定阈值对几分钟填满卷太慢。基准中对象存储满后，事件库主卷约九分钟从 45% 到满，速率告警约提前两分钟触发，而等待十五分钟的 85% 告警会在卷已满后才触发。
@@ -991,7 +991,7 @@ chart 覆盖链条各环节：
 
 ## 数据库控制平面 {#database-control-plane}
 
-数据库可能很健康，却无法故障转移。PostgreSQL Operator（CloudNativePG）及其备份插件决定哪个实例成为主实例。Operator 无法联系到插件的 Cluster 会停止协调，因此永远不会被提升：主实例可能在健康时丢失，完全追平的副本就在那里，却没有任何东西选举其中之一。整个过程中每个实例 Pod 都保持 `Running`，上面的备份告警也都不会触发，因为 PostgreSQL 本身没有任何问题。反过来的故障也存在：Cluster 报告 `Ready`，而每个服务都被锁在外面。这五条告警覆盖这两种情况，以及会掩盖它们的监控缺口。chart 获知数据库 Operator 的命名空间后才会渲染它们。
+数据库可能很健康，却无法故障转移。PostgreSQL Operator（CloudNativePG）及其备份插件决定哪个实例成为主实例。Operator 无法联系到插件的 Cluster 会停止协调，因此永远不会被提升：主实例可能失效，即使有健康且已完全追平的副本，也没有任何组件选出新主实例。整个过程中每个实例 Pod 都保持 `Running`，上面的备份告警也都不会触发，因为 PostgreSQL 本身没有任何问题。反过来的故障也存在：Cluster 报告 `Ready`，而每个服务都被锁在外面。这五条告警覆盖这两种情况，以及会掩盖它们的监控缺口。chart 获知数据库 Operator 的命名空间后才会渲染它们。
 
 | 告警 | 严重程度 | 含义 | 处理 |
 | --- | --- | --- | --- |
