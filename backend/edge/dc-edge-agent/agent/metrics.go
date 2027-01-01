@@ -134,6 +134,19 @@ func newEdgeMetrics(a *Agent) *edgeMetrics {
 		m.refused.WithLabelValues(reason)
 	}
 
+	counterFunc("capture_failed_total", "Events not saved during capture write failures.", func() float64 {
+		return float64(a.captureFailed.Load())
+	})
+	auto.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: metricsNamespace, Subsystem: metricsSubsystem, Name: "store_unwritable",
+		Help: "1 while recovering from a write failure in the local store.",
+	}, func() float64 {
+		if a.writeFault.Load() != nil {
+			return 1
+		}
+		return 0
+	})
+
 	// Counters over the existing atomics.
 	counterFunc("received_total", "Events read from the capture spool for forwarding.", func() float64 { return float64(a.received.Load()) })
 	counterFunc("forwarded_total", "Events acknowledged by the cloud uplink.", func() float64 { return float64(a.forwarded.Load()) })
