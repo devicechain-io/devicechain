@@ -61,9 +61,9 @@ Intent evaluations keep losing their claim before they complete
 
 **严重程度:** `warning` · **规则组:** `devicechain.automation`
 
-Intent evaluations are failing more often than they complete
+意图评估失败次数超过完成次数
 
-**含义与处理方式.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
+**含义与处理方式.** 过去一小时内，意图评估失败次数超过完成次数，这一情况已持续至少 30 分钟。已发布意图的状态和计划正在过时。启用执行后，已获批准的意图可以发起批量更改。请你检查执行许可和正在进行的更改。按 outcome 和 code 查看 devicechain_automation_intent_evaluations_total。SEAM_NO_ANSWER、SEAM_BUSY 和 SEAM_TIMEOUT 分别表示 device-management 无法访问、过载或响应缓慢（可从 devicechain_automation_intent_seam_calls_total 找到具体调用）。SEAM_UNSERVED 表示仍由旧版 device-management 应答，升级完成后即恢复。NO_SEAM 表示 automation Pod 启动时缺少可用的 device-management 凭据，修复后请重启该 Pod。EVALUATION_DEADLINE 表示评估用尽了四分钟时限。READINESS_UNKNOWN 表示 device-management 无法确定该租户能否发起批量更改。结果为 error 表示 automation 自身的数据库拒绝了读写请求。请在 automation 日志中查找租户和意图。
 
 ### IntentReconcilerBacklogged {#intentreconcilerbacklogged}
 
@@ -195,17 +195,17 @@ The delivery-machinery reserve is refusing fleet writes the tenant's ceiling wou
 
 **严重程度:** `critical` · **规则组:** `devicechain.command-delivery`
 
-Commands are stranded in SENT and may time out against innocent devices
+命令可能滞留在 SENT 状态，超时原因可能在平台端
 
-**含义与处理方式.** At least one command was left reading SENT after both its publish and its release failed. It was never delivered. What happens next depends on the device's transport, and only one of the two answers is safe. On LwM2M the stranded reconciler re-arms it within about ten minutes, so it is delivered when the device next wakes — check devicechain_commanddelivery_command_delivery_stranded_recovered_total\{disposition="PARKED"\} to confirm that happened. A disposition of CANCELLED there means the opposite: the command's batch had been called off, so the row was cleaned up rather than delivered. On MQTT nothing retries it and it expires as TIMEOUT, which records the failure against the DEVICE. So treat every MQTT TIMEOUT reported in this window as unattributed until this is resolved, and do not send engineers to inspect the devices named. Look for a broker outage overlapping a database outage: it takes BOTH to strand a claim, which is why this counter is normally flat at zero.
+**含义与处理方式.** 释放或推迟命令失败后，命令可能仍处于 SENT 状态。发布确认丢失时，设备可能已收到命令。重发前请你检查设备响应和下发日志。LwM2M 命令在 SENT 状态满十分钟后才有资格恢复。协调器每五分钟扫描最多 500 行。查看 devicechain_commanddelivery_command_delivery_stranded_recovered_total\{disposition="PARKED"\}，确认有多少命令已等待设备下次唤醒时重试。命令可能重复执行。CANCELLED 表示批次已取消，相关记录已清理。MQTT 没有这种重试，命令可能过期并记为设备 TIMEOUT。问题解决前，请将此期间所有 MQTT TIMEOUT 的原因标为待查，先别派工程师检查这些设备。请在 command-delivery 日志中排查消息封装、交接、发布、释放或推迟命令时的错误，并检查消息代理和数据库是否同时发生故障。该计数器通常保持为零。
 
 ### CommandPresenceReadErrors {#commandpresencereaderrors}
 
 **严重程度:** `warning` · **规则组:** `devicechain.command-delivery`
 
-The command presence gate is failing open
+命令下发服务读取设备在线状态失败
 
-**含义与处理方式.** The dispatch sweep cannot read the presence projection, and the gate fails OPEN by design — so commands are being dispatched WITHOUT the absence check, to devices nobody confirmed were there. Nothing else reports this: dispatch looks healthy and the holds-placed counter goes to zero, which reads as "no devices are absent" rather than "nothing is being checked". Check the device-state area and the presence projection's own health.
+**含义与处理方式.** 下发命令、复查暂扣命令或恢复滞留命令时，读取设备在线状态失败。扫描时，服务仍会检查有结果的设备，对没有结果的设备可能跳过离线检查直接下发。通道未确定的命令继续排队。两个协调器都会跳过查询失败的设备。即使有设备离线，下发也可能看似正常，新增暂扣计数器可能停止增长。请你检查 command-delivery 日志、device-state 服务及其在线状态投影。
 
 ### LpwanAckReportsAnomalous {#lpwanackreportsanomalous}
 
@@ -247,17 +247,17 @@ a container in this instance was restarted
 
 **严重程度:** `warning` · **规则组:** `devicechain.control-admission`
 
-某个命令分片的控制准入证据缺失或过期
+某个命令分片仍在等待首次控制声明基线同步或同步已超时
 
-**含义与处理方式.** 某个命令分片在没有最新控制声明基线证据的情况下下发命令：要么有声明基线等待应用（`devicechain_commanddelivery_control_floor_pending` 大于零），要么该分片的基线同步已超过两倍同步间隔仍未完成（按 `shard` 查看 `devicechain_commanddelivery_control_floor_sync_age_seconds`）。命令仍会下发；在基线追上之前，下发阶段记录 `UNKNOWN` 决策。检查设备管理服务是否在向 `control-claim-heads` 流发布，命令下发服务是否在消费该流，然后查看命令下发服务日志以及该分片数据库中的错误或慢查询。
+**含义与处理方式.** 连续 10 分钟，`devicechain_commanddelivery_control_floor_pending` 大于零（有数据的分片仍在等待首次完整同步），或按 `shard` 查看时，`devicechain_commanddelivery_control_floor_sync_age_seconds` 超过同步间隔的两倍。在 `SHADOW` 模式下，命令可以继续下发，并记录 `WOULD_DEFER`，原因为 `FLOOR_UNINITIALIZED` 或 `FLOOR_STALE`。在 `ENFORCE` 模式下，基线缺失或过期可能推迟下发。请你检查 device-management 是否向 `control-claim-heads` 流发布消息，command-delivery 是否在消费该流。检查 command-delivery 日志和相应分片的数据库是否有错误或慢查询。
 
 ### ControlAdmissionAuditDropped {#controladmissionauditdropped}
 
 **严重程度:** `warning` · **规则组:** `devicechain.control-admission`
 
-控制准入日志记录正在被丢弃
+控制准入日志条目或观测数据丢失
 
-**含义与处理方式.** 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。对于 `write_failed`，请检查数据库错误；对于 `queue_full`，请检查证据数据量是否持续过高；对于 `shutdown`，请检查正在停止的副本。
+**含义与处理方式.** 按 `stage` 和 `reason` 查看两个功能区的 `control_admission_audit_dropped_total`。对于 `write_failed`，请你检查数据库错误。对于 `queue_full`，请检查证据数据量是否持续过高。对于 `shutdown`，请检查正在停止的副本。若 device-management 丢失观测数据或计数，请按 `reason` 查看 `dc_control_admission_dropped_total`，包括 `error`、`queue_full` 和 `buffer_full`。
 
 ### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
 
@@ -271,9 +271,9 @@ a container in this instance was restarted
 
 **严重程度:** `critical` · **规则组:** `devicechain.control-admission`
 
-控制准入适配器在影子模式下返回了强制执行动作
+控制准入返回了 `CONTINUE` 以外的动作
 
-**含义与处理方式.** 影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。
+**含义与处理方式.** 请你先确认租户的实际生效模式。在 `ENFORCE` 模式下，拒绝（`REFUSE`）或推迟（`DEFER`）可能符合预期。在 `SHADOW` 模式下，请调查这两种动作。确认增加计数器的功能区、构建版本和阶段，并查看相应日志条目的实际结果和执行的动作。
 
 ### ControlRoutesLeftClosed {#controlroutesleftclosed}
 
@@ -539,17 +539,17 @@ Devices are being refused for connecting too often
 
 **严重程度:** `warning` · **规则组:** `devicechain.device-management`
 
-The bucket recording devices' MQTT client ids is near its ceiling
+记录设备 MQTT 客户端 ID 的存储桶接近容量上限
 
-**含义与处理方式.** The dc_mqtt_session_discriminators bucket is ‹value› full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
+**含义与处理方式.** dc_mqtt_session_discriminators 存储桶已用 ‹value›。每台使用带后缀客户端 ID 的设备占一条记录，最后一次写入十年后过期。桶满时，所有租户写入新后缀 ID 的请求都会被拒。普通 ID 会跳过该桶。已记录的后缀在读取成功后仍可使用，待认领的名额还需成功写入。一个后缀的记录约占 200 字节，用满默认的 16 个后缀时约占 1.7 KB，因此默认上限 128 MiB 约能容纳 7.5 万台用满 16 个后缀的设备。请你调高 instance.config.infrastructure.nats.kvStateMaxBytes，它决定所有状态桶的容量，下次滚动部署时会原地更新此桶。请为消息代理的文件存储预留空间。
 
 ### DeviceMqttSessionStoreUnavailable {#devicemqttsessionstoreunavailable}
 
 **严重程度:** `warning` · **规则组:** `devicechain.device-management`
 
-Devices connecting with a new client id are refused because their session bound cannot be kept
+会话数限制无法落实，使用带后缀客户端 ID 的设备连接被拒
 
-**含义与处理方式.** For 10m device-management has refused device connects that use a client id the device had not used before (‹value› in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error.
+**含义与处理方式.** 过去 10 分钟内，device-management 持续拒绝使用带后缀客户端 ID 的连接（共 ‹value› 次）。为限制会话数，服务必须读取已记录的 ID、写入新 ID、确认待认领的名额，并在达到上限时从消息代理中清退最久未使用的会话。任一步骤都可能失败或超时。普通 ID 会跳过该存储桶。请你检查消息代理的 JetStream 运行状况和 dc_mqtt_session_discriminators 存储桶的使用率。详见 device-management 日志中的错误。
 
 ### DeviceTrustAnchorsExpiringSoon {#devicetrustanchorsexpiringsoon}
 
@@ -563,9 +563,9 @@ A trust anchor expires within 30 days
 
 **严重程度:** `warning` · **规则组:** `devicechain.device-management`
 
-Devices with registered certificates are being refused because their certificate chain does not verify, steadily
+设备证书链持续验证失败
 
-**含义与处理方式.** For 15m device-management has refused more than one certificate connect a second (‹value›/s now) because a registered certificate's chain does not build to its trust anchor, or has expired. Only certificates that are pinned to a credential count: certificates nothing pins and malformed presentations are separate results, so a client outside the tenant cannot raise this alert. Either the devices stopped sending the intermediate certificates that link them to the anchor, the chain or the anchor has expired, or a CA was replaced without the devices being re-registered. The answer on the wire is the same for every cause: check what the device presents with openssl s_client against the broker, and the expiry of the certificate, its intermediates and the trust anchor.
+**含义与处理方式.** 连续 15 分钟，device-management 每秒因 chain_invalid 拒绝超过一次证书连接（当前每秒 ‹value› 次）。计数包括凭据过期、已注册证书链验证失败，以及首次连接注册时证书链无法通过任何配置文件的信任锚验证。租户外的客户端也可能触发告警。格式错误的证书和 unknown_pin 单独计数。请你检查设备是否漏发中间证书、证书链或信任锚是否过期，以及更换 CA 后设备是否重新注册。各种原因的拒绝响应相同。请用 openssl s_client 连接消息代理，检查设备提交的证书以及证书、中间证书和信任锚的到期时间。
 
 ### DeviceX509IssuerPinUnavailable {#devicex509issuerpinunavailable}
 
@@ -587,9 +587,9 @@ A certificate provisioning profile cannot register devices because it is misconf
 
 **严重程度:** `warning` · **规则组:** `devicechain.device-management`
 
-Devices are being refused registration on first connect because registration is over its limit
+首次连接时的证书注册持续受限或遇到锁争用
 
-**含义与处理方式.** For 15m device-management has refused certificate registrations at ‹value›/s, from the ‹result› limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. Retries with a replacement certificate use the same allowance. Every registration attempt that passes chain verification is charged to the tenant, including attempts refused afterward.
+**含义与处理方式.** 连续 15 分钟，device-management 每秒拒绝 ‹value› 次证书注册（‹result›）。对于 jit_rate_limited，请你检查租户每秒注册上限。若启用了 callout.jitSourceTrusted，还要检查来源限额。对于 jit_busy，请检查各副本的 callout.jitMaxInFlight 并发名额和数据库锁。工厂批量使用同一预配配置时，注册可能需要排队逐个处理。设备会自行退避重试。请分批错开注册时间，或在租户达到预配上限时调高上限。换证重试共用同一额度。服务先检查来源限额和并发名额。通过租户限流检查后，即使后续注册失败也会扣除额度。
 
 ### MqttStoreBackoffEngaged {#mqttstorebackoffengaged}
 
@@ -1443,9 +1443,9 @@ MQTT password connects are being checked without their per-username backoff
 
 **严重程度:** `critical` · **规则组:** `devicechain.sign-in`
 
-An account's password is in use by someone failing its second factor
+多次验证失败导致账号的身份验证器被锁定
 
-**含义与处理方式.** A second-factor lock armed on an account: twenty wrong authenticator codes were evaluated, each after a CORRECT password. Someone has this account's password and is guessing its code. The authenticator stays locked for at most fifteen minutes at a time (the person can still sign in with a recovery code), and a password holder can renew the lock. Find the account in the audit journal (operation mfa_locked, preceded by mfa_failed rows and mfa_challenged rows) and RESET ITS PASSWORD with setPassword: that rotates the account's session epoch, which also voids every outstanding sign-in challenge. Do not reset the second factor first -- while the password is known to someone else that would give them the account (the reset refuses without a new password for this reason). The source addresses are in the ingress logs.
+**含义与处理方式.** 账号达到 20 次身份验证器验证失败的锁定阈值，其中可能包括重复使用的验证码。登录和已有会话中的二次验证共用该计数。请你排查密码或会话是否被盗用。每次最多锁定 15 分钟，用户仍可使用恢复码登录，持有密码或会话的人可以再次触发锁定。请在审计日志中通过 mfa_locked 找到账号，检查 mfa_failed 和此前可能出现的 mfa_challenged 记录。在入口日志中查找源地址。请用 setPassword 重置密码，更新会话纪元并使所有待处理的登录挑战失效。切勿先重置第二因素，否则掌握密码的人就能接管账号，因此重置时必须提供新密码。
 
 ### MfaVerificationFailuresSustained {#mfaverificationfailuressustained}
 

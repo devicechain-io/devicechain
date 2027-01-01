@@ -15,8 +15,8 @@ that test — they are either expected operation, or they are already visible to
 person who made the request, because the API told them. What is left is the set of
 states where the platform reports something FALSE and nobody is looking:
 
-  - a stranded claim makes the platform blame an innocent device;
-  - a failing presence read makes the gate silently stop gating;
+  - a stranded claim can make the platform blame an innocent device,
+  - a failed presence read can silently bypass the absence check,
   - a reserve-bound refusal makes a fleet write fail against a limit the tenant
     was never told about.
 
@@ -51,13 +51,8 @@ spec:
         # 🔴 THE LOUDEST RULE IN THIS FILE, and the only one whose subject is the
         # platform lying rather than the platform failing.
         #
-        # A stranded claim is a command that was moved to SENT, whose publish then
-        # failed, AND whose release back to QUEUED also failed. Nothing retries it.
-        # It sits in SENT until its own deadline and is then recorded as TIMEOUT —
-        # the status that means "the device did not answer". The device never
-        # received anything. So the permanent record of this incident is an
-        # accusation against a device that did nothing wrong, and the operator's
-        # next move is to go and inspect hardware that is fine.
+        # A failed release or deferral can leave a command in SENT. Delivery may be
+        # uncertain. A later TIMEOUT can wrongly blame the device.
         #
         # 🔑 `increase(...[30m])`, NOT `rate(...[5m])`, and the difference is
         # whether a SINGLE stranded command can ever fire this. With a 5m rate and
@@ -74,40 +69,32 @@ spec:
           # here — a counter that only ever moves on a double failure has no
           # transient state to settle. The window exists to collapse a burst of
           # stranded commands into one alert rather than a storm, and it costs
-          # nothing: the damage is already done and its visible consequence (the
-          # TIMEOUT) is minutes to hours away.
+          # nothing. The claim already failed and a TIMEOUT may follow minutes to hours later.
           for: 5m
           labels:
             severity: critical
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#commandclaimsstranded"
-            summary: "Commands are stranded in SENT and may time out against innocent devices"
+            summary: "Commands may be stuck in SENT and time out through no fault of the device"
             description: >-
-              At least one command was left reading SENT after both its publish and its release
-              failed. It was never delivered. What happens next depends on the device's transport,
-              and only one of the two answers is safe. On LwM2M the stranded reconciler re-arms it
-              within about ten minutes, so it is delivered when the device next wakes — check
+              A failed release or deferral can leave a command in SENT. A lost publish
+              acknowledgement can hide delivery. Check device responses and dispatch logs before
+              resending. LwM2M recovery requires at least ten minutes in SENT. The
+              reconciler scans up to 500 rows every five minutes. Check
               devicechain_commanddelivery_command_delivery_stranded_recovered_total{disposition="PARKED"}
-              to confirm that happened. A disposition of CANCELLED there means the opposite: the
-              command's batch had been called off, so the row was cleaned up rather than delivered.
-              On MQTT nothing retries it and it expires as TIMEOUT, which records the
-              failure against the DEVICE. So treat every MQTT TIMEOUT reported in this window as
-              unattributed until this is resolved, and do not send engineers to inspect the devices
-              named. Look for a broker outage overlapping a database outage: it takes BOTH to
-              strand a claim, which is why this counter is normally flat at zero.
-        # The gate that fails OPEN, so its failure looks like nothing at all.
-        #
-        # The presence gate withholds commands for devices that are authoritatively
-        # absent. When the presence projection cannot be read, the sweep dispatches
-        # ANYWAY — deliberately, because refusing to dispatch on a monitoring
-        # failure would be a worse outage than dispatching unchecked. The cost is
-        # that the failure mode is invisible from every other angle: dispatch rate
-        # is normal, error rates are normal, and the hold counters simply go quiet,
-        # which reads as "no devices are absent right now".
-        #
-        # 🔑 THIS IS WHY A QUIET HOLDS PANEL IS NOT REASSURING while this fires, and
-        # the description says so rather than leaving it to be inferred.
+              for commands ready to retry when the device next wakes. They may run twice.
+              CANCELLED means the batch was called off and the row cleaned up. MQTT gets no such
+              retry and can expire as TIMEOUT against the device. Treat every MQTT TIMEOUT in this
+              window as unattributed until resolved. Do not send engineers to inspect the named
+              devices. Check command-delivery logs for envelope, handoff, publish, release or deferral errors
+              and look for overlapping broker and database outages. This counter is normally flat at zero.
+            # runbook_summary_es: Los comandos pueden quedar en SENT y agotar el plazo sin que el dispositivo tenga la culpa
+            # runbook_description_es: Un comando puede seguir en SENT tras fallar la liberación o el aplazamiento de su reserva. Si se perdió la confirmación de publicación, el comando pudo llegar. Antes de reenviarlo, revisa las respuestas del dispositivo y los registros de envío. Tras diez minutos en SENT, el reconciliador puede reactivar comandos LwM2M. Revisa hasta 500 filas cada cinco minutos. Consulta devicechain_commanddelivery_command_delivery_stranded_recovered_total{disposition="PARKED"} para ver cuántos quedaron listos para el próximo despertar. Podrían ejecutarse dos veces. CANCELLED indica que se canceló el lote y se limpió la fila. En MQTT no hay tal reintento y el comando puede vencer con TIMEOUT a cargo del dispositivo. Hasta resolverlo, deja sin atribuir todos los TIMEOUT de MQTT de este periodo y no envíes técnicos a inspeccionar esos dispositivos. Busca en los registros de command-delivery errores de preparación del mensaje, transferencia, publicación, liberación o aplazamiento y caídas simultáneas del broker y la base de datos. El contador suele mantenerse en cero.
+            # runbook_summary_zh-CN: 命令可能滞留在 SENT 状态，超时原因可能在平台端
+            # runbook_description_zh-CN: 释放或推迟命令失败后，命令可能仍处于 SENT 状态。发布确认丢失时，设备可能已收到命令。重发前请你检查设备响应和下发日志。LwM2M 命令在 SENT 状态满十分钟后才有资格恢复。协调器每五分钟扫描最多 500 行。查看 devicechain_commanddelivery_command_delivery_stranded_recovered_total{disposition="PARKED"}，确认有多少命令已等待设备下次唤醒时重试。命令可能重复执行。CANCELLED 表示批次已取消，相关记录已清理。MQTT 没有这种重试，命令可能过期并记为设备 TIMEOUT。问题解决前，请将此期间所有 MQTT TIMEOUT 的原因标为待查，先别派工程师检查这些设备。请在 command-delivery 日志中排查消息封装、交接、发布、释放或推迟命令时的错误，并检查消息代理和数据库是否同时发生故障。该计数器通常保持为零。
+        # Only the sweep fails open on missing presence. A quiet holds panel can
+        # hide unchecked dispatches even while devices with answers are still gated.
         - alert: CommandPresenceReadErrors
           expr: |
             sum(rate(devicechain_commanddelivery_command_delivery_presence_read_errors_total{namespace="{{ $ns }}"}[10m])) > 0
@@ -115,23 +102,25 @@ spec:
           # after the first window has rolled — an isolated read failure (a broker
           # reconnect, a leader election, a rolling restart of the presence
           # projection) keeps the rate non-zero for 10 minutes and then stops, which
-          # is 5 minutes short of firing. That is the intended exclusion: one failed
-          # read means a handful of commands went out ungated, which is not worth
-          # waking anyone. A gate that has stopped gating IS.
+          # is 5 minutes short of firing. Repeated errors can hide unchecked dispatches.
           for: 15m
           labels:
             severity: warning
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#commandpresencereaderrors"
-            summary: "The command presence gate is failing open"
+            summary: "Command delivery is failing to read device presence"
             description: >-
-              The dispatch sweep cannot read the presence projection, and the gate fails OPEN by
-              design — so commands are being dispatched WITHOUT the absence check, to devices
-              nobody confirmed were there. Nothing else reports this: dispatch looks healthy and
-              the holds-placed counter goes to zero, which reads as "no devices are absent" rather
-              than "nothing is being checked". Check the device-state area and the presence
-              projection's own health.
+              Presence reads failed during dispatch, hold reconciliation or stranded command
+              recovery. By design, the sweep can skip the absence check for devices it
+              could not look up. It still gates devices with answers and defers commands with an
+              undecided channel. Both reconcilers skip unresolved devices. Dispatch can look healthy
+              and holds can stop rising even with absent devices. Check the
+              command-delivery logs, device-state and its presence projection.
+            # runbook_summary_es: El servicio de entrega de comandos no puede consultar la presencia de algunos dispositivos
+            # runbook_description_es: Fallaron las consultas de presencia al enviar comandos, revisar retenciones o recuperar comandos atascados. Por diseño, el barrido puede enviar sin comprobar la ausencia si falta la respuesta. Sigue comprobando los dispositivos con respuesta y aplaza los comandos con canal por determinar. Ambos reconciliadores omiten los dispositivos sin respuesta. El envío puede parecer normal y el contador de retenciones puede dejar de subir aunque haya dispositivos ausentes. Revisa los registros de command-delivery, el servicio device-state y su proyección de presencia.
+            # runbook_summary_zh-CN: 命令下发服务读取设备在线状态失败
+            # runbook_description_zh-CN: 下发命令、复查暂扣命令或恢复滞留命令时，读取设备在线状态失败。扫描时，服务仍会检查有结果的设备，对没有结果的设备可能跳过离线检查直接下发。通道未确定的命令继续排队。两个协调器都会跳过查询失败的设备。即使有设备离线，下发也可能看似正常，新增暂扣计数器可能停止增长。请你检查 command-delivery 日志、device-state 服务及其在线状态投影。
         # The reserve, reported as a COUNTERFACTUAL rather than as a state.
         #
         # 🔴 bound="reserve" means "this refusal would NOT have happened without the

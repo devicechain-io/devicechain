@@ -61,9 +61,9 @@ Intent evaluations keep losing their claim before they complete
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.automation`
 
-Intent evaluations are failing more often than they complete
+Las evaluaciones de intenciones fallan más veces de las que se completan
 
-**Qué significa y qué hacer.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
+**Qué significa y qué hacer.** Desde hace al menos 30 minutos, en la última hora han fallado más evaluaciones de intenciones de las que se han completado. El estado y los planes de las intenciones publicadas están quedando obsoletos. Si la ejecución está habilitada, las intenciones aprobadas pueden iniciar cambios masivos. Revisa sus permisos y los cambios en curso. Desglosa devicechain_automation_intent_evaluations_total por outcome y code. SEAM_NO_ANSWER, SEAM_BUSY y SEAM_TIMEOUT indican que device-management está inaccesible, sobrecargado o lento (devicechain_automation_intent_seam_calls_total identifica la llamada). SEAM_UNSERVED indica que responde una versión anterior de device-management hasta que termine la actualización. NO_SEAM indica que el pod de automation arrancó sin una credencial válida para device-management. Corrígela y reinicia el pod. EVALUATION_DEADLINE indica que se agotan los cuatro minutos de evaluación. READINESS_UNKNOWN indica que device-management no pudo determinar si el inquilino podía iniciar un cambio masivo. El resultado error indica que la base de datos de automation rechazó una lectura o escritura. Busca el inquilino y la intención en el registro de automation.
 
 ### IntentReconcilerBacklogged {#intentreconcilerbacklogged}
 
@@ -195,17 +195,17 @@ The delivery-machinery reserve is refusing fleet writes the tenant's ceiling wou
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.command-delivery`
 
-Commands are stranded in SENT and may time out against innocent devices
+Los comandos pueden quedar en SENT y agotar el plazo sin que el dispositivo tenga la culpa
 
-**Qué significa y qué hacer.** At least one command was left reading SENT after both its publish and its release failed. It was never delivered. What happens next depends on the device's transport, and only one of the two answers is safe. On LwM2M the stranded reconciler re-arms it within about ten minutes, so it is delivered when the device next wakes — check devicechain_commanddelivery_command_delivery_stranded_recovered_total\{disposition="PARKED"\} to confirm that happened. A disposition of CANCELLED there means the opposite: the command's batch had been called off, so the row was cleaned up rather than delivered. On MQTT nothing retries it and it expires as TIMEOUT, which records the failure against the DEVICE. So treat every MQTT TIMEOUT reported in this window as unattributed until this is resolved, and do not send engineers to inspect the devices named. Look for a broker outage overlapping a database outage: it takes BOTH to strand a claim, which is why this counter is normally flat at zero.
+**Qué significa y qué hacer.** Un comando puede seguir en SENT tras fallar la liberación o el aplazamiento de su reserva. Si se perdió la confirmación de publicación, el comando pudo llegar. Antes de reenviarlo, revisa las respuestas del dispositivo y los registros de envío. Tras diez minutos en SENT, el reconciliador puede reactivar comandos LwM2M. Revisa hasta 500 filas cada cinco minutos. Consulta devicechain_commanddelivery_command_delivery_stranded_recovered_total\{disposition="PARKED"\} para ver cuántos quedaron listos para el próximo despertar. Podrían ejecutarse dos veces. CANCELLED indica que se canceló el lote y se limpió la fila. En MQTT no hay tal reintento y el comando puede vencer con TIMEOUT a cargo del dispositivo. Hasta resolverlo, deja sin atribuir todos los TIMEOUT de MQTT de este periodo y no envíes técnicos a inspeccionar esos dispositivos. Busca en los registros de command-delivery errores de preparación del mensaje, transferencia, publicación, liberación o aplazamiento y caídas simultáneas del broker y la base de datos. El contador suele mantenerse en cero.
 
 ### CommandPresenceReadErrors {#commandpresencereaderrors}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.command-delivery`
 
-The command presence gate is failing open
+El servicio de entrega de comandos no puede consultar la presencia de algunos dispositivos
 
-**Qué significa y qué hacer.** The dispatch sweep cannot read the presence projection, and the gate fails OPEN by design — so commands are being dispatched WITHOUT the absence check, to devices nobody confirmed were there. Nothing else reports this: dispatch looks healthy and the holds-placed counter goes to zero, which reads as "no devices are absent" rather than "nothing is being checked". Check the device-state area and the presence projection's own health.
+**Qué significa y qué hacer.** Fallaron las consultas de presencia al enviar comandos, revisar retenciones o recuperar comandos atascados. Por diseño, el barrido puede enviar sin comprobar la ausencia si falta la respuesta. Sigue comprobando los dispositivos con respuesta y aplaza los comandos con canal por determinar. Ambos reconciliadores omiten los dispositivos sin respuesta. El envío puede parecer normal y el contador de retenciones puede dejar de subir aunque haya dispositivos ausentes. Revisa los registros de command-delivery, el servicio device-state y su proyección de presencia.
 
 ### LpwanAckReportsAnomalous {#lpwanackreportsanomalous}
 
@@ -247,17 +247,17 @@ a container in this instance was restarted
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
 
-Un fragmento de comandos tiene evidencias de admisión de control ausentes o desactualizadas
+Un fragmento de comandos espera su primera sincronización de la línea base de control o lleva retraso
 
-**Qué significa y qué hacer.** Un fragmento de comandos está despachando sin evidencias actuales del nivel de reclamaciones: hay niveles pendientes de aplicar (`devicechain_commanddelivery_control_floor_pending` mayor que cero) o la sincronización de niveles del fragmento lleva más del doble de su intervalo sin completarse (`devicechain_commanddelivery_control_floor_sync_age_seconds` por `shard`). Los comandos se siguen despachando; su etapa de despacho registra una decisión `UNKNOWN` hasta que el nivel se ponga al día. Comprueba que la gestión de dispositivos publique en el flujo `control-claim-heads` y que la distribución de comandos lo consuma; después revisa el registro de la distribución de comandos y la base de datos del fragmento indicado en busca de errores o consultas lentas.
+**Qué significa y qué hacer.** Durante 10 minutos, `devicechain_commanddelivery_control_floor_pending` ha superado cero (fragmentos con datos pendientes de su primera sincronización completa) o `devicechain_commanddelivery_control_floor_sync_age_seconds` por `shard` ha superado el doble del intervalo de sincronización. En `SHADOW`, el despacho puede continuar y registrar `WOULD_DEFER` por `FLOOR_UNINITIALIZED` o `FLOOR_STALE`. En `ENFORCE`, una línea base ausente o desactualizada puede aplazar el despacho. Comprueba que device-management publique en el flujo `control-claim-heads` y que command-delivery lo consuma. Busca errores o consultas lentas en el registro de command-delivery y en la base de datos del fragmento indicado.
 
 ### ControlAdmissionAuditDropped {#controladmissionauditdropped}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.control-admission`
 
-Se están descartando registros del diario de admisión de control
+Se pierden entradas del registro u observaciones de admisión de control
 
-**Qué significa y qué hacer.** El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, comprueba si el volumen de evidencias se mantiene alto. Para `shutdown`, revisa las réplicas que se están deteniendo.
+**Qué significa y qué hacer.** Desglosa `control_admission_audit_dropped_total` en ambas áreas por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, comprueba si el volumen de evidencias se mantiene alto. Para `shutdown`, revisa las réplicas que se están deteniendo. Para las observaciones o los recuentos perdidos en device-management, consulta `dc_control_admission_dropped_total` por `reason`, incluidos `error`, `queue_full` y `buffer_full`.
 
 ### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
 
@@ -271,9 +271,9 @@ La admisión de control no pudo obtener repetidamente las evidencias o la polít
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.control-admission`
 
-Un adaptador de admisión de control devolvió una acción de aplicación en modo sombra
+La admisión de control devolvió una acción distinta de `CONTINUE`
 
-**Qué significa y qué hacer.** El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.
+**Qué significa y qué hacer.** Comprueba primero el modo efectivo del inquilino. Las acciones `REFUSE` y `DEFER` pueden ser normales en `ENFORCE`. Investiga cualquiera de las dos en `SHADOW`. Identifica el área, la compilación y la etapa que emitieron el contador y consulta el resultado real y la acción aplicada en las entradas correspondientes del registro.
 
 ### ControlRoutesLeftClosed {#controlroutesleftclosed}
 
@@ -539,17 +539,17 @@ Devices are being refused for connecting too often
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
 
-The bucket recording devices' MQTT client ids is near its ceiling
+El bucket de identificadores de cliente MQTT está cerca de su límite
 
-**Qué significa y qué hacer.** The dc_mqtt_session_discriminators bucket is ‹value› full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
+**Qué significa y qué hacer.** El bucket dc_mqtt_session_discriminators está al ‹value› de capacidad. Cada dispositivo que usa un identificador de cliente con sufijo tiene una entrada que caduca diez años después de la última escritura. Si se llena, rechaza las escrituras de identificadores con sufijo nuevos para todos los inquilinos. Los identificadores simples lo omiten. Los sufijos registrados siguen funcionando si la lectura tiene éxito y, para reservas pendientes, también la escritura. Una entrada ocupa unos 200 bytes con un sufijo y unos 1,7 KB con el máximo predeterminado de 16. El límite predeterminado de 128 MiB admite unos 75 000 dispositivos que usan los 16. Aumenta instance.config.infrastructure.nats.kvStateMaxBytes, que dimensiona todos los buckets de estado y se aplica a este en el próximo despliegue sin recrearlo. Reserva espacio en el almacenamiento de archivos del broker.
 
 ### DeviceMqttSessionStoreUnavailable {#devicemqttsessionstoreunavailable}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
 
-Devices connecting with a new client id are refused because their session bound cannot be kept
+Se rechazan conexiones con identificadores de cliente con sufijo porque no se puede mantener el límite de sesiones
 
-**Qué significa y qué hacer.** For 10m device-management has refused device connects that use a client id the device had not used before (‹value› in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error.
+**Qué significa y qué hacer.** Desde hace 10 minutos, device-management rechaza conexiones con identificadores de cliente con sufijo (‹value› en los últimos 10 minutos). Para mantener el límite de sesiones debe leer incluso los identificadores registrados, guardar los nuevos, confirmar las reservas pendientes y, al alcanzar el límite, expulsar del broker la sesión menos reciente. Cualquiera de estos pasos puede fallar o agotar el plazo. Los identificadores simples omiten el bucket. Comprueba el estado de JetStream del broker y la ocupación del bucket dc_mqtt_session_discriminators. El registro de device-management indica el error.
 
 ### DeviceTrustAnchorsExpiringSoon {#devicetrustanchorsexpiringsoon}
 
@@ -563,9 +563,9 @@ A trust anchor expires within 30 days
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
 
-Devices with registered certificates are being refused because their certificate chain does not verify, steadily
+La verificación de las cadenas de certificados de dispositivos sigue fallando
 
-**Qué significa y qué hacer.** For 15m device-management has refused more than one certificate connect a second (‹value›/s now) because a registered certificate's chain does not build to its trust anchor, or has expired. Only certificates that are pinned to a credential count: certificates nothing pins and malformed presentations are separate results, so a client outside the tenant cannot raise this alert. Either the devices stopped sending the intermediate certificates that link them to the anchor, the chain or the anchor has expired, or a CA was replaced without the devices being re-registered. The answer on the wire is the same for every cause: check what the device presents with openssl s_client against the broker, and the expiry of the certificate, its intermediates and the trust anchor.
+**Qué significa y qué hacer.** Desde hace 15 minutos, device-management rechaza más de una conexión por segundo con chain_invalid (ahora ‹value›/s). Cuenta las credenciales caducadas, las cadenas registradas que no se verifican y las altas en la primera conexión cuya cadena no valida con ningún ancla de confianza de los perfiles. Incluso un cliente externo puede activar la alerta. Los certificados malformados y unknown_pin se cuentan aparte. Busca certificados intermedios ausentes, cadenas o anclas caducadas y cambios de CA sin volver a registrar los dispositivos. La respuesta es idéntica en todos los casos. Usa openssl s_client contra el broker para ver qué presenta el dispositivo y comprueba la caducidad del certificado, los intermedios y el ancla de confianza.
 
 ### DeviceX509IssuerPinUnavailable {#devicex509issuerpinunavailable}
 
@@ -587,9 +587,9 @@ A certificate provisioning profile cannot register devices because it is misconf
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
 
-Devices are being refused registration on first connect because registration is over its limit
+El registro con certificado en la primera conexión alcanza límites o encuentra bloqueos
 
-**Qué significa y qué hacer.** For 15m device-management has refused certificate registrations at ‹value›/s, from the ‹result› limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. Retries with a replacement certificate use the same allowance. Every registration attempt that passes chain verification is charged to the tenant, including attempts refused afterward.
+**Qué significa y qué hacer.** Desde hace 15 minutos, device-management rechaza registros con certificado a un ritmo de ‹value›/s (‹result›). Para jit_rate_limited, revisa el límite de registros por segundo del inquilino y, si activaste callout.jitSourceTrusted, el límite por origen. Para jit_busy, revisa las plazas de callout.jitMaxInFlight de cada réplica y los bloqueos de la base de datos. En una serie de fábrica con un solo perfil de aprovisionamiento, los registros pueden procesarse de uno en uno. Los dispositivos esperan y reintentan automáticamente. Espacia los registros o sube el límite de aprovisionamiento del inquilino si se ha alcanzado. Los certificados de sustitución comparten el cupo. Primero se comprueban el origen y las plazas. Los intentos que superan la comprobación de cuota del inquilino consumen cupo aunque el registro falle después.
 
 ### MqttStoreBackoffEngaged {#mqttstorebackoffengaged}
 
@@ -1443,9 +1443,9 @@ MQTT password connects are being checked without their per-username backoff
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.sign-in`
 
-An account's password is in use by someone failing its second factor
+Los fallos repetidos de verificación han bloqueado el autenticador de una cuenta
 
-**Qué significa y qué hacer.** A second-factor lock armed on an account: twenty wrong authenticator codes were evaluated, each after a CORRECT password. Someone has this account's password and is guessing its code. The authenticator stays locked for at most fifteen minutes at a time (the person can still sign in with a recovery code), and a password holder can renew the lock. Find the account in the audit journal (operation mfa_locked, preceded by mfa_failed rows and mfa_challenged rows) and RESET ITS PASSWORD with setPassword: that rotates the account's session epoch, which also voids every outstanding sign-in challenge. Do not reset the second factor first -- while the password is known to someone else that would give them the account (the reset refuses without a new password for this reason). The source addresses are in the ingress logs.
+**Qué significa y qué hacer.** El autenticador se bloquea tras veinte verificaciones fallidas, incluidos los códigos reutilizados. El inicio de sesión y la verificación adicional en una sesión abierta comparten el contador. Investiga el posible uso indebido de la contraseña o la sesión. El bloqueo dura como máximo quince minutos cada vez. Se puede iniciar sesión con un código de recuperación y quien tenga la contraseña o la sesión puede renovar el bloqueo. Localiza la cuenta por mfa_locked en el registro de auditoría y revisa mfa_failed y las posibles entradas anteriores de mfa_challenged. Consulta las direcciones de origen en los registros de ingreso. RESTABLECE LA CONTRASEÑA con setPassword para cambiar la época de sesión y anular todos los desafíos de inicio de sesión pendientes. No restablezcas primero el segundo factor. Quien tenga la contraseña podría tomar el control de la cuenta, por eso el restablecimiento exige una contraseña nueva.
 
 ### MfaVerificationFailuresSustained {#mfaverificationfailuressustained}
 
