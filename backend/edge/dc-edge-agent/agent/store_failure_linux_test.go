@@ -125,7 +125,8 @@ func TestCaptureWriteRecovery(t *testing.T) {
 	cfg.ChildConfiguration = true
 	var logs syncBuffer
 	a := newAgentLog(t, cfg, &logs)
-	t.Cleanup(runReady(t, a))
+	stop := sync.OnceFunc(runReady(t, a))
+	t.Cleanup(stop)
 	local, base := a.mqttAddr(t), "http://"+a.metricsAddr()
 	dev := mqtt.NewClient(testMQTTOptions(local, "sensor").SetAutoReconnect(false))
 	defer dev.Disconnect(0)
@@ -214,4 +215,26 @@ func TestCaptureWriteRecovery(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("command downlink did not rebind")
 	}
+
+	// An ordinary stop after a recovery leaves the store open until the drain
+	// has settled the batch it holds.
+	a.sent.mu.Lock()
+	unlock := sync.OnceFunc(a.sent.mu.Unlock)
+	defer unlock()
+	received := a.received.Load()
+	devicePublish(t, local, "before-stop", topic, []byte(`{"n":4}`))
+	waitUntil(t, 5*time.Second, func() bool { return a.received.Load() > received })
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop()
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("stopped while the drain held a batch")
+	case <-time.After(time.Second):
+	}
+	require.True(t, a.srv.Running(), "the store closed under the drain")
+	unlock()
+	<-stopped
 }

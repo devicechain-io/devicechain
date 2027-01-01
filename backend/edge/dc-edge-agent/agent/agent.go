@@ -416,7 +416,9 @@ func (a *Agent) serve(parent context.Context, onReady func()) error {
 	// waiting for a cloud PUBACK. Never call Shutdown under a store lock.
 	a.workers.Go(func() {
 		<-ctx.Done()
-		if a.writeFault.Load() != previous {
+		// Nil is an ordinary stop: previous was cleared once the store was
+		// back. The drain settles its batch before the store closes then.
+		if fault := a.writeFault.Load(); fault != nil && fault != previous {
 			srv.Shutdown()
 		}
 	})
