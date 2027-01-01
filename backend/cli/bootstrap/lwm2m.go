@@ -77,11 +77,14 @@ type lwm2mTelemetryFormat string
 // Only omission selects the default. A plain string or pointer would accept null.
 func (f *lwm2mTelemetryFormat) UnmarshalJSON(raw []byte) error {
 	var value string
-	if err := json.Unmarshal(raw, &value); err != nil || value != "tlv" {
-		return fmt.Errorf("previewTelemetryFormat must be \"tlv\" when set")
+	if err := json.Unmarshal(raw, &value); err == nil {
+		switch value {
+		case "tlv", "senml-cbor", "senml-json":
+			*f = lwm2mTelemetryFormat(value)
+			return nil
+		}
 	}
-	*f = lwm2mTelemetryFormat(value)
-	return nil
+	return fmt.Errorf("previewTelemetryFormat must be \"tlv\", \"senml-cbor\" or \"senml-json\" when set")
 }
 
 var lwm2mCertificateSha256 = regexp.MustCompile(`^[0-9a-f]{64}$`)

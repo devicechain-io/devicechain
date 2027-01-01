@@ -133,8 +133,8 @@ func TestLwm2mPreviewTelemetryFormatMatchesIngest(t *testing.T) {
 	}
 	for _, want := range []string{
 		"PreviewTelemetryFormat TelemetryFormat `json:\"previewTelemetryFormat,omitempty\"`",
-		`const FormatTLV TelemetryFormat = "tlv"`,
-		`id.PreviewTelemetryFormat != "" && id.PreviewTelemetryFormat != FormatTLV`,
+		`FormatTLV TelemetryFormat = "tlv" FormatSenMLCBOR TelemetryFormat = "senml-cbor" FormatSenMLJSON TelemetryFormat = "senml-json" )`,
+		`case "", FormatTLV, FormatSenMLCBOR, FormatSenMLJSON:`,
 	} {
 		if !strings.Contains(squash(string(src)), want) {
 			t.Fatalf("check the CLI against lwm2m-ingest: missing %s", want)
@@ -145,12 +145,14 @@ func TestLwm2mPreviewTelemetryFormatMatchesIngest(t *testing.T) {
 func TestLwm2mPreviewTelemetryFormatRendersAndSurvivesUpgrade(t *testing.T) {
 	ids, err := ParseLwm2mIdentities(writeIdentitiesFile(t, `[
 		{"identity":"p","tenant":"acme","externalId":"a","psk":"`+b64PSK(16)+`","previewTelemetryFormat":"tlv"},
-		{"identity":"c","tenant":"acme","externalId":"b","certificateSha256":"`+strings.Repeat("a", 64)+`","previewTelemetryFormat":"tlv"},
+		{"identity":"c","tenant":"acme","externalId":"b","certificateSha256":"`+strings.Repeat("a", 64)+`","previewTelemetryFormat":"senml-cbor"},
+		{"identity":"j","tenant":"acme","externalId":"c","psk":"`+b64PSK(16)+`","previewTelemetryFormat":"senml-json"},
 		{"identity":"default","tenant":"acme","externalId":"d","psk":"`+b64PSK(16)+`"}
 	]`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	formats := []any{"tlv", "senml-cbor", "senml-json", nil}
 	ch := chartForTest(t)
 	check := func(t *testing.T, vals map[string]interface{}) {
 		raw := renderAreaConfigDocuments(t, ch, vals)[lwm2mAreaName]
@@ -168,7 +170,7 @@ func TestLwm2mPreviewTelemetryFormatRendersAndSurvivesUpgrade(t *testing.T) {
 		}
 		for i, id := range got {
 			format, present := id["previewTelemetryFormat"]
-			if id["identity"] != ids[i].Identity || (i < 2 && format != "tlv") || (i == 2 && present) {
+			if id["identity"] != ids[i].Identity || format != formats[i] || present != (formats[i] != nil) {
 				t.Errorf("unexpected telemetry setting for %s: %v", ids[i].Identity, id)
 			}
 		}

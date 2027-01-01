@@ -101,21 +101,22 @@ text/plain and TLV. The adapter has no Bootstrap server or Send handler.
 
 ## TLV temperature telemetry (Preview)
 
-Add `"previewTelemetryFormat": "tlv"` to the device's PSK or certificate entry in the
-JSON file passed to `dcctl --lwm2m-identities`. Omit the key to disable it.
-On upgrade, first roll out v2.3 or later to every ingest replica with the key omitted.
-Then apply the complete file with the key added in a second `dcctl upgrade`. An old pod
-can restart with the new configuration and reject the key. Remove it and reapply the
-file before rollback.
+Add `"previewTelemetryFormat": "tlv"` to the device's PSK or certificate entry in the JSON file
+passed to `dcctl --lwm2m-identities` for Temperature. For SenML Preview, use `senml-cbor` (112) or `senml-json` (110). Both require
+base version 10 and the requested Content-Format. CBOR decimal fractions (tag 4) cause
+the entire pack to be dropped. Omit the key for the default SenML-JSON decoder. First roll
+out v2.3 or later to every ingest replica with the key omitted, then apply the file with the key in
+a second `dcctl upgrade`: an old pod can restart with the new configuration and reject the key.
+Clear it before reverting to an older release.
 
-On Register and after reconnect, that identity requests OMA TLV (11542) for Temperature
+With `tlv`, on Register and after reconnect, that identity requests OMA TLV (11542) for Temperature
 instances and SenML-JSON elsewhere. The callback accepts SenML-JSON on either path. It
 decodes TLV against the observed instance, recording Sensor Value (5700) as a float
 at receipt time. Unknown leaves count in `notify_records_non_numeric_total`. A malformed
 TLV body produces zero samples. See [operations](../../../docs/docs/deployment/edge-services.md#lwm2m-10-only-clients)
 for counters and rollout.
 
-The setting limits CoAP bodies on that identity's sessions to 64 KiB, including
+Every Preview format limits CoAP bodies on that identity's sessions to 64 KiB, including
 registration and SenML-JSON notifications. The byte limit applies across block sizes.
 
 ## HA posture — one serving replica behind a fenced lease

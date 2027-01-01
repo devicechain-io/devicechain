@@ -34,15 +34,16 @@ func loaded(c Lwm2mConfiguration) error {
 }
 
 func TestPreviewTelemetryFormat(t *testing.T) {
-	for _, value := range []string{`"tlv"`, `"TLV"`, `"text"`, `""`, "null", "true"} {
+	for _, value := range []string{`"tlv"`, `"senml-cbor"`, `"senml-json"`, `"cbor"`, `"TLV"`, `"text"`, `""`, "null", "true"} {
 		c := validConfig()
 		err := json.Unmarshal([]byte(`{"previewTelemetryFormat":`+value+`}`), &c.Security.Identities[0])
 		if err == nil {
 			err = loaded(c)
 		}
-		if value == `"tlv"` {
+		switch value {
+		case `"tlv"`, `"senml-cbor"`, `"senml-json"`:
 			require.NoError(t, err)
-		} else {
+		default:
 			require.ErrorContains(t, err, "previewTelemetryFormat", value)
 		}
 	}

@@ -408,29 +408,37 @@ DeviceChain requests **SenML-JSON** by default. It takes named, finite numeric r
 valid pack and skips other records. A client can register and accept commands even if it refuses
 the Observe request.
 
+### Telemetry formats (Preview) {#telemetry-formats-preview}
+
+Add `"previewTelemetryFormat"` with one of the values below to the device's PSK or certificate
+entry in the [identities file](#lwm2m-identities). Omit the field to keep the default decoder.
+
+On an existing instance, first upgrade every `lwm2m-ingest` replica to v2.3 or later with the field
+omitted: an older pod can restart with the new configuration and refuse the field. Then supply the
+complete file with the field added in a second upgrade, for example
+`dcctl upgrade local acme --lwm2m-identities identities.json`. To go back to an older release,
+remove the field and apply the file again first. After a restart the device must register again.
+
+- `senml-cbor` requests SenML-CBOR (112) on registration and reconnect.
+- `senml-json` requests SenML-JSON (110) with the same Preview limits as CBOR.
+- Both require SenML base version 10 (omit `bver` or set it to 10). Use integers or floating-point
+  numbers. The decoder cannot read CBOR decimal fractions (tag 4). A malformed pack loses all its
+  readings and increments `notify_decode_failures_total` once. A different Content-Format is
+  skipped and increments `notify_unknown_content_format_total`.
+
+Every Preview setting limits each CoAP body on that identity's sessions to 64 KiB, including
+registration and notifications. The transport drops oversized blocks, so a sender may see a timeout.
+
 ### LwM2M 1.0-only clients {#lwm2m-10-only-clients}
 
-**TLV temperature telemetry (Preview)** is off by default. For a sensor that supports OMA TLV,
-add `"previewTelemetryFormat": "tlv"` to its PSK or certificate entry in the
-[identities file](#lwm2m-identities). The only accepted value is `"tlv"`.
+For a temperature sensor that supports OMA TLV, set `"previewTelemetryFormat": "tlv"`.
+DeviceChain requests TLV (11542) for Temperature instances on registration and reconnect.
+It reads Sensor Value (5700) as a float at receipt time. Other instances still request
+SenML-JSON. The TLV option also accepts SenML-JSON on either observation. Check for an initial
+reading and a changed value under `/3303/{instance}/5700`.
 
-On an existing instance, first upgrade every `lwm2m-ingest` replica to v2.3 or later with the
-field omitted. An older pod can restart with the new configuration and refuse the field.
-Then supply the complete identities file with the field added in a second upgrade. For example,
-to enable TLV for `opaque-handle-1` in the file below, add `"previewTelemetryFormat": "tlv"`
-after the `externalId` line and run `dcctl upgrade local acme --lwm2m-identities identities.json`.
-
-To disable TLV, remove the field and apply the file again before starting an older binary.
-After a restart the device must register again. Check for an initial reading and a changed value
-under `/3303/{instance}/5700`.
-
-- DeviceChain requests OMA TLV (11542) for Temperature instances on registration and reconnect.
-  It reads Sensor Value (5700) as a float and stamps the receipt time. Other instances still
-  request SenML-JSON. A SenML-JSON response is accepted on either observation.
-- Each CoAP body on that identity's sessions is limited to 64 KiB, including registration and
-  notifications. The transport drops oversized blocks, so a sender may see a timeout.
-- A refused Observe (for example, `4.06 Not Acceptable`), a failed exchange or a one-shot answer
-  increments `observe_establish_refused_total`. A refusal can leave the device with no notifications.
+A refused Observe (for example, `4.06 Not Acceptable`), a failed exchange or a one-shot answer
+increments `observe_establish_refused_total`. A refusal can leave the device with no notifications.
 
 ### Observation limits {#observation-limits}
 

@@ -233,13 +233,17 @@ type PskIdentity struct {
 	// device must already exist or its registration is dropped (counted). An unknown
 	// device never reaches here — it has no PSK, so its handshake fails first.
 	AutoRegister bool `json:"autoRegister"`
-	// PreviewTelemetryFormat opts this credential into typed TLV observations.
+	// PreviewTelemetryFormat selects the Preview decoder for this credential.
 	PreviewTelemetryFormat TelemetryFormat `json:"previewTelemetryFormat,omitempty"`
 }
 
 type TelemetryFormat string
 
-const FormatTLV TelemetryFormat = "tlv"
+const (
+	FormatTLV       TelemetryFormat = "tlv"
+	FormatSenMLCBOR TelemetryFormat = "senml-cbor"
+	FormatSenMLJSON TelemetryFormat = "senml-json"
+)
 
 // UnmarshalJSON reserves the zero value for omission. A null or empty string
 // would otherwise silently switch a device back to the default.
@@ -259,7 +263,7 @@ type PskBinding struct {
 	ExternalId      string
 	DeviceTypeToken string
 	AutoRegister    bool
-	PreviewTLV      bool
+	PreviewFormat   TelemetryFormat
 	// Certificate says the credential is a client certificate.
 	Certificate bool
 }
@@ -364,8 +368,10 @@ func (c *Lwm2mConfiguration) Validate() error {
 	certificates := map[string]struct{}{}
 	for i := range c.Security.Identities {
 		id := &c.Security.Identities[i]
-		if id.PreviewTelemetryFormat != "" && id.PreviewTelemetryFormat != FormatTLV {
-			return fmt.Errorf("security.identities[%d].previewTelemetryFormat must be tlv when set", i)
+		switch id.PreviewTelemetryFormat {
+		case "", FormatTLV, FormatSenMLCBOR, FormatSenMLJSON:
+		default:
+			return fmt.Errorf("security.identities[%d].previewTelemetryFormat must be tlv, senml-cbor or senml-json when set", i)
 		}
 		if strings.TrimSpace(id.Identity) == "" {
 			return fmt.Errorf("security.identities[%d]: identity is required", i)
@@ -430,7 +436,7 @@ func (c *Lwm2mConfiguration) Bindings() map[string]PskBinding {
 			ExternalId:      id.ExternalId,
 			DeviceTypeToken: id.DeviceTypeToken,
 			AutoRegister:    id.AutoRegister,
-			PreviewTLV:      id.PreviewTelemetryFormat == FormatTLV,
+			PreviewFormat:   id.PreviewTelemetryFormat,
 			Certificate:     id.CertificateSha256 != "",
 		}
 	}
