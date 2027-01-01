@@ -71,8 +71,9 @@ claim this page makes, printing `PASS` or `FAIL` for each. The checks end with
 ./tour.sh sites/site-a.env verify   # wait for the loop, then check the operator's and the customer's views
 ```
 
-The scripts are safe to run again. Anything that exists is left alone, and a dashboard whose
-definition changed is updated and published as a new version.
+You can run the scripts again. A rerun recreates the simulator containers, replaces the
+customer dashboard's sharing list and reissues any pending invitation for the customer user.
+It also updates any dashboard whose definition changed and publishes it as a new version.
 
 The passwords the scripts generate (the site operator's, the customer user's and the devices') are
 written to `.state/<tenant>/`, which is git-ignored and readable only by you. They are never printed.
@@ -238,13 +239,14 @@ can run unattended.
 
 Sign in as `ops@acme.example` (the password is in `.state/tour-a/customer-password`). The user sees:
 
-- a sidebar of **Home**, **Dashboards**, **Alarms** and **Devices**, and nothing else;
+- a sidebar with **Home**, **Dashboards**, **Alarms**, **Event history**, **Devices** and **Alarm maintenance**;
 - one device, `coldroom-a1`;
 - one dashboard, `tour-a-customer`, with live readings and the alarm for their own room;
 - no sign of `coldroom-a2`, its readings, its alarms or the operator's board.
 
-The tenant chip at the top right reads `Acme Foods · viewer`. `05-verify.sh` checks each of these as
-the customer user, and also that sending a command is refused. See
+The tenant chip at the top right reads `Acme Foods · viewer`. `05-verify.sh` checks which devices,
+alarms, readings and dashboards the customer can access through the API. It also verifies
+that the customer cannot send a command. See
 [Members, roles and customer users](/user-guide/members-roles-and-customer-users).
 
 ## What the checks print {#what-the-checks-print}
@@ -292,7 +294,7 @@ says whether a stock install already runs the feature, or whether you must turn 
 | Chapter | What it adds | Prerequisites | On by default? | Start here |
 | --- | --- | --- | --- | --- |
 | Enrollment and self-registration | Devices introduce themselves with a shared provisioning key, and make their own credential, instead of being created first. | A provisioning profile (**Connect → Provisioning profiles**). Devices register over HTTPS through the instance's API ingress, so they need a route to it. | The capability is part of the standard install. Nothing registers until you create a provisioning profile. | [Device self-registration](../guides/device-self-registration.md) |
-| X.509 client certificates | Devices authenticate to the broker with a certificate, either pinned to a device or trusted through a CA that registers devices on first connect. | `openssl` and a CA you trust (the guide mints a throwaway one). MQTT only; revocation lists are uploaded; an optional per-anchor OCSP check is off by default. The repository's `examples/x509-device` runs the whole path. | Nothing to enable. Trust exists only once you add a trust anchor or pin a certificate. | [Connecting with a certificate](../guides/device-x509.md) |
+| X.509 client certificates | Devices authenticate to the broker with a certificate, either pinned to a device or trusted through a CA that registers devices on first connect. | `openssl` and a CA you trust (the guide mints a throwaway one). MQTT supports registration on first connect. HTTPS event ingest and LwM2M also accept registered certificates (Preview). You can upload revocation lists or schedule downloads. An optional per-anchor OCSP check is off by default. The repository's `examples/x509-device` runs the whole path. | MQTT is built in. Enable certificate support separately for HTTPS and LwM2M. Trust exists only once you add a trust anchor or pin a certificate. | [Connecting with a certificate](../guides/device-x509.md) |
 | Two-factor authentication | A code from an authenticator app on password sign-ins, for one account or required for a tenant. | A person's authenticator app; correct clocks on every node. | Built in and **not required**: each person opts in under **Account security**, and a tenant administrator can require it. | [Two-factor authentication](../guides/two-factor-authentication.md) |
 | Device configuration | A desired configuration, built from the profile's declared shared attributes, delivered to the device with revisions and an applied or rejected report. | Declare the keys on the profile and publish it. The device must be on MQTT; devices that speak only HTTP are not served. | Available on every install. A device receives nothing until the profile declares keys. | [Connecting a device](../guides/connecting-a-device.md#reserved-device-topics) |
 | Signed over-the-air updates | An artifact catalogue, signers, signed assignments and rollouts, with each attempt tracked until the device proves the new version. | An object store for artifact content (a shared volume or S3), a registered signer, and an MQTT device that follows the update protocol. The reference device is `examples/ota-device`. | In the `default` profile. The `telemetry` and `ingest-only` profiles leave it out, and an instance without an object store refuses artifacts with `OBJECT_STORE_NOT_CONFIGURED`. | [Over-the-air updates](../concepts/over-the-air-updates.md) and [Signing updates](../guides/signing-updates.md) |

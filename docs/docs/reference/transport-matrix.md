@@ -130,7 +130,7 @@ operator has switched that on; see [Connecting devices from outside the cluster]
   as a command whose response carries the value, but that is a vocabulary you define on the
   device profile, not something the transport provides.
 
-- **Client certificates.** Instead of a token or password, a device can authenticate with an X.509 client certificate presented in the TLS handshake, with the MQTT username `{tenant}:@x509` and no password. The certificate must chain to a [trust anchor](../concepts/device-certificates.md) the tenant added, either pinned to a device's credential or accepted by a certificate profile that registers the device on its first connect. The limits are stated plainly: a CA with name constraints is refused, there is no CRL fetching, and the optional per-anchor OCSP check is off by default and does not yet end live sessions (upload a CA's revocation list or revoke a certificate by fingerprint, which also ends the open sessions it affects, disable the credential or the anchor to end sessions without revoking a certificate, and use short-lived certificates). In the Console, certificate provisioning profiles can opt in to [in-place certificate renewal](../guides/device-x509.md#renewal). Renewal requires MQTT and an anchor with OCSP disabled. Grace can allow renewal after expiry and never extends authentication. The C# SDK and the Unity package can present a client certificate. See [Connecting with a certificate](../guides/device-x509.md).
+- **Client certificates.** Instead of a token or password, a device can authenticate with an X.509 client certificate presented in the TLS handshake, with the MQTT username `{tenant}:@x509` and normally no password. When you renew with a new key, enable key changes on the profile and send the proof signed with the current key as the password. The certificate must chain to a [trust anchor](../concepts/device-certificates.md) the tenant added, either pinned to a device's credential or accepted by a certificate profile that registers the device on its first connect. The limits are stated plainly: a CA with name constraints is refused, the platform can fetch CRLs on a schedule from URLs you configure, and the optional per-anchor OCSP check is off by default and does not yet end live sessions (upload a CA's revocation list or revoke a certificate by fingerprint, which also ends the open sessions it affects, disable the credential or the anchor to end sessions without revoking a certificate, and use short-lived certificates). In the Console, certificate provisioning profiles can opt in to [in-place certificate renewal](../guides/device-x509.md#renewal). Renewal requires MQTT and an anchor with OCSP disabled. Grace can allow renewal after expiry and never extends authentication. The C# SDK and the Unity package can present a client certificate. See [Connecting with a certificate](../guides/device-x509.md).
 - **Gateways.** A device can front other devices. The [edge agent](../deployment/edge-services.md#gateway-identity) signs in as a gateway device and publishes each device's events in the [gateway namespace](./device-protocol.md#gateway-namespace). The platform accepts an event only for a device assigned to that gateway, and refuses any other loudly (the reason `NotGatewayChild`, a counter, and a notice to the gateway) rather than letting the broker acknowledge it and drop it. [Commands to devices behind the edge agent](../deployment/edge-services.md#agent-commands) are a Preview and off by default: turn them on with `commands.enabled` in the agent's configuration. Control claims do not cover them, so a tenant that enforces claims cannot send commands this way.
 
 ### HTTP
@@ -139,10 +139,10 @@ A `POST` endpoint for the same JSON event body, plus opt-in command polling.
 
 - **Subscribe ●** — `POST /{instanceId}/{tenant}/events` returns:
   - `202` once the event is stored in the platform's inbound stream, with an `X-DC-Event-Id` receipt header;
-  - `401` when the tenant in the path does not exist or the credential in the body will not authenticate (one answer for both);
+  - `401` if the check confirms an unknown tenant or rejects the credential. If the check is inconclusive, you may get `202` and the event may still be refused later;
   - `400` on a body that is not JSON or is JSON the platform refuses (the latter with a JSON Pointer to the offending value in the JSON body), or a syntactically invalid tenant;
   - `404` when the instance id in the path is wrong;
-  - `429` when the tenant is over its ingest ceiling, counted in readings. This is checked before
+  - `429` when the tenant is over its message or reading limit. This is checked before
     backpressure, so a tenant over its own ceiling gets `429`, never the backpressure `503`;
   - **`503` with a `Retry-After` header when the platform is applying backpressure**: it is
     refusing new events so that they cannot push out events a consumer has not processed yet (see
@@ -174,7 +174,7 @@ A `POST` endpoint for the same JSON event body, plus opt-in command polling.
 
 ### Self-registration {#self-registration}
 
-Not a transport for readings, but the way a device with no credential yet gets one. With a secret, it is HTTPS only.
+Use HTTPS to register a device with a provisioning secret. For local tests only, `dcctl device register --insecure-plaintext` allows HTTP and exposes the secret to anyone on the network path.
 
 | Door | Registers a device? |
 | --- | :---: |
@@ -221,7 +221,8 @@ The platform can also act as a client on a broker you already run, to ingest fro
   the broker grants the subscription again.
 
   **One pod reads each source, under a client id of its own.** The platform connects to your
-  broker as `devicechain:<instance>:<source>:<pod>`, so two instances, two sources or two
+  broker as `devicechain:<instance>:<source>:<pod>`. The platform may replace special characters in `<source>`
+  and add a short suffix to keep IDs distinct. This way, two instances, two sources or two
   `event-sources` pods never share a session. A broker keeps one session per client id and drops
   the older connection when a second arrives, and the single shared id that earlier releases used
   lost messages that way. However many `event-sources` pods run, only one reads a given source at
@@ -259,8 +260,8 @@ For brownfield fleets already speaking Sparkplug to their own broker.
 - **Subscribe ◐** — NBIRTH/NDATA/DBIRTH/DDATA are decoded, including alias tables and sequence
   tracking, and BIRTH/DEATH drive authoritative presence rather than presence inferred from a
   timeout. What keeps it from `●`: **only numeric metrics become measurements**. A boolean,
-  string, byte-array, DataSet or Template metric is skipped as the payload is decoded, with
-  nothing recorded and nothing said. If your fleet's interesting signals are booleans — a run
+  string, byte-array, DataSet or Template metric produces no reading. You can track these skips
+  in `samples_skipped_total` with `reason="non_numeric"`. If your fleet's interesting signals are booleans — a run
   flag, a fault bit — you will see a device that is authoritatively online and reporting nothing.
 
   While the platform is applying backpressure (see
@@ -366,8 +367,8 @@ older text/plain-only implementation and its TLV limitations. The current implem
 TLV too, but that change has not been measured by a new rig run; the recorded results and limit
 checks have not been changed. This does not add TLV decoding to Observe.
 
-Device authentication is per device, at the DTLS handshake, using pre-shared keys. X.509 and
-raw-public-key credentials are planned.
+During the DTLS handshake, each device uses a pre-shared key or, if enabled, a registered
+X.509 client certificate (Preview). Raw public keys are planned.
 
 ### Inbound integrations {#inbound-integrations}
 
