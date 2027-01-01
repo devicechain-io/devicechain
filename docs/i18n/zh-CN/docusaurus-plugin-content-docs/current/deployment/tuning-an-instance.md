@@ -100,6 +100,10 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.tracing` | 分布式追踪（OpenTelemetry），默认关闭；参见[可观测性](./observability.md)。请在版本滚动发布完成后，通过一次独立升级启用：早期版本的 Pod 会拒绝此键 |
 | `zones3dPreview.enabled` | 是否允许保存棱柱和走廊区域（预览），默认关闭；参见[地理围栏](../concepts/geofencing.md)。请在所有 Pod 都运行包含该功能的版本后，通过一次独立升级启用 |
 | `areas3dPreview.enabled` | 是否允许保存带高度范围的围栏和局部坐标系中的长方体，以及穿越门规则（预览），默认关闭；参见[地理围栏](../concepts/geofencing.md#height-range)。请在所有 Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
+| `buildingsPreview.enabled` | 是否提供建筑模型：楼层平面图、放置在其中的设备以及楼层图片（预览），默认关闭。还需要同时设置 `fleetSnapshotScalePreview.enabled: true`，否则升级会被拒绝。开启后 device-management 也会使用实例的对象存储，因此如果对象存储位于 ReadWriteOnce 卷上，使用它的所有 Pod 必须位于同一节点。请在所有 Pod 都运行包含该功能的版本后，通过一次独立升级启用 |
+| `buildingsPreview.v2Writes` | 是否允许保存和发布多楼层的建筑平面图（预览），默认关闭。需要同时设置 `buildingsPreview.enabled: true`，否则升级会被拒绝。请在之后的另一次独立升级中启用；参见[启用建筑功能](../user-guide/buildings.md#enable) |
+| `buildingsPreview.v3Writes` | 是否允许保存和发布包含机械设备的建筑平面图（预览），默认关闭。需要同时设置 `buildingsPreview.v2Writes: true`，否则升级会被拒绝。请在之后的另一次独立升级中启用；参见[机械设备](../user-guide/buildings.md#equipment) |
+| `buildingsPreview.roomFences` | 是否允许告警规则使用建筑平面图中的房间（预览），默认关闭。需要同时设置 `buildingsPreview.v3Writes: true` 和 `zones3dPreview.enabled: true`，否则升级会被拒绝。请在所有 Pod 都运行包含该功能的版本后，在之后的另一次独立升级中启用；参见[房间告警](../user-guide/buildings.md#room-alarms) |
 | `intentExecutionPreview.enabled` | 是否允许已批准的意图更改设备（预览），默认关闭；租户管理员也必须允许，参见[允许一个已批准的意图执行](../guides/intents.md#acting-intents)。请在所有 device-management 和 automation Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
 | `fleetMembershipPreview.enabled` | 是否允许执行 `groups.membership` [批量变更](../guides/bulk-changes.md)（预览），默认关闭。请在所有 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
 | `delegatedAlarmAckPreview.enabled` | 是否允许客户的成员提出[告警确认](../reference/graphql-api.md)并由另一人批准（预览），默认关闭。请在所有 user-management 和 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
