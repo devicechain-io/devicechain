@@ -7,7 +7,7 @@ title: Revisión de cambios de automatización
 
 Una revisión de cambios de automatización compara una regla de detección publicada con su borrador usando eventos de dispositivos registrados. Eliges un incidente que el cambio debe corregir y un periodo de funcionamiento normal que no debe alterar. Un perfil protegido exige una revisión aprobada antes de publicar. Sigue [Revisar un cambio de regla](../guides/reviewing-a-rule-change.md) para probarlo.
 
-:::note Esta función está en versión preliminar
+:::note Esta función está en vista previa
 Los tipos y las operaciones de GraphQL pueden cambiar en una versión menor. La protección es opcional: ningún perfil queda protegido tras una actualización y nada cambia para los perfiles sin protección.
 :::
 
@@ -40,7 +40,7 @@ La plataforma clasifica el borrador frente a la versión activa.
 
 | `kind` | Qué cambió |
 | --- | --- |
-| `RULE_CHANGE` | Cambió exactamente la definición, el indicador de habilitación o el ámbito de grupo de una regla, sin cambiar nada que una regla lea o envíe. Esa regla se reproduce. |
+| `RULE_CHANGE` | En una sola regla cambió la definición, el indicador de habilitación o el ámbito de grupo, sin cambiar nada que una regla lea o envíe. Esa regla se reproduce. |
 | `NO_AUTOMATION_CHANGE` | No cambió ninguna regla ni nada que una regla lea o envíe. No se reproduce nada; el resultado es `NO_AUTOMATION_CHANGE` y puede aprobarse como `PASSED`. Por ejemplo, un cambio solo de descripción o del decodificador cuando no hay reglas habilitadas. |
 | `UNREVIEWABLE` | Cambiaron dos o más reglas, o una métrica o comando que una regla lee o envía. El resultado es `INCONCLUSIVE`; `reasons` enumera cada cambio. Divide el trabajo en una regla por revisión. |
 
@@ -113,7 +113,7 @@ Endurecer la protección se aplica al instante: activarla, exigir más aprobacio
 
 Si la política actual permite autoaprobación, la relajación también entra en vigor por sí sola 24 horas después, en `effectiveAt`, aplicada por la siguiente operación protegida, salvo que una segunda persona la apruebe antes. En ambos casos puedes cancelarla con `cancelAutomationReviewPolicyChange(token)`. El perfil sigue protegido mientras el cambio esté pendiente.
 
-La pestaña **Change review** incluye **Publish protection**, **Edit protection**, la aprobación de cambios pendientes, **Cancel policy change** y **Break-glass record**. La pestaña **Versions** ofrece el selector **Approved review** para el borrador actual.
+La pestaña **Revisión de cambios** incluye **Protección de publicación**, **Editar protección**, la aprobación de cambios pendientes, **Cancelar cambio de política** y **Registro de cambios de emergencia**. La pestaña **Versiones** ofrece el selector **Revisión aprobada** para el borrador actual.
 
 ### La garantía {#the-guarantee}
 
@@ -137,9 +137,9 @@ Esas entradas pueden cambiar el comportamiento sin publicar, por lo que la telem
 
 Tres operaciones exigen `breakGlassReason` en perfiles protegidos: `rollbackDeviceProfile`, `updateDeviceType` al redirigir un tipo hacia o desde el perfil, y `updateDevice` al sacar un dispositivo de un tipo vinculado.
 
-Usa la sesión propia de una persona con `device:write`, un motivo no vacío de hasta 512 caracteres y un segundo factor verificado dentro de la antigüedad máxima del perfil. La consola reintenta mediante **Change a protected profile**, solicitando el motivo y después un segundo factor si hace falta.
+Usa la sesión propia de una persona con `device:write`, un motivo no vacío de hasta 512 caracteres y un segundo factor verificado dentro de la antigüedad máxima del perfil. La consola reintenta mediante **Cambiar un perfil protegido**, solicitando el motivo y después un segundo factor si hace falta.
 
-La plataforma registra acción (`ROLLBACK`, `REPOINT_TYPE`, `MOVE_DEVICE`), destino, motivo, actor y hora en la misma transacción, y lo anota en el diario. Consulta `automationReviewBreakGlass(profileToken)` para ver hasta los 200 registros más recientes, o abre **Break-glass record**.
+La plataforma registra acción (`ROLLBACK`, `REPOINT_TYPE`, `MOVE_DEVICE`), destino, motivo, actor y hora en la misma transacción, y lo anota en el diario. Consulta `automationReviewBreakGlass(profileToken)` para ver hasta los 200 registros más recientes, o abre **Registro de cambios de emergencia**.
 
 Una reversión mueve la base. Las aprobaciones pendientes fallan con `REVIEW_STALE_BASELINE_CHANGED`; ejecuta y aprueba otra revisión. Se rechaza una reversión de emergencia a una versión con reglas no elegibles.
 

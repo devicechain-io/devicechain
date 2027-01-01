@@ -14,7 +14,7 @@ Una intención:
 
 - se comprueba al publicarla, frente al grupo de destino y frente a cualquier otra intención activa sobre la misma clave y clase;
 - se evalúa en `SHADOW` tras publicarse: el área de automatización lee su destino y registra lo que la intención cambiaría, sin cambiarlo;
-- no escribe en los dispositivos salvo que un administrador del tenant la inicie con la versión preliminar de [intenciones que actúan](#acting-intents); `automationInfo` informa `activationServed: true`, que indica que esta entrega puede hacerlo, no que alguna intención esté autorizada;
+- no escribe en los dispositivos salvo que un administrador del tenant la inicie con la vista previa de [intenciones que actúan](#acting-intents); `automationInfo` informa `activationServed: true`, que indica que esta entrega puede hacerlo, no que alguna intención esté autorizada;
 - la lee y la cambia una persona, nunca un agente ni un token de servicio.
 
 Su destino es un recuento de dispositivos en el **registro deseado**: la configuración que DeviceChain conserva, no el estado que informa el dispositivo.
@@ -272,7 +272,7 @@ Espera a que automatización y user-management terminen de actualizarse antes de
 
 ## Permitir que una intención aprobada actúe {#acting-intents}
 
-Las intenciones que actúan son una versión preliminar y están desactivadas de forma predeterminada. Una intención que actúa cambia su clave de configuración en los dispositivos que difieren de ella, mediante [cambios masivos](./bulk-changes.md) ordinarios, unos pocos dispositivos cada vez.
+Las intenciones que actúan están en vista previa y desactivadas de forma predeterminada. Una intención que actúa cambia su clave de configuración en los dispositivos que difieren de ella, mediante [cambios masivos](./bulk-changes.md) ordinarios, unos pocos dispositivos cada vez.
 
 Solo puede actuar una intención cuya `class` sea `OPTIMIZATION` y que establezca un valor de configuración, no una que lo borre. La revisión también acepta otras intenciones, pero después `prepareIntentExecution` las rechaza. Comprueba la clase antes de publicar: para cambiarla tienes que editar el borrador y publicar una versión nueva, y las 24 horas en `SHADOW` vuelven a empezar.
 

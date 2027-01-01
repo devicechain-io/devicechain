@@ -28,7 +28,7 @@ Un valor procede de uno de tres niveles, del más específico al más general:
 | --- | --- | --- |
 | Anulación por superficie | Quien edite esa superficie | Las opciones del propio widget de mapa; los campos de mapa base del editor de geocercas, recordados en tu navegador |
 | **Inquilino** | Un administrador del inquilino (`basemap:write`) | Consola → **Configuración** → **Mapa** |
-| Valor por defecto de la instancia | Un operador (`settings:write`) | Consola de administración → **Ajustes** → `basemap.default` |
+| Valor por defecto de la instancia | Un operador (`settings:write`) | Consola de administración → **Configuración** → `basemap.default` |
 
 Cada nivel rellena lo que el anterior deja en blanco. Una implantación de un solo inquilino o de tipo appliance puede definir el valor una vez a nivel de instancia y olvidarse.
 

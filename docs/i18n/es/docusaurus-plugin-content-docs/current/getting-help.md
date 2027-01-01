@@ -46,7 +46,7 @@ parte que menos podemos reproducir, porque solo tenemos nuestras propias máquin
 `dcctl preflight` detecta por sí solo muchos problemas de entorno. Pega su salida incluso cuando no
 reporte fallos.
 
-:::caution Depura los datos antes de pegarlos
+:::caution Oculta los datos sensibles antes de pegarlos
 Los registros y la salida de los comandos pueden contener tokens, cadenas de conexión y nombres de
 host internos. Las incidencias y las discusiones son públicas.
 :::

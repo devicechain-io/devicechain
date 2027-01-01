@@ -34,7 +34,7 @@ Un inquilino es un registro de base de datos, no un conjunto de pods, así que e
 Por eso la eliminación es un ciclo de vida:
 
 1. El acceso se corta de inmediato.
-2. Los datos se recuperan en segundo plano.
+2. Los datos se eliminan en segundo plano.
 3. El token queda retirado de forma permanente. La eliminación termina tras el borrado y la caducidad de las credenciales anteriores al corte.
 
 Consulta [Eliminación de inquilinos](../deployment/tenant-deletion.md).
