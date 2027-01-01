@@ -92,11 +92,11 @@ Sparkplug 和 LwM2M 使用各自适配器的时钟生成标记。原生 MQTT 使
 - **Sparkplug 死亡证书丢失。** 代理不投递节点 DEATH 时，设备持续在线直到下次存活探测。探测在主机连接代理时运行，之后在会话持续期间每隔 `presence.probeSeconds`（默认三十分钟）运行一次。每次周期探测要求上一个间隔内没有任何产出的每个 ASSERTED 设备所属节点 rebirth，等待 `presence.probeWindowSeconds`（默认十秒），然后将仍无产出的设备标记离线。设备消息也计入所属节点。最近有消息的设备不参与超时判定，但同一节点上的其他设备静默时，整个节点仍可能被要求 rebirth。静默死亡因此会在约两个间隔内被发现（默认约一小时），依据的是证据（已询问、无回答）而非静默。观察 `presence_probes_total{trigger="periodic"}`：已连接主机上它必须上升；平线表示探测未运行。
 
   **探测在安静的设备群上有开销。** Sparkplug 按例外上报，健康设备完全可能数小时不发任何消息。此时其节点每隔一个间隔就会被要求 rebirth：节点重新发送自身及所有设备的全部指标值，这些值作为读数存储（birth 不计入租户接入上限），且每个设备记录一次新的连接。节点不会被同时询问：间隔被切分为至少两个应答窗口长的时段，每个节点始终在同一时段被询问（由其分组与节点 ID 决定），因此安静设备群的 rebirth 分散在整个间隔内到达。每个时段仍会为自己的节点等待完整窗口，再开始下一个时段。如果开销对你的设备群仍然过多，请调大 `presence.probeSeconds`；检测上限随之增大。节点重新宣告某个设备若超过应答窗口，该设备会被标记离线，直到其 birth 到达，到达后会自动恢复在线；对慢速链路上的大型节点，请调大 `presence.probeWindowSeconds`。
-- **节点重新宣告。** 新会话替换在线会话时，主机会立即为旧会话的每个子设备发送断开事件。子设备重新宣告后才恢复在线。
+- **节点重新宣告。** 新会话替换在线会话时，主机会为旧会话的每个子设备发送断开事件。子设备重新宣告后才恢复在线。
 - **LwM2M 注册过长。** 服务器将设备请求的注册有效期限制在 `maxLifetimeSeconds` 以内，并额外留出 30 秒宽限期。每次交接时，恢复的设备都按上限加 30 秒重新计时。默认是**一天零 30 秒**，上限设为 3600 时是一小时零 30 秒。请将上限设为至少与你的设备请求的最长有效期相同。
 - **权威传输被移除。** 停用设备使用的 Sparkplug 来源或 LwM2M 凭据后，不再有任何来源发声，也不会为不再配置的来源运行探测。设备停留在最后权威状态，直到有人[释放它](#demoting-a-device)。该操作正是为此设计，因为消失的来源不再通知平台。
 
-三个设置分别是：平台代理的 `brokerPresence.reconcileSeconds`、Sparkplug 的 `presence.probeSeconds`、LwM2M 的 `maxLifetimeSeconds`。第一个默认五分钟，第二个默认三十分钟，因为询问 Sparkplug 节点需要一次完整 rebirth；第三个默认将注册有效期限制为一天，另加 30 秒宽限期。如果在线状态对运维至关重要，仍可将连接信号与基于超时的[数据缺失规则](../concepts/event-processing.md)配对；它按静默触发，不受在线状态显示影响。
+三个设置分别是：平台代理的 `brokerPresence.reconcileSeconds`、Sparkplug 的 `presence.probeSeconds`、LwM2M 的 `maxLifetimeSeconds`。第一个默认五分钟，第二个默认三十分钟，因为询问 Sparkplug 节点需要一次完整 rebirth；第三个默认将注册有效期限制为一天，另加 30 秒宽限期。如果在线状态对运维至关重要，请将连接信号与基于超时的[数据缺失规则](../concepts/event-processing.md)配对；它按静默触发，不受在线状态显示影响。
 
 ### 恢复推断在线状态 {#demoting-a-device}
 
@@ -107,7 +107,7 @@ Sparkplug 和 LwM2M 使用各自适配器的时钟生成标记。原生 MQTT 使
 - **冻结在线。** 重新进入不活跃清扫，在真实最近活动十分钟后标记离线。
 - **冻结离线。** 指令不再被暂扣。暂扣条件是设备为 ASSERTED *且*非活动，因此 INFERRED 设备可以派发指令。定期复查暂扣集合的轮次会在几分钟内释放积压，下次读数使设备重新显示在线。应及时修复，因为暂扣指令计入[每租户上限](../concepts/commands.md#held-command-ceiling)，来源离去导致离线卡住的设备，最终可能使同租户健康设备也无法入队。
 
-降级有两条路径：来源释放自己的设备，或运营方代替已离去来源释放设备。
+降级有两条路径：来源释放自己的设备，或运营方手动释放这些设备。
 
 #### 来源关闭时自动释放 {#a-source-releases-its-own-devices-when-it-is-switched-off}
 
@@ -226,7 +226,7 @@ SenML 在 LwM2M 1.1 才引入。仅支持 1.0 的设备可注册、维持会话�
 
 此类设备可以注册、保持会话、正确更新在线状态并接受 Read/Write/Execute 指令，但不会产生任何测量值，也不会明确报错，读数只是始终不出现。
 
-应检查 **`observe_establish_refused_total`**。DeviceChain 在 Observe 请求中要求 SenML-JSON，所以合规的 1.0 客户端用 `4.06 Not Acceptable` 拒绝 Observe，此后根本不发送通知。该拒绝在此计数，也是主要原因。设备的 `notify_unknown_content_format_total` 保持 **零**，因为它统计另一种情况：设备确实通知，但格式适配器无法解码。
+应检查 **`observe_establish_refused_total`**。DeviceChain 在 Observe 请求中要求 SenML-JSON，所以合规的 1.0 客户端用 `4.06 Not Acceptable` 拒绝 Observe，此后根本不发送通知。该拒绝在此计数，也是主要原因。设备的 `notify_unknown_content_format_total` 保持 **零**，因为它统计另一种情况：设备确实发送了通知，但其内容格式是本适配器无法解码的。
 
 ### 观察限制 {#observation-limits}
 
@@ -469,10 +469,10 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | 设置 | 默认值 | 作用 |
 |---|---|---|
 | `ingest.publishWindow` | `32` | 一个 Sparkplug 连接同时等待平台代理确认的消息数，范围 1 到 1024。超出范围或显式写 0，服务启动时即停止，不会被调整。发布速度不会超过该数值除以一次确认耗时（窗口为 32 时，每个连接约每秒 2,800 条）。固定设置，启动时读取，对所有来源相同。**Pod 突然停止时，发布窗口和重试队列中的消息都可能丢失。**主机是 clean-session 客户端，一取走消息就向你的代理确认，而代理不会向已重启的主机重新投递，因此突然停止的 Pod 会丢失已取走但尚未存储的消息：每个连接最多一个窗口的在途消息，另加等待重试的消息。默认窗口下，重试队列通常最多有 32 条消息，但**无论窗口多大，队列都能容纳 2,048 条**。新的主实例通过 rebirth 恢复各节点的在线状态和指标当前值，但不会恢复期间丢失的读数。边缘节点的存储转发覆盖主机离线的时段，不覆盖已经投递给随后崩溃的主机的消息。可观察 `devicechain_<area>_jetstream_publish_window_full_seconds_total{suffix="inbound-events", writer="sparkplug"}`：速率接近 1 表示窗口是发布的瓶颈。 |
-| `presence.probeSeconds` | `1800` | 已连接主机重新检查其 ASSERTED 设备存活的间隔。每个间隔一次，平台认为已连接、但上一个间隔内没有任何产出的每个设备所属节点都会被要求 rebirth；应答窗口（`presence.probeWindowSeconds`）后仍静默的设备标记离线。节点分散在整个间隔内，各自在固定位置被询问，而不是同时询问。只对静默设备判定超时。设备的消息也计入所属节点，但只要有一台设备静默，就可能触发该节点所有设备的 rebirth。每次询问都会让该节点重新发送全部指标值，并为其每个设备记录一次新的连接；参见[设备卡在在线状态](#a-device-that-reads-online-and-is-not)中关于开销的说明。这正是捕获代理从未投递的死亡证书（主机保持连接时）的机制；参见[设备卡在在线状态](#a-device-that-reads-online-and-is-not)。未设置或 0 表示 1800。写入低于 60 的值会在启动时停止服务，不会被调整。没有关闭开关：对周期性 rebirth 代价高的设备群应将其设长。固定设置，启动时读取，对所有来源相同。 |
+| `presence.probeSeconds` | `1800` | 已连接主机重新检查其 ASSERTED 设备存活的间隔。每个间隔一次，平台认为已连接、但上一个间隔内没有任何产出的每个设备所属节点都会被要求 rebirth；应答窗口（`presence.probeWindowSeconds`）后仍静默的设备标记离线。节点分散在整个间隔内，各自在固定位置被询问，而不是同时询问。只对静默设备判定超时。设备的消息也计入所属节点，但只要有一台设备静默，就会触发该节点所有设备的 rebirth。每次询问都会让该节点重新发送全部指标值，并为其每个设备记录一次新的连接；参见[设备卡在在线状态](#a-device-that-reads-online-and-is-not)中关于开销的说明。这正是捕获代理从未投递的死亡证书（主机保持连接时）的机制；参见[设备卡在在线状态](#a-device-that-reads-online-and-is-not)。未设置或 0 表示 1800。写入低于 60 的值会在启动时停止服务，不会被调整。没有关闭开关：对周期性 rebirth 代价高的设备群应将其设长。固定设置，启动时读取，对所有来源相同。 |
 | `presence.probeWindowSeconds` | `10` | 探测要求节点 rebirth 后，等待其自身及每个设备 birth 应答的时长，超时后将未收到消息的设备标记离线。连接时运行的探测同样适用。比该值更慢的节点，其设备会被标记离线，直到 birth 到达后自动恢复在线，因此慢速链路上的大型节点应调大此值。未设置或 0 表示 10。写入低于 5 的值，或不小于 `presence.probeSeconds` 的值，会在启动时停止服务，不会被调整。固定设置，启动时读取，对所有来源相同。 |
 
-**单事件读数限制通过拆分执行。** 此路径的[每事件读数上限](../guides/connecting-a-device.md#how-much-one-message-may-carry)拆分消息，而不是拒绝。包含数千指标的 DDATA 可能拆成多个事件。只有已解析出名称且获准接入的数值读数才会存储，各自需要行写入、状态更新和共享引擎上的规则评估。拆分限制单个事件，限额限制每秒读数。单条消息同样有上限：16,384 个指标。超过上限的消息不存储任何读数，其指标计入 `samples_skipped_total{reason="oversize"}`，服务记录一条指明主题的警告日志。该消息仍计入会话，因此超过上限的 birth 仍会连接节点并声明其别名，节点之后的 DATA 照常读取。应在边缘节点限制每次发布指标数。
+**单事件读数限制通过拆分执行。** 此路径的[每事件读数上限](../guides/connecting-a-device.md#how-much-one-message-may-carry)拆分消息，而不是拒绝。包含数千指标的 DDATA 可能拆成多个事件。每个已解析出名称且获准接入的数值读数都会单独写入一行、更新一次状态，并在所有租户共享的检测引擎上进行一次规则评估。拆分限制单个事件，限额限制每秒读数。单条消息同样有上限：16,384 个指标。超过上限的消息不存储任何读数，其指标计入 `samples_skipped_total{reason="oversize"}`，服务记录一条指明主题的警告日志。该消息仍计入会话，因此超过上限的 birth 仍会连接节点并声明其别名，节点之后的 DATA 照常读取。应在边缘节点限制每次发布指标数。
 
 [租户生命周期门控](./tenant-deletion.md)仍适用。删除中租户流量与其他路径一样拒绝，计入 `tenant_deleted_dropped_total`。
 
@@ -864,7 +864,7 @@ Chart 为 sparkplug-ingest 和 lwm2m-ingest 附带十三条告警规则，见[�
 | `rebirth_enqueued_total` / `rebirth_dropped_total` | 会话状态机请求的 rebirth，以及发布队列已满而未接收的数量。丢弃属于延迟信号，不等于终止失败：节点下一窗口会重新请求。但持续丢弃表示请求速度超过发布速度。结合只统计实际发上线路、受发布能力而非需求限制的 `rebirth_requests_total`：**丢弃且请求量升至稳定上限**表示扇出超过健康发布者能力；**丢弃且请求量平线**表示发布本身卡住，应检查代理连接。 |
 | `unknown_device_dropped_total` | 关闭自动注册时，无对应设备身份的流量。 |
 | `decode_errors_total` | 格式错误载荷。 |
-| `ingest_failures_total` | 已接受消息的读数，或 birth/death 声明的连接转换被丢弃，以及在线状态协调产生但无法存储的断开批次。读数在平台背压时立即丢弃；其他情况在重试耗尽后（设备管理或代理不可达，或平台代理未确认发布），等待重试的发布队列已满时，或连接关闭期间丢弃。拆分为多事件的消息，其中部分事件可能已存储。clean-session 主机没有重投递，因此这些内容均丢失。供给 `SparkplugIngestDroppingData`。 |
+| `ingest_failures_total` | 已接受消息的读数，或 birth/death 声明的连接和断开转换被丢弃，以及在线状态协调产生但无法存储的断开批次。读数在平台背压时立即丢弃；其他情况在重试耗尽后（设备管理或代理不可达，或平台代理未确认发布），等待重试的发布队列已满时，或连接关闭期间丢弃。拆分为多事件的消息，其中部分事件可能已存储。clean-session 主机没有重投递，因此这些内容均丢失。供给 `SparkplugIngestDroppingData`。 |
 | `ingest_drops_total` | 按摄取被放弃的原因拆分的 `ingest_failures_total`，原因在 `reason` 中：`backpressure`（平台因某个读取方落后而拒绝；不重试）、`retry_exhausted`（重试预算用尽后 device-management 或平台消息代理仍不可达）、`queue_full`（等待重试的发布队列已满）、`shutdown`（连接或领导任期正在结束）、`no_publisher` 和 `unplaced`（租户没有有效的分片组放置；不重试，也不是背压，因此不会触发 `SparkplugIngestBackpressureDropping`）。每次丢弃恰好计入一个原因，并计入保持不变的 `ingest_failures_total`。每个原因自启动起即以 0 导出。供 `SparkplugIngestBackpressureDropping` 使用。 |
 | `ingest_samples_shed_total` | 租户超过接入限额而丢弃的 DATA 读数，表示发送量超过层级允许值。 |
 | `tenant_deleted_dropped_total` | 租户正在删除而拒绝的流量。 |

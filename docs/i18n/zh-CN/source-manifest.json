@@ -135,8 +135,8 @@
       "translationSha256": "b9e2dea2a944580e7725c3eb47f6769f1251dbdce968261468e30011eb6a0b02"
     },
     "deployment/edge-services.md": {
-      "sourceSha256": "cccd1915a904b49f5b510d396987873d5f548e87087de83ad3e6c1de82db074a",
-      "translationSha256": "b5a5d159919f399e059c4011604e6f90beaa8a0a8e1d0ebd6133956999c15d7b"
+      "sourceSha256": "577722631b304c7678619864bc2ca992648467b58598286b87855644d9b0bff1",
+      "translationSha256": "2f9b52ac1870b0e77f3c93e8fb35869a4e83773400ac2589664c972ec8802ac0"
     },
     "deployment/fleet-manager.md": {
       "sourceSha256": "1fda8f6cec148faa48ff61af390c0cc7a20b78522287e5c42f9df23dc3b0c977",
@@ -407,8 +407,8 @@
       "translationSha256": "e34a5193130caa3ef7e1ba8d9fc927ec719c5fa6d011322fea5b249fdf43240d"
     },
     "reference/transport-matrix.md": {
-      "sourceSha256": "5c324f2c51f38fca0a23bdccf8911b9e16bab866c7f006cda899e6521105c781",
-      "translationSha256": "d3abe280a1dcb1b8ec07f1757a3a90febd1a5265b4dfc4dbd1a20250f029ca3c"
+      "sourceSha256": "45398b72e36aa8b37495cd9768f68f51e852543aa98bd0ccb419fe471512a1a1",
+      "translationSha256": "b6bc073c92d169f30d298e618bff6da9900f8d788a647f2ced0e786314551239"
     },
     "user-guide/administering-the-instance.md": {
       "sourceSha256": "ce6001fd2564c37527f36f855b3bb99d363e60778f3108f8b9ec52cfd56afd97",
@@ -527,8 +527,8 @@
       "translationSha256": "4e03b6154ea06ddffa36c93f093ad555c920bfc49aa8f98c028dcb8c1a6eb2f1"
     },
     "why-devicechain.md": {
-      "sourceSha256": "feef60b7a6e60847b4e43fb3e75d4a8b174e84e65606426e7deb9edd3521af43",
-      "translationSha256": "72db5e454a2ba66aacb38708dd87664af4188ab67f8c03e50d2441a79243f6dd"
+      "sourceSha256": "02d164a1b6aad92900ba313f23cdfb43a61053f9396afe95096044c2c2d43c7f",
+      "translationSha256": "8f5aa05f7f8d70b3ffc3e9e72f81fc63619128d61d9f2d1ad14a7a39b5a5c3c5"
     }
   }
 }

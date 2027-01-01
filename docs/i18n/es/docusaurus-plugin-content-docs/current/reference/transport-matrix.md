@@ -411,7 +411,7 @@ del inquilino. El dispositivo nunca se conecta a DeviceChain.
   Un envío no confirmado informa de la aceptación en la cola. Uno confirmado espera la confirmación
   del dispositivo. Un envío por webhook requiere que el dispositivo tenga el alias `lorawan.deveui`; uno confirmado requiere además `{{correlationId}}` en las plantillas del conector y una confirmación coincidente. Con el adaptador deshabilitado,
   un comando a un dispositivo que informó por última vez mediante una integración se acepta
-  y falla en el siguiente barrido con `COMMAND_TRANSPORT_UNSUPPORTED`; el fallo es definitivo.
+  y falla en el siguiente barrido de entrega con `COMMAND_TRANSPORT_UNSUPPORTED`, en lugar de esperar hasta caducar; el fallo es definitivo.
   Con el adaptador habilitado, este rechaza como no enviado un comando para una integración sin
   enlace utilizable al servidor de red. Un dispositivo que nunca informó no tiene transporte
   registrado: sus comandos se envían y caducan hasta que informe por primera vez. Se registra
