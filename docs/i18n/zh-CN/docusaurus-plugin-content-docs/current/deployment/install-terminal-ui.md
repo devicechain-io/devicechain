@@ -202,7 +202,7 @@ dcctl 退出时会恢复终端并输出简短摘要，其中包括运行结果�
 dcctl install local --ui=plain --yes
 ```
 
-使用安装命令的默认设置时，只要通过管道或其他方式重定向 stdin、stdout 或 stderr，就会自动使用纯文本输出。`--ui=tui` 与 `--yes` 一起使用时会显示无需回答提示的进度屏幕，适合手动观察无人值守的安装。要通过脚本执行 `dcctl setup local` 的两个步骤，请分别运行 `dcctl install` 和 `dcctl bootstrap`。
+使用安装命令的默认设置时，只要通过管道或其他方式重定向 stdin、stdout 或 stderr，就会自动使用纯文本输出。`--ui=tui` 与 `--yes` 一起使用时会显示无需回答提示的进度屏幕，适合手动观察无人值守的安装。`dcctl setup local` 不提供纯文本模式。要通过脚本执行 `dcctl setup local` 的两个步骤，请分别运行 `dcctl install` 和 `dcctl bootstrap`。
 
 ## 实例：`dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
