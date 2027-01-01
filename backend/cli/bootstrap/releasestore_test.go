@@ -23,7 +23,7 @@ import (
 // the chart to grow before anybody's install fails.
 const maxReleaseRecordBytes = 900_000
 
-// slimStore is release storage as helmActionConfig builds it, over a fake cluster.
+// slimStore is release storage as releaseActionConfig builds it, over a fake cluster.
 func slimStore() (*action.Configuration, *fake.Clientset) {
 	client := fake.NewSimpleClientset()
 	cfg := &action.Configuration{Releases: storage.Init(driver.NewSecrets(client.CoreV1().Secrets(helmReleaseNamespace)))}
@@ -115,7 +115,7 @@ func TestStoredReleasesLeaveOutOnlyTheChartFiles(t *testing.T) {
 }
 
 // TestHelmActionConfigStoresSlimReleases pins the wiring: every instance release dcctl writes
-// goes through this configuration.
+// goes through releaseActionConfig, which helmActionConfig and helmInstall share.
 func TestHelmActionConfigStoresSlimReleases(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
 	const kubeconfig = `apiVersion: v1
