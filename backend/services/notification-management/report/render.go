@@ -19,11 +19,12 @@ import (
 
 // Letter is what surrounds the figures in an email.
 type Letter struct {
-	Report string // the report's name
-	Owner  string // whose rights it was read with, and who can take a recipient off it
-	Test   bool   // sent to its sender by hand, not on its schedule
-	Late   bool   // sent well after it was due
-	NoPDF  string // why no PDF is attached, for a report that should have one
+	Report    string // the report's name
+	Owner     string // whose rights it was read with, and who can take a recipient off it
+	Test      bool   // sent to its sender by hand, not on its schedule
+	Late      bool   // sent well after it was due
+	AttachCSV bool   // include the numeric intervals for each widget
+	NoPDF     string // why no PDF is attached, for a report that should have one
 }
 
 // Email is a rendered report.
@@ -34,9 +35,26 @@ const instant = "2 Jan 2006 15:04 MST"
 // maxPDFBytes is far below what mail servers take, and far above what a report comes to.
 const maxPDFBytes = 5 << 20
 
-// Compose writes the email with the PDF attached. A report whose PDF cannot be made goes out
+// Compose writes the email with the requested attachments. A report whose PDF cannot be made goes out
 // without it, and says so: the figures matter more than the drawing.
 func Compose(content *Content, letter Letter) (Email, error) {
+	out, err := composePDF(content, letter)
+	if err != nil || !letter.AttachCSV {
+		return out, err
+	}
+	files, err := EncodeCSV(content)
+	switch {
+	case err != nil:
+		out.OmitCSV(err.Error())
+	case len(files) == 0:
+		out.OmitCSV("there are no numeric intervals in this period")
+	default:
+		out.CSV = files
+	}
+	return out, nil
+}
+
+func composePDF(content *Content, letter Letter) (Email, error) {
 	if len(content.Rows) == 0 {
 		return Render(content, letter)
 	}

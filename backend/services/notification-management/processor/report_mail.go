@@ -65,6 +65,22 @@ func (m *ReportMailer) Mail(ctx context.Context, channel *model.NotificationChan
 
 // buildReportEmail writes the message: the same report as text and as HTML.
 func buildReportEmail(from, to string, email model.ReportEmail) ([]byte, error) {
+	const maxMessageBytes = 10 << 20
+	raw, err := encodeReportEmail(from, to, email)
+	if err != nil || len(email.CSV) == 0 || len(raw) <= maxMessageBytes {
+		return raw, err
+	}
+
+	// Headers vary by recipient. Drop the entire set before SMTP, on this copy only.
+	email.OmitCSV("the email would exceed 10 MiB")
+	raw, err = encodeReportEmail(from, to, email)
+	if err == nil && len(raw) > maxMessageBytes {
+		return nil, fmt.Errorf("report email exceeds 10 MiB even without CSV")
+	}
+	return raw, err
+}
+
+func encodeReportEmail(from, to string, email model.ReportEmail) ([]byte, error) {
 	var body bytes.Buffer
 	parts := multipart.NewWriter(&body)
 	for _, part := range []struct{ kind, content string }{{"text/plain", email.Text}, {"text/html", email.HTML}} {
@@ -86,9 +102,9 @@ func buildReportEmail(from, to string, email model.ReportEmail) ([]byte, error) 
 		return nil, err
 	}
 	kind := "multipart/alternative; boundary=" + parts.Boundary()
-	if len(email.PDF) > 0 {
+	if len(email.PDF) > 0 || len(email.CSV) > 0 {
 		var err error
-		if kind, body, err = attachPDF(kind, body.Bytes(), email); err != nil {
+		if kind, body, err = attachReportFiles(kind, body.Bytes(), email); err != nil {
 			return nil, err
 		}
 	}
@@ -111,8 +127,8 @@ func buildReportEmail(from, to string, email model.ReportEmail) ([]byte, error) 
 	return out.Bytes(), nil
 }
 
-// attachPDF puts the message body of the given kind and the report's PDF side by side.
-func attachPDF(kind string, message []byte, email model.ReportEmail) (string, bytes.Buffer, error) {
+// attachReportFiles puts the alternative bodies first, then the PDF and CSV files.
+func attachReportFiles(kind string, message []byte, email model.ReportEmail) (string, bytes.Buffer, error) {
 	var body bytes.Buffer
 	parts := multipart.NewWriter(&body)
 	w, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}})
@@ -122,14 +138,13 @@ func attachPDF(kind string, message []byte, email model.ReportEmail) (string, by
 	if _, err := w.Write(message); err != nil {
 		return "", body, err
 	}
-	w, err = parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/pdf"}, "Content-Transfer-Encoding": {"base64"},
-		"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": email.PDFName})}})
-	if err != nil {
-		return "", body, err
+	if len(email.PDF) > 0 {
+		if err := writeReportFile(parts, "application/pdf", email.PDFName, email.PDF); err != nil {
+			return "", body, err
+		}
 	}
-	const perLine = 57 // bytes, which make 76 characters
-	for chunk := range slices.Chunk(email.PDF, perLine) {
-		if _, err := fmt.Fprintf(w, "%s\r\n", base64.StdEncoding.EncodeToString(chunk)); err != nil {
+	for _, file := range email.CSV {
+		if err := writeReportFile(parts, "text/csv; charset=utf-8", file.Name, file.Data); err != nil {
 			return "", body, err
 		}
 	}
@@ -138,4 +153,19 @@ func attachPDF(kind string, message []byte, email model.ReportEmail) (string, by
 		return "", body, err
 	}
 	return "multipart/mixed; boundary=" + parts.Boundary(), body, nil
+}
+
+func writeReportFile(parts *multipart.Writer, kind, name string, data []byte) error {
+	w, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {kind}, "Content-Transfer-Encoding": {"base64"},
+		"Content-Disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": name})}})
+	if err != nil {
+		return err
+	}
+	const perLine = 57 // bytes, which make 76 characters
+	for chunk := range slices.Chunk(data, perLine) {
+		if _, err := fmt.Fprintf(w, "%s\r\n", base64.StdEncoding.EncodeToString(chunk)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

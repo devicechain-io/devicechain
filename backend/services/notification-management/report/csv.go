@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/devicechain-io/dc-notification-management/model"
 )
 
 const (
@@ -37,10 +39,7 @@ var (
 )
 
 // CSVFile is one widget's complete interval table, including the UTF-8 BOM.
-type CSVFile struct {
-	Name string
-	Data []byte
-}
+type CSVFile = model.ReportCSVFile
 
 type intervalRow struct {
 	row   *Row
