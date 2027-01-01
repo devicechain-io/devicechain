@@ -85,7 +85,8 @@ Kubernetes 会重试。持久消费者从上次确认的位置继续消费。仅
 | 结果 | 消息的去向 |
 | --- | --- |
 | `ok` | 已处理。 |
-| `invalid` | 到达时即被丢弃：无法读取、没有租户，或因内容被拒绝。 |
+| `invalid` | 服务可能会丢弃缺少租户的消息。如果能识别租户，服务可能会将无法解析的事件发送到 `failed-events`。 |
+| `unwanted` | 服务拒绝了消息，例如因为设备已停用。 |
 | `failed` | 已放弃并记录为死信，或记录到 `failed-events` 流。 |
 | `dropped` | 最后一次投递后放弃，且有意不记录，因为它本应更新的内容可以重建。 |
 | `retry` | 处理因可能消失的原因失败，留待再次投递。 |
@@ -97,7 +98,7 @@ Kubernetes 会重试。持久消费者从上次确认的位置继续消费。仅
 
 ## 日志 {#logs}
 
-每个服务将结构化 JSON 日志写到 stderr，每行一个对象。每行携带来源 `instance` 和 `area`；Pod 仅服务单租户时还携带 `tenant`，日志管道无需解析消息文本即可筛选。
+默认情况下，服务将结构化 JSON 日志写到 stderr，每行一个对象。将 `DC_LOG_CONSOLE` 设为任意非空值即可使用控制台格式。每条日志携带来源 `instance` 和 `area`；Pod 仅服务单租户时还携带 `tenant`，日志管道无需解析消息文本即可筛选。
 
 ### 日志级别 {#the-log-level}
 
@@ -182,7 +183,7 @@ dcctl install local \
 dcctl upgrade local my-instance --alert-webhook https://hooks.example.com/services/T000/B000/YYYY
 ```
 
-- **所有告警都会发送**，包括 `critical`、`warning` 和 `info`。同一告警、同一命名空间下，`critical` 会抑制 `warning`。
+- **`critical` 告警会同时抑制同名且同一命名空间下的 `warning` 和 `info` 告警。** 生成的路由会丢弃 `InfoInhibitor`。`Watchdog` 只发往它专用的 webhook，未配置时会被丢弃。
 - **URL 和 SMTP 密码保存在 Secret 中**（`monitoring` 命名空间里的 `dc-alertmanager-config`），而不是你本机的基础设施状态里。实例只记录存在哪几种接收器。
 - **只要指定任意一个 `--alert-*` 参数，就会重新声明全部路由。**单独使用 `--alert-email` 会移除之前设置的 webhook。不带任何 `--alert-*` 参数的运行会保持路由不变，因此为了修改其他内容而重新运行 `dcctl install` 不会撤销它。`--clear-alert-routing` 用于移除路由。
 - **`dcctl upgrade` 只能修改已由 `dcctl install` 准备好的集群。**由早期版本安装的集群需要先运行一次 `dcctl install`，使用与之前相同的参数再加上告警参数。它会就地应用集群前置组件。
@@ -207,7 +208,7 @@ Watchdog 每分钟发送一次到它专用的接收器，绝不会发送到真�
 
 ## 登录 Grafana {#signing-in-to-grafana}
 
-Grafana 使用自己的**管理员登录**。Grafana 没有与 DeviceChain 登录集成：无论是 DeviceChain 密码，还是已连接的身份提供商（参见[单点登录](../concepts/single-sign-on.md)），都不能用来登录 Grafana。
+默认情况下，使用 Grafana 自己的**管理员登录**。如果集群为 Grafana 配置了 DeviceChain OAuth（`monitoring_grafana_oauth_enabled`），你也可以使用 DeviceChain [单点登录](../concepts/single-sign-on.md)。只有带有 `sudo` 声明的账号才能通过这种方式登录。
 
 指标为实例级且跨租户，因此 Grafana 是*运营方*界面，不向租户用户开放。租户通过控制台和仪表盘查看自身数据，不通过 Grafana。
 
@@ -236,8 +237,9 @@ kubectl -n monitoring get secret dc-grafana-admin -o jsonpath='{.data.admin-pass
 因此 Secret 可能写着 Grafana 从未见过的新密码。主动轮换需执行全部三步：
 
 ```bash
+# 使用安装集群时的提供商和参数。此示例在默认本地集群上重新生成 Secret。
 kubectl -n monitoring delete secret dc-grafana-admin
-dcctl install <the flags the cluster was installed with>   # a missing Secret is minted afresh
+dcctl install local
 kubectl -n monitoring rollout restart deployment/kube-prometheus-stack-grafana
 ```
 
@@ -262,7 +264,7 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 | `MqttCaptureGapSuspected` | warning | 在故障开放模式下，过去 15 分钟内一次有计量覆盖的 MQTT 捕获流主节点选举得出了大于零的保守下界。 | 在 Ingest 中查看估算值和计量覆盖情况。检查捕获流的主节点与仲裁状态，以及代理的日志、CPU 和存储。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入从 MQTT 消息存储读取，可避免这种捕获缺口。 |
 | `MqttCaptureGapUnestimated` | warning | 过去 15 分钟内记录的一次故障开放模式下的 MQTT 捕获事件在结束时没有得到估算：捕获缺口在 20 秒内没有稳定（`recovery_timeout`，通常是变更期间代理过载），选举前没有检查点（`no_checkpoint`），采样器在设备持续发布期间失去对主节点变更的观测且持续时间超出可估算范围（`advisory_interrupted`，代理断开连接或采样器交接），变更稳定后，在覆盖至少 10 秒的滑动窗口内，最新一次读取和至少三分之二的读取显示缺口超过该事件的上界与容差之和（`deficit_grew`），变更之后的读取使缺口低于变更前的检查点，且低出的幅度超过了捕获延迟此前的波动范围，说明捕获在该检查点时已严重落后，这些读取无法界定丢失（`recovery_unusable`），或者期间某个流发生了变化。捕获遗漏的已确认事件数量未知，且可能很大。 | 在 Ingest 中查看观测到的缺口，它既不是下界也不是上界。检查代理 CPU、捕获流的主节点与仲裁状态，并核对设备与事件窗口内已存储的事件。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入可避免这种捕获缺口。 |
 | `JetStreamReaderForeignDropped` | warning | 过去 15 分钟内，设备捕获读取器丢弃了存放在它不读取的 subject 下的消息（`devicechain_*_jetstream_reader_foreign_dropped_total`）。代理把整个捕获流交给该读取器，读取器只保留设备发布遥测所用的 subject。设备的发布不会以其他 subject 落入其中，因此被丢弃的消息是经由别的途径写入该流的，最可能是另一个流上的推送消费者，其投递 subject 是某个设备遥测 subject。没有任何消息被转发，也没有缺失任何设备事件。请找出该推送消费者（在每个流上执行 `nats consumer ls`）以及创建它的登录凭据。event-sources 会记录它丢弃的第一条消息的 subject 和序号。 |
-| `FailedEventsSustained` | warning | 同一原因的事件被拒绝或无法存储的速率持续 15 分钟超过每秒一条。这可能是单个设备以该速率发送，也可能是许多设备同时失败。 | `reason` 标签给出原因。在控制台打开**摄取失败（Ingest failures）**（或查询 `failedEvents`）查看受影响的设备和平台的说明：`unauthenticated` 表示许多设备的凭据错误或缺失，`device_not_found` 表示设备从未注册或发送了错误的令牌，`not_gateway_child` 表示网关为不属于它的设备发布，`api_call_failed` 表示某个平台服务故障。不会重新发送任何内容：修复原因后，设备的下一批事件即被接受。参见[为什么我的设备数据没有出现](../guides/why-isnt-my-data-showing-up.md)。 |
+| `FailedEventsSustained` | warning | 同一原因的事件被拒绝或无法存储的速率持续 15 分钟超过每秒一条。这可能是单个设备以该速率发送，也可能是许多设备同时失败。 | `reason` 标签给出原因。在控制台打开**Ingest failures**（数据接收失败）或查询 `failedEvents`，查看受影响的设备和平台的说明：`unauthenticated` 表示许多设备的凭据错误或缺失，`device_not_found` 表示设备从未注册或发送了错误的令牌，`not_gateway_child` 表示网关为不属于它的设备发布，`api_call_failed` 表示某个平台服务故障。系统不会自动重新发送任何事件：请先修复问题，以便平台接收设备后续发送的事件。如果已启用重放，你可以在此页面重放符合条件的事件。参见[为什么我的设备数据没有出现](../guides/why-isnt-my-data-showing-up.md)。 |
 | `JetStreamStreamNearFull` | info | 保存运营方记录而非供服务处理消息的流，字节或消息占用超过 80% 持续十分钟，包括 `failed-decode`、`failed-events`、`connector-dispatch.dead`、`max-deliveries`，以及用户管理未报告读取时的 `dead-letters`。无人处理这些记录，满后会丢弃尚未查看的内容。服务读取的流不在此范围，因为通常保留一周历史、常接近上限，改监控消费者。 | 找到填满原因：拒绝载荷的解码器、解析/存储失败事件、目标拒绝所有发送的连接器。`dead-letters` 检查用户管理是否运行。仅在需要更长保留时提高上限。kube-prometheus-stack 默认 Alertmanager 抑制 `info`，要接收需明确路由。 `failed-events` 由失败事件索引（event-management）读取，因此只要该读取方在上报，此告警就不再覆盖它，改由 `JetStreamDurableUnreadNearFull` 监视该读取方的积压。 |
 | `JetStreamDurableLostUnread` | critical | 消费者越过读取前已被移除的消息，这些消息从未处理。 | 租户正在删除时属预期，因为删除移除了未读内容。否则是消费者落后时流已满：容量不足，或消费慢于生产。 在开启了 [MQTT 故障关闭确认](#mqtt-fail-closed)的实例上，捕获流的 durable 不会触发此告警，因为该流丢弃的副本是可跳过的；其他 durable 仍会触发。 |
 | `JetStreamDurableStalledBehindStream` | critical | 消费者至少两分钟未获得消息，流却已丢弃它前面的消息。仍在读取的慢消费者不触发，其损失由 `JetStreamDurableLostUnread` 报告。 | 服务仍运行才能报告，但消费者不读取。检查处理是否卡在数据库等依赖，或 Pod 等待就绪。无法快速修复时，提高流上限以停止丢弃。 |
@@ -301,7 +303,7 @@ Ingest 将其显示为没有估算的事件，并触发 `MqttCaptureGapUnestimat
 
 每个服务还为读写的每个流导出 **`devicechain_<area>_jetstream_stream_sink{stream}`**，运营方记录流为 1，其他为 0。`JetStreamStreamNearFull` 仅在该值为 1 时读取填充率。
 
-前两项在服务创建消费者读取器时即以 0 存在，比率首次采样才出现。各副本报告同一消费者、统计同一损失，应用 `max` 合并，不用 `sum`。Pod 重启重置计数器，应使用 `increase()` 或 `rate()`。每个 Pod 从自身首次采样计量，因此所有读取服务 Pod 同时重启期间越过的损失可能未计。服务没有运行 Pod 时不报告这些序列，逐消费者告警无法触发，由 Pod 健康告警覆盖。
+前两项在服务创建消费者读取器时即以 0 存在，比率首次采样才出现。各副本报告同一消费者、统计同一损失，应用 `max` 合并，不用 `sum`。Pod 重启重置计数器，应使用 `increase()` 或 `rate()`。每个 Pod 从自身首次采样计量，因此所有读取服务 Pod 同时重启期间越过的损失可能未计。读取服务的所有 Pod 都停机时，丢失和停滞告警收不到新样本。检查 Pod 的健康状况。如果 Prometheus 仍在抓取代理指标，积压告警仍可触发。
 
 ## 消费者持续落后 {#consumer-backlog}
 
@@ -310,7 +312,7 @@ Ingest 将其显示为没有估算的事件，并触发 `MqttCaptureGapUnestimat
 - **`devicechain_<area>_jetstream_consumer_pending_messages{stream, durable}`**：流中尚未交给消费者的消息。
 - **`devicechain_<area>_jetstream_consumer_ack_pending_messages{stream, durable}`**：已交付但尚未确认的消息。
 
-两项在启动后的首次采样出现，无法读取消费者时再次消失。序列缺失表示“未测量”，绝不表示“没有等待”。各副本报告同一消费者，以 `max` 合并。突发期间积压增长又减少正常，告警针对持续积压。另一个副本持续报告时，单个 Pod 重启不会重置十五分钟告警；单副本重启则在新首次采样前移除序列，十五分钟重新计时，因此积压下反复重启可能永不触发，同时监控重启计数。
+两项在启动后的首次采样出现，无法读取消费者时再次消失。序列缺失表示“未测量”，绝不表示“没有等待”。各副本报告同一消费者，以 `max` 合并。突发期间积压增长又减少正常，告警针对持续积压。读取服务停止上报时，`JetStreamDurableFallingBehind` 会改用代理的待处理消息数。只要同一流、同一消费者的待处理消息数持续超过 10,000 条，15 分钟的计时就会继续。也要留意 Pod 的重启次数。
 
 | 告警 | 严重程度 | 含义 | 处理 |
 | --- | --- | --- | --- |
@@ -419,7 +421,7 @@ dcctl upgrade local my-instance --values runway.yaml
 ```bash
 kubectl -n dci-my-instance delete statefulset dc-nats --cascade=orphan
 kubectl -n dci-my-instance get pvc          # 然后把代理每个卷声明的请求大小改为新值
-kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests":{"storage":"36Gi"}}}}'
+kubectl -n dci-my-instance patch pvc dc-nats-js-dc-nats-0 -p '{"spec":{"resources":{"requests":{"storage":"36Gi"}}}}'
 ```
 
 请修改代理的每一个卷声明（`dc-nats-js-dc-nats-0`、`-1` 等，每台服务器一个），然后再次运行 `dcctl upgrade`。StatefulSet 已被删除而其卷声明仍在时，升级会从卷声明读取新的大小（取其中最小的一个，因此尚未修改的卷声明会显示为未扩容），按该大小在仍在运行的服务器周围重建 StatefulSet，并据此推导代理的文件存储上限。只要有卷声明仍在扩容，或存在但未就绪的服务器，升级就会拒绝执行，且不做任何更改；请等 `kubectl get pvc,pods` 稳定后再次运行。完全消失的服务器（StatefulSet 被移除后被删除或驱逐）不会阻止升级：除重建的 StatefulSet 外没有任何东西会启动它。当所有卷声明仍是代理上次运行时的大小时，升级同样会拒绝执行并列出低于最大值的卷声明，因为只有大小发生变化（即“扩容”）时才会重建 StatefulSet。该步骤需要允许扩容的 StorageClass。
@@ -518,7 +520,7 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 
 ## 投递次数耗尽的消息 {#max-delivery-records}
 
-五次未确认投递后，代理停止交付。最后一次确认窗口结束后，下次拉取消费者时才发布通知，因此服务停机时要等恢复。平台流 `max-deliveries` 捕获通知，各服务将自己的通知转为 `no-outcome` 死信，可用 `dcctl dead-letters list` 查看。该流为工作队列，已记录通知删除，健康实例应为空。`devicechain_<area>_max_delivery_records_total{stream,outcome}` 说明各通知处理结果。
+五次未确认投递后，代理停止交付。最后一次确认窗口结束后，下次拉取消费者时才发布通知，因此服务停机时要等恢复。平台流 `max-deliveries` 捕获通知，各服务将自己的通知转为 `no-outcome` 死信。将 `DC_EMAIL` 和 `DC_PASSWORD` 设为你的运维账号邮箱和密码，运行 `dcctl dead-letters list --email "$DC_EMAIL" --password "$DC_PASSWORD" -o json` 查看原因。该流为工作队列，已记录通知删除，健康实例应为空。`devicechain_<area>_max_delivery_records_total{stream,outcome}` 说明各通知处理结果。
 
 记录器在确认第一个通知之前，会先把它转交给没有投递次数上限的第二个消费者，因此写入死信时数据库或代理发生故障，通知会保持等待并不断重试，直到死信写入成功。记录器不再有最后一次尝试。结果 `lost` 仍保留在计数器中，新 Pod 不再产生它；升级滚动期间，上一版本的 Pod 仍可能产生它。
 
@@ -568,7 +570,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 | --- | --- | --- | --- |
 | `TenantsMeteredAtPlatformDefault` | warning | `job` 服务因用户管理不可达或失败，连续十五分钟按默认限额计量。高于默认的租户提前丢弃，低于默认的租户被允许超额。 | 检查用户管理运行及服务能否访问。 |
 | `RateLimiterOverflowInUse` | warning | HTTP 连续十分钟让无法确认的租户名字使用共享额度。大量未确认名字通常是虚构租户请求。 | 检查 HTTP 接入发送者，参见[无法确认的租户名称](../concepts/governance.md#unconfirmed-tenants)。 |
-| `ReactShedLettersOverBudget` | warning | 检测引擎连续十分钟丢弃动作快于逐条记录，超额每租户每分钟汇总一封死信，租户明显超过对外限额。 | 用 `dcctl dead-letters` 的 `shed` 原因找到租户，检查规则；合法流量可提高限额，参见[对外治理](../concepts/outbound-connectors.md#governance)。 |
+| `ReactShedLettersOverBudget` | warning | 检测引擎连续十分钟丢弃动作快于逐条记录，超额每租户每分钟汇总一封死信，租户明显超过对外限额。 | 运行 `dcctl dead-letters list --email "$DC_EMAIL" --password "$DC_PASSWORD" -o json`，按原因 `shed` 找到租户，检查规则；合法流量可提高限额，参见[对外治理](../concepts/outbound-connectors.md#governance)。 |
 | `RateMeteringClockFallback` | warning | `job` 服务连续一小时因缺失触发时间，按代理或到达时间计量，重启追赶可能误作洪峰。触发时间晚于承载消息的代理时间也按代理时间计量，但记为 `capped`，不触发，因为这是时钟差而非缺失。 | 确认事件处理和对外连接器使用同一版本。 |
 | `ConnectorDispatchRateLimited` | warning | 对外连接器连续十五分钟因租户速率超限丢弃投递。检测引擎按同一时间线先行计量，因此这些请求一端允许、另一端拒绝。单纯租户超限触发的是检测引擎 `ReactConnectorEgressShedding`，不是此告警。 | 检查两服务默认 `outboundCallsPerSecond`、`outboundBurst` 一致，以及任一服务是否触发 `TenantsMeteredAtPlatformDefault`。失败重试在连接器端再次计量，也应检查失败目标。因此单租户接近限额且目标持续失败也能单独触发，故仅 warning。丢弃投递记录为 `rate_limited` 死信。 |
 
@@ -580,7 +582,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 - `RateMeteringClockFallback`：`devicechain_<area>_rate_clock_fallback_total{source}`，来源为 `append`、`capped` 或 `now`，忽略 `capped`。
 - `ConnectorDispatchRateLimited`：`devicechain_outboundconnectors_connector_dispatch_total` 的 `rate_limited` 结果。
 
-该投递指标仅为 `rate_limited` 告警。其他失败结果属于租户自身配置，例如失败 webhook 或平台拒绝访问的目标，已进入死信并可用 `dcctl dead-letters` 查看，不呼叫运营方。
+该投递指标仅为 `rate_limited` 告警。其他失败结果属于租户自身配置，例如失败 webhook 或平台拒绝访问的目标，已进入死信并可用 `dcctl dead-letters list --email "$DC_EMAIL" --password "$DC_PASSWORD"` 查看，不呼叫运营方。
 
 ## 事件解析 {#event-resolution}
 
@@ -619,7 +621,7 @@ kube-state-metrics 本身因节点失效等原因移动期间的重启，只要�
 | `capture.publishWindow` | `1024` | 单个 Pod 同时等待代理确认的事件数，范围 1 到 1024。超出范围（包括 0）时服务启动即失败，不会自动调整。接入速度不会超过该数值除以一次确认所需时间。在空闲的复制代理上一次确认约需 8 到 11 毫秒，但在负载较高的代理上实测约为 70 毫秒，此时 512 会把单个 Pod 限制在约每秒 7,100 个事件，而 MQTT 设备发布得更快，捕获流随之写满。超过 1024 时请增加副本。当 `devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}` 每秒增长接近一秒时应调高。窗口中的每个事件连同其来源的设备消息都保留在内存中，直到被确认，因此内存增长量为窗口大小乘以一个事件与一个源消息的大小：普通负载下 1024 约为几 MiB。Pod 崩溃后，这些源消息会在消费者确认等待期后重新投递，并以相同消息 ID 再次发布，流会识别出重复（见 `jetstream_publish_duplicates_total`）。固定设置，启动时读取。 |
 | `brokerPresence.publishWindow` | `128` | 单个 Pod 同时等待代理确认的在线状态转换数，范围 1 到 1024。超出范围（包括 0）时服务启动即失败，不会自动调整。代理在线状态读取器过去会等待每次确认后才处理下一个连接或断开，因此每个主题每秒只能处理约 88 次转换（复制的代理上每次约 11 毫秒），一个副本重连 10,000 台设备约需两分钟；设为 128 后约为每秒 11,000 次。N 台设备重连约需 N 乘以一次确认耗时再除以该值，并分摊到各副本：设为 128 时，10,000 台设备约需一秒。可观察 `devicechain_eventsources_jetstream_publish_window_full_seconds_total{suffix="inbound-events", writer="presence"}`：速率接近 1 表示该窗口是在线状态读取的瓶颈。代理不会确认或重新投递连接通知，所以该值同时是丢失上限：Pod 崩溃时，已接收但尚未确认的转换最多丢失这么多，另加仍在等待读取的通知，由对账在下一轮恢复（见下文）。无法写入的转换不会被悄悄丢弃：会记录日志并计入 `devicechain_eventsources_presence_events_failed_total`，连接写入失败的设备不会唤醒其暂存的命令。固定设置，启动时读取。 |
 
-这样丢失的转换由下一轮对账修复：对账会比较代理上的实时连接与已存储的状态。每个副本每隔 `brokerPresence.reconcileSeconds`（默认 300）运行一轮，启动时也运行一次。因此最坏情况下，连接通知丢失的设备会在最多一个间隔（默认五分钟）加上一轮对账耗时内**显示离线而实际在线**；断开通知丢失的设备则在同样时长内显示在线。替换 Pod 启动后立即运行第一轮。默认值取 128 而不是接入写入器的 512，是因为在线状态以与设备规模相当的突发到达，而非稳定流：128 已能在约一秒内处理 10,000 台设备的重连，更大的窗口只会增加 Pod 在突发中途崩溃时留给对账的量，却不会让重连明显更快。
+这样丢失的转换由下一轮对账修复：对账会比较代理上的实时连接与已存储的状态。每个副本每隔 `brokerPresence.reconcileSeconds`（默认 300）运行一轮，启动时也运行一次。因此最坏情况下，连接通知丢失的设备会在最多一个间隔（默认五分钟）加上一轮对账耗时内**显示离线而实际在线**；断开通知丢失的设备则在同样时长内显示在线。替换 Pod 启动后立即运行第一轮。在线状态的默认窗口为 128，`capture.publishWindow` 默认为 1024，`resolution.publishWindow` 默认为 512。在线状态的变化可能在短时间内波及整个设备群。128 已能在约一秒内处理 10,000 台设备的重连，更大的窗口只会增加 Pod 在突发中途崩溃时留给对账的量，却不会让重连明显更快。
 
 在线状态转换持续十分钟写入事件流失败（`devicechain_eventsources_presence_events_failed_total` 上升）时，`BrokerPresenceLosingTransitions`（warning）触发。每条转换在下一轮对账前都处于丢失状态，期间设备可能在线却显示离线。应检查平台的消息代理，并在 event-sources 日志中查找 `Failed to emit a broker presence transition`，其中注明每台设备。读取器停止期间到达的转换不计入，因此滚动重启不会触发该告警，单次突发也会自行消退。
 
@@ -915,8 +917,9 @@ UPDATE "event-management".calculated_backfills
 
 ## 维护轮次 {#maintenance-passes}
 
-多个服务按定时器运行清扫、协调或调度任务，以自身名字 `devicechain_<area>_<task>_…` 导出三项：
+多个服务定期运行清扫、协调或调度任务。每项任务以 `devicechain_<area>_<task>_…` 为前缀导出四项指标。单独设置了预期成功间隔的任务还会导出 `<task>_expected_success_interval_seconds`。
 
+- **`<task>_pass_interval_seconds`**：每轮任务的计划间隔（秒）。
 - **`<task>_passes_total{outcome}`**：按结果统计轮次。
 - **`<task>_pass_duration_seconds`**：轮次时长，`skipped` 不计时。
 - **`<task>_last_success_timestamp_seconds`**：最近执行工作（`complete` 或 `partial`）的 Unix 时间。首次之前为 NaN，因此 `time() - X > threshold` 不会误报刚启动 Pod。
@@ -1016,12 +1019,12 @@ chart 覆盖链条各环节：
 四条告警覆盖升级没有送达而无人察觉的状态：设备只是不再上报，第一个发现的往往是在问为什么一批设备
 还停留在旧版本的人。它们只存在于运行 update-management 区域的实例上。背后的计数器见
 [指标参考](./metrics-reference.md#update-management)。这些计数器都不带租户标签，因此每条告警都是整个实例
-范围的；控制台的“更新”页面会显示具体的租户和发布。阈值是推理得出而非实测，并且每条都有单元测试从
+范围的。请在每个租户的控制台打开 **Updates**（更新）→ **Rollouts**（更新推出），查看名称和状态。阈值是推理得出而非实测，并且每条都有单元测试从
 两个方向验证。
 
 | 告警 | 严重级别 | 含义 | 处理方式 |
 | --- | --- | --- | --- |
-| `UpdateDownloadsNotConfigured` | warning | 持续 15 分钟，设备请求下载，但每个请求都因 `updates.downloadBaseUrl` 未配置而被拒绝。已分配的升级无法获取，而且没有其他东西会显示这一点：分配被创建后一直没有进展，直到截止时间。 | 对于仅使用 chart 的实例，请将 `functionalAreas.update-management.config.updates.downloadBaseUrl` 设为设备访问 update-management 的公开 URL，或不设置，让 Helm 根据公开 ingress 推导；只有被设为空字符串或实例没有 ingress 时它才为空。对于由 `dcctl` 管理的实例，请检查实例已声明的公开主机和 ingress：`dcctl --values` 会拒绝直接覆盖下载 URL。待处理的分配会在每台设备下一次重试时继续。如果下载是有意关闭的，请取消这些待处理的分配。 |
+| `UpdateDownloadsNotConfigured` | warning | 连续 15 分钟内，每次检查时，过去 15 分钟里都至少有一次下载请求因未配置 `updates.downloadBaseUrl` 而被拒绝。只要缺少该地址，所有设备都无法下载已分配的升级。分配创建后会一直停滞到截止时间。 | 对于仅使用 chart 的实例，请将 `functionalAreas.update-management.config.updates.downloadBaseUrl` 设为设备访问 update-management 的公开 URL，或不设置，让 Helm 根据公开 ingress 推导；只有被设为空字符串或实例没有 ingress 时它才为空。对于由 `dcctl` 管理的实例，请检查实例已声明的公开主机和 ingress：`dcctl --values` 会拒绝直接覆盖下载 URL。待处理的分配会在每台设备下一次重试时继续。如果下载是有意关闭的，请取消这些待处理的分配。 |
 | `UpdateReportsMostlyRefused` | warning | 持续 15 分钟，且窗口内至少有 20 条报告，设备发送的进度报告中超过四分之一因重复、过期或迟到之外的原因被拒绝：摘要与目标不符、组件错误、序号回退、报告冲突。清单报告不计入，因为没有任何分配的设备重新连接时，按设计会得到 `UNKNOWN_ASSIGNMENT` 或 `UNCONFIRMED`。这是设备端的缺陷，通常是某个构建在整批设备上误报。 | 按 `verdict` 查看 `update_reports_total`，找出占主导的拒绝原因，再查看 update-management 日志，其中会指出设备和尝试。排查期间暂停向该批设备推送的发布。 |
 | `UpdateRolloutStepsFailing` | warning | 持续 15 分钟，发布驱动不断失败并把步骤留给下一轮。分组发布显示为运行中，却没有向新设备分发，而失败阈值暂停无济于事，因为它统计的是设备失败。 | 原因包括：步骤期间的数据库错误、制品上无法读取的兼容配置文档，或 device-management 不可达、未为 update-management 配置。`update_rollout_step_failures_total` 的 `stage` 标签区分步骤失败（`step`）与查询运行中发布失败（`list`）；update-management 日志会指出失败的步骤。 |
 | `UpdateAttemptsGoingUnknown` | warning | 最近 30 分钟内，有五次或更多尝试因设备在安装或重启期间停止上报而转为 `UNKNOWN`。升级可能已应用，也可能没有。少量属正常；成批出现说明设备同时出问题，常见原因是镜像有缺陷。阈值 5 是绝对计数，而非设备总量的占比；请按设备规模调整规则。 | 暂停发布。检查受影响的设备是否重新上报，因为它们的清单会解决该尝试；对始终不上报的设备，用 `abandonUnknownUpdate` 决定。 |
@@ -1051,7 +1054,7 @@ chart 覆盖链条各环节：
 | `TokenAudienceWouldReject` | info | 至少一小时内，某个服务收到的请求所带访问令牌绑定到了它所提供资源之外的资源，且该资源不是已注册的 MCP 资源。这些请求之所以照常处理，只是因为实例设置了 `observe` (v1.2/v1.3)。默认的 `enforce` 会以 `401` 拒绝它们。 | 在该服务的日志中找到客户端：一条有限频的警告 `Token audience is not accepted by this plane`，带有 `client_id`、`tenant`、`plane`、`audience`、`sub_kind` 和令牌的 `aud`。让客户端改为申请它所调用资源的令牌，或不绑定任何资源。每个 Pod 对每个入口、受众和客户端的组合每分钟最多写一行，`suppressed` 统计被压下的行数。第一方令牌的 `client_id` 为空。 |
 | `OAuthResourceWouldReject` | info | 至少一小时内，授权服务器收到的令牌请求或授权请求指定了本实例不提供的资源。这些请求之所以照常处理，只是因为实例设置了 `observe` (v1.2/v1.3)。默认的 `enforce` 会以 `invalid_target` 拒绝它们，刷新则返回 `invalid_grant`。 | 在 `user-management` 的日志中找到客户端：一条有限频的警告 `OAuth resource is not one this instance serves`，带有 `client_id`、`tenant`、`grant`、`resource_class` 和所申请的 `resource`。`sender_authenticated=false` 表示请求是在登录之前到达授权端点的，因此 `client_id` 只是发送方自称的值。让客户端省略该资源，或改用本实例提供的资源。如果该资源是你自己的服务，请把它列入 `externalResources`。 |
 
-已弃用的 `client_credentials` 请求在 `user-management` 的日志中有它自己的警告 `A client_credentials request named a resource without a scope`，带有客户端和租户，但没有告警。参见[服务账号](../user-guide/service-accounts.md#binding-a-token-to-a-resource)。
+已通过身份验证的 `client_credentials` 请求如果指定了资源却未提供作用域，服务器会返回 `invalid_scope`。查看 `devicechain_usermanagement_oauth_unscoped_client_credentials_total{verdict="rejected"}` 了解拒绝次数。此情况没有告警。参见[服务账号](../user-guide/service-accounts.md#binding-a-token-to-a-resource)。
 
 ## 设备自注册 {#self-registration-alerts}
 
