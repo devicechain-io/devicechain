@@ -4,11 +4,16 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/devicechain-io/dc-device-management/internal/roomindex"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -68,41 +73,125 @@ func visibleBuildingSpaces(tx *gorm.DB, token string) *gorm.DB {
 	}
 	return q.Joins(`JOIN buildings b ON b.tenant_id = building_spaces.tenant_id AND b.id = building_spaces.building_id
 		AND b.published_version = building_spaces.version`).
-		Where("b.token = ? AND building_spaces.outline_mm IS NOT NULL", token)
+		Where("b.token = ?", token)
 }
 
-// BuildingView projects only indexed geometry and live, independently
-// authorized devices. Both statements read one snapshot, and a pin is returned
-// only in a room the first statement showed this caller.
+type roomKey struct{ floor, space string }
+
+type visibleRoom struct {
+	Name     string
+	Version  int32
+	FloorKey string
+	Area     string
+	ShownRoomOutline
+	FloorOrder int64
+	OriginXMm  int64
+	OriginYMm  int64
+}
+
+// Query membership first, even for an old publication with no outlines.
+// Only the matcher and a missing index need the document. Reach it through
+// the same visible rows in the caller's snapshot.
+func visibleRooms(tx *gorm.DB, token string, match bool) ([]visibleRoom, *buildingPlan, error) {
+	var rooms []visibleRoom
+	err := visibleBuildingSpaces(tx, token).Select(`b.name, building_spaces.version, building_spaces.floor_key, building_spaces.space_key,
+		building_spaces.floor_order, building_spaces.origin_x_mm, building_spaces.origin_y_mm,
+		COALESCE(areas.token, '') AS area, building_spaces.outline_mm AS outline`).Find(&rooms).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(rooms) == 0 {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	missing := slices.ContainsFunc(rooms, func(r visibleRoom) bool { return r.Outline == "" })
+	var plan *buildingPlan
+	if match || missing {
+		var row struct{ Document []byte }
+		if err := visibleBuildingSpaces(tx, token).
+			Joins(`JOIN building_versions v ON v.tenant_id = b.tenant_id AND v.building_id = b.id AND v.version = b.published_version`).
+			Select("v.document").Take(&row).Error; err != nil {
+			return nil, nil, err
+		}
+		plan, _, err = readBuildingDocument(row.Document, true)
+		if err != nil {
+			// Validation errors can name hidden rooms.
+			return nil, nil, errors.New("invalid published plan")
+		}
+	}
+	if missing {
+		if err := completeVisibleRooms(rooms, plan, tx.Dialector.Name() == "postgres"); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	// Rank only the floors that survived scope, after filling any missing orders.
+	slices.SortFunc(rooms, func(a, b visibleRoom) int {
+		if a.FloorOrder != b.FloorOrder {
+			return cmp.Compare(a.FloorOrder, b.FloorOrder)
+		}
+		return cmp.Compare(a.SpaceKey, b.SpaceKey)
+	})
+	floor := 0
+	for i := range rooms {
+		if i == 0 || rooms[i].FloorOrder != rooms[i-1].FloorOrder {
+			floor++
+		}
+		rooms[i].Floor = floor
+	}
+	return rooms, plan, nil
+}
+
+// A pre-index publisher still pins the floor, room and Area. Use the immutable
+// plan only for geometry, never for membership or the identity of an Area.
+func completeVisibleRooms(rooms []visibleRoom, plan *buildingPlan, postgres bool) error {
+	missing := make(map[roomKey]*visibleRoom)
+	for i := range rooms {
+		r := &rooms[i]
+		if r.Outline == "" {
+			missing[roomKey{r.FloorKey, r.SpaceKey}] = r
+		}
+	}
+	for _, floor := range plan.Floors {
+		for _, room := range floor.Rooms {
+			key := roomKey{floor.Key, room.Key}
+			r := missing[key]
+			if r == nil {
+				continue
+			}
+			origin, outline, err := roomindex.Local(room.Polygon)
+			if err != nil {
+				return err
+			}
+			r.FloorOrder = int64(floor.Order)
+			r.OriginXMm, r.OriginYMm = origin[0], origin[1]
+			r.Outline = string(outline)
+			if postgres {
+				// Match jsonb's rendering of integer pairs for the scoped version digest.
+				r.Outline = strings.ReplaceAll(r.Outline, ",", ", ")
+			}
+			delete(missing, key)
+		}
+	}
+	if len(missing) != 0 {
+		return errors.New("visible room missing from published plan")
+	}
+	return nil
+}
+
+// BuildingView projects authorized rooms and independently authorized devices.
+// The room set and pins share a snapshot, and only visible rooms receive pins.
 func (api *Api) BuildingView(ctx context.Context, token string) (*BuildingView, error) {
 	if _, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) {
 		return nil, core.ErrNoTenant
 	}
 	var view BuildingView
 	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
-		var rooms []struct {
-			Name     string
-			Version  int32
-			FloorKey string
-			Area     string
-			ShownRoomOutline
-			OriginXMm int64
-			OriginYMm int64
-		}
-		err := visibleBuildingSpaces(tx, token).Select(`b.name, building_spaces.version, building_spaces.floor_key, building_spaces.space_key,
-			building_spaces.origin_x_mm, building_spaces.origin_y_mm,
-			COALESCE(areas.token, '') AS area, building_spaces.outline_mm AS outline,
-			DENSE_RANK() OVER (ORDER BY building_spaces.floor_order) AS floor`).
-			Order("floor, building_spaces.space_key").Find(&rooms).Error
+		rooms, _, err := visibleRooms(tx, token, false)
 		if err != nil {
 			return err
 		}
-		if len(rooms) == 0 {
-			return gorm.ErrRecordNotFound
-		}
 		view.Token, view.Name = token, rooms[0].Name
 		view.Rooms = make([]BuildingViewRoom, len(rooms))
-		type roomKey struct{ floor, space string }
 		type shown struct {
 			room *BuildingViewRoom
 			x, y int64
