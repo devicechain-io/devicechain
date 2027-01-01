@@ -6,6 +6,7 @@ package natsauth
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -149,12 +150,9 @@ func TestDeviceGrantRejectsPlainWebSocket(t *testing.T) {
 	b.checkCallout(t, "mqtt", b.id)
 	for _, path := range []string{"/", "/other", "/mqtt/"} {
 		t.Run(path, func(t *testing.T) {
-			nc, err := nats.Connect(b.WebsocketURL()+path, nats.NoReconnect(), nats.UserInfo(downlinkDeviceUser, downlinkPassword))
-			if nc != nil {
-				nc.Close()
-			}
-			b.checkCallout(t, "websocket", "")
-			require.ErrorIs(t, err, nats.ErrAuthorization)
+			requirePlainRefused(t, b.WebsocketURL()+path, downlinkDeviceUser, downlinkPassword, func() {
+				b.checkCallout(t, "websocket", "")
+			})
 		})
 	}
 }
@@ -170,11 +168,7 @@ func TestMQTTWebSocketCredentialBoundary(t *testing.T) {
 	// An exempt platform login has STANDARD and MQTT, neither WebSocket type.
 	svc := b.options(b.ws).SetUsername(ServiceUser).SetPassword("svc").SetClientID("service")
 	require.ErrorIs(t, mqtt.WaitTokenTimeout(mqtt.NewClient(svc).Connect(), downlinkWait), packets.ErrorRefusedNotAuthorised)
-	nc, err := nats.Connect(b.WebsocketURL(), nats.NoReconnect(), nats.UserInfo(ServiceUser, "svc"))
-	if nc != nil {
-		nc.Close()
-	}
-	require.ErrorIs(t, err, nats.ErrAuthorization)
+	requirePlainRefused(t, b.WebsocketURL(), ServiceUser, "svc", func() {})
 	require.Empty(t, b.requests)
 }
 
@@ -364,4 +358,25 @@ func TestMQTTWebSocketSharedLimit(t *testing.T) {
 	ws.Disconnect(250)
 	require.Eventually(t, func() bool { return b.NumClients() == 2 }, downlinkWait, 10*time.Millisecond)
 	serviceConn(t, b.Server)
+}
+
+// requirePlainRefused connects a plain NATS client until it reads the broker's refusal. The
+// broker closes the socket right after refusing, so a client still writing can meet the closed
+// socket before the message. A connection that is accepted fails at once.
+func requirePlainRefused(t *testing.T, url, user, password string, check func()) {
+	t.Helper()
+	var err error
+	for range 50 {
+		var nc *nats.Conn
+		nc, err = nats.Connect(url, nats.NoReconnect(), nats.UserInfo(user, password))
+		if nc != nil {
+			nc.Close()
+		}
+		require.Error(t, err)
+		check()
+		if errors.Is(err, nats.ErrAuthorization) {
+			return
+		}
+	}
+	require.ErrorIs(t, err, nats.ErrAuthorization)
 }
