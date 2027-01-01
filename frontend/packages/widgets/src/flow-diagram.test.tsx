@@ -6,7 +6,7 @@ import {
   addWidget, parseDashboardDefinition, UNKNOWN_WIDGET_TYPE, type DatasourceSelector, type TimeRangeState, type WidgetDataSource,
 } from '@devicechain/dashboards';
 import { createWidgetRegistry, WidgetTimeRangeProvider, WidgetTimeZoneProvider } from '@devicechain/widget-sdk';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ConnectedWidget } from './connected-widget';
@@ -83,6 +83,32 @@ it('marks a part with a silence, and does not call the rest unaccounted for cert
   expect(screen.getByText('Library: readings for 50% of the time range.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Show as chart' }));
   expect(kinds()).toEqual(['known', 'known', 'open', 'rest']);
+});
+
+it('fits the drawing to the space left after the hint and coverage note wrap', async () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(el: Element) { observers.set(el, this.callback); }
+    disconnect() {}
+  });
+  try {
+    mount(source({ main: 1000, pool: 600, library: { total: 300, minutes: 30 } }));
+    const region = await screen.findByRole('region', { name: 'Main' });
+    expect(screen.getByText('Library: readings for 50% of the time range.')).toBeTruthy();
+    expect(screen.getByText(words.hint)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show as table' })).toBeTruthy();
+
+    // Only the chart region shrinks. The outer widget stays the same size.
+    for (const height of [180, 96]) {
+      act(() => {
+        observers.get(region)?.([{ target: region, contentRect: { width: 280, height } } as ResizeObserverEntry], {} as ResizeObserver);
+      });
+      expect(region.querySelector('svg')?.getAttribute('height')).toBe(String(height));
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('keeps a part that cannot be read, or has no readings, in the diagram', async () => {
