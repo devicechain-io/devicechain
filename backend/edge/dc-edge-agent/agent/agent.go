@@ -347,7 +347,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.streamEpoch = epoch
 
-	if a.cfg.IndustrialReads {
+	if a.cfg.IndustrialReads.Enabled {
 		a.uplink.config = a.newGatewayConfig()
 	}
 
@@ -488,7 +488,7 @@ func (a *Agent) serve(parent context.Context, onReady func()) error {
 		}
 	}
 
-	if a.cfg.IndustrialReads {
+	if a.cfg.IndustrialReads.Enabled {
 		join := a.startGatewayConfig(ctx)
 		defer join()
 		defer stop()
