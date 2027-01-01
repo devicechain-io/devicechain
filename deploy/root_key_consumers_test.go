@@ -70,6 +70,9 @@ func TestRootKeyConsumersAreMounted(t *testing.T) {
 		t.Fatalf("the scan found %v, which lacks user-management, the area that seals the signing key: the pattern no longer finds root-key use", consumers)
 	}
 	for _, area := range consumers {
+		if area == "event-management" {
+			continue // Only while Parquet export is on: TestParquetExportPodOnly checks both renders.
+		}
 		if !rootKeyAreaExpectations[area] {
 			t.Errorf("%s reads the instance root key, but the chart does not mount it there: add it to devicechain.areasUsingRootKey and rootKeyAreaExpectations", area)
 		}

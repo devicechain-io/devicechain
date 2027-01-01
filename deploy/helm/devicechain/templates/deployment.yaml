@@ -56,7 +56,9 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
 {{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
 {{- $issuer := and $enrol $claimReadinessCensus }}
-{{- $mountRootKey := has $area $rootKeyAreas }}
+{{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
+{{- $parquet := and (eq $area "event-management") (($areaCfg.parquetExport | default dict).enabled) }}
+{{- $mountRootKey := or (has $area $rootKeyAreas) $parquet }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
 Deployment mounts any. */}}
@@ -76,7 +78,6 @@ Deployment mounts any. */}}
 {{- if and (has "notification-management" $enabledAreas) (get $mintStamps "board-report") (has $area (list "notification-management" "user-management")) }}
 {{- $mintAreas = append $mintAreas "board-report" }}
 {{- end }}
-{{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{/*
 Mount the filesystem object-store volume (ADR-058) into this area only when it consumes the
 store (blobStorage.mountAreas), the filesystem backend is selected with a resolved path, and a
@@ -678,6 +679,12 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if eq $e.name "DC_PARQUET_EXPORT" }}
+            {{- fail "Remove DC_PARQUET_EXPORT from extraEnv and use functionalAreas.event-management.parquetExport.enabled." }}
+            {{- end }}
+            {{- if eq $e.name "DC_PARQUET_EXPORT_HOSTS" }}
+            {{- fail "Remove DC_PARQUET_EXPORT_HOSTS from extraEnv and use functionalAreas.event-management.parquetExport.hosts." }}
+            {{- end }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
             {{- end }}
@@ -735,6 +742,10 @@ spec:
             {{- /* Settings read by one service each. An extraEnv entry of the same name wins, so a
             release that already carries one keeps its value and gets no duplicate. */}}
             {{- $typedEnv := dict }}
+            {{- if $parquet }}
+            {{- $_ := set $typedEnv "DC_PARQUET_EXPORT" "true" }}
+            {{- $_ := set $typedEnv "DC_PARQUET_EXPORT_HOSTS" (join "," $areaCfg.parquetExport.hosts) }}
+            {{- end }}
             {{- if and (eq $area "device-management") (($root.Values.intentExecutionPreview | default dict).enabled) }}
             {{- $_ := set $typedEnv "DC_INTENT_EXECUTION_PREVIEW_ENABLED" "true" }}
             {{- end }}

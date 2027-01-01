@@ -14,6 +14,9 @@ import (
 // liveAveragesValue lets profiles with an average over a time window be published.
 const liveAveragesValue = "liveAveragesPreview.enabled"
 
+// parquetExportValue starts the Parquet export of stored readings.
+const parquetExportValue = "functionalAreas.event-management.parquetExport.enabled"
+
 type switchRelease struct {
 	path, first string
 }
@@ -21,6 +24,8 @@ type switchRelease struct {
 var switchReleases = []switchRelease{
 	// Older pods drop time-window averages without a trace.
 	{liveAveragesValue, "v2.2.0"},
+	// Every event-management pod must know the export before one of them starts it.
+	{parquetExportValue, "v2.3.0"},
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.
