@@ -2561,7 +2561,8 @@ loadbalancer), host, and brokerService (the broker Service's name). Every refusa
 render-time failure rather than a Service or route that quietly leaves the broker reachable some
 other way than the one asked for.
 
-Plaintext MQTT is never exposed off-cluster by this feature, so it refuses unless the broker's own
+Both transports use the same in-namespace broker. WebSocket TLS terminates at the Gateway.
+For native MQTT, plaintext is never exposed off-cluster, so it refuses unless the broker's own
 TLS is known to be on, and it fails CLOSED when that is not known. Where the answer comes from
 depends on who composes the instance config:
   - the chart does (no instance.existingSecret): the inline instance.config must say
@@ -2579,13 +2580,22 @@ depends on who composes the instance config:
 {{- end -}}
 {{- $host := $m.host | default "" -}}
 {{- $svc := "" -}}
-{{- if ne $mode "none" -}}
-{{- if not (regexMatch "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" $host) -}}
-{{- fail (printf "mqttExposure.host %q is not a fully-qualified lower-case DNS name. Devices verify the broker's certificate against the name they dial, and the Gateway routes by that name, so it is required whenever mqttExposure.mode is not none." $host) -}}
+{{- $ws := (.Values.mqttWebSocket | default dict).enabled -}}
+{{- $dnsName := "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" -}}
+{{- if $ws -}}
+{{- $ing := .Values.ingress | default dict -}}
+{{- if not (and $ing.enabled (eq $ing.controller "gateway") ($ing.tls | default dict).enabled (regexMatch $dnsName ($ing.host | default ""))) -}}
+{{- fail "mqttWebSocket.enabled needs an HTTPS Gateway. Set ingress.enabled and ingress.tls.enabled to true and give ingress.host the instance's full DNS name." -}}
 {{- end -}}
+{{- end -}}
+{{- if or $ws (ne $mode "none") -}}
 {{- $cfg := .Values.instance.config | default dict -}}
 {{- $infra := $cfg.infrastructure | default dict -}}
 {{- $nats := $infra.nats | default dict -}}
+{{- if ne $mode "none" -}}
+{{- if not (regexMatch $dnsName $host) -}}
+{{- fail (printf "mqttExposure.host %q is not a fully-qualified lower-case DNS name. Devices verify the broker's certificate against the name they dial, and the Gateway routes by that name, so it is required whenever mqttExposure.mode is not none." $host) -}}
+{{- end -}}
 {{- if .Values.instance.existingSecret -}}
 {{- if not (and (kindIs "bool" $m.brokerTLSConfirmed) $m.brokerTLSConfirmed) -}}
 {{- fail "mqttExposure.mode is not none, but nothing states that the broker's TLS is on: this release's instance configuration lives in the Secret named by instance.existingSecret, which the chart cannot read. Plaintext MQTT is never exposed outside the cluster. Set mqttExposure.brokerTLSConfirmed=true only if the broker terminates TLS, or leave mqttExposure.mode at none." -}}
@@ -2593,9 +2603,13 @@ depends on who composes the instance config:
 {{- else if not (and (kindIs "bool" ($nats.tls | default dict).enabled) ($nats.tls | default dict).enabled) -}}
 {{- fail "mqttExposure.mode is not none, but the broker's TLS is not on in instance.config.infrastructure.nats.tls.enabled. Plaintext MQTT is never exposed outside the cluster; turn the broker's TLS on or leave mqttExposure.mode at none." -}}
 {{- end -}}
+{{- end -}}
 {{- $parts := splitList "." ($nats.hostname | default "dc-nats") -}}
 {{- $svc = first $parts -}}
 {{- if and (gt (len $parts) 1) (ne (index $parts 1) (include "devicechain.instanceNamespace" .)) -}}
+{{- if eq $mode "none" -}}
+{{- fail (printf "mqttWebSocket.enabled needs a broker in the instance namespace %q." (include "devicechain.instanceNamespace" .)) -}}
+{{- end -}}
 {{- fail (printf "mqttExposure.mode is not none, but the broker runs in namespace %q and this instance's routes live in %q. A route cannot reach a Service in another namespace without a grant, and this chart renders none; expose a broker that runs in the instance's own namespace." (index $parts 1) (include "devicechain.instanceNamespace" .)) -}}
 {{- end -}}
 {{- end -}}
