@@ -366,7 +366,7 @@
           "cols": 6,
           "mode": "grid",
           "row": 4,
-          "rows": 6
+          "rows": 8
         }
       },
       "options": {
@@ -402,7 +402,7 @@
           "cols": 12,
           "mode": "grid",
           "row": 6,
-          "rows": 4
+          "rows": 6
         }
       },
       "options": {
@@ -422,7 +422,7 @@
           "col": 0,
           "cols": 8,
           "mode": "grid",
-          "row": 10,
+          "row": 12,
           "rows": 7
         }
       },
@@ -516,8 +516,8 @@
           "col": 8,
           "cols": 10,
           "mode": "grid",
-          "row": 10,
-          "rows": 7
+          "row": 12,
+          "rows": 5
         }
       },
       "options": {

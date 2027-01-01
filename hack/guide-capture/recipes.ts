@@ -13,8 +13,8 @@ import type { Page } from '@playwright/test';
 export interface Recipe {
   /** Stable kebab-case id: the image name (`{id}.{locale}.webp`) and the manifest key. */
   id: string;
-  /** Which signed-in identity shoots it: `tenant` (hero tenant admin), `widgets` (the widgetlab tenant's admin, dashboards chapter), `superuser` (skipped, loudly, without $DC_ADMIN_PASSWORD), `none` (the sign-in screens: the real form, no storage state), or `dash` (the /dash viewer, signed in as the widgetlab admin through its own form). */
-  session: 'tenant' | 'superuser' | 'widgets' | 'none' | 'dash';
+  /** Which signed-in identity shoots it: `tenant` (hero tenant admin), `widgets` (the widgetlab tenant's admin, dashboards chapter), `campus` and `site` (the campuspulse and sitepulse tenants' admins, for the boards only they publish), `superuser` (skipped, loudly, without $DC_ADMIN_PASSWORD), `none` (the sign-in screens: the real form, no storage state), or `dash` (the /dash viewer, signed in as the widgetlab admin through its own form). */
+  session: 'tenant' | 'superuser' | 'widgets' | 'campus' | 'site' | 'none' | 'dash';
   /** Which app's source carries the anchors: the console (default) or the /dash viewer (frontend/apps/dashboard/src). */
   app?: 'console' | 'dash';
   /** A taller (or wider) frame than the default 1440x900, for a screen that does not fit it. Same for every locale. */
@@ -231,6 +231,40 @@ function galleryBand(id: string, title: string, ready?: string): Recipe {
     sources: ['routes/dashboards/editor/DashboardWorkspace.tsx'],
   };
 }
+
+// One widget of a demo board in view mode, cropped to its own frame. The widget is named by the id
+// the board's author gave it (the renderer's data-widget box), so no translated text is selected on.
+function boardWidget(
+  id: string,
+  session: 'campus' | 'site',
+  board: string,
+  widget: string,
+  viewport: { width: number; height: number },
+  // What the widget must show before the shot, inside its own box, and how many of them.
+  ready: { selector: string; count: number },
+  then: (page: Page) => Promise<void> = async () => {},
+): Recipe {
+  const box = `[data-widget="${widget}"]`;
+  return {
+    id,
+    session,
+    route: `/dashboards/${board}`,
+    viewport,
+    setup: async (page) => {
+      await page.locator(box).scrollIntoViewIfNeeded({ timeout: 30_000 });
+      await page.locator(`${box} ${ready.selector}`).nth(ready.count - 1).waitFor({ state: 'attached', timeout: 60_000 });
+      await then?.(page);
+      await page.waitForTimeout(5000); // the drawing settles with no signal of its own
+    },
+    then,
+    anchor: '[data-shot="dashboard-edit"]',
+    clip: box,
+    minRows: { selector: `${box} ${ready.selector}`, count: ready.count },
+    sources: ['routes/dashboards/editor/DashboardWorkspace.tsx'],
+  };
+}
+
+const CAMPUS_FRAME = { width: 1440, height: 1600 };
 
 const PROFILE = 'routes/device-profiles/resource.tsx';
 const PROFILE_ROUTE = '/device-profiles/bp-thermostat-profile';
@@ -679,6 +713,20 @@ export const recipes: Recipe[] = [
   galleryBand('dashboard-stat-cards', 'Average temperature', '[data-stat="last"]'),
   galleryBand('dashboard-bar-pie', 'Latest readings'),
   galleryBand('dashboard-fleet-table', 'Sensors in the zone'),
+  // The widgets the widgetlab gallery does not carry, from the campuspulse and sitepulse demos.
+  // The main, the eight buildings and the part no meter accounts for. The campus board opens full
+  // page: the window is taller than the board, so its Exit full page button lies over no widget.
+  boardWidget('dashboards-flow-diagram', 'campus', 'cp-water', 'water-balance', CAMPUS_FRAME, { selector: 'g[data-flow]', count: 10 }),
+  boardWidget('dashboards-fleet-heat-map', 'campus', 'cp-water', 'water-heat', CAMPUS_FRAME, { selector: 'tbody tr', count: 8 }),
+  // Needs the sim started with --play-devices (bringup.sh), and enough time for one round of the
+  // haul road. The marker is moved part of the way along the path. Shot at the usual frame: the
+  // board is laid out to show the play controls there.
+  boardWidget('dashboards-trip-playback', 'site', 'sp-haul-truck', 'sp-trip', { width: 1440, height: 900 }, { selector: '[role="slider"]', count: 1 }, async (page) => {
+    const slider = page.locator('[data-widget="sp-trip"] [role="slider"]');
+    const size = await slider.boundingBox();
+    if (!size) throw new Error('dashboards-trip-playback: the time slider has no size');
+    await slider.click({ position: { x: size.width * 0.6, y: size.height / 2 } });
+  }),
   {
     id: 'dashboard-edit',
     viewport: { width: 1440, height: 1200 }, // the settings bar and enough of the canvas

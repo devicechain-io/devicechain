@@ -23,7 +23,7 @@
     }
   },
   "timeRange": {
-    "defaultSeconds": 3600
+    "defaultSeconds": 300
   },
   "title": "Haul truck",
   "widgets": [
@@ -43,7 +43,7 @@
           "cols": 8,
           "mode": "grid",
           "row": 0,
-          "rows": 8
+          "rows": 6
         }
       },
       "options": {
@@ -67,7 +67,7 @@
           "cols": 4,
           "mode": "grid",
           "row": 0,
-          "rows": 4
+          "rows": 3
         }
       },
       "options": {
@@ -90,8 +90,8 @@
           "col": 8,
           "cols": 4,
           "mode": "grid",
-          "row": 4,
-          "rows": 4
+          "row": 3,
+          "rows": 3
         }
       },
       "options": {
