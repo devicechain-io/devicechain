@@ -84,7 +84,7 @@ beforeEach(() => {
     PublishBuilding: () => { building = { ...building, publishedVersion: 4 }; return { publishBuilding: { version: 4 } }; },
     GeoFenceKinds: () => ({ geoFenceKinds: ['PRISM_3D'] }),
     GeoFenceByToken: ({ tokens }) => ({ geoFencesByToken: [{ id: '1', token: tokens[0], name: null, description: null, kind: 'PRISM_3D', geometry: zone(live, 'cold') }] }),
-    RoomOwner: ({ token }) => ({ geoFencesByToken: [{ roomOwner: token === COLD ? { buildingToken: 'hq', buildingName: 'Juniper House', roomName: 'Cold store', floorName: 'Ground floor' } : null }] }),
+    RoomOwner: ({ tokens: [token] }) => ({ geoFencesByToken: [{ token, roomOwner: token === COLD ? { buildingToken: 'hq', buildingName: 'Juniper House', roomKey: 'cold', roomName: 'Cold store', floorName: 'Ground floor' } : null }] }),
     LocalFrames: () => ({ localFrames: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } }),
   };
   setAuthTokenGetter(async () => 'ann');
@@ -166,6 +166,7 @@ it('without the right to read positions the actions are off and say why', async 
   show();
   expect((await button('Use Plant room in rules')).disabled).toBe(true);
   expect((await button('Stop using Cold store in rules')).disabled).toBe(true);
+  expect((await button('Create rule for Cold store')).disabled).toBe(true);
   expect(screen.getByText(/It needs the right to read all positions/)).toBeTruthy();
 });
 
@@ -585,10 +586,33 @@ it('a plan whose rooms could not be asked about, and which the server refuses fo
   expect(await screen.findByText(/^Nothing was published\. The draft changes a room/)).toBeTruthy();
 });
 
+it('opens a new rule by keyboard with the live fence in both condition and alarm key', async () => {
+  on.DeviceProfiles = () => ({ deviceProfiles: {
+    results: [{ token: 'tags', name: 'Badges' }], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 },
+  } });
+  show();
+  const create = await button('Create rule for Cold store');
+  await waitFor(() => expect(create.disabled).toBe(false));
+  create.focus();
+  fireEvent.click(create);
+  const picker = await screen.findByRole('button', { name: /Choose a profile/ });
+  fireEvent.click(picker);
+  await screen.findByText(/Badges/);
+  const search = within(await screen.findByRole('dialog', { name: 'Choose a profile' })).getByRole('textbox');
+  fireEvent.keyDown(search, { key: 'Enter' });
+  const next = await button('Create rule');
+  fireEvent.click(next);
+  expect((await screen.findByLabelText<HTMLTextAreaElement>(/^CEL expression/)).value).toBe('geo.inFence("' + COLD + '")');
+  expect(screen.getByLabelText<HTMLInputElement>(/^Alarm key/).value).toBe(COLD);
+  expect(calls('CreateDetectionRule')).toHaveLength(0);
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  await waitFor(() => expect(document.activeElement).toBe(create));
+});
+
 it('the geofence of a room names its building and offers no change', async () => {
   show(`/geofences/${COLD}`);
   expect(await screen.findByText('This geofence belongs to “Cold store, Ground floor” in Juniper House')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Open the building' }).getAttribute('href')).toBe('/buildings/hq');
+  expect(screen.getByRole('link', { name: 'Open the building' }).getAttribute('href')).toBe('/buildings/hq?room=cold');
   expect(screen.queryByRole('button', { name: /Delete|Save|Review/ })).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
 });

@@ -30,7 +30,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useMetricUnits } from '@/lib/hooks/use-metric-units';
 import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
-import { OriginatorLink, alarmDisplayName, formatAlarmValue, originatorLabel } from './alarmDisplay';
+import { OriginatorLink, AlarmRoom, alarmDisplayName, useAlarmRooms, formatAlarmValue, originatorLabel } from './alarmDisplay';
 import { useToast } from '@/components/ui/toast';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -312,6 +312,7 @@ export default function AlarmsPage() {
   const results: Alarm[] = data?.results ?? [];
   const { suppressions, historyMarks } = useSuppressions(results.map(a => a.token), data);
   const namesOf = useAlarmNames(results.map((a) => a.token), data);
+  const roomOf = useAlarmRooms(results, data);
   const unitOf = useMetricUnits(results.map((a) => (a.originatorType.toLowerCase() === 'device' ? a.originatorToken : null)));
   const selectable = results.filter(canAcknowledge);
   // What the bar acts on is the ticks that still belong to an acknowledgeable row: a live
@@ -480,6 +481,7 @@ export default function AlarmsPage() {
                   </DataTableCell>
                   <DataTableCell>
                     <div className="font-medium text-foreground">{alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName })}</div>
+                    <AlarmRoom owner={roomOf(a.alarmKey)} />
                     <div className="font-mono text-xs text-muted-foreground">{a.metricKey}</div>
                   </DataTableCell>
                   <DataTableCell className="text-right tabular-nums text-foreground">

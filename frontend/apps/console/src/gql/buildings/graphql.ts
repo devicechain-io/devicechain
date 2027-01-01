@@ -344,11 +344,11 @@ export type PublishBuildingRoomsMutationVariables = Exact<{
 export type PublishBuildingRoomsMutation = { publishBuilding: { version: number } };
 
 export type RoomOwnerQueryVariables = Exact<{
-  token: string;
+  tokens: Array<string> | string;
 }>;
 
 
-export type RoomOwnerQuery = { geoFencesByToken: Array<{ roomOwner: { buildingToken: string, buildingName: string, roomName: string, floorName: string } | null }> };
+export type RoomOwnerQuery = { geoFencesByToken: Array<{ token: string, roomOwner: { buildingToken: string, buildingName: string, roomKey: string, roomName: string, floorName: string } | null }> };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -736,11 +736,13 @@ export const PublishBuildingRoomsDocument = new TypedDocumentString(`
 }
     `) as unknown as TypedDocumentString<PublishBuildingRoomsMutation, PublishBuildingRoomsMutationVariables>;
 export const RoomOwnerDocument = new TypedDocumentString(`
-    query RoomOwner($token: String!) {
-  geoFencesByToken(tokens: [$token]) {
+    query RoomOwner($tokens: [String!]!) {
+  geoFencesByToken(tokens: $tokens) {
+    token
     roomOwner {
       buildingToken
       buildingName
+      roomKey
       roomName
       floorName
     }

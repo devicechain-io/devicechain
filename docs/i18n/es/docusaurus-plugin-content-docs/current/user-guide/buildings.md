@@ -202,6 +202,11 @@ Si no ves la lista que se describe aquí, publica antes el plano o consulta [Act
 | en la sala | `geo.inFence("room-0123456789abcdef")` |
 | en cualquier otro sitio, también en otra planta o fuera del edificio | `!geo.inFence("room-0123456789abcdef")` |
 
+**Crear regla**, junto a la sala, hace lo primero por ti: elige el perfil de dispositivo y se abre el formulario
+con la condición y la clave de alarma ya rellenas. Guarda la regla y después publica el perfil. La clave de alarma
+es el ID de la geocerca. Consérvala, porque da a la alarma un enlace a la sala, también si la sala cambia de nombre.
+Los miembros limitados a algunos clientes no ven ese enlace.
+
 Una regla así solo puede generar alarmas. Si además envía un comando o llama a otro sistema, se rechaza.
 
 La página de la geocerca dice *Esta geocerca pertenece a*, con la sala, la planta y el edificio. Allí no puedes

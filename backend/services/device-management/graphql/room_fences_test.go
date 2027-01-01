@@ -138,6 +138,49 @@ func TestRoomOwnerScoped(t *testing.T) {
 	})
 }
 
+// The alarm key is the fence token, including when a different room has taken the old name.
+func TestRoomAlarmAfterRename(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		res := serve(t, ctx, bindRoom, roomRequest(t, ctx, "b", ""))
+		requireServed(t, res, "bind upstairs")
+		key := res.data["bindRoomFence"].(map[string]any)["token"]
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		doc := strings.NewReplacer("Study", "Library", "Lab", "Study").Replace(string(b.Draft))
+		b, err = api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), doc)
+		require.NoError(t, err)
+		_, err = api.PublishBuilding(ctx, "hq", *gql.FormatTime(b.UpdatedAt), b.PlacementEpoch, "editor")
+		require.NoError(t, err)
+
+		const query = `query($keys:[String!]!){geoFencesByToken(tokens:$keys){
+			token roomOwner{buildingToken roomKey roomName floorName}}}`
+		page := serve(t, withAuthorities(ctx, auth.DeviceRead), query, map[string]any{"keys": []any{key}})
+		requireServed(t, page, "owner")
+		require.Equal(t, []any{map[string]any{"token": key, "roomOwner": map[string]any{
+			"buildingToken": "hq", "roomKey": "b", "roomName": "Library", "floorName": "Office",
+		}}}, page.data["geoFencesByToken"])
+	})
+}
+
+func TestRoomAlarmHiddenOwner(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		res := serve(t, ctx, bindRoom, roomRequest(t, ctx, "a", ""))
+		requireServed(t, res, "bind")
+		token := res.data["bindRoomFence"].(map[string]any)["token"].(string)
+		rows, err := (&SchemaResolver{}).GeoFencesByToken(ctx, struct{ Tokens []string }{[]string{token}})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		// Even a batch loaded under the author's rights must check the field's reader.
+		visible, err := rows[0].RoomOwner(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, visible)
+		limited := withAuthorities(ctx, auth.AlarmRead)
+		hidden, err := rows[0].RoomOwner(limited)
+		require.NoError(t, err)
+		require.Nil(t, hidden, "a reader without device access learned the building or room")
+	})
+}
+
 func TestRoomOwnerBatch(t *testing.T) {
 	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
 		var queries atomic.Int32

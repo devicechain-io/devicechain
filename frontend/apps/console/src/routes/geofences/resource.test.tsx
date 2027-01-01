@@ -58,7 +58,7 @@ describe('the owner of a geofence', () => {
     h.answers = {
       GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token }] }),
       BuildingsOn: () => ({ buildingsByToken: [] }),
-      RoomOwner: () => ({ geoFencesByToken: [{ roomOwner: { buildingToken: 'hq', buildingName: 'HQ', roomName: 'Store', floorName: 'Ground floor' } }] }),
+      RoomOwner: () => ({ geoFencesByToken: [{ token, roomOwner: { roomKey: 'store', buildingToken: 'hq', buildingName: 'HQ', roomName: 'Store', floorName: 'Ground floor' } }] }),
     };
   });
 

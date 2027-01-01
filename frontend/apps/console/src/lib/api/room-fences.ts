@@ -105,11 +105,13 @@ const PUBLISH_ROOMS = graphql(`
 
 // Apart from the geofence itself, which an older server must still show.
 const ROOM_OWNER = graphql(`
-  query RoomOwner($token: String!) {
-    geoFencesByToken(tokens: [$token]) {
+  query RoomOwner($tokens: [String!]!) {
+    geoFencesByToken(tokens: $tokens) {
+      token
       roomOwner {
         buildingToken
         buildingName
+        roomKey
         roomName
         floorName
       }
@@ -167,6 +169,12 @@ const confirmationOf = ({ roomKey: _, geometry: __, ...confirmation }: RoomChang
 export const publishRooms = async ({ token, updatedAt }: Building, placementEpoch: string, changes: RoomChange[], session: Session) =>
   (await gql('device-management', PUBLISH_ROOMS, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch, roomConfirmations: changes.map(confirmationOf) }, session)).publishBuilding.version;
 
-/** The published room that owns a geofence, or null: nobody does, or this person is not told. Older servers refuse the question. */
-export const roomOwnerOf = async (token: string): Promise<RoomOwner | null> =>
-  (await gql('device-management', ROOM_OWNER, { token }, thisSession())).geoFencesByToken[0]?.roomOwner ?? null;
+/** Missing, retired and withheld rooms all have no entry. */
+export async function roomOwnersOf(tokens: string[]): Promise<Map<string, RoomOwner>> {
+  const { geoFencesByToken } = await gql('device-management', ROOM_OWNER, { tokens }, thisSession());
+  const owners = new Map<string, RoomOwner>();
+  for (const { token, roomOwner } of geoFencesByToken) {
+    if (roomOwner) owners.set(token, roomOwner);
+  }
+  return owners;
+}

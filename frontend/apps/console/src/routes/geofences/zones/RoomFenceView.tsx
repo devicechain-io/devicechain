@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Notice } from '@/components/ui/notice';
 import type { GeoFence } from '@/lib/api/geofences';
 import type { RoomOwner } from '@/lib/api/room-fences';
+import { roomPath } from '@/lib/room-link';
 import { recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
 import ZoneView from './ZoneView';
@@ -18,7 +19,7 @@ export default function RoomFenceView({ fence, owner }: { fence: GeoFence; owner
   const zone = zoneOf(fence.geometry);
   return (
     <div className="space-y-4">
-      <Notice title={t('fenceOwned', { room: owner.roomName, floor: owner.floorName, building: recordName({ token: owner.buildingToken, name: owner.buildingName }) })} action={<Button size="sm" variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(owner.buildingToken)}`}>{t('fenceToBuilding')}</Link></Button>}>{t('fenceOwnedText')}</Notice>
+      <Notice title={t('fenceOwned', { room: owner.roomName, floor: owner.floorName, building: recordName({ token: owner.buildingToken, name: owner.buildingName }) })} action={<Button size="sm" variant="outline" asChild><Link to={roomPath(owner)}>{t('fenceToBuilding')}</Link></Button>}>{t('fenceOwnedText')}</Notice>
       {zone && <ZoneView zone={zone} />}
     </div>
   );

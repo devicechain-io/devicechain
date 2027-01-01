@@ -7,6 +7,7 @@ import {
   type RegistryResource,
 } from '@/components/registry';
 import { listGeoFences, getGeoFence, getGeoFenceKinds, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
+import { ROOM_TOKEN } from '@/lib/room-link';
 import type { RoomOwner } from '@/lib/api/room-fences';
 import { buildingsHere } from '@/lib/buildings-here';
 import { isScoped } from '@devicechain/client';
@@ -47,13 +48,11 @@ function ZoneHeights({ minZ, maxZ }: { minZ: number; maxZ: number }) {
 /** A geofence, and the building room that owns it when one does. The list does not ask for owners. */
 export type OwnedFence = GeoFence & { owner?: RoomOwner | null };
 
-/** What the server names the geofence of a room. A person can give one such an ID too, so the owner is always looked up. */
-const ROOM_TOKEN = /^room-[0-9a-f]{16}$/;
-
 /** The room that owns a geofence. One that cannot be read is left out: the server still refuses a change of it. */
 async function ownerOf(token: string): Promise<RoomOwner | null> {
   if (!ROOM_TOKEN.test(token) || await buildingsHere() !== 'on') return null;
-  return import('@/lib/api/room-fences').then((m) => m.roomOwnerOf(token)).catch(() => null);
+  const { roomOwnersOf } = await import('@/lib/api/room-fences');
+  return roomOwnersOf([token]).then((owners) => owners.get(token) ?? null).catch(() => null);
 }
 
 async function loadFence(token: string): Promise<OwnedFence | null> {

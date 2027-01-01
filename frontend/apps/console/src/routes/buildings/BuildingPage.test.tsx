@@ -269,6 +269,26 @@ it('a building with one floor has no picker, no floor headings and no list of al
   expect(rows.getAllByRole('region').map((part) => part.getAttribute('aria-label'))).toEqual(['Plant room', 'Cold store', 'Needs a place']);
 });
 
+it('selects a renamed room upstairs by key even when another room has its old name', async () => {
+  const tower = towerPlan();
+  tower.floors[0].rooms[0].name = 'Library';
+  tower.floors[1].rooms[0].name = 'Office';
+  live(tower);
+  show('/buildings/hq?room=office');
+  const rows = await list();
+  expect(floorShown()).toMatch(/^1/);
+  expect(rows.getByRole('button', { name: /^Library/, pressed: true })).toBeTruthy();
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  expect(floorShown()).toMatch(/^B1/);
+});
+
+it('a removed room leaves the plan open with no other room selected', async () => {
+  show('/buildings/hq?room=removed');
+  const rows = await list();
+  expect(screen.getByText('This room is no longer on the published plan.')).toBeTruthy();
+  expect(rows.queryByRole('button', { pressed: true })).toBeNull();
+});
+
 it('opens on the ground floor, with the floors from the basement up whatever order they were drawn in', async () => {
   const rows = await inTower();
   expect(floors().getAllByRole('radio').map((radio) => radio.dataset.shotOption)).toEqual(['b', 'g', 'up']);
