@@ -167,7 +167,7 @@ MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profil
 最近一次记录的配置同步或报告已超过 72 小时。
 
 显式查询计数会请求异步刷新。在过去 24 小时内有查询的意图，每五分钟最多启动一次刷新。
-`observedAt` 是读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
+`observedAt` 记录 device-management 读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
 同一范围内最近一次成功的快照可单独标注并显示。草稿、已暂停和已停用的意图返回
 `NOT_OBSERVING`。计数是只读数据，无新鲜度 SLO。
 
