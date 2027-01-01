@@ -380,7 +380,7 @@ curl -sS -i -X POST "$DC_URL/api/integrations/sim-lora/chirpstack?event=up" \
 HTTP/1.1 202 Accepted
 ```
 
-The network server is told `202`, because the integration accepted the message. The refusal is a record on your side. Read it with `dcctl events failed`, with the tenant, the identity and its password. Add `--server` with your host and port (`localhost:8080`, say) if the instance is not on `localhost` port 80; this command has no `--instance`:
+The network server is told `202`, because the integration accepted the message. The refusal is a record on your side. Read it with `dcctl events failed`, with the tenant, the identity and its password. Use `--server` with your host and port (`localhost:8080`, say), or `--instance devicechain` to read the host and TLS setting from the cluster. The default is HTTP on `localhost` port 80:
 
 ```bash
 dcctl events failed -t sim-lora --email lora@sim.devicechain.local --password "$PW"
@@ -436,7 +436,7 @@ Now repeat [step 7](#7-send-uplinks). The twelve uplinks climb past 25 degrees a
 }
 ```
 
-The alarm clearing four uplinks later sends nothing here: this policy notifies when an alarm is raised, and again if it stays unacknowledged and the policy escalates. The service also keeps a record of what it did for each alarm. Ask for it by the alarm's token, which is `alarmToken` in the message and `token` on the alarm in [step 8](#8-see-the-result):
+The alarm clearing four uplinks later sends nothing here: this policy notifies when an alarm is raised, and again if it stays unacknowledged and the policy escalates. The service also keeps a record of what it did for each alarm. Replace the example token below with `alarmToken` from your message. You can also get it by adding `token` to the fields inside `results` in the [step 8](#8-see-the-result) query:
 
 ```bash
 gql notification-management "$DC_TOKEN" 'query($t:[String!]!){notificationStatesByAlarmToken(alarmTokens:$t){alarmToken firstNotifiedAt notifyCount}}'   '{"t":["e0a22e6d-08d9-4963-8124-5e672ccebdf3"]}'

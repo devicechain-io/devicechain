@@ -103,7 +103,7 @@ dcctl device register --server dc.example.com --tenant acme \
 
 ## 禁用设备，不要删除 {#disable-dont-delete}
 
-要把某台设备挡在外面，请禁用它，不要删除。被删除设备的序列号会重新变成未知，因此在 `ALLOW_NEW` 下，下一台出示该序列号的设备会被注册为新设备。
+要把某台设备挡在外面，请禁用它，不要删除。使用 `ALLOW_NEW` 时，一旦由序列号派生的设备令牌可以再次使用，持有相同序列号的设备就能重新注册。隔离期间，注册会返回 `409` 和 `TOKEN_QUARANTINED`。
 
 ## 删除配置及其设备 {#deleting}
 

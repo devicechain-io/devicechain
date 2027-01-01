@@ -13,7 +13,7 @@ La ingesta por MQTT y por HTTP está disponible. Los dispositivos restringidos p
 
 Un dispositivo que informa a través de un servidor de red LoRaWAN (ChirpStack, The Things Stack) o del webhook de otro sistema no se conecta por sí mismo; consulta [Integraciones de entrada](./inbound-integrations.md).
 
-Las conexiones se protegen en el broker. Los listeners de MQTT/NATS son TLS, y un auth-callout de NATS autentica cada conexión y la vincula a los subjects de ese único dispositivo, de modo que un dispositivo solo puede publicar sus propios eventos y leer sus propios comandos. Por HTTP, la credencial de cada evento es lo que autentica al dispositivo. Por el broker MQTT de la plataforma, la conexión autenticada es la identidad: el cuerpo del evento no lleva credencial, y un evento que la incluya se rechaza. El modo de autenticación de dispositivo predeterminado es `required`, así que se espera una credencial en cada evento HTTP y en cada conexión MQTT. Consulta [Credenciales de dispositivo](./device-credentials.md). LwM2M y Sparkplug B autentican en el handshake del transporte en lugar de por evento.
+Las conexiones se protegen en el broker. Los listeners de MQTT/NATS son TLS, y un auth-callout de NATS autentica cada conexión y da acceso a los topics propios del dispositivo. Por HTTP, la credencial de cada evento es lo que autentica al dispositivo. Por el broker MQTT de la plataforma, la conexión autenticada es la identidad: el cuerpo del evento no lleva credencial, y un evento que la incluya se rechaza. El modo de autenticación de dispositivo predeterminado es `required`, así que se espera una credencial en cada evento HTTP y en cada conexión MQTT. Consulta [Credenciales de dispositivo](./device-credentials.md). LwM2M y Sparkplug B autentican en el handshake del transporte en lugar de por evento.
 
 ## Tres identificadores {#three-identifiers}
 
@@ -23,7 +23,7 @@ Conectar un dispositivo por MQTT significa acertar con tres identificadores dist
 | --- | --- | --- |
 | **ID del dispositivo** | La identidad del dispositivo en el registro, p. ej. `sensor-001`. Lo eliges tú. | El campo `device` del cuerpo del evento y el segmento `{token}` del topic. Ambos deben coincidir: un evento que dice venir de un dispositivo distinto al de su topic se rechaza. |
 | **Id de credencial** | Lo que el dispositivo presenta para demostrar que es él mismo. La consola lo etiqueta **Token de acceso** en una credencial `ACCESS_TOKEN` y **Usuario** en `MQTT_BASIC`. | Por MQTT autentica la conexión, y el cuerpo del evento no lleva ninguna. Por HTTP autentica cada evento, desde el cuerpo. El nombre de usuario MQTT es `{tenant}:{credentialId}`. Un token de acceso se muestra una sola vez, al establecerlo, y no puede volver a leerse. |
-| **Client id de MQTT** | `{instanceId}:{tenant}:{deviceToken}`. Es una clave de sesión, no una etiqueta. | La conexión MQTT. No aparece en ninguna parte de la consola. |
+| **Client id de MQTT** | `{instanceId}:{tenant}:{deviceToken}`. Es una clave de sesión, no una etiqueta. | La conexión MQTT. **Enviar datos** lo muestra en el comando MQTT con un marcador para el id de instancia. |
 
 :::warning El nombre de usuario MQTT no es el id de credencial por sí solo
 Es **`{tenant}:{credentialId}`**. Copiar el valor «Usuario» de la consola directamente en tu cliente es el fallo de conexión más común.
@@ -35,7 +35,7 @@ Los tres errores se ven idénticos desde el dispositivo. Una conexión rechazada
 
 Si un dispositivo no consigue conectar, revisa en este orden:
 
-1. El client id. Es el único valor que la consola nunca te muestra, así que es el que has tenido que construir tú.
+1. El client id. En **Enviar datos**, sustituye `<instance-id>` en el argumento `-i` de MQTT por el id de instancia elegido durante la instalación.
 2. El prefijo `{tenant}:` del nombre de usuario.
 3. La credencial en sí.
 
@@ -194,7 +194,7 @@ Las alertas enviadas por dispositivos **se almacenan y se pueden consultar** med
 
 Un topic de MQTT se asigna directamente a un subject de NATS. Una publicación en `{instanceId}/{tenant}/devices/{token}/events` la consume `event-sources` como el subject `{instanceId}.{tenant}.devices.{token}.events`.
 
-- Un dispositivo está autorizado a publicar en **su propio** topic de eventos y en ningún otro.
+- Publica los eventos en el topic de eventos del **propio dispositivo**. Las respuestas a comandos y los informes del dispositivo usan otros topics.
 - El `{token}` del topic debe coincidir con el `device` del cuerpo. Un evento que dice provenir de un dispositivo distinto se rechaza.
 - El primer segmento es el **id de instancia** (el `instance.id` que desplegaste, p. ej. `devicechain`). Aísla el plano de dispositivos en su propio espacio de nombres para que las instancias que comparten un broker nunca se crucen, y una credencial de dispositivo solo está autorizada para el árbol de subjects de su propia instancia.
 
@@ -352,7 +352,7 @@ El remitente es un servidor de red operado por un tercero, así que debe confiar
 
 El listener de ingesta limita cuánto puede tardar una petición. Un dispositivo dispone de **5 segundos** para enviar las cabeceras de la petición y de **60 segundos** para enviar la petición completa, cabeceras y cuerpo. Ambos son configurables por instancia, en los ajustes `httpIngest` del área `event-sources`.
 
-Una petición que supera cualquiera de los dos límites ve su **conexión cerrada**. El servidor la cierra antes de que el evento exista, así que no hay respuesta, ni evento, ni nada en el pipeline con lo que rastrearla. El síntoma parece una inestabilidad intermitente del lado del dispositivo que solo afecta a los dispositivos más lentos. En un enlace restringido (NB-IoT, 2G, satélite), donde tardar varios segundos en completar una petición es lo normal, eleva los límites en lugar de dejar que esos dispositivos fallen en silencio. La métrica `total_http_connections_closed_before_request` cuenta las conexiones que nunca llegaron a entregar una petición, que es lo que deja tras de sí un dispositivo así.
+Si se agota el tiempo para recibir las cabeceras, el servidor puede cerrar la conexión sin responder. La métrica `total_http_connections_closed_before_request` cuenta las conexiones que nunca llegaron a entregar una petición. Si se agota el tiempo al leer el cuerpo, el servidor intenta devolver `400` y la conexión queda fuera de ese recuento. En un enlace lento (NB-IoT, 2G, satélite), aumenta el límite que supera el dispositivo.
 
 ## Recepción de comandos {#receiving-commands}
 
@@ -362,7 +362,7 @@ Un dispositivo recibe comandos en **su propio** topic:
 {instanceId}/{tenant}/device-commands/{deviceToken}
 ```
 
-Un dispositivo está autorizado a suscribirse a ese topic y a ningún otro. No puede ver comandos dirigidos a ningún otro dispositivo, y no necesita filtrarlos. Suscríbete con la misma credencial que usas para publicar eventos:
+Tu dispositivo recibe sus comandos en este topic. También puedes suscribirte a su estado deseado. Las pasarelas tienen topics aparte para los dispositivos que tienen asignados. Usa la misma credencial que para publicar eventos:
 
 ```bash
 mosquitto_sub \
