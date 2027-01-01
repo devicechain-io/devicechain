@@ -170,7 +170,7 @@ To check a rule against events you describe instead of history, including a rule
 
 The **Rule health** tab answers "is my rule working?" for the profile's active published version.
 
-<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rules Early heat warning and Building Pulse over-temperature, both with status Active, when each last fired and how many times it has fired. Below is a Live detections section marked live, where firings appear as rules trigger." />
+<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rule Building Pulse over-temperature with status Active, when it last fired and how many times it has fired. Below is a Live detections section marked live, where firings appear as rules trigger." />
 
 - The table lists each enabled rule of the active published version with its **Status**, when it **Last fired** and
   how many times it **Fires**. The count is approximate: it is written asynchronously, so a crash, overload or a failed write can lose counts, and a replay can count a republished detection again. **Active** means the rule is running. **Compile error** means the

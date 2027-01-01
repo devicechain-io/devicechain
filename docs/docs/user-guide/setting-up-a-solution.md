@@ -133,6 +133,8 @@ edits first.
 If someone changes the profile after you checked, nothing is added and you see the new result. If the
 connection drops while a rule is being added, choose **Send again**: the rule is never added twice.
 
+<GuideShot id="solution-import-compare" alt="Import alarm rules after Check against this profile. Each reading in the file is matched to a reading of the profile. The first rule is shown beside a rule the profile already has, with the differing limit in bold, 30 C in the file and 35 C in the profile. Each rule shows how it behaved when tested and has an Add to the draft button." />
+
 ## Over the API {#api}
 
 The page uses two operations that are also Preview. `compileSolution` on the event-processing API

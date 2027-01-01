@@ -102,7 +102,7 @@ llega a los dispositivos cuando publicas el perfil. Consulta
 
 **Métricas** enumera las mediciones tipadas que envía un dispositivo de este perfil.
 
-<GuideShot id="profile-metrics" alt="La página del perfil Building Pulse Thermostat Profile, ID bp-thermostat-profile, con las pestañas Básico, Métricas, Comandos, Configuración, Decodificador, Reglas de detección, Estado de reglas, Versiones y Revisión de cambios. La pestaña Métricas está abierta con un botón Nueva métrica. Una tabla enumera co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) y temperature (DOUBLE, C), cada una con botones para editar y eliminar." />
+<GuideShot id="profile-metrics" alt="La página del perfil Building Pulse Thermostat Profile, ID bp-thermostat-profile, con las pestañas Básico, Métricas, Comandos, Configuración, Decodificador, Límites de resultado, Reglas de detección, Estado de reglas, Versiones y Revisión de cambios. La pestaña Métricas está abierta con un botón Nueva métrica. Una tabla enumera co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) y temperature (DOUBLE, C), cada una con botones para editar y eliminar." />
 
 Elige **Nueva métrica** para añadir una, o edita una fila para cambiarla. Una métrica tiene:
 
@@ -173,7 +173,7 @@ el contrato de entrada y los límites.
 **Versiones** enumera todas las versiones publicadas del perfil, de la más reciente a la más
 antigua, e indica cuál está activa.
 
-<GuideShot id="profile-versions" alt="La pestaña Versiones. Dice 'Versión activa: 3' y explica que publicar toma una instantánea del borrador en una nueva versión y que los dispositivos resuelven la versión activa. Arriba a la derecha hay un botón Publicar. Una tabla con las columnas Versión, Etiqueta, Publicada, Por y Acciones enumera la versión 3 (activa, 'Building Pulse Thermostat Profile'), la versión 2 ('Remote setpoint') y la versión 1 ('Building Pulse Thermostat Profile'), todas publicadas por dana.okafor@acme-properties.example. Cada fila tiene un botón de descarga Thing Model de WoT y un botón Revertir; el Revertir de la versión activa está atenuado. Bajo la tabla, la sección para rellenar el historial dice que esta versión no tiene métricas calculadas." />
+<GuideShot id="profile-versions" alt="La pestaña Versiones. Dice 'Versión activa: 2' y explica que publicar toma una instantánea del borrador en una nueva versión y que los dispositivos resuelven la versión activa. Arriba a la derecha hay un botón Publicar. Una tabla con las columnas Versión, Etiqueta, Publicada, Por y Acciones enumera la versión 2 (activa, 'Remote setpoint') y la versión 1 ('Building Pulse Thermostat Profile'), todas publicadas por dana.okafor@acme-properties.example. Cada fila tiene un botón de descarga Thing Model de WoT y un botón Revertir; el Revertir de la versión activa está atenuado. Bajo la tabla, la sección para rellenar el historial dice que esta versión no tiene métricas calculadas." />
 
 Para publicar tu borrador, elige **Publicar**.
 
@@ -193,7 +193,7 @@ pestaña dice «Aún no publicada». Publícalo al menos una vez.
 Si una versión nueva da problemas, puedes volver a activar una anterior. Elige **Revertir** en la
 fila de esa versión y confirma.
 
-<GuideShot id="profile-version-rollback" alt="Un cuadro de confirmación titulado 'Revertir' sobre la pestaña Versiones. Pregunta si hacer que la versión 2 sea la versión activa que resuelven los dispositivos y aclara que el borrador no se modifica, con los botones Cancelar y Revertir." />
+<GuideShot id="profile-version-rollback" alt="Un cuadro de confirmación titulado 'Revertir' sobre la pestaña Versiones. Pregunta si hacer que la versión 1 sea la versión activa que resuelven los dispositivos y aclara que el borrador no se modifica, con los botones Cancelar y Revertir." />
 
 Revertir solo cambia qué versión está activa. No toca tu borrador, así que los cambios en los que
 estabas trabajando siguen ahí. El botón **Revertir** de la versión activa está atenuado, porque ya

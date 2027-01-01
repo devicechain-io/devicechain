@@ -3,6 +3,8 @@ title: Buildings
 sidebar_position: 10.5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Buildings
 
 A **building plan** is a drawing of the floors of one building, to scale, with your devices where they
@@ -51,6 +53,8 @@ A floor is only named when the device reports its height and a vertical accuracy
 Otherwise the device is not drawn, and the list says why. The page looks up at most 500 devices, those of the plan
 first, and says when others are left out. You need `location:read` to see reported positions.
 
+<GuideShot id="buildings-plan" alt="The building Northwind headquarters with its ground floor as a flat plan over the floor picture. Rooms with an active alarm are shaded, devices are marked with one reading each, and the plant room shows a tank, a pump, a valve and a fan joined by pipes. Beside the plan, Rooms and devices lists the active alarms and then each room with its devices and readings." />
+
 ## Flat, stacked and 3D views {#stacked}
 
 The buttons above the drawing change the view. Your choice of floor, room and device stays.
@@ -66,6 +70,8 @@ Drag to turn the building, and click a floor, a room or a device to choose it. T
 the picture. If a building has more alarms than the view has markers for, a line below the picture says
 how many are missing; the list always has all of them. The 3D views need a browser with WebGL 2. Without
 it, the flat plan stays.
+
+<GuideShot id="buildings-stacked" alt="The same building in the Stacked floors view: the first floor and the ground floor drawn apart in 3D, alarm markers with their readings on the rooms in alarm, and the tank, pump and fan standing in the plant room." />
 
 ## Create a building {#create}
 
@@ -259,6 +265,8 @@ devices. Plans with equipment have their own switch for that, separate from the 
 off by default. While it is off, a plan with equipment cannot be saved or published; one that is live
 already stays visible. To see or change such a draft you also need `location:installed:read` or
 `location:read`.
+
+<GuideShot id="buildings-equipment" alt="The Equipment tab of the building editor. Buttons place a new pump, fan, valve, tank or pipe. The plan shows a buffer tank, a circulation pump, a supply valve and an extract fan in the plant room, with two pipes that carry arrows for their direction, and a list on the right names each piece and pipe." />
 
 ## A building on a dashboard {#dashboard}
 

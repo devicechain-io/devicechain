@@ -3,6 +3,8 @@ title: Métricas calculadas
 sidebar_position: 5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Métricas calculadas
 
 Una **métrica calculada** es una métrica de un perfil de dispositivo cuyo valor se obtiene de una
@@ -376,6 +378,8 @@ Un [relleno](#backfilling-history) nunca rellena un promedio. Mientras la vista 
 desactivada, una métrica guardada lleva la insignia **Solo historial** en la lista de métricas,
 **Crear panel** y las sugerencias de reglas la dejan fuera, y `dcctl product apply`
 [rechaza publicarla](../guides/product-as-code.md#apply).
+
+<GuideShot id="profile-formula-average" alt="El panel de métrica nueva con la fórmula window.avg(temperature, &quot;15m&quot;). Indica que la fórmula compila, con un aviso de vista previa sobre los promedios en una ventana de tiempo. En Probar con el historial reciente, una ejecución sobre las últimas 24 horas del dispositivo bp-therm-001 enumera cada temperatura almacenada y el promedio que da." />
 
 ### Tipos {#types}
 
