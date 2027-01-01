@@ -523,22 +523,26 @@ test('the building stays in the picture while the menu beside it closes and open
   await expectPainted(page);
 });
 
+/** The radio group picks what the arrow focuses only while the key is down, so hold it until the floor is picked: a fixed time is too short on a busy machine. */
+async function arrowTo(page: Page, key: string, floor: RegExp) {
+  await page.keyboard.down(key);
+  await expect(page.getByRole('radio', { name: floor })).toBeChecked();
+  await page.keyboard.up(key);
+}
+
 test('floors are picked with the keyboard at 400 px, one picture at a time, and an alarm goes to its floor', async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', 400, 'en', { PublishedBuilding: () => tower() });
   const asked: string[] = [];
   await page.route('**/buildings/*/pictures/*', (route) => { asked.push(route.request().url()); return route.fallback(); });
   await towered(page);
-  // Held as long as a person holds it: the radio group picks what is focused while the key is down.
-  const arrow = (key: string) => page.keyboard.press(key, { delay: 80 });
   await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeChecked();
   expect(asked).toHaveLength(1);
   await page.getByRole('radio', { name: /Ground floor/ }).focus();
-  await arrow('ArrowLeft');
-  await expect(page.getByRole('radio', { name: /Basement/ })).toBeChecked();
+  await arrowTo(page, 'ArrowLeft', /Basement/);
   await expect(page.locator('[data-pin]')).toHaveCount(1);
-  await arrow('ArrowRight');
+  await arrowTo(page, 'ArrowRight', /Ground floor/);
   await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeFocused();
-  await arrow('ArrowRight');
+  await arrowTo(page, 'ArrowRight', /First floor/);
   await expect(page.getByRole('radio', { name: /First floor/ })).toBeFocused();
   await expect(page.locator('main polygon')).toHaveCount(3);
 
@@ -893,8 +897,7 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
 test('a customer picks a floor, a room and a device with the keyboard at 390 px', async ({ page, baseURL }) => {
   await asCustomer(page, baseURL!, 'light', 390, 'en', customerView());
   await page.getByRole('radio', { name: 'Floor 1' }).focus();
-  await page.keyboard.press('ArrowRight', { delay: 80 });
-  await expect(page.getByRole('radio', { name: 'Floor 2' })).toBeChecked();
+  await arrowTo(page, 'ArrowRight', /^Floor 2$/);
   await expect(page.locator('[data-pin]')).toHaveCount(1);
   await page.keyboard.press('Tab');
   await expect(page.locator('[data-pin="meter-1"]')).toBeFocused();
