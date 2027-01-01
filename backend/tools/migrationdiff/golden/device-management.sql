@@ -112,6 +112,10 @@ ALTER TABLE ONLY "device-management".agent_effect_outboxes
 ALTER TABLE ONLY "device-management".agent_proposals
  ADD CONSTRAINT agent_proposals_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".agent_proposals ALTER COLUMN id SET DEFAULT nextval('"device-management".agent_proposals_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".alarm_assignment_changes
+ ADD CONSTRAINT alarm_assignment_changes_pkey PRIMARY KEY (tenant_id, cycle_id, revision);
+ALTER TABLE ONLY "device-management".alarm_assignment_changes
+ ADD CONSTRAINT fk_alarm_assignment_cycle FOREIGN KEY (tenant_id, cycle_id) REFERENCES "device-management".alarm_cycles(tenant_id, cycle_id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".alarm_cycle_milestones
  ADD CONSTRAINT alarm_cycle_milestones_pkey PRIMARY KEY (tenant_id, cycle_id, kind);
 ALTER TABLE ONLY "device-management".alarm_cycle_milestones
@@ -2305,6 +2309,16 @@ CREATE TABLE "device-management".agent_proposals (
  note character varying(512),
  executed_at timestamp with time zone
 );
+CREATE TABLE "device-management".alarm_assignment_changes (
+ tenant_id character varying(128) NOT NULL,
+ cycle_id uuid NOT NULL,
+ revision bigint NOT NULL,
+ actor_membership_id bigint NOT NULL,
+ previous_membership_id bigint,
+ new_membership_id bigint,
+ changed_at timestamp with time zone NOT NULL,
+ CONSTRAINT ck_alarm_assignment_revision CHECK ((revision > 0))
+);
 CREATE TABLE "device-management".alarm_cycle_milestones (
  tenant_id character varying(128) NOT NULL,
  cycle_id uuid NOT NULL,
@@ -4400,6 +4414,7 @@ CREATE TRIGGER detach_alarm_cycles BEFORE DELETE ON "device-management".alarms F
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
 CREATE TRIGGER forget_alarm_cycle AFTER DELETE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".forget_alarm_cycle();
+CREATE TRIGGER immutable_alarm_assignment_change BEFORE UPDATE ON "device-management".alarm_assignment_changes FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER immutable_alarm_cycle BEFORE UPDATE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER immutable_alarm_cycle_milestone BEFORE UPDATE ON "device-management".alarm_cycle_milestones FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();

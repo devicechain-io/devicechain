@@ -519,3 +519,59 @@ func TestAlarmCyclesDirectDeleteActive(t *testing.T) {
 	require.Len(t, raised, 1)
 	require.True(t, raised[0].Equal(tsec(20)))
 }
+
+// The pre-assignment connection keeps writing through the original cycle
+// triggers. Even a re-raise at the same time must start with no assignment.
+func TestAlarmAssignmentOldWriterAndExpiry(t *testing.T) {
+	instance := fmt.Sprintf("dcassign%d", time.Now().UnixNano())
+	migration := schema.NewAlarmAssignmentChangesSchema()
+	prefix := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID })
+	require.Positive(t, prefix)
+	old := NewApi(postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:prefix]))
+	old.suppressAlarmEventKickForTest = true
+	ctx := core.WithTenant(t.Context(), "victim")
+	a := alarmOutboxSeed(t, old, ctx, "legacy")
+	mgr := postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
+	db := mgr.Database.WithContext(core.WithSystemContext(t.Context()))
+	var cycle string
+	require.NoError(t, db.Raw(`SELECT current_cycle_id FROM "device-management".alarm_cycle_owners
+		WHERE tenant_id = 'victim' AND alarm_id = ?`, a.ID).Scan(&cycle).Error)
+	const appendRow = `INSERT INTO "device-management".alarm_assignment_changes
+		(tenant_id, cycle_id, revision, actor_membership_id, previous_membership_id, new_membership_id, changed_at)
+		VALUES (?, ?, ?, 11, ?, ?, clock_timestamp())`
+	require.Equal(t, "23503", rdb.SQLState(db.Exec(appendRow, "other", cycle, 1, nil, 11).Error))
+	require.NoError(t, db.Exec(appendRow, "victim", cycle, 1, nil, 11).Error)
+	require.True(t, rdb.IsUniqueViolation(db.Exec(appendRow, "victim", cycle, 1, nil, 12).Error))
+	require.NoError(t, db.Exec(appendRow, "victim", cycle, 2, 11, 12).Error)
+	require.NoError(t, db.Exec(appendRow, "victim", cycle, 3, 12, nil).Error)
+	require.NoError(t, migration.Migrate(db))
+	require.ErrorContains(t, db.Exec(`UPDATE "device-management".alarm_assignment_changes
+		SET new_membership_id = 13 WHERE tenant_id = 'victim' AND cycle_id = ?`, cycle).Error, "alarm history cannot be rewritten")
+
+	_, err := old.AcknowledgeAlarm(ctx, a.Token, nil)
+	require.NoError(t, err)
+	_, err = old.ClearAlarm(ctx, a.Token)
+	require.NoError(t, err)
+	require.NoError(t, old.RDB.DB(ctx).Model(a).Updates(map[string]any{
+		"state": AlarmStateActive, "raised_time": a.RaisedTime, "cleared_time": nil,
+		"acknowledged": false, "acknowledged_time": nil, "acknowledged_by": nil,
+	}).Error)
+	var current string
+	require.NoError(t, db.Raw(`SELECT current_cycle_id FROM "device-management".alarm_cycle_owners
+		WHERE tenant_id = 'victim' AND alarm_id = ?`, a.ID).Scan(&current).Error)
+	require.NotEmpty(t, current)
+	require.NotEqual(t, cycle, current)
+	check := func(want ...string) {
+		t.Helper()
+		var ids []string
+		require.NoError(t, db.Raw(`SELECT cycle_id FROM "device-management".alarm_assignment_changes
+			WHERE tenant_id = 'victim'`).Scan(&ids).Error)
+		require.ElementsMatch(t, want, ids)
+	}
+	check(cycle, cycle, cycle)
+	require.NoError(t, db.Exec(appendRow, "victim", current, 1, nil, 12).Error)
+	n, err := old.expireAlarmCycles(ctx, time.Now().Add(time.Hour), 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	check(current)
+}
