@@ -29,6 +29,7 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useMetricUnits } from '@/lib/hooks/use-metric-units';
+import { useAlarmOwners, OwnerCell } from '@/routes/alarms/AlarmOwners';
 import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
 import { OriginatorLink, alarmDisplayName, formatAlarmValue, originatorLabel } from './alarmDisplay';
 import { useToast } from '@/components/ui/toast';
@@ -167,7 +168,7 @@ export default function AlarmsPage() {
   useEffect(() => setPageNumber(1), [state, severity, ack, history]);
   useEffect(() => setSelected(new Set()), [state, severity, ack, history, pageNumber]);
 
-  const { data, loading, error, refetch } = useQuery(
+  const list = useQuery(
     async () => {
       reading.current = true;
       const options = {
@@ -189,6 +190,8 @@ export default function AlarmsPage() {
     [pageNumber, state, severity, ack, history, version],
     [state, severity, ack, history],
   );
+
+  const { data, loading, error, refetch } = list;
 
   // Drain only after useQuery has published the result (or error). Starting in the loader's
   // finally would invalidate its answer before useQuery could publish it.
@@ -311,6 +314,7 @@ export default function AlarmsPage() {
 
   const results: Alarm[] = data?.results ?? [];
   const { suppressions, historyMarks } = useSuppressions(results.map(a => a.token), data);
+  const owners = useAlarmOwners(results, list, reload);
   const namesOf = useAlarmNames(results.map((a) => a.token), data);
   const unitOf = useMetricUnits(results.map((a) => (a.originatorType.toLowerCase() === 'device' ? a.originatorToken : null)));
   const selectable = results.filter(canAcknowledge);
@@ -446,6 +450,7 @@ export default function AlarmsPage() {
               <DataTableHeaderCell>{t('common:colStatus')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colOriginator')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colAlarm')}</DataTableHeaderCell>
+              {owners.header}
               <DataTableHeaderCell className="text-right">{t('common:colValue')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colRaised')}</DataTableHeaderCell>
               {canWrite && (
@@ -482,6 +487,7 @@ export default function AlarmsPage() {
                     <div className="font-medium text-foreground">{alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName })}</div>
                     <div className="font-mono text-xs text-muted-foreground">{a.metricKey}</div>
                   </DataTableCell>
+                  {owners.header && <DataTableCell><OwnerCell owners={owners} token={a.token} /></DataTableCell>}
                   <DataTableCell className="text-right tabular-nums text-foreground">
                     {/* The dashboard formatter, so an alarm reads like the metric does on a card:
                         a metric definition declares a unit but no precision, so the default

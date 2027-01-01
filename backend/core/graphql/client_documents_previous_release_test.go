@@ -59,6 +59,26 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmAssignments": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "The batched assignment probe runs separately. An old pod leaves both alarm views without ownership.",
+	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#SetAlarmOwner": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "Only an assignment from the probe enables a write. Any refusal or uncertain answer refreshes the rows without replaying the mutation.",
+	},
+	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerAccess": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
+		Symbol: "ownerAccess",
+		Why:    "The access probe follows assignment support. An older directory leaves owner actions disabled.",
+	},
+	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerCandidates": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
+		Symbol: "ownerAccess",
+		Why:    "Only a successful session probe with member access opens the picker. A later refusal offers no candidates.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
 		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
 		Symbol:         "AlarmsDocument",
