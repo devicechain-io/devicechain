@@ -6,7 +6,6 @@ backend/core/actiongate
 backend/core/aiwire
 backend/core/approval
 backend/core/attrprotocol
-backend/core/auth
 backend/core/auth/authtest
 backend/core/backupset
 backend/core/blob
