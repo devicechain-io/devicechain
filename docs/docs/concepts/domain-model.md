@@ -89,7 +89,7 @@ A credential's secret is **write-only**: you submit it when you register the cre
 
 A device may also carry an optional **`externalId`**: a customer-owned business key such as a VIN, serial number, GS1 code, or asset tag. It is distinct from both the internal identity and the credential. It is:
 
-- opaque, with no format constraints,
+- opaque, up to 256 characters long,
 - unique within a tenant when present, and
 - never used for addressing or authentication.
 

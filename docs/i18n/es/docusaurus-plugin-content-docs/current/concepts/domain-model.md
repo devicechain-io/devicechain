@@ -89,7 +89,7 @@ El secreto de una credencial es de **solo escritura**: lo envías cuando registr
 
 Un dispositivo también puede llevar un **`externalId`** opcional: una clave de negocio propiedad del cliente, como un VIN, un número de serie, un código GS1 o una etiqueta de activo. Es distinto tanto de la identidad interna como de la credencial. Es:
 
-- opaco, sin restricciones de formato,
+- opaco, de hasta 256 caracteres,
 - único dentro de un inquilino cuando está presente, y
 - nunca se usa para direccionamiento ni autenticación.
 

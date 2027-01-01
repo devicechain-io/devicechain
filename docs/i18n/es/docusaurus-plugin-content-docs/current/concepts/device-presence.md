@@ -79,7 +79,7 @@ La fuente de presencia se muestra allí donde cambia el significado de una lectu
 
 ## Por qué importa la distinción {#why-the-distinction-matters}
 
-La presencia inferida es cómoda pero lenta y ambigua. «Fuera de línea» solo significa «no ha hablado recientemente», lo que tarda en detectar una desconexión real y es ciego para dispositivos que reportan con un intervalo largo. La presencia afirmada es inmediata e inequívoca: una desconexión es una desconexión en el instante en que el transporte la reporta. Eso es lo que quieres para cualquier cosa sobre la que vayas a alarmar o actuar.
+La presencia inferida es cómoda pero lenta y ambigua. «Fuera de línea» solo significa «no ha hablado recientemente», lo que tarda en detectar una desconexión real y es ciego para dispositivos que reportan con un intervalo largo. La presencia afirmada usa señales del transporte. Con `infrastructure.nats.mqttFailClosed` activado, el receptor MQTT suele retener durante 30 segundos una desconexión por `Protocol Violation`. Si el dispositivo se reconecta en ese plazo, la nueva sesión prevalece sobre la desconexión.
 
 Como el modo es una marca explícita por dispositivo, un dispositivo en un transporte sin conexión conserva su comportamiento habitual de tiempo de espera, un dispositivo en un transporte consciente de la presencia obtiene la señal autoritativa, y ambos nunca interfieren entre sí.
 
