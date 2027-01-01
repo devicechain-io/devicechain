@@ -395,14 +395,13 @@ func buildMetrics() {
 		DecodeFailures: Microservice.NewCounter("notify_decode_failures_total",
 			"LwM2M Notify payloads that could not be decoded (malformed or unreadable)."),
 		UnknownContentFormat: Microservice.NewCounter("notify_unknown_content_format_total",
-			"LwM2M Notify payloads in a content format this adapter does not decode (e.g. TLV; SenML-JSON only)."),
+			"LwM2M Notify messages with a missing or unsupported content format for this observation."),
 		ObserveEstablishRefused: Microservice.NewCounter("observe_establish_refused_total",
-			"Observe requests refused or failed (dominant cause: a conformant LwM2M 1.0-only client answering the SenML Observe with 4.06)."),
+			"Observe requests refused, failed or answered without an observation."),
 		TerminalNotifications: Microservice.NewCounter("observe_terminal_notifications_total",
 			"Notifications that terminated an observation (RFC 7641, e.g. 4.04 after the observed instance was deleted)."),
 		RecordsNonNumeric: Microservice.NewCounter("notify_records_non_numeric_total",
-			"SenML records skipped for carrying no numeric value (boolean/string/opaque readings, or sum-only). "+
-				"Expected for a fleet whose objects are not measurements; it is what tells that apart from silence."),
+			"SenML records without a numeric value and TLV leaves outside the telemetry resource table."),
 		RecordsNonFinite: Microservice.NewCounter("notify_records_non_finite_total",
 			"SenML records skipped because the value resolved to NaN or infinity. Always a device fault: "+
 				"a non-finite value would otherwise be accepted by the resolver and stored."),
@@ -1299,7 +1298,9 @@ func buildTerm(leaderCtx context.Context, bindings map[string]config.PskBinding)
 	// device, and a subsequent bind failure discards this term's registry WITHOUT ever calling
 	// reg.Stop(), leaking every one of those timers to fire in a dead term. Binding first means a
 	// bind failure returns before any timer is armed.
-	srv, err := server.New(serverConfig(), serverMetrics, handlers.Mount)
+	cfg := serverConfig()
+	cfg.BodyLimit = handlers.TransportLimit()
+	srv, err := server.New(cfg, serverMetrics, handlers.Mount)
 	if err != nil {
 		return nil, nil, nil, err
 	}

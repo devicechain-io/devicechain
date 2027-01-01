@@ -20,9 +20,8 @@ import (
 	"github.com/plgd-dev/go-coap/v3/message"
 )
 
-// ErrUnsupportedContentFormat is returned by Samples for a content format this slice does
-// not decode (everything but SenML-JSON in L2 — TLV/CBOR are follow-ups). The caller counts
-// it and drops the payload rather than mis-parsing bytes in another format.
+// ErrUnsupportedContentFormat marks a format outside Samples' SenML-JSON scope.
+// TLV needs the authenticated observation path and has its own decoder.
 var ErrUnsupportedContentFormat = errors.New("lwm2m: unsupported content format")
 
 // ErrUnsupportedSenmlVersion is returned when a pack carries a base version (bver) other

@@ -5,6 +5,7 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/devicechain-io/dc-lwm2m-ingest/downlink"
 	"github.com/devicechain-io/dc-lwm2m-ingest/observe"
 	"github.com/devicechain-io/dc-lwm2m-ingest/server"
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 )
 
 // A 16-byte PSK (>= the cipher-suite minimum) shared by the integration clients.
@@ -67,9 +69,7 @@ func startIntegrationOpts(t *testing.T, limit messageLimiter, leaderCtx context.
 	res := &fakeResolver{token: "tok-1", outcome: adapter.ResolveCreated}
 	em := &fakeEmitter{}
 	reg := New(res, em, adapter.NewEpochSource(nil), Metrics{}, Options{})
-	// Presence-only over the wire (nil observer): this test pins the CoAP code mapping and the
-	// D1 tenancy recovery; the Observe/Notify telemetry lifecycle is exercised by the observe
-	// package's own tests against a fake conn.
+	// Presence-only over the wire. TestPreviewObserveAfterUpdate mounts a real observer.
 	handlers := NewHandlers(reg, itBindings, Metrics{}, nil, conns, decode.DefaultObjectAllowlist, limit, leaderCtx)
 	return serveIntegration(t, handlers), res, em
 }
@@ -148,6 +148,90 @@ func TestRegisterRecoversIdentityAndBindsTenancyFromCredential(t *testing.T) {
 	assert.Equal(t, "acme", conns[0].tenant)
 	assert.Equal(t, "plant-a/sensor-1", conns[0].ev.ExternalId)
 	assert.True(t, conns[0].ev.Connected)
+}
+
+func TestPreviewSessionBodyLimit(t *testing.T) {
+	cfg := config.NewLwm2mConfiguration()
+	require.NoError(t, json.Unmarshal([]byte(`[
+		{"identity":"dev-1","previewTelemetryFormat":"tlv"},
+		{"identity":"dev-2"}
+	]`), &cfg.Security.Identities))
+	h := NewHandlers(nil, cfg.Bindings(), Metrics{}, nil, nil, decode.DefaultObjectAllowlist, nil, nil)
+	srv, err := server.New(server.Config{
+		BodyLimit:   h.TransportLimit(),
+		Addr:        "127.0.0.1:0",
+		Credentials: map[string][]byte{"dev-1": itPSK, "dev-2": itPSK},
+		MaxSessions: 2,
+	}, server.Metrics{}, func(r *mux.Router) error {
+		return r.Handle("/body", mux.HandlerFunc(func(w mux.ResponseWriter, _ *mux.Message) {
+			_ = w.SetResponse(codes.Created, message.TextPlain, nil)
+		}))
+	})
+	require.NoError(t, err)
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(srv.Stop)
+	for _, id := range []string{"dev-1", "dev-2"} {
+		conn := dial(t, srv.Addr().String(), id)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		resp, err := conn.Post(ctx, "/body", message.TextPlain, strings.NewReader(strings.Repeat("x", int(session.MaxBodyBytes)+1)))
+		cancel()
+		if id == "dev-1" {
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, codes.Created, resp.Code())
+			conn.ReleaseMessage(resp)
+		}
+	}
+}
+
+func TestPreviewObserveAfterUpdate(t *testing.T) {
+	cfg := config.NewLwm2mConfiguration()
+	require.NoError(t, json.Unmarshal([]byte(`[
+		{"identity":"dev-1","pskEnv":"SENSOR","tenant":"acme","externalId":"a","previewTelemetryFormat":"tlv"},
+		{"identity":"dev-2","pskEnv":"PEER","tenant":"beta","externalId":"b"}
+	]`), &cfg.Security.Identities))
+	require.NoError(t, cfg.Validate())
+	reg := New(okResolver(), &fakeEmitter{}, adapter.NewEpochSource(nil), Metrics{}, Options{})
+	t.Cleanup(reg.Stop)
+	active := prometheus.NewGauge(prometheus.GaugeOpts{Name: "active"})
+	obs := observe.NewManager(nil, nil, observe.Metrics{ActiveObservations: active}, observe.Options{})
+	h := NewHandlers(reg, cfg.Bindings(), Metrics{}, obs, nil, decode.DefaultObjectAllowlist, nil, nil)
+	addr := serveIntegration(t, h)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	connect := func(id, path string, want message.MediaType) string {
+		device := mux.NewRouter()
+		accepts := make(chan uint32, 2)
+		require.NoError(t, device.Handle("/3303/7", mux.HandlerFunc(func(w mux.ResponseWriter, r *mux.Message) {
+			if seq, err := r.Observe(); err == nil && seq == 0 {
+				accept, _ := r.GetOptionUint32(message.Accept)
+				accepts <- accept
+			}
+			_ = w.SetResponse(codes.Content, message.AppSenmlJSON, strings.NewReader("[]"), message.Option{ID: message.Observe})
+		})))
+		conn := dial(t, addr, id, options.WithMux(device))
+		resp, err := conn.Post(ctx, path, message.AppLinkFormat, strings.NewReader("</3303/7>"))
+		require.NoError(t, err)
+		defer conn.ReleaseMessage(resp)
+		select {
+		case got := <-accepts:
+			assert.Equal(t, uint32(want), got, "%s on %s", id, path)
+		case <-ctx.Done():
+			t.Fatal("missing Observe on " + path)
+		}
+		if path == "/rd" {
+			require.Equal(t, codes.Created, resp.Code())
+			return "/rd/" + locationRegID(t, resp)
+		}
+		require.Equal(t, codes.Changed, resp.Code())
+		return path
+	}
+	update := connect("dev-1", "/rd", message.AppLwm2mTLV)
+	require.Eventually(t, func() bool { return testutil.ToFloat64(active) == 1 }, time.Second, time.Millisecond)
+	connect("dev-2", "/rd", message.AppSenmlJSON)
+	connect("dev-1", update, message.AppLwm2mTLV)
 }
 
 // TestRegisterUpdateDeregisterRoundTrip exercises the full CoAP code mapping over a real

@@ -108,12 +108,32 @@ func (h *Handlers) notLeading() bool {
 	return h.leaderCtx != nil && h.leaderCtx.Err() != nil
 }
 
-// targetFrom builds the telemetry correlation for a registration from its authenticated
-// binding — tenancy is bound to the credential (ADR-075 D1), never the device payload.
+// TransportLimit chooses a bound before reassembly, even on the first Register.
+// Leave the monitor off when no identity has opted in.
+func (h *Handlers) TransportLimit() func(mux.Conn) session.BodyLimit {
+	for _, b := range h.bindings {
+		if b.PreviewTLV {
+			return h.bodyLimit
+		}
+	}
+	return nil
+}
+
+func (h *Handlers) bodyLimit(conn mux.Conn) session.BodyLimit {
+	id, _, ok := h.authIdentity(conn)
+	binding, found := h.bindings[id]
+	if !ok || !found {
+		return session.MaxBodyBytes
+	}
+	return session.LimitFor(binding.PreviewTLV)
+}
+
+// targetFrom binds telemetry policy and tenancy to the authenticated credential.
 func targetFrom(b config.PskBinding) observe.Target {
 	return observe.Target{
 		Tenant:     b.Tenant,
 		ExternalId: b.ExternalId,
+		PreviewTLV: b.PreviewTLV,
 		Policy: adapter.IngestPolicy{
 			Source:          SourceLwM2M,
 			DeviceTypeToken: b.DeviceTypeToken,
@@ -166,7 +186,7 @@ func (h *Handlers) handleRd(w mux.ResponseWriter, r *mux.Message) {
 	// The registration payload is the CoRE-Link object list the observations are selected from
 	// (L2b). Refuse an over-budget body before registering presence. Other read
 	// errors still allow registration without observations.
-	body, err := session.PreviewBodyLimit.ReadBody(r.Message)
+	body, err := session.LimitFor(binding.PreviewTLV).ReadBody(r.Message)
 	if errors.Is(err, session.ErrBodyTooLarge) {
 		h.respond(w, codes.RequestEntityTooLarge)
 		return

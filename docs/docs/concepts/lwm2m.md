@@ -9,7 +9,7 @@ Constrained and cellular fleets often speak [**OMA LwM2M**](https://lwm2m.openmo
 Sparkplug ingestion connects out to *your* broker. LwM2M works the other way: devices connect **in** to DeviceChain's secured CoAP endpoint, the same shape as the standard MQTT path.
 
 :::note Status
-LwM2M ingestion is available as an opt-in service over CoAP/UDP with DTLS, using pre-shared keys or, in Preview, [client certificates](../deployment/edge-services.md#lwm2m-certificates). It drives authoritative [device presence](./device-presence.md), ingests observed sensor objects as measurements, and sends Read/Write/Execute commands downlink, with durable hold-and-drain for sleeping devices. Reboot and a device-information read are available [by name](#named-operations-and-device-information), and each device's manufacturer, model, serial number, firmware version and battery level are read when it registers and kept as attributes. Notify decoding is **SenML-JSON only**, so an LwM2M 1.0-only client gets presence and commands but no measurements until TLV decoding lands. GA scope is PSK credentials; raw public keys and a Bootstrap server are planned.
+LwM2M ingestion is available as an opt-in service over CoAP/UDP with DTLS, using pre-shared keys or, in Preview, [client certificates](../deployment/edge-services.md#lwm2m-certificates). It drives authoritative [device presence](./device-presence.md), ingests observed sensor objects as measurements, and sends Read/Write/Execute commands downlink, with durable hold-and-drain for sleeping devices. Reboot and a device-information read are available [by name](#named-operations-and-device-information), and each device's manufacturer, model, serial number, firmware version and battery level are read when it registers and kept as attributes. Observe requests SenML-JSON by default. [TLV temperature readings](../deployment/edge-services.md#lwm2m-10-only-clients) are available per identity in Preview. GA scope is PSK credentials; raw public keys and a Bootstrap server are planned.
 :::
 
 ## What it does
@@ -38,7 +38,7 @@ Like [Sparkplug-B](./sparkplug.md), this makes LwM2M a [**presence-asserting**](
 
 ### Sensor objects become measurements
 
-DeviceChain **Observes** the device's *sensor* object instances and decodes each **Notify** into typed measurements on the normal envelope. LwM2M telemetry then lands in history, live state, dashboards and the detection engine exactly like any other reading.
+DeviceChain observes sensor object instances. Admitted measurements from notifications appear in history, live state, dashboards and the detection engine.
 
 - Sensor objects are those whose object id falls in the fixed IPSO Smart Object sensor range (3200–3441) that the build treats as telemetry.
 - Observation is capped at 32 instances per registration.
@@ -46,7 +46,9 @@ DeviceChain **Observes** the device's *sensor* object instances and decodes each
 - Management objects (Security, Server, Device and the rest of the OMA set) are never observed.
 - A Notify with more than 256 numeric values is stored as several events of at most 256 each, rather than cut short. The tenant's ingest ceiling, counted in readings, still applies: a Notify larger than what the ceiling can admit at once keeps the events it admits, and the rest are shed and counted in `devicechain_lwm2mingest_ingest_samples_shed_total`.
 
-Only **SenML-JSON** notifications are decoded today, and you should size that up front: a conformant LwM2M 1.0-only client cannot produce them. SenML arrived in LwM2M 1.1, so a 1.0 client correctly answers the Observe with `4.06 Not Acceptable`. Such a device still registers, drives presence and accepts commands, but reports **no telemetry at all**. This is the single largest functional gap in LwM2M support today; decoding the older TLV format is the follow-up that closes it. Both refusals are counted, so an operator can see it happening rather than infer it from missing data.
+By default DeviceChain requests **SenML-JSON**. A valid pack can mix types. Named, finite numeric readings can become measurements even when the same pack includes booleans or strings. A client that refuses the requested format can still register and take commands.
+
+For a TLV-only temperature sensor, [enable TLV telemetry (Preview)](../deployment/edge-services.md#lwm2m-10-only-clients) on its identity. DeviceChain requests TLV for Temperature instances and stores Sensor Value under the same path as SenML, for example `/3303/0/5700`. The timestamp is the time of receipt.
 
 ### Commands and firmware
 
