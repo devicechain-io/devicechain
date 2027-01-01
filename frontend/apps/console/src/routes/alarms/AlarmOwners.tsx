@@ -10,10 +10,9 @@ import { useAuth } from '@/auth/AuthProvider';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { DataTableHeaderCell } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
 import { ownerCandidates } from '@/lib/api/alarm-directory';
-import { readOwners, changeOwner, type Assignment, type AlarmOwnerTarget } from '@/lib/api/alarm-owners';
+import { readOwners, changeOwner, type Assignment, type AlarmOwnerFilter, type AlarmOwnerTarget } from '@/lib/api/alarm-owners';
 import type { Alarm } from '@/lib/api/alarms';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 
@@ -24,7 +23,7 @@ export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'd
   const tokens = isScoped(claims) ? [] : rows.filter(a => a.state === 'ACTIVE').map(a => a.token);
   const session = tenantSessionSignal();
   const query = useQuery(
-    () => readOwners(tokens, writer),
+    () => readOwners(tokens, writer || (!!reload && members)),
     [list.data], [session, JSON.stringify(tokens), writer, members],
   );
   const { t } = useTranslation('alarmOwners');
@@ -51,7 +50,6 @@ export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'd
 
   const page = query.error ? null : query.data;
   return {
-    header: page && <DataTableHeaderCell>{t('column')} · {t('preview')}</DataTableHeaderCell>,
     label(token: string) {
       const a = page?.assignments.get(token);
       if (!a || a.state === 'PREPARING') return null;
@@ -64,7 +62,7 @@ export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'd
     },
     writable: !!list.current && !!query.current?.access?.canWrite && !busy,
     assignable: members && !!page?.access?.canReadMembers,
-    page, writer, submit,
+    members, session, page, writer, submit,
   };
 }
 
@@ -146,10 +144,51 @@ function OwnerDialog({ assignment, owner, disabled, write, release }: ActionProp
   </Dialog>;
 }
 
+export interface OwnerChoice {
+  filter: AlarmOwnerFilter;
+  name?: string;
+}
+
+export function OwnerFilter({ choice, change, members }: {
+  choice?: OwnerChoice;
+  change: (choice?: OwnerChoice) => void;
+  members: boolean;
+}) {
+  const { t } = useTranslation('alarmOwners');
+  const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const label = choice?.filter.mine ? t('mine') : choice?.filter.nobody ? t('nobody') :
+    choice ? (members && choice.name) || t('assigned') : t('all');
+  function choose(value?: OwnerChoice) {
+    change(value);
+    setOpen(false);
+  }
+  return <Dialog open={open} onOpenChange={next => {
+    setPicking(false);
+    setOpen(next);
+  }}>
+    <DialogTrigger asChild>
+      <Button variant="outline" className="h-9 max-w-full max-sm:min-h-10 sm:max-w-72" aria-label={`${t('column')} · ${label}`}>
+        <span className="truncate">{t('column')} · {label}</span>
+      </Button>
+    </DialogTrigger>
+    {open && <DialogContent className="wrap-anywhere">
+      <DialogTitle className="pe-6 font-semibold">{t('column')} · {t('preview')}</DialogTitle>
+      {picking && members ? <Candidates select={(member, name) => choose({ filter: { member }, name })} /> : <>
+        <DialogDescription>{t('activeOnly')}</DialogDescription>
+        <Button variant="outline" onClick={() => choose()}>{t('all')}</Button>
+        <Button variant="outline" onClick={() => choose({ filter: { mine: true } })}>{t('mine')}</Button>
+        <Button variant="outline" onClick={() => choose({ filter: { nobody: true } })}>{t('nobody')}</Button>
+        {members && <Button variant="outline" onClick={() => setPicking(true)}>{t('member')}</Button>}
+      </>}
+    </DialogContent>}
+  </Dialog>;
+}
+
 function Candidates({ disabled, select, current }: {
-  disabled: boolean;
+  disabled?: boolean;
   select: (reference: string, name: string) => void;
-  current: string | null;
+  current?: string | null;
 }) {
   const { t } = useTranslation('alarmOwners');
   const [number, setNumber] = useState(1);
@@ -157,7 +196,7 @@ function Candidates({ disabled, select, current }: {
   const members = page?.members.filter(m => m.available && m.reference !== current) ?? [];
   return <>
     <DialogDescription>{loading ? t('common:loading') : error ? t('directory') :
-      members.length ? t('choose') : t('empty')}</DialogDescription>
+      members.length ? t(current === undefined ? 'pick' : 'choose') : t('empty')}</DialogDescription>
     {error && <Button variant="outline" onClick={refetch}>{t('common:retry')}</Button>}
     {members.map(m => {
       const name = m.displayName || t('identifier', { reference: m.reference });

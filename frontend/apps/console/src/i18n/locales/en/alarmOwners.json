@@ -18,5 +18,19 @@
   "failed": "Couldn’t refresh. Check the owner before trying again.",
   "releaseHidden": "Remove the current owner?",
   "choose": "Choose a new owner.",
-  "empty": "No eligible members on this page."
+  "empty": "No eligible members on this page.",
+  "all": "All",
+  "mine": "Mine",
+  "member": "Choose a member…",
+  "activeOnly": "The owner filter applies to active alarms.",
+  "pick": "Choose a member to filter by.",
+  "filterFailed": "Couldn’t filter by owner. Try again or select All.",
+  "history": "Owner history",
+  "historyFailed": "Couldn’t load owner history.",
+  "noChanges": "No owner changes recorded.",
+  "handoff": "Owner changed from {{from}} to {{to}}.",
+  "by": "Changed by {{actor}} · {{time}}",
+  "anonymous": "a member",
+  "someone": "Someone",
+  "more": "Load more"
 }

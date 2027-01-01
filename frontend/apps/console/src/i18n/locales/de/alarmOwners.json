@@ -18,5 +18,19 @@
   "failed": "Aktualisierung fehlgeschlagen. Prüfen Sie die Zuständigkeit vor einem neuen Versuch.",
   "releaseHidden": "Möchten Sie die aktuelle Zuweisung aufheben?",
   "choose": "Wählen Sie eine zuständige Person aus.",
-  "empty": "Auf dieser Seite gibt es keine berechtigten Mitglieder."
+  "empty": "Auf dieser Seite gibt es keine berechtigten Mitglieder.",
+  "all": "Alle",
+  "mine": "Meine",
+  "member": "Mitglied auswählen…",
+  "activeOnly": "Der Filter für die Zuständigkeit gilt für aktive Alarme.",
+  "pick": "Wählen Sie ein Mitglied aus, um die Alarme zu filtern.",
+  "filterFailed": "Filtern nach Zuständigkeit fehlgeschlagen. Versuchen Sie es erneut oder wählen Sie „Alle“.",
+  "history": "Zuweisungsverlauf",
+  "historyFailed": "Der Zuweisungsverlauf konnte nicht geladen werden.",
+  "noChanges": "Keine Änderungen der Zuständigkeit erfasst.",
+  "handoff": "Vorher zuständig: {{from}}. Jetzt zuständig: {{to}}.",
+  "by": "Geändert von {{actor}} · {{time}}",
+  "anonymous": "ein Mitglied",
+  "someone": "Jemand",
+  "more": "Mehr laden"
 }

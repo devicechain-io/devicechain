@@ -18,5 +18,19 @@
   "failed": "No se pudo actualizar. Comprueba quién está a cargo antes de volver a intentarlo.",
   "releaseHidden": "¿Quieres quitar al responsable actual?",
   "choose": "Elige a la persona responsable.",
-  "empty": "En esta página no hay miembros que cumplan los requisitos."
+  "empty": "En esta página no hay miembros que cumplan los requisitos.",
+  "all": "Todas",
+  "mine": "Mías",
+  "member": "Elige un miembro…",
+  "activeOnly": "El filtro de responsable se aplica a las alarmas activas.",
+  "pick": "Elige un miembro para filtrar las alarmas.",
+  "filterFailed": "No se pudo filtrar por responsable. Inténtalo de nuevo o selecciona Todas.",
+  "history": "Historial de responsables",
+  "historyFailed": "No se pudo cargar el historial de responsables.",
+  "noChanges": "No se han registrado cambios de responsable.",
+  "handoff": "Responsable anterior: {{from}}. Nuevo responsable: {{to}}.",
+  "by": "Cambio realizado por {{actor}} · {{time}}",
+  "anonymous": "un miembro",
+  "someone": "Alguien",
+  "more": "Cargar más"
 }
