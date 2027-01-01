@@ -12,9 +12,9 @@ dcctl install local
 dcctl bootstrap local my-instance
 ```
 
-`dcctl` 内嵌自己的内容，包括 OpenTofu 配置、Helm chart 和 Operator 清单，部署无需源码检出或 `git`。
+`dcctl` 内嵌 OpenTofu 配置、Helm chart 和 Operator 清单。部署已发布的镜像无需检出源码或安装 `git`。使用 `--build` 时，请在检出的源码目录中运行命令。
 
-它不包含工具本身。两个命令调用 `PATH` 中的 `kubectl`、`tofu`（或 `terraform`）；由 dcctl 自己运行集群时（`local` 提供方）还需要 `docker` 和 `kind`，构建镜像时（`--build`）还需要 `docker`。启动前检查本次运行所需的工具，缺少时停止，因此应先安装，完整列表见[前置条件](#prerequisites)。
+`install` 和 `bootstrap` 会调用 `PATH` 中的 `kubectl` 和 `tofu`（或 `terraform`）。由 `dcctl` 管理 kind 集群时，还要安装 `docker` 和 `kind`。使用 `--build` 时，你需要 `docker` 和 `ko`。如果缺少 `ko`，预检只会发出警告，但构建会失败。详见[前置条件](#prerequisites)。
 
 :::note 状态
 `dcctl install local` 和 `dcctl bootstrap local` 已实现，并在本地 kind Kubernetes 上端到端验证。不存在 kind 集群时，install 会创建，除非指定 `--yes` 否则先确认。`gcp` 提供商是计划中的后续工作。
@@ -39,7 +39,7 @@ dcctl bootstrap local my-instance
 
 另外各自使用独立命名空间安装：
 
-- CloudNativePG Operator（`cnpg-system`）；
+- CloudNativePG Operator（`cnpg-system`），传入 `--no-cnpg` 时跳过；
 - cert-manager（`cert-manager`）；
 - 监控 Prometheus、Grafana（`monitoring`），见[可观测性](./observability.md)；
 - ingress 控制器：Traefik，以及它所服务的 Gateway API 定义。`ingress-nginx` 已弃用，不再安装。已经运行它的集群会保留它并继续提供服务，同时在它旁边增加 Traefik，见[将现有安装迁移到 Traefik](./ingress-cutover.md)。
@@ -51,23 +51,23 @@ install 还创建基础数据库身份，用于创建各实例自己的数据库
 目标集群选择：
 
 - **`local`**：`--cluster <name>` 指定 kind 名，默认 `devicechain`。不存在则创建，未指定 `--yes` 时先确认；存在则复用。
-- **任意提供商**：`--kube-context <ctx>` 使用已有集群。`dcctl` 从不创建或删除通过此方式访问的集群。
+- **现有集群**：`dcctl install local --kube-context <ctx>` 使用已有集群。`dcctl` 从不创建或删除通过此方式访问的集群。
 
 如果希望在安装任何内容之前，先在屏幕上逐步完成检查、选择选项并审核计划，请运行 `dcctl install local --ui=tui`；参见[安装终端界面](./install-terminal-ui.md)。
 
 ### 重新运行安装 {#re-running-install}
 
-对同一个集群重新运行 `install` 会使其收敛：已经就位的内容保持不变，缺失的内容会被补上。这也包括备份存储的卷，它会保留现有大小；参见[备份存储大小](#backup-store-size)。
+在同一集群上重新运行 `install` 会重新应用 Operator 和集群前置组件。备份存储卷保留原有大小，参见[备份存储大小](#backup-store-size)。
 
 只要集群上还有任何实例，**更改其设置**（`--ha`、`--compact`、监控、备份、`--backup-snapshot-class`、数据库放置）就会被拒绝。每个实例都是按照初始化时已有的设置构建的，设置改变时不会重建任何实例。异地归档也是如此：`--backup-credentials-file` 指向不同的端点或事件存储桶时同样会被拒绝，因为每个实例的事件存储会继续归档到构建时所用的那个目标。
 
-只有一个例外：在实例运行期间，重新运行可以提高 `--max-connections`（参见[连接预算](#connection-budget)）。降低它与其他更改一样会被拒绝。没有传入 `--max-connections` 的重新运行会保留集群现有的预算。
+实例运行期间，你可以[调整 WAL](#relational-store-wal)，也可以提高 `--max-connections`（参见[连接预算](#connection-budget)）。此时不能降低连接上限。重新运行时省略 `--max-connections` 会保留集群现有的预算。
 
 **中途失败的运行也用同样的方式修复。** 排除原因后，再次运行同一条 `dcctl install`。如果备份对象存储第一次未能启动（例如无法拉取其镜像），重新运行会删除它、重新创建它并等待它就绪，与第一次运行完全相同。如果原因仍然存在，重新运行会以同样的方式失败。在报告集群已安装之前，`install` 还会检查备份对象存储是否已完成发布，因此早先失败的更改留下的未就绪存储会被报告出来，而不会被略过。
 
 `install` 还会最多等待 15 分钟，直到关系数据库的每个实例都已加入；若仍有实例未加入，它会以错误退出，并指出该数据库及其已就绪的实例数。此时安装已经记录，集群锁也已释放，因此在它仍在等待时就可以初始化实例。要跟踪数据库，请用 `kubectl` 观察它；再次运行同一条 `dcctl install` 也会继续等待，但它会重新应用前置组件，并在运行期间拒绝初始化。
 
-在安装、升级或恢复时，仅当所有报告的错误都是 chart 下载网络故障时，`dcctl` 才会重试应用操作。最多尝试三次。如果等待仍处于首次尝试开始后的十分钟内，则分别等待 5 秒和 15 秒。每次重试前会重新检查集群身份和租约。如果安装仍失败，请重新运行相同的 `dcctl install` 命令继续。
+在安装、升级或恢复时，如果所有错误都是下载 chart 时的网络故障，`dcctl` 会重试应用操作。这种情况下最多尝试三次。如果等待仍处于首次尝试开始后的十分钟内，则分别等待 5 秒和 15 秒。每次重试前会重新检查集群身份和租约。如果无法连接 CloudNativePG 的准入 webhook，`dcctl` 会等待它恢复。恢复后会再尝试应用一次。如果安装仍失败，请重新运行相同的 `dcctl install` 命令继续。
 
 ### 安装状态存放位置 {#install-state}
 
@@ -127,17 +127,17 @@ kind 对 `~/.devicechain/clusters/` 一无所知，因此用这种方式删除�
 
 ### 连接预算 {#connection-budget}
 
-关系数据库有固定连接数，由 `--max-connections` 设置，默认 `700`。各实例按启用领域，为自己的数据库登录预留连接上限。预留超过剩余量时，bootstrap 拒绝。
+关系数据库有固定连接数，由 `--max-connections` 设置，默认 `700`。每个实例根据启用的领域，为实例的数据库账号和各领域的独立账号预留连接。预留超过剩余量时，bootstrap 拒绝。
 
 `default` 配置档运行八个使用数据库的服务，因此一个 `default` 实例预留 339 个连接，`700` 可容纳两个。以较早默认值（`600`）安装的集群在重跑时保留原预算，所以第二个 `default` 实例，或使实例预留增加的升级，可能被拒绝：请先重新运行安装该集群时使用的 `dcctl install` 并加上 `--max-connections 700`（例如 `dcctl install local --max-connections 700`）来提高预算。
 
 检查在**写入任何实例内容之前**执行，不创建命名空间、数据库或登录，因此被拒绝后无需清理。承载多个实例或大量领域的集群需更大预算。
 
-每个服务保留池已打开连接，最多池大小，默认 20，可由 `maxOpenConnections` 改变；连接打开一小时后关闭。预留覆盖每领域一个满池 Pod，加发布期间一个额外 Pod，因此默认池都容纳得下。通过 `--values` 设置的 `replicas` 或更大的 `maxOpenConnections` 会计入预留（包括发布期间的额外 Pod），因此上面的预算检查已经覆盖它们。以其他方式做出的同样更改不会被计入，忙碌期可能持有比预留更多的连接，应核对实例连接上限。
+默认情况下，每个服务可保留整个连接池的空闲连接。连接池大小默认为 20，可用 `maxOpenConnections` 调整。调低 `maxIdleConnections` 可以减少保留的空闲连接。连接打开一小时后，连接池会关闭空闲连接，正在使用的连接则在归还时关闭。预留覆盖每领域一个满池 Pod，加发布期间一个额外 Pod，因此默认池都容纳得下。通过 `--values` 设置的 `replicas` 或更大的 `maxOpenConnections` 会计入预留（包括发布期间的额外 Pod），因此上面的预算检查已经覆盖它们。以其他方式做出的同样更改不会被计入，忙碌期可能持有比预留更多的连接，应核对实例连接上限。
 
-预算是唯一可在运行实例下改变的 install 设置，且只能提高。请重新运行 `dcctl install`，为 `--max-connections` 指定更大的值。这并非没有代价：更改数据库连接上限会逐个重启数据库实例。没有 `--ha` 时只有一个数据库实例，因此重启期间**集群所有实例短暂失去数据库**，应在低峰执行。
+实例运行期间，你可以[调整 WAL](#relational-store-wal)，也可以提高连接预算。要提高预算，请重新运行 `dcctl install`，为 `--max-connections` 指定更大的值。这并非没有代价：更改数据库连接上限会逐个重启数据库实例。没有 `--ha` 时只有一个数据库实例，因此重启期间**集群所有实例短暂失去数据库**，应在低峰执行。
 
-`dcctl upgrade` 也受同一预算约束。新版本可能改变实例关系型领域的连接需求，因此升级会在写入任何内容之前，将新需求与实例登录的现有上限比较。需求不变时不重新准入；预算无法容纳增长时，升级拒绝执行且不改变任何内容：
+`dcctl upgrade` 也受同一预算约束。新版本可能改变实例关系型领域的连接需求，因此升级会在写入任何内容前检查实例数据库账号和各领域独立账号的连接上限。现有上限足够时，无需重新核算预算；预算无法容纳增长时，升级拒绝执行且不改变任何内容：
 
 ```text
 this release needs instance "my-instance"'s database login to hold <n> connections, up from <m>,
@@ -153,7 +153,7 @@ and nothing has been changed: ... Destroy an instance, or raise the budget by re
 
 初始化按顺序构建实例。失败时会指出具体步骤。
 
-这是创建操作。数据库密码、代理的认证机构和登录、跨服务密钥、密钥存储根密钥等所有凭据都在此生成，因为它们尚不存在。针对已运行实例执行时，会在第 3 步停止，不改动基础设施或 Helm chart，并指出用于更新运行实例的 `dcctl upgrade`，详见[版本与升级](./releases-and-upgrades.md#rolling-upgrades)。
+`dcctl bootstrap` 创建实例时会生成数据库密码、代理的证书颁发机构和登录凭据、跨服务密钥和密钥存储根密钥等凭据。对运行中的实例执行常规初始化时，命令会在第 3 步停止，此时尚未改动基础设施或 Helm chart。要更新运行中的实例，请使用 `dcctl upgrade`，详见[版本与升级](./releases-and-upgrades.md#rolling-upgrades)。
 
 中途**失败**的初始化不同，修复方法仍是重跑。第 3 步只拒绝**运行中**实例：第 8 步写入的配置文档存在，且首次初始化已完成。第 5 步声明实例时，会记录首次初始化尚未完成，只有成功结束的运行才删除此记录。因此任何步骤失败，包括 Helm 安装或等待就绪，都留下一个未完成实例；在同一台机器上重跑相同的 `dcctl bootstrap` 命令即可完成。
 
@@ -173,7 +173,7 @@ and nothing has been changed: ... Destroy an instance, or raise the budget by re
 
 Operator 无法接管 StatefulSet 的数据目录，因此不支持原地升级。拒绝执行可防止旧数据库被删除后，一个空数据库接管相同主机名，导致实例看似健康却没有数据。
 
-这是文档中唯一允许对运行实例执行 `dcctl bootstrap` 的情况，因此 `--allow-legacy-db-removal` 同时豁免此处和第 3 步的拒绝检查。其他情况没有豁免。
+`--allow-legacy-db-removal` 可跳过此处和第 3 步的检查。第 3 步也允许你用 `--restore-tsdb-from` 或 `--restore-root-key` 重试恢复。事件存储只在创建时才会从备份恢复。如果实例已有根密钥，你从托管文件恢复的密钥必须与它一致。
 
 标志按数据库归属拆分：关系型数据库属于集群，由 `dcctl install --allow-legacy-db-removal` 处理；事件存储属于实例，由 `dcctl bootstrap --allow-legacy-db-removal` 处理。
 
@@ -198,7 +198,7 @@ Operator 无法接管 StatefulSet 的数据目录，因此不支持原地升级�
 
 如果你自带控制器，它必须实现 Gateway API，并提供 Chart 渲染出的 Gateway 和 HTTPRoute（`ingress.controller: gateway`，也是唯一的取值；Chart 的 README 列出了这类控制器必须做到的事）：
 
-- 将 `/api/<area>` 路由到各功能区 Service 的 `graphql` 端口并去掉前缀。
+- 将 `/api/<area>` 路由到相应功能区 Service 的 `graphql` 端口并去掉前缀。`sparkplug-ingest` 和 `lwm2m-ingest` 没有公开 API，请跳过这两个功能区。
 - 将 `/` 路由到控制台。
 - 启用相应功能区时，将 `/.well-known/oauth-protected-resource`（到 `mcp`）和 `/.well-known/oauth-authorization-server`（到 `user-management`）原样路由，不去掉任何前缀。
 - 更新上传 `PUT /api/update-management/updates/artifacts/<token>/content` 路由到 `update-management`。不要缓冲请求正文，因为服务在读取正文之前先完成认证。
@@ -226,18 +226,19 @@ kubectl label namespace dci-<id> devicechain.io/instance=<id>
 
 ### 初始化步骤 {#bootstrap-steps}
 
-以下是运行时打印的步骤（如 `[8/10] Install instance (Helm)`），可根据错误中的步骤在此定位：
+以下是运行时打印的步骤（如 `[8/11] Install instance (Helm)`），可根据错误中的步骤在此定位：
 
 1. **准备本地镜像仓库**——仅开发者 `--build` 路径：创建本地镜像仓库，将所有镜像构建并推入。使用已发布镜像时此步骤不执行，并提示原因。它位于第一步，因为后续 chart 引用的镜像由此生成。
 2. **取得集群锁**——创建 Operator 命名空间，在任何应用操作前取得**集群锁**。持锁期间，针对同一集群的第二个 `dcctl bootstrap` 会被拒绝。详见[集群锁](./cluster-lock.md)，包括集群已被其他人占用时的处理方法。
-3. **拒绝重建运行实例**——查询实例是否已运行，是则停止。此检查在锁之后，避免并发初始化使读到的状态失效；在实例写入之前，避免覆盖正在运行的实例。试运行也会报告实际运行将拒绝的情况。配置文档存在表示实例运行中，除非声明记录首次初始化未完成，此时允许继续完成。无法读取声明时停止，不猜测状态。
+3. **拒绝重建运行实例**——如果实例已运行，除非你在执行恢复或使用了 `--allow-legacy-db-removal`，否则会停止。此检查在锁之后，避免并发初始化使读到的状态失效；在实例写入之前，避免覆盖正在运行的实例。试运行也会报告实际运行将拒绝的情况。配置文档存在表示实例运行中，除非声明记录首次初始化未完成，此时允许继续完成。无法读取声明时停止，不猜测状态。
 4. **检查其他实例占用的资源**——查询其他实例的 Ingress 主机名和本地 MQTT 端口。主机名冲突时停止。同时检查 `dci-<id>`；已存在却不属于本实例或仍在删除中时停止。此步骤在任何写入之前执行，拒绝不会留下资源。本地 MQTT 端口已被占用只报告，不停止。试运行也报告实际运行将拒绝的情况。详见[一个集群上的多个实例](#several-instances)，包括如何通过标签交接自建命名空间。
 5. **声明实例**——向集群写入实例**声明**：所属提供方与集群、配置档、镜像版本，以及数据库是否从归档恢复。随后读取声明，后续步骤使用读回的内容，而非生成它的标志。实例的真实记录位于集群，详见[实例声明](./kubernetes-operator.md#instance-declaration)。构建实例时（第 3 步未找到配置文档，或首次初始化尚未完成），声明还包含 `core.devicechain.io/bootstrap-unfinished: "true"` 注解。成功结束时，在记录 `Ready` 的同一次写入中删除注解。
-6. **生成配置**——解析实例 ID、命名空间、配置档及所有凭据：代理认证材料（使用代理的每个功能区各自的登录凭据，以及 callout 签发者密钥）、签署代理 TLS 证书的证书机构、跨服务认证密钥及**密钥存储根密钥**。第 3 步已确认没有可读取凭据的运行实例，因此在此生成。完成半建实例时例外：读取此前运行已写入集群的值，不另行生成，包括已写入配置文档的实例。代理证书机构是每次运行都会重新签发的唯一内容。此步骤在配置代理前将代理凭据记录到本机；代理先于实例配置，且配置后凭据无法从集群恢复，本地记录使中断后能够重跑。根密钥还会托管至你保管的加密文件，详见[灾难恢复](./disaster-recovery.md)。
+6. **生成配置**——确定实例 ID、命名空间和配置档，准备代理登录凭据、callout 签发者密钥、跨服务认证密钥及**密钥存储根密钥**。此步骤会复用上次运行保存的凭据，即使上次已写入配置文档。代理已有证书颁发机构时会沿用它，缺少时才会创建。每次运行都会重新签发服务器证书。此步骤在配置代理前将代理凭据记录到本机；代理先于实例配置，且配置后凭据无法从集群恢复，本地记录使中断后能够重跑。默认情况下，根密钥还会托管至你保管的加密文件，详见[灾难恢复](./disaster-recovery.md)。
 7. **应用基础设施**——通过 [terraform-exec](https://github.com/hashicorp/terraform-exec) 对嵌入的 OpenTofu 配置执行 `tofu apply`。仅处理本实例：命名空间中的 NATS 代理和 TimescaleDB 事件存储，状态保存在 `~/.devicechain/instances/<instance>/infra`；同时在共享关系型数据库上创建实例自己的登录和数据库。集群共享前置组件由 [`dcctl install`](#install) 安装，不在此重新应用。后续运行是增量操作。
-8. **安装实例（Helm）**——写入实例**配置文档**，所有服务从中读取凭据及端点。再通过 Helm Go SDK 部署 chart，并等待工作负载就绪。后续运行的第 3 步检查此文档；运行还需成功结束，实例才算运行中。
+8. **安装实例（Helm）**——写入实例**配置文档**，并为使用领域专属凭据的服务分别写入运行时和迁移用的 Secret。再通过 Helm Go SDK 部署 chart，并等待工作负载就绪。后续运行的第 3 步检查此文档；运行还需成功结束，实例才算运行中。
 9. **等待就绪**——轮询每个启用领域的 Deployment，直到全部滚动至本次生成的配置。这是 Helm 等待之外的显式确认。仅有可用副本不足，因为即将被替换的旧 Pod 也可能可用；还需新模板已被观察、全部副本按新模板重建，且没有旧副本仍在运行。`dcctl upgrade` 使用相同检查。随后最多等待 15 分钟，直到事件存储的所有实例加入，因为仅主实例就绪便足以让服务就绪。缺少实例时，错误指出数据库和就绪实例数；不会回滚，再运行相同 `dcctl bootstrap` 即可完成。
-10. **报告访问信息**——打印命名空间、超级用户邮箱、密码保存位置和访问方式。密码本身只显示一次，且仅当输出为终端时显示：在生成它的运行中，或完成此前尚未显示密码便失败的初始化时；管道或重定向的输出会改为指明 Secret `dci-<instance>-superuser`。
+10. **均衡消息代理的主节点分布**——尝试将符合条件的流和消费者的主节点分散到各代理服务器。此步骤失败时只会发出警告。
+11. **报告访问信息**——打印命名空间、超级用户邮箱、密码保存位置和访问方式。密码本身只显示一次，且仅当输出为终端时显示：在生成它的运行中，或完成此前尚未显示密码便失败的初始化时；管道或重定向的输出会改为指明 Secret `dci-<instance>-superuser`。
 
 :::tip `Ctrl+C` 可正常停止运行
 中断会让基础设施工具正常完成当前操作并写入状态，再释放集群锁，之后重跑即可。第二次 `Ctrl+C` 立即退出，放弃两者。详见[中断运行](./cluster-lock.md#interrupt)。
@@ -315,7 +316,7 @@ kind 不强制卷大小限制，可使用宿主机可用磁盘。
 - **默认 StorageClass 上的持久卷磁盘。** 非本地集群（非 kind、minikube、k3d、docker-desktop、rancher-desktop）使用默认设置，没有 `--compact`、`--no-cnpg`、`--no-monitoring`、`--backup-credentials-file` 时，`dcctl install --ha` 为集群申请 204 GiB，包括三个关系型数据库卷、160 GiB [备份存储](#backup-store-size)和 Prometheus。每实例再申请 144 GiB，用于三个事件存储卷及三个代理卷；单实例集群合计 348 GiB。无 `--ha` 时集群 188 GiB，每实例 48 GiB。每个额外持续摄取实例还需增加约 160 GiB 备份容量，详见[备份存储容量](#backup-store-size)。云环境先核对磁盘配额。新的 Google Cloud 项目每区域 SSD 默认 500 GB 配额，每 GiB 卷按一 GB 计，两种 GKE 磁盘类均计入。单实例卷容量低于配额；[GKE 指南](https://github.com/devicechain-io/devicechain/blob/main/deploy/gke/README.md#before-you-start)使用标准启动盘，计入不同配额，因此默认高可用单实例也适用。平衡型或 SSD 启动盘则计入 SSD 配额。指南说明多实例需申请的配额。本地集群监控不使用持久卷，kind 不强制容量。
 - **满足请求的 CPU 和内存。** 非 `--compact` 时，处理每个事件的五个服务合计请求约 4 CPU；`--ha` 下 `event-management` 两个 Pod，合计约 5 CPU。每个 NATS 服务器请求 500m CPU 和 768Mi 内存，高可用下有三个，另需其他服务、数据库和集群组件资源。无法容纳的 Pod 保持 `Pending`，安装等待至超时。各项见[服务容量配置](#service-sizing)；笔记本等资源有限集群使用 [`--compact`](#--compact)。
 - **OpenTofu 1.10 或更新版本**（`tofu`，也支持 `terraform` 1.10 或更新）位于 `PATH`。`dcctl` 使用它部署基础设施，安装见 [opentofu.org](https://opentofu.org)。`dcctl preflight local` 提前检查工具及环境，并拒绝早于 1.10 的版本，因此旧的二进制文件会在创建任何资源之前就让运行停止。
-- **`kubectl`** 位于 `PATH`；`local` 提供方还需 **`docker`** 和 **`kind`**。缺少本次运行所需的工具会使预检失败。只有本地 kind 集群或 `--build` 才需要 Docker：使用已发布镜像安装到 `--kube-context` 指定的集群时，既不检查也不使用它。需要时，其守护进程必须可访问：Linux 上为 Docker Engine，macOS 和 Windows 上为 Docker Desktop。
+- **`kubectl`** 位于 `PATH`；由 `dcctl` 管理 kind 集群时还需 **`docker`** 和 **`kind`**。缺少本次运行所需的工具会使预检失败。只有本地 kind 集群或 `--build` 才需要 Docker：使用已发布镜像安装到 `--kube-context` 指定的集群时，既不检查也不使用它。需要时，其守护进程必须可访问：Linux 上为 Docker Engine，macOS 和 Windows 上为 Docker Desktop。
 - **空闲的主机端口 80、443 和 1883-1885**（本地 kind 集群使用）。集群会将它们发布出来，分别用于控制台、HTTPS 和 MQTT（1884 和 1885 供第二个和第三个本地实例的代理使用）。`dcctl preflight local` 会在端口被占用时失败并指出占用它的容器，而不是让集群创建时才因 Docker 的绑定错误而失败。
 - **默认只能从本机访问。** `dcctl install local` 创建的 kind 集群将这些端口发布在 `127.0.0.1` 上，因此控制台和 MQTT broker 只在本机响应。如需从网络中的其他机器（设备、手机、另一台电脑）访问，请使用 `dcctl install local --expose-lan`（或 `dcctl setup local --expose-lan`）创建集群，它会在所有网络接口上发布这些端口。请仅在可信网络中这样做，并且不要与 `--no-tls` 或 `--dev` 一起使用，因为它们通过明文 HTTP 提供控制台登录。kind 在创建集群时确定其端口，因此该选项对已存在的集群不起作用：如需更改，请删除并重新创建集群。
 - **在 Linux 上，需要调高 inotify 限制。** 对于本地 kind 集群，`dcctl preflight local` 要求 `fs.inotify.max_user_instances` 至少为 256，而原装 Ubuntu 24.04 默认只有 128，因此它会在此处失败并打印要运行的命令。第一行调高该限制（第二行 `max_user_watches` 仅是警告），`/etc/sysctl.d` 使其在重启后依然有效：
@@ -342,7 +343,7 @@ dcctl bootstrap local my-instance
 dcctl bootstrap local my-instance --build
 ```
 
-两种路径仅镜像拉取仓库不同，流水线、chart 和 Operator 完全相同。
+`--build` 默认使用本地镜像仓库和 `dev` 标签。初始化时会部署实例镜像。如果你还要部署从源码构建的 Operator，请先运行 `dcctl install local --build`。
 
 ## 初始化标志 {#useful-flags}
 
@@ -351,7 +352,7 @@ dcctl bootstrap local my-instance --build
 | `--cluster <name>` | `local` 提供方：创建实例的 kind 集群，默认 `devicechain`。必须已[安装](#install)，初始化不创建集群。 |
 | `--kube-context <name>` | 通过此 kube-context 选择已安装集群。 |
 | `--size <size>` | 实例的规格预设：`base`（默认）、`perf-12k`、`perf-16k` 或 `perf-20k`。`perf-20k` 是吞吐量目标，确认延迟尚未验证。记录在实例上，每次升级都会重新应用。`--values` 覆盖文件和自行声明的 OpenTofu 变量优先。见[选择规格](./sizing.md)。 |
-| `--profile <profile>` | 功能领域配置档：默认 `default` 标准系统；`full` 包含全部，增加 AI 推理、出站连接器、MCP、Sparkplug B 和 LwM2M 摄取，空中（OTA）更新管理已包含在 `default` 中；还可选 `telemetry` 或 `ingest-only`。 |
+| `--profile <profile>` | 功能领域配置档：默认 `default` 标准系统；`full` 包含全部，增加 AI 推理、出站连接器、MCP、Sparkplug B 摄取、LwM2M 摄取和 `automation`，空中（OTA）更新管理已包含在 `default` 中；还可选 `telemetry` 或 `ingest-only`。 |
 | `--enable-area <area>` | 在配置档之外额外部署一个功能领域，例如 `--enable-area outbound-connectors`。可重复使用。要为已在运行的实例添加，见[稍后添加功能领域](#enable-area)。 |
 | `--build` | 将源码镜像构建至本地仓库，开发路径需源码、Docker、ko。 |
 | `--registry` / `--version` | 覆盖镜像仓库或标签，默认已发布 `ghcr.io/devicechain-io`；`--build` 时为 `localhost:5000` 和 `dev`。 |
@@ -509,7 +510,7 @@ chart 会给对象存储的卷加上 `helm.sh/resource-policy: keep`，因此之
 - 不安装占用最大的监控栈；
 - 不安装 cert-manager，因为关闭 TLS 后不需要签发证书（保留 TLS 则保留 cert-manager，见下文），因此也不安装数据库备份插件。
 
-它**不改变**运行哪些服务，仍由每个实例明确可见的 `--profile` 决定。Compact 集群拒绝比 `default` *更大*的配置，目前只有 `full`。公布的 compact 数据在 `default` 上测得，不能代表多运行五个服务（AI inference、出站连接器、MCP、Sparkplug B ingest 和 LwM2M ingest）的实例。较小的 `telemetry` 和 `ingest-only` 被接受。
+它**不改变**运行哪些服务，仍由每个实例明确可见的 `--profile` 决定。Compact 集群拒绝比 `default` *更大*的配置，目前只有 `full`。公布的 compact 数据在 `default` 上测得，不能代表多运行六个服务（AI inference、出站连接器、MCP、Sparkplug B ingest、LwM2M ingest 和 `automation`）的实例。较小的 `telemetry` 和 `ingest-only` 被接受。
 
 可以保留 TLS 和监控。`dcctl install` 显式传入 `--no-tls=false` 或 `--no-monitoring=false` 会被遵守，其他 compact 调节仍应用。保留 TLS 也保留负责签发证书的 cert-manager。没有安装 cert-manager 的集群，所有实例都不使用 TLS：`dcctl bootstrap` 默认启用 `--no-tls`，并拒绝 `--no-tls=false`。
 
@@ -517,7 +518,7 @@ chart 会给对象存储的卷加上 `helm.sh/resource-policy: keep`，因此之
 Barman Cloud 插件通过 cert-manager 签发自己的证书，因此移除 cert-manager 也移除插件。重新启用 TLS（`--no-tls=false`）会恢复两者。这需要**两个**安装标志：不带 `--compact` 的 `dcctl install --no-tls` 被拒绝；`dcctl bootstrap` 的 `--no-tls`，如下面的本地 URL 示例，只改变单个实例的访问方式。
 :::
 
-CloudNativePG Operator 本身在**每个**集群中安装，包括 compact：一个请求 100m/128Mi 的 Deployment，加其 CRD。这是 compact 无法避免的资源成本，是有意设计。备份不是高可用功能，因此所有部署的存储层采用相同结构。关系存储和事件存储两个数据库都由 Operator 管理。
+默认情况下，`install` 在 compact 集群上也会安装 CloudNativePG Operator，包括一个请求 100m/128Mi 的 Deployment 及其 CRD。如果集群已运行该 Operator，请使用 `--no-cnpg`。备份不是高可用功能，因此所有部署的存储层采用相同结构。关系存储和事件存储两个数据库都由 Operator 管理。
 
 :::caution 卷大小限制可运行时间，并不限制数据容量
 JetStream 卷大小由各 stream 预先保留的容量上限之和推导。两个数据库卷则不是。没有机制清理命令或告警表，`retentionDays` 默认为 `0`，即永远保留数据。需要长期运行的 compact 实例应设置保留窗口，不能依赖卷大小限制增长。
@@ -548,8 +549,10 @@ dcctl bootstrap local beta --host beta.localtest.me --no-tls
 `--ha` 在安装时选择，集群中每个实例都遵循。每个实例的消息代理运行为三节点 RAFT 集群，每节点一台服务器，**每个 JetStream stream 和 KV 桶都在其中复制**。实例能够在一个节点丢失后保留消息、设备会话和实时状态。
 
 ```bash
-dcctl install local --ha
-dcctl bootstrap local my-instance
+# 使用现有集群的上下文。集群至少要有三个节点，每个节点都能运行一个消息代理。
+CTX=ha-cluster
+dcctl install local --kube-context "$CTX" --ha
+dcctl bootstrap local my-instance --kube-context "$CTX"
 ```
 
 一个设置同时控制两部分，这是它的目的。消息代理规模属于基础设施（OpenTofu），各 stream 副本因子属于实例配置（Helm）。两种工具无法看到对方设置。只提高前者，就是此标志要避免的错误：三节点集群的所有 stream 仍为单副本，消耗三倍计算资源、报告三个健康 peer，却无法抵御节点丢失。
@@ -698,7 +701,7 @@ dcctl install local --kube-context "$CTX" --ha \
 
 - 创建任何资源前，`install` 会拒绝节点无法满足的放置：每数据库每节点一个实例，因此可用节点数至少等于实例数（`--ha` 为三个，否则一个）。可用节点必须带所有要求标签、未 cordon，且所有 `NoSchedule` 或 `NoExecute` taint 均被容忍。提示列出发现的节点及各自不符合的原因。`bootstrap` 为每实例再次检查，因为安装后可能发生 drain、标签修改或 taint 修改。
 - 应用时按各数据库实际实例数检查同一节点数量，在创建或修改数据库之前拒绝不足配置。
-- 维护中 cordon 或未就绪的节点不计入。节点升级使一个数据库节点离线时，重复 `install` 或新 `bootstrap` 被拒绝；先完成升级再重试。节点离线期间数据库行为参见[维护数据库节点](#ha-database-node-maintenance)。
+- 放置检查不会直接检查节点的 `Ready` 状态。如果维护期间符合条件的节点数量不足，`install` 和 `bootstrap` 会拒绝该放置方案。请在升级完成后重试。节点离线期间数据库的行为参见[维护数据库节点](#ha-database-node-maintenance)。
 - 两个数据库主节点仍在所选节点中[偏好不同节点](#ha-database-primaries)；只选一个节点时则共用它。
 
 查看数据库运行位置：
@@ -863,7 +866,7 @@ kubectl -n dci-my-instance get secret dci-my-instance-superuser -o jsonpath='{.d
 
 ### 登录控制台 {#sign-in}
 
-实例包含 **Web 控制台**。Ingress 在主机根路径 `https://<host>/` 提供控制台，将 `https://<host>/api/<area>/graphql` 路由到各领域服务。在浏览器打开后，用超级用户邮箱及密码登录。
+实例包含 **Web 控制台**。Ingress 在主机根路径 `https://<host>/` 提供控制台，将 `https://<host>/api/<area>/graphql` 路由到已启用且提供公开 API 的领域服务。在浏览器打开后，用超级用户邮箱及密码登录。
 
 新实例**没有租户**，会进入管理控制台 `/admin`，创建首个租户并分配成员资格。切换到租户后进入租户控制台。无界面或仅摄取实例可用 chart 的 `frontend.enabled` 禁用控制台。
 
@@ -885,7 +888,7 @@ dcctl sim create demo --instance my-instance --server localhost
 
 所有与实例平台 API 通信的命令（`sim`、`events failed`、`dead-letters`、`attr`、`presence`、`product`、`tenant-deletion`、`test` 和 `device register`）都接受相同的选择器参数。`--server`（`-s`）指定主机；`--instance`（`-i`）指定实例：在 `sim` 中它是事件接入路径中的实例 id，在其他命令中，未给出 `--server` 时，它会使用该实例声明时的主机（以及 TLS 设置，除非给出了 `--tls`）。例如 `dcctl events failed -i my-instance -t acme ...`。
 
-三个内置清单可用于体验不同的仪表板和遥测。使用 `--manifest officepulse` 可模拟两层楼、八个房间以及电表和水表组成的智能办公室，一天压缩为 24 分钟。使用 `--manifest campuspulse` 可模拟八栋楼的校园，一天同样为 24 分钟，提供用电和用水看板，以及在触发告警时自动切换到相应楼宇的大屏。使用 `--manifest drone-race` 可运行由种子确定的八设备竞赛，包含高度数据以及过门和单圈参考时间。使用 `dcctl sim create` 输出的文件运行 `dc-simulator --handshake <file>`。创建模拟需要平台超级用户身份。如果你能访问实例的 Kubernetes Secret，`dcctl` 可以从该 Secret 读取超级用户密码。
+你可以试试以下三个内置清单，体验不同的仪表板和遥测。使用 `--manifest officepulse` 可模拟两层楼、八个房间以及电表和水表组成的智能办公室，一天压缩为 24 分钟。使用 `--manifest campuspulse` 可模拟八栋楼的校园，一天同样为 24 分钟，提供用电和用水看板，以及在触发告警时自动切换到相应楼宇的大屏。使用 `--manifest drone-race` 可运行由种子确定的八设备竞赛，包含高度数据以及过门和单圈参考时间。使用 `dcctl sim create` 输出的文件运行 `dc-simulator --handshake <file>`。创建模拟需要平台超级用户身份。如果你能访问实例的 Kubernetes Secret，`dcctl` 可以从该 Secret 读取超级用户密码。
 
 ### 稍后添加功能领域 {#enable-area}
 
@@ -898,7 +901,7 @@ dcctl enable-area local my-instance outbound-connectors
 
 - 在接触集群之前，先按功能领域目录检查名称。在写入任何内容之前，检查实例新的领域集合是否缺少依赖：例如 `outbound-connectors` 需要 `event-processing`，而 `telemetry` 配置档不运行它，因此两者都要列出。
 - 该领域记录在实例上，因此之后的 `dcctl upgrade` 会保留它。
-- 实例的应用方式与 `dcctl upgrade` 相同（消息代理和事件存储、配置文档，然后是服务），使用实例当前运行的版本，命令会等待所有服务就绪。因此与升级一样，它需要在保存实例状态的机器上运行，需要 `tofu`，并且不生成任何凭据。
+- 实例的应用方式与 `dcctl upgrade` 相同（消息代理和事件存储、配置文档，然后是服务），使用实例当前运行的版本，命令会等待所有服务就绪。因此与升级一样，它需要在保存实例状态的机器上运行，需要 `tofu` 或 `terraform`。启用 `automation` 时，`dcctl` 会为它补齐缺少的数据库密码和申请服务令牌所需的凭据。
 - 它不改变版本。当你的 `dcctl` 与实例属于不同发布版本时会拒绝执行；请先[升级](./releases-and-upgrades.md)实例。
 - 列出实例已在运行的领域不会改变任何内容。如果实例上一次运行没有完成，命令会重新应用实例，从而完成中途停止的 `enable-area`。
 - 该领域在应用任何内容之前就已记录。如果命令中途停止，该领域仍保持记录：再次运行 `dcctl enable-area`，或下一次 `dcctl upgrade`，都会完成其部署。
@@ -914,7 +917,7 @@ dcctl disable-area local my-instance automation
 ```
 
 - 它等同于 [`dcctl upgrade`](./releases-and-upgrades.md)：从实例已记录的领域中去掉该领域，并使用实例当前运行的版本。当你的 `dcctl` 与实例属于不同发布版本时会拒绝执行，连接集群的选项与升级相同。实例配置档本身部署的领域（例如 `full` 中的所有领域），或被其他已启用领域依赖的领域，会被拒绝并说明原因。
-- 该领域的 Deployment 和迁移 Job 随 release 一起移除，user-management 不再挂载该领域的凭据。之后，命令按以下顺序移除 release 从未拥有的内容：为便于查看而保留的、该领域失败的迁移 Job 和 Pod；该领域的数据库登录；以及 dcctl 为其写入的四个 Secret（签发凭据、数据库登录、运行时配置文档和迁移配置文档）。只有此实例的 `dcctl` 写入的 Secret 才会被删除，其他任何 Secret 都会被拒绝。
+- 该领域的 Deployment 和迁移 Job 随 release 一起移除，user-management 不再挂载该领域的凭据。之后，命令按以下顺序移除 release 从未拥有的内容：为便于查看而保留的、该领域失败的迁移 Job 和 Pod；该领域的数据库登录；以及 dcctl 为其写入的五个 Secret（签发凭据、数据库登录、运行时配置文档、迁移配置文档和意图事件游标密钥）。只有此实例的 `dcctl` 写入的 Secret 才会被删除，其他任何 Secret 都会被拒绝。
 - **只有在数据库登录不拥有任何对象时才会将其删除。** 命令会检查它确实是 dcctl 为该领域创建的登录，将其切换为无法再登录，结束该登录自己的会话；如果该登录拥有任何对象，命令会停止、列出这些对象，并且不删除任何内容。请自行移动或删除这些对象，然后再次运行命令。否则，命令会逐一撤销该登录在实例数据库中被授予的每项权限，然后删除该登录；它执行的任何操作都无法删除数据表。
 - **该领域的 schema 和数据行不会被触碰。** 再次启用该领域会创建新的登录和新的凭据，原有数据仍然存在。租户清除仍会清除已停用领域的数据行。
 - 可以事先发现的拒绝情形（dcctl 未写入的 Secret、拥有对象的登录）会在任何更改之前给出。如果在该领域已离开 release 之后才发现，该领域保持关闭，它保存的内容保持原样，错误信息会说明本次运行已经更改了什么；排除原因后再次运行命令即可。被中断的运行也以同样的方式完成。对已经关闭且没有任何遗留的领域运行该命令，不会改变任何内容：命令会先检查集群确实不再运行该领域，如果仍在运行，则将其从 release 中移除。
