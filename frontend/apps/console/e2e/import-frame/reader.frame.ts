@@ -125,6 +125,7 @@ test('rooms of a real file are looked at, added, saved, and there again when the
     return answer ? route.fulfill({ json: { data: answer(variables) } }) : route.fallback();
   });
   await page.route('**/buildings/*/pictures/*', (route) => route.fulfill({ status: 404 }));
+  await page.route(/^blob:/, (route) => route.continue()); // WebKit asks here for the reader's worker too, which the review's own rule refuses
   const sent: string[] = [];
   page.on('request', (request) => { if (request.method() !== 'GET') sent.push(`${request.method()} ${request.postDataBuffer()?.toString('latin1') ?? ''}`); });
 
