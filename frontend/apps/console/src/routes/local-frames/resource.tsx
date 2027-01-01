@@ -32,6 +32,7 @@ import {
 } from '@/lib/api/local-frames';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
+import '@/i18n/lazy/entities';
 
 const ANY_STEP = 'any';
 

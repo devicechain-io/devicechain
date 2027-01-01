@@ -13,6 +13,7 @@ import {
   deleteAssetType,
   type AssetType,
 } from '@/lib/api/assets';
+import '@/i18n/lazy/entities';
 
 // The asset-type registry, described once for the generic list/detail/new pages.
 export const assetTypeResource: RegistryResource<AssetType> = {

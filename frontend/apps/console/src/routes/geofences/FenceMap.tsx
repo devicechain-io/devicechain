@@ -38,6 +38,7 @@ import {
   toVertex,
   type Vertex,
 } from './geometry';
+import '@/i18n/lazy/entities';
 
 const SOURCE = 'fence';
 const FILL_LAYER = 'fence-fill';

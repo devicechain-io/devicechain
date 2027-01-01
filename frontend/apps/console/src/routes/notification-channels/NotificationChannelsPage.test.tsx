@@ -30,6 +30,7 @@ vi.mock('@/lib/api/notifications', async (orig) => ({
 }));
 
 import NotificationChannelsPage from './NotificationChannelsPage';
+import '@/i18n/lazy/entities';
 
 const t = (key: string, opts: Record<string, unknown> = {}) => i18n.t(key, opts);
 

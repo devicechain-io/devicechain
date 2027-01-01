@@ -53,6 +53,7 @@ import {
   type PolicyDraft,
 } from './policyRequest';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 function browserTimeZone(): string {
   try {

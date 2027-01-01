@@ -55,6 +55,7 @@ import {
 import { LoadingState } from '@/components/ui/loading-state';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 // The basemap now cascades (ADR-079): the tenant owns one, and these two keys are a
 // PERSONAL override on top of it — how someone tries a provider in their own browser

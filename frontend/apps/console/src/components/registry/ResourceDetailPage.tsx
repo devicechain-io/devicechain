@@ -21,6 +21,7 @@ import type { RegistryResource } from '@/components/registry/types';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { recordName, quotedRecord } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 const BASIC = 'basic';
 

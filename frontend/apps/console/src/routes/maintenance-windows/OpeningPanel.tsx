@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import { getMaintenanceWindowOpening } from '@/lib/api/maintenance-windows';
+import '@/i18n/lazy/entities';
 
 export function OpeningPanel({ token }: { token: string }) {
   const { t } = useTranslation('entities');
