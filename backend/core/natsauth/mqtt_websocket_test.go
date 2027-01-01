@@ -249,14 +249,12 @@ func TestMQTTWebSocketPresence(t *testing.T) {
 			down, err := sys.SubscribeSync(SysDisconnectSubject)
 			require.NoError(t, err)
 			require.NoError(t, sys.Flush())
+			serviceConn(t, b.Server) // its connect event always precedes the device's
 
 			lost := make(chan struct{})
 			opts := b.options(b.ws).SetConnectionLostHandler(func(mqtt.Client, error) { close(lost) })
 			dctest.ConnectPersistentMQTT(t, opts)
-			msg, err := up.NextMsg(downlinkWait)
-			require.NoError(t, err)
-			var birth natsserver.ConnectEventMsg
-			require.NoError(t, json.Unmarshal(msg.Data, &birth))
+			birth := nextDeviceEvent(t, up, func(e natsserver.ConnectEventMsg) string { return e.Client.MQTTClient })
 			require.Equal(t, b.id, birth.Client.MQTTClient)
 			require.Equal(t, "mqtt", birth.Client.ClientType)
 			require.Equal(t, AppAccount, birth.Client.Account)
@@ -265,7 +263,7 @@ func TestMQTTWebSocketPresence(t *testing.T) {
 
 			// Use the same wire endpoints as presence reconciliation and revocation.
 			prefix := "$SYS.REQ.SERVER." + b.ID()
-			msg, err = sys.Request(prefix+".CONNZ", []byte(`{"limit":1024}`), downlinkWait)
+			msg, err := sys.Request(prefix+".CONNZ", []byte(`{"limit":1024}`), downlinkWait)
 			require.NoError(t, err)
 			var reply natsserver.ServerAPIConnzResponse
 			require.NoError(t, json.Unmarshal(msg.Data, &reply))
@@ -287,10 +285,7 @@ func TestMQTTWebSocketPresence(t *testing.T) {
 				require.NoError(t, json.Unmarshal(ack.Data, &result))
 				require.Nil(t, result.Error)
 			}
-			msg, err = down.NextMsg(downlinkWait)
-			require.NoError(t, err)
-			var death natsserver.DisconnectEventMsg
-			require.NoError(t, json.Unmarshal(msg.Data, &death))
+			death := nextDeviceEvent(t, down, func(e natsserver.DisconnectEventMsg) string { return e.Client.MQTTClient })
 			require.Equal(t, b.id, death.Client.MQTTClient)
 			require.Equal(t, birth.Client.ClientType, death.Client.ClientType)
 			require.Equal(t, birth.Client.Start, death.Client.Start)
@@ -304,6 +299,22 @@ func TestMQTTWebSocketPresence(t *testing.T) {
 				t.Fatal("client missed disconnect")
 			}
 		})
+	}
+}
+
+// nextDeviceEvent returns the next event about an MQTT client. The broker also reports service
+// logins, which carry no MQTT client and are skipped.
+func nextDeviceEvent[E any](t *testing.T, sub *nats.Subscription, mqttClient func(E) string) E {
+	t.Helper()
+	deadline := time.Now().Add(downlinkWait)
+	for {
+		msg, err := sub.NextMsg(time.Until(deadline))
+		require.NoError(t, err, "no event about an MQTT client")
+		var event E
+		require.NoError(t, json.Unmarshal(msg.Data, &event))
+		if mqttClient(event) != "" {
+			return event
+		}
 	}
 }
 
