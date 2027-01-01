@@ -101,7 +101,7 @@ Toda acción de salida está sujeta a **gobernanza por inquilino**, porque una l
 - **Tasa limitada por inquilino en ambos extremos del salto.** El motor de detección descarta (sheds) las emisiones que exceden el presupuesto antes de despacharlas, y el servicio de conectores admite tráfico de destino dentro de un presupuesto acotado.
 - **Nunca ilimitado.** Un inquilino sin límite configurado recae en un valor predeterminado de plataforma que nunca es ilimitado.
 - **Medido según el momento de llegada.** El motor de detección y el servicio de conectores miden ambos las acciones de salida de un inquilino según el momento en que la telemetría que las desencadenó llegó a la plataforma. Por eso, un atraso de detecciones que se procesa tras un reinicio o una conmutación por error ni se confunde con una inundación ni se frena al techo del inquilino.
-- **Descartado, no reintentado.** Una acción que sigue por encima del presupuesto se registra como un dead letter con motivo `shed`: se registra, no se reintenta. Por encima de un presupuesto por inquilino de aproximadamente una carta por segundo, las acciones descartadas se cuentan y se resumen en una carta por inquilino y minuto.
+- **Descartado, no reintentado.** Una acción que sigue por encima del presupuesto se registra como un dead letter con motivo `shed`: se registra, no se reintenta. Por encima de un presupuesto por inquilino de aproximadamente un dead letter por segundo, las acciones descartadas se cuentan y se resumen en un dead letter por inquilino y minuto.
 
 Ambos extremos aplican el techo por réplica de su servicio; consulta [Los techos son por réplica](./governance.md#per-replica).
 

@@ -190,7 +190,7 @@ Conviene tener prevista la consecuencia. Un inquilino apretado contra su techo t
 
 **Una degradación pasa por la misma puerta.** A un inquilino apretado contra su techo se le puede rechazar la reparación junto con la rotación que causa la presión. No se pierde nada, porque una liberación rechazada deja el dispositivo afirmado y la siguiente pasada lo vuelve a encontrar, pero la reparación no llega antes de lo que el techo permite.
 
-Esto se aplica a la toma MQTT del broker de la plataforma. Sparkplug cobra sus lecturas DATA contra el techo del inquilino, pero no las transiciones de presencia que afirman sus nacimientos y muertes. LwM2M usa su propio límite, configurado por separado.
+Esto se aplica a la toma MQTT del broker de la plataforma. Sparkplug contabiliza sus lecturas DATA para el límite de ingesta del inquilino, pero no las transiciones de presencia que afirman sus nacimientos y muertes. LwM2M usa su propio límite, configurado por separado.
 
 **La contrapresión es distinta.** Mientras la plataforma rechaza eventos nuevos (consulta
 [Contrapresión en la ruta de ingesta](../deployment/observability.md#ingest-backpressure)), las

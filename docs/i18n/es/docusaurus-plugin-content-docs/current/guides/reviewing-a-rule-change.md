@@ -7,7 +7,7 @@ title: Revisar un cambio de regla
 
 Usa el episodio Night Shift de Towerpulse para comparar la versión publicada de una regla con dos borradores. El primero corrige el incidente, pero solicita refrigeración durante un calentamiento normal. El segundo debería pasar ambas ventanas. Consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md) para conocer el modelo y la garantía de protección.
 
-:::note Esta función está en versión preliminar
+:::note Esta función está en vista previa
 Los tipos y las operaciones de GraphQL pueden cambiar en una versión menor. La protección es opcional: ningún perfil queda protegido tras una actualización y nada cambia para los perfiles sin protección.
 :::
 
@@ -47,7 +47,7 @@ En otra terminal, obtén las horas de las ventanas del episodio:
 dcctl sim windows nightshift
 ```
 
-La salida tiene dos líneas separadas por tabuladores: rol, inicio y fin en RFC3339 UTC. Este es el formato, con marcadores:
+La salida tiene dos líneas con los campos separados por tabuladores: rol, inicio y fin en RFC3339 UTC. Este es el formato, con marcadores:
 
 ```text
 INCIDENT	<start RFC3339>	<end RFC3339>
@@ -70,7 +70,7 @@ Para el borrador A, baja el umbral a 25.5 y conserva la ventana de cinco minutos
 
 ### En la consola {#run-in-console}
 
-Abre **Change review** → **Run review**. Introduce el inicio y fin de ambas ventanas en hora local, convirtiendo las horas UTC de `dcctl sim windows`. Introduce los cinco tokens de dispositivo separados por comas o saltos de línea. **Let the server choose the rule** deja `ruleToken` vacío.
+Abre **Revisión de cambios** → **Ejecutar revisión**. Introduce el inicio y fin de ambas ventanas en hora local, convirtiendo las horas UTC de `dcctl sim windows`. Introduce los cinco tokens de dispositivo separados por comas o saltos de línea. **Dejar que el servidor elija la regla** deja `ruleToken` vacío.
 
 Añade estas dos expectativas. Elige activar una alarma para INCIDENT y no solicitar ningún comando para NORMAL. El formulario admite hasta diez expectativas en cuatro formas: activa una alarma, no activa ninguna alarma, solicita un comando y no solicita ningún comando.
 
@@ -82,7 +82,7 @@ Añade estas dos expectativas. Elige activar una alarma para INCIDENT y no solic
 {"neverIntent":{"kind":"sendCommand","command":"boost-cooling","device":"tp-vav-tower-f3-north"}}
 ```
 
-`within` empieza al inicio de su ventana. No uses `count` ni `allowDegraded`. Elige **Run review**.
+`within` empieza al inicio de su ventana. No uses `count` ni `allowDegraded`. Elige **Ejecutar revisión**.
 
 ### Mediante GraphQL {#run-over-graphql}
 
@@ -138,7 +138,7 @@ Comprueba las pruebas reales. Para pasar, todas las expectativas del borrador de
 
 ## Aprueba la revisión {#approve-the-review}
 
-Elige **Copy link** y dáselo a la segunda persona. La página es `/automation-reviews/<token>`. Esa persona la abre en su propia sesión, lee las pruebas y elige **Approve**. Debe ser distinta de quien ejecutó y de todas las personas que editaron el borrador, salvo que la política permita autoaprobación.
+Elige **Copiar enlace** y dáselo a la segunda persona. La página es `/automation-reviews/<token>`. Esa persona la abre en su propia sesión, lee las pruebas y elige **Aprobar**. Debe ser distinta de quien ejecutó y de todas las personas que editaron el borrador, salvo que la política permita autoaprobación.
 
 Quien aprueba necesita `device:write`, `event:read`, membresía sin restricciones de ámbito y un segundo factor verificado recientemente: en los últimos 15 minutos por defecto. La consola ofrece verificación adicional. Para clientes API, usa `stepUp(refreshToken, code)` de la API del tenant, descrito en la [referencia GraphQL](../reference/graphql-api.md).
 
@@ -151,7 +151,7 @@ mutation ApproveReview($token: String!, $digest: String!) {
 }
 ```
 
-Proporciona el `token` de la revisión y el `reviewDigest` exacto que esa persona examinó. Solo pueden aprobarse revisiones `RAN` con `PASSED` o `NO_AUTOMATION_CHANGE`. Si se exigen dos aprobaciones, deben aprobar dos personas distintas que cumplan los requisitos. **Reject** rechaza una revisión pendiente o aprobada, con nota opcional y sin verificación adicional.
+Proporciona el `token` de la revisión y el `reviewDigest` exacto que esa persona examinó. Solo pueden aprobarse revisiones `RAN` con `PASSED` o `NO_AUTOMATION_CHANGE`. Si se exigen dos aprobaciones, deben aprobar dos personas distintas que cumplan los requisitos. **Rechazar** rechaza una revisión pendiente o aprobada, con nota opcional y sin verificación adicional.
 
 La aprobación dura 24 horas por defecto. Comprueba `expiresAt`; una revisión aprobada caducada se muestra como `EXPIRED` al consultar y no cumple el requisito para publicar. Cerrar sesión no termina la aprobación, pero al publicar se comprueban de nuevo la membresía habilitada y los permisos de cada aprobador.
 
@@ -159,7 +159,7 @@ Aprobar exige un inicio de sesión vigente, y la aprobación registra la cuenta 
 
 ## Protege el perfil {#protect-the-profile}
 
-En **Change review** → **Publish protection** → **Edit protection**, activa **Require an approved review to publish**. Configura **Required approvals**, **Allow self-approval**, **Approval lifetime (hours)** y **Second-factor maximum age (minutes)**, y elige **Save protection**. Los valores predeterminados son una aprobación, sin autoaprobación, 24 horas y 15 minutos. La protección exige un perfil publicado y reglas activas habilitadas elegibles.
+En **Revisión de cambios** → **Protección de publicación** → **Editar protección**, activa **Exigir una revisión aprobada para publicar**. Configura **Aprobaciones necesarias**, **Permitir la autoaprobación**, **Vigencia de la aprobación (horas)** y **Antigüedad máxima del segundo factor (minutos)**, y elige **Guardar protección**. Los valores predeterminados son una aprobación, sin autoaprobación, 24 horas y 15 minutos. La protección exige un perfil publicado y reglas activas habilitadas elegibles.
 
 También puedes usar la API:
 
@@ -177,11 +177,11 @@ mutation ProtectProfile($profileToken: String!, $settings: AutomationReviewPolic
 
 Usa `required: true`. `requiredApprovals` es 1 o 2, `approvalTtlSeconds` va de 900 a 604800 y `stepUpMaxAgeSeconds` de 60 a 3600. Usa tu propia sesión sin restricciones de ámbito con `device:write`.
 
-Endurecer se aplica al instante. Relajar espera a la aprobación de una segunda persona con segundo factor reciente; quien propone no puede aprobar. Si la política actual permite autoaprobación, el cambio también entra en vigor por sí solo tras 24 horas, aplicado por la siguiente operación protegida, salvo que una segunda persona lo apruebe antes. Usa **Cancel policy change** para cancelarlo. El perfil sigue protegido mientras esté pendiente. Si el endurecimiento hace insuficientes las aprobaciones existentes, obtén otra revisión y aprobaciones antes de publicar.
+Endurecer se aplica al instante. Relajar espera a la aprobación de una segunda persona con segundo factor reciente; quien propone no puede aprobar. Si la política actual permite autoaprobación, el cambio también entra en vigor por sí solo tras 24 horas, aplicado por la siguiente operación protegida, salvo que una segunda persona lo apruebe antes. Usa **Cancelar cambio de política** para cancelarlo. El perfil sigue protegido mientras esté pendiente. Si el endurecimiento hace insuficientes las aprobaciones existentes, obtén otra revisión y aprobaciones antes de publicar.
 
 ## Publica con la revisión {#publish-with-the-review}
 
-Abre **Versions**, selecciona la revisión aprobada del borrador actual en **Approved review** y publica. Quien publica necesita `device:write` y no tiene que ser aprobador.
+Abre **Versiones**, selecciona la revisión aprobada del borrador actual en **Revisión aprobada** y publica. Quien publica necesita `device:write` y no tiene que ser aprobador.
 
 ```graphql
 mutation PublishReviewedProfile($token: String!, $automationReviewToken: String!) {
@@ -224,9 +224,9 @@ mutation RollBackProtectedProfile($token: String!, $version: Int!, $reason: Stri
 }
 ```
 
-En la consola, **Change a protected profile** pide el motivo y después un segundo factor si hace falta. Los mismos requisitos se aplican al redirigir un tipo de dispositivo hacia o desde un perfil protegido (`updateDeviceType`) y al sacar un dispositivo de un tipo vinculado (`updateDevice`). Cada operación acepta `breakGlassReason`.
+En la consola, **Cambiar un perfil protegido** pide el motivo y después un segundo factor si hace falta. Los mismos requisitos se aplican al redirigir un tipo de dispositivo hacia o desde un perfil protegido (`updateDeviceType`) y al sacar un dispositivo de un tipo vinculado (`updateDevice`). Cada operación acepta `breakGlassReason`.
 
-Lee **Break-glass record** o `automationReviewBreakGlass(profileToken)` con `device:read`, sin restricciones de ámbito. Registra acción, destino, motivo, actor y hora. Una reversión hace fallar las aprobaciones pendientes con `REVIEW_STALE_BASELINE_CHANGED`; ejecuta y aprueba otra revisión. Se rechaza revertir a reglas no elegibles.
+Lee **Registro de cambios de emergencia** o `automationReviewBreakGlass(profileToken)` con `device:read`, sin restricciones de ámbito. Registra acción, destino, motivo, actor y hora. Una reversión hace fallar las aprobaciones pendientes con `REVIEW_STALE_BASELINE_CHANGED`; ejecuta y aprueba otra revisión. Se rechaza revertir a reglas no elegibles.
 
 ## Qué puede fallar {#what-can-go-wrong}
 

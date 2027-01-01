@@ -29,7 +29,7 @@ Un archivo puede tener hasta 10 000 filas y 5 MiB. Un archivo mayor se rechaza a
 
 - El archivo debe estar en UTF-8. Un archivo guardado con otra codificación se rechaza con un mensaje, en lugar de leerse con caracteres deformados; en una hoja de cálculo, guárdalo como **CSV UTF-8**. Una marca de orden de bytes inicial se ignora.
 - Las comas, los puntos y coma y las tabulaciones se reconocen a partir de la primera línea, de modo que un archivo guardado por una hoja de cálculo con coma decimal se importa tal cual.
-- Los valores pueden ir entre comillas, pueden contener el delimitador, comillas dobles y saltos de línea, y las líneas pueden terminar en `LF`, `CRLF` o `CR`. Las líneas en blanco se omiten.
+- Los valores pueden ir entre comillas, pueden contener el delimitador, comillas duplicadas y saltos de línea, y las líneas pueden terminar en `LF`, `CRLF` o `CR`. Las líneas en blanco se omiten.
 - Nada del archivo se evalúa. Una celda que empieza por `=`, `+`, `-` o `@` se guarda como el texto que es. (La exportación de la consola antepone un apóstrofo a esas celdas para que una hoja de cálculo no las trate como fórmulas; la importación lo quita de nuevo, así que un viaje de ida y vuelta devuelve los valores originales.)
 - En la consola se recortan los espacios de los extremos de todos los valores salvo el secreto de la credencial, que se envía exactamente como está escrito.
 
@@ -55,7 +55,7 @@ Los dispositivos siempre se crean **habilitados**; no hay columna para deshabili
 | Modo | Qué hace | Secretos en el archivo |
 | --- | --- | --- |
 | **Ninguna** (`NONE`) | Crea solo los dispositivos. Las credenciales se añaden después, desde la sección **Credenciales** del dispositivo o por GraphQL. | No |
-| **Credenciales de fábrica** (`FACTORY_CREDENTIALS`) | Crea cada dispositivo junto con la credencial que su fábrica proporcionó, en una sola transacción. Una fila nunca termina con un dispositivo sin credencial, ni al revés. | Sí: el archivo ya existe en tu fábrica; la importación lo consume y no crea ninguno |
+| **Credenciales de fábrica** (`FACTORY_CREDENTIALS`) | Crea cada dispositivo junto con la credencial que tu fábrica proporcionó, en una sola transacción. Una fila nunca termina con un dispositivo sin credencial, ni al revés. | Sí: el archivo ya existe en tu fábrica; la importación lo consume y no crea ninguno |
 
 No existe un modo que genere credenciales y te entregue un archivo de secretos. DeviceChain no crea archivos que contengan secretos.
 

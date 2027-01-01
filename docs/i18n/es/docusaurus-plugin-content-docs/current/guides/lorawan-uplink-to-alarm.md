@@ -204,7 +204,7 @@ gql device-management "$DC_TOKEN" 'mutation($t:String!,$d:String!){setDeviceProf
 {"data":{"setDeviceProfileDecoder":{"token":"room-sensor"}}}
 ```
 
-En la consola, el mismo documento va en **Devices → Device Profiles →** tu perfil **→ Decoder**, donde la tabla de campos escribe estas expresiones por ti.
+En la consola, el mismo documento va en **Dispositivos → Perfiles de dispositivo →** tu perfil **→ Decodificador**, donde la tabla de campos escribe estas expresiones por ti.
 
 ## 4. La regla y la publicación {#4-the-rule}
 
@@ -341,7 +341,7 @@ gql device-management "$DC_TOKEN" 'query($c:AlarmSearchCriteria!){alarms(criteri
 ]
 ```
 
-El uplink siete marcó 25,4 grados, el primero por encima de 25, y eso levantó la alarma. El uplink once marcó 22,4 y la despejó, cuatro uplinks y ocho segundos después. Nada en la regla dice cómo despejarla. En la consola, la alarma está en **Monitor → Alarms** y las lecturas están en la página del dispositivo.
+El uplink siete marcó 25,4 grados, el primero por encima de 25, y eso levantó la alarma. El uplink once marcó 22,4 y la despejó, cuatro uplinks y ocho segundos después. Nada en la regla dice cómo despejarla. En la consola, la alarma está en **Supervisión → Alarmas** y las lecturas están en la página del dispositivo.
 
 Si no ves ninguna alarma, vuelve a enviar los doce uplinks pasado un minuto y lee [Por qué no aparecen los datos de mi dispositivo](./why-isnt-my-data-showing-up.md).
 
@@ -393,7 +393,7 @@ WHEN                         REASON         DEVICE  SOURCE             FOLDED  P
 1 of 1 record(s).
 ```
 
-El inicio del texto del error es el motivo de [la tabla de rechazos](./payload-decoders.md#refusal-reasons): aquí `no_section`, porque el puerto 9 no coincidió con ninguna sección. Una trama demasiado corta (`eval_error`) y un valor fuera de los límites de una métrica (`invalid_output`) tienen cada uno el suyo. La columna PAYLOAD indica si la plataforma conserva todavía el mensaje original. Los mismos registros están en **Monitor → Ingest failures** en la consola. El `deduplicationId` está fijo en este comando; para enviar otro fallo, cambia sus últimos dígitos, porque una repetición dentro de diez minutos se descarta antes de procesarse.
+El inicio del texto del error es el motivo de [la tabla de rechazos](./payload-decoders.md#refusal-reasons): aquí `no_section`, porque el puerto 9 no coincidió con ninguna sección. Una trama demasiado corta (`eval_error`) y un valor fuera de los límites de una métrica (`invalid_output`) tienen cada uno el suyo. La columna PAYLOAD indica si la plataforma conserva todavía el mensaje original. Los mismos registros están en **Supervisión → Fallos de ingesta** en la consola. El `deduplicationId` está fijo en este comando; para enviar otro fallo, cambia sus últimos dígitos, porque una repetición dentro de diez minutos se descarta antes de procesarse.
 
 ## 11. Recibir un aviso (opcional) {#11-get-told}
 
@@ -652,7 +652,7 @@ Sustituye el simulador por ChirpStack o The Things Stack y el lado de DeviceChai
 - **ChirpStack v4.** En la aplicación, añade la integración **HTTP** con codificación de payload **JSON**, el endpoint de eventos `https://<host>/api/integrations/<tenant>/chirpstack` y la cabecera `Authorization: Bearer <token>`. El perfil de dispositivo no necesita códec: con un decodificador publicado, el uplink lo decodifica este, y lo que decodificó el servidor de red no se almacena.
 - **The Things Stack v3.** En la aplicación, añade un **Custom webhook** con el formato **JSON**, la URL base `https://<host>/api/integrations/<tenant>/tts`, la cabecera `Authorization: Bearer <token>` y la ruta de mensaje de uplink `/uplink-message`. La aplicación no necesita payload formatter, por la misma razón.
 - **Downlinks a ChirpStack.** Apunta `baseUrl` del conector `lorawan_downlink` a la API REST de ChirpStack (su componente `chirpstack-rest-api`) y dale una clave de API de ChirpStack que permita poner downlinks en cola. En la integración HTTP, activa el evento `ack`, y `txack` si quieres que se registre la transmisión: la confirmación solo llega a DeviceChain a través de la integración que registraste. Quita `--dev-allow-egress` cuando el servidor de red tenga una dirección pública; un operador permite una privada, como se explica en [Conectores de salida](../concepts/outbound-connectors.md#destinations).
-- **Dispositivos.** Da a cada dispositivo en DeviceChain su DevEUI como alias `lorawan.deveui`, o su id de dispositivo como alias `tts.device-id` cuando la integración identifica los dispositivos por `DEVICE_ID`. Un DevEUI que ningún dispositivo lleva aparece en **Unregistered devices seen** de la integración, y desde esa lista puedes crear el dispositivo.
+- **Dispositivos.** Da a cada dispositivo en DeviceChain su DevEUI como alias `lorawan.deveui`, o su id de dispositivo como alias `tts.device-id` cuando la integración identifica los dispositivos por `DEVICE_ID`. Un DevEUI que ningún dispositivo lleva aparece en **Dispositivos no registrados vistos** de la integración, y desde esa lista puedes crear el dispositivo.
 - **Un certificado público.** Un servidor de red alojado no confiará en un certificado autofirmado, así que la instancia necesita un certificado de una CA pública antes de que uno pueda publicar en ella. A un servidor de red que ejecutas tú se le puede dar tu CA.
 
 El otro cambio son las tramas del propio sensor. El decodificador de esta guía lee la disposición del sensor simulado. Para un sensor real, escribe un decodificador a partir de su hoja de datos, pruébalo con tramas reales en `testPayloadDecoder` y guarda un vector por cada disposición que envíe, de modo que la publicación demuestre que el decodificador sigue leyéndolas. Los ajustes campo por campo de ambos remitentes están en [Integraciones de entrada](./inbound-integrations.md#chirpstack), y un decodificador sobre el objeto que un servidor de red ya decodificó es un ejemplo desarrollado en [Decodificadores de payload](./payload-decoders.md#example-tts).

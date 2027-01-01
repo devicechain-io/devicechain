@@ -56,7 +56,7 @@ El control deslizante y el interruptor de comando muestran lo último que se env
 | Widget | Canal | Muestra |
 |---|---|---|
 | **Gráfico de series temporales** | telemetría | una o más series de mediciones a lo largo del intervalo de tiempo del panel, o de un intervalo propio; opcionalmente marcado con las alarmas del dispositivo (una banda desde la activación hasta el despeje, con el color de su severidad) y los comandos que se le enviaron |
-| **Medidor (gauge)** | telemetría | un único valor más reciente frente a un rango / umbrales |
+| **Indicador** | telemetría | un único valor más reciente frente a un rango / umbrales |
 | **Tarjeta de último valor** | telemetría | una sola lectura actual con su marca de tiempo |
 | **Tabla** | telemetría | la última lectura de cada medición de un dispositivo |
 | **Indicador lineal** | telemetría | un único valor más reciente como barra (horizontal o vertical) o termómetro, sobre una escala mín./máx. obligatoria |
@@ -73,7 +73,7 @@ El control deslizante y el interruptor de comando muestran lo último que se env
 | **Etiqueta** | estático | texto estático |
 | **Imagen** | estático | una imagen estática (p. ej., un plano de planta detrás de otros widgets) |
 | **Tabla de alarmas** | alarma | alarmas en vivo de un dispositivo o ancla |
-| **Conteo de alarmas** | alarma | un recuento agregado de alarmas abiertas |
+| **Contador de alarmas** | alarma | un recuento agregado de alarmas abiertas |
 | **Severidad de alarmas** | alarma | las alarmas activas desglosadas por severidad: una barra apilada sobre una leyenda con el recuento de cada severidad, para todas las alarmas del alcance o para los dispositivos de un tipo |
 | **Comando / control** | control | un formulario de parámetros tipado que despacha un comando y muestra en vivo su ciclo de vida de entrega |
 | **Control deslizante de comando** | control | ajusta un parámetro numérico dentro del rango definido por el comando (o de los límites del propio widget cuando no los define), con confirmación opcional antes del envío |
@@ -91,7 +91,7 @@ Los widgets se tematizan con propiedades personalizadas de CSS, de modo que una 
 
 Un panel tiene un **intervalo de tiempo**: el lapso, hacia atrás desde ahora, que dibujan sus gráficos y sobre el que calculan sus tarjetas de estadística. El espectador elige 15 minutos, 1 hora, 6 horas, 24 horas o 7 días en la cabecera del panel. El autor puede guardar otro valor predeterminado en el editor; un panel que no guarda ninguno usa una hora. Un widget puede fijar un lapso propio, de un minuto a una semana, que la elección del espectador no cambia; un gráfico de series temporales fijado en cinco minutos sigue siendo una franja de cinco minutos.
 
-**Pausa** congela lo que el panel muestra en ese instante: los gráficos, las tarjetas, los medidores, las tablas, los widgets de alarma y el mapa conservan los valores en pantalla, y al reanudar vuelven los valores en vivo. Una pausa solo congela la visualización. Los comandos, y el reconocimiento y la limpieza de alarmas, se siguen enviando al momento y su estado se sigue actualizando, como indica el aviso de pausa ("los comandos se siguen enviando").
+**Pausar** congela lo que el panel muestra en ese instante: los gráficos, las tarjetas, los medidores, las tablas, los widgets de alarma y el mapa conservan los valores en pantalla, y al reanudar vuelven los valores en vivo. Una pausa solo congela la visualización. Los comandos, y el reconocimiento y la limpieza de alarmas, se siguen enviando al momento y su estado se sigue actualizando, como indica el aviso de pausa ("los comandos se siguen enviando").
 
 Un gráfico lee su historial en intervalos (buckets) que limitan una lectura a 240 puntos como máximo: un minuto para 15 minutos y una hora, 2 minutos para 6 horas, 6 minutos para 24 horas y 42 minutos para 7 días. Un gráfico conserva como máximo 2.000 muestras en vivo; cuando un lapso largo a una frecuencia alta lo supera, las más antiguas se descartan primero y el gráfico indica desde cuándo cubre.
 
@@ -121,7 +121,7 @@ Abrir un panel requiere `dashboard:read`, que posee todo miembro habilitado de u
 
 ### Notas en los gráficos {#chart-notes}
 
-Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo, y del panel completo o de un solo dispositivo. En v2.1 la API de notas es una versión preliminar:
+Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo, y del panel completo o de un solo dispositivo. En v2.1 la API de notas está en vista previa:
 
 ```graphql
 mutation {

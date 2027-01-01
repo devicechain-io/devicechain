@@ -123,7 +123,7 @@ DeviceChain encuentra el dispositivo al que se refiere un uplink mediante un **a
 
 | Identificador del dispositivo | Esquema del alias | Valor |
 | --- | --- | --- |
-| DevEUI | `lorawan.deveui` (**DevEUI LoRaWAN** en la consola) | Los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. |
+| DevEUI | `lorawan.deveui` (**DevEUI de LoRaWAN** en la consola) | Los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. |
 | Id de dispositivo | `tts.device-id` (**Id de dispositivo del servidor de red** en la consola) | El id del dispositivo final, como `room-4-sensor`. |
 
 En la consola, usa el campo **Alias** del formulario del dispositivo: **Añadir alias**, elige el esquema y escribe el valor. Con GraphQL:

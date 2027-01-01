@@ -82,7 +82,7 @@ mutation {
 }
 ```
 
-`impact` es `NORMAL` si se omite. **Add LwM2M standard commands**, en la consola, crea
+`impact` es `NORMAL` si se omite. **Añadir comandos estándar de LwM2M**, en la consola, crea
 `lwm2m.reboot` como `DISRUPTIVE`. Las definiciones declaradas antes no cambian. Un comando cuya clave
 no esté declarada con alguno de estos impactos, incluido un `lwm2m.execute` sin procesar, nunca se
 retiene.
