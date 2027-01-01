@@ -5,7 +5,7 @@
 // measurement and names the entry it is part of. What the parts leave unexplained is drawn as such.
 
 import {
-  css, fontVar, formatDateTime, formatValue, optNumber, optString, spaceVar, useWidgetScale, useWidgetTimeZone, viewerLocale, WidgetFrame,
+  css, fontVar, formatDateTime, formatValue, optNumber, optString, spaceVar, useElementSize, useWidgetTimeZone, viewerLocale, WidgetFrame,
   type WidgetProps,
 } from '@devicechain/widget-sdk';
 import { useContext, useId, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
@@ -168,17 +168,18 @@ function Diagram({ nodes, chosen, onChoose, onKeyDown, heading, detailId, text }
   nodes: readonly FlowNode[]; chosen: string | undefined; onChoose: (id: string) => void; onKeyDown: (event: KeyboardEvent) => void;
   heading: string; detailId: string; text: (node: FlowNode) => string[];
 }) {
-  const { size } = useWidgetScale();
+  // The hint and coverage notes can wrap. Measure the space flex leaves for the drawing.
+  const [region, size] = useElementSize<HTMLDivElement>();
   const hatch = useId();
   const width = Math.max(200, size.width || 480);
-  const { boxes, height } = flowLayout(nodes, Math.max(80, (size.height || 320) - 70));
+  const { boxes, height } = flowLayout(nodes, size.height);
   const column = width / (Math.max(...nodes.map(({ level }) => level)) + 1);
   const choose = (event: SyntheticEvent) => {
     const id = (event.target as Element).closest('[data-flow]')?.getAttribute('data-flow');
     if (id != null) onChoose(id);
   };
   return (
-    <div role="region" aria-label={heading} aria-describedby={detailId} tabIndex={0} onKeyDown={onKeyDown}
+    <div ref={region} role="region" aria-label={heading} aria-describedby={detailId} tabIndex={0} onKeyDown={onKeyDown}
       style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
       <div aria-hidden="true" onPointerOver={choose} onClick={choose} style={{ position: 'relative', width, height }}>
         <svg width={width} height={height} style={{ display: 'block' }}>

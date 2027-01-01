@@ -1,0 +1,39 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "uplink",
+      "when": "fPort in [10, -1] && size(frame) == 10 && u8(frame, 2) == 1",
+      "outputs": [
+        {"key": "door_open", "expr": "bit(frame, 0, 7)"},
+        {"key": "battery", "expr": "double(u16be(frame, 0) % 16384) / 1000.0"},
+        {"key": "open_count", "expr": "u24be(frame, 3)"},
+        {"key": "last_open_duration", "expr": "u24be(frame, 6)"}
+      ]
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 10",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "open",
+      "input": {"frameHex": "8B880100009300002500", "fPort": 10},
+      "expect": {"door_open": 1, "battery": 2.952, "open_count": 147, "last_open_duration": 37}
+    },
+    {
+      "name": "closed",
+      "input": {"frameHex": "0B880101020300000100", "fPort": 10},
+      "expect": {"door_open": 0, "battery": 2.952, "open_count": 66051, "last_open_duration": 1}
+    },
+    {
+      "name": "EDC mode uplink",
+      "input": {"frameHex": "8C6000000A", "fPort": 7},
+      "expect": {}
+    }
+  ]
+}

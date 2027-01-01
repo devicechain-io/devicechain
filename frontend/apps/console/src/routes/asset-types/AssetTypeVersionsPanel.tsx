@@ -12,6 +12,7 @@ import {
   publishAssetType,
   rollbackAssetType,
 } from '@/lib/api/assets';
+import '@/i18n/lazy/entities';
 
 // The authority string is a permission name, not user-facing prose, so it is hoisted
 // out of the JSX tree — the i18n literal-string lint walks every node under a JSX

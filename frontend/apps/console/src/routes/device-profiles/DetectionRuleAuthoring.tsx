@@ -18,12 +18,17 @@ import { DetectionRuleForm } from './DetectionRuleForm';
 import { parseDefinition, unmodelledRuleType } from './rule-model';
 import { DetectionRuleNLDraft } from './DetectionRuleNLDraft';
 import { CanvasEditor } from './canvas/CanvasEditor';
-import { listMetricDefinitions, type DetectionRule } from '@/lib/api/device-management';
+import { listMetricDefinitions, liveAveragesEnabled, type DetectionRule } from '@/lib/api/device-management';
+import { useQuery } from '@/lib/hooks/use-query';
+import { UnusualReading } from './UnusualReading';
 import { PRESET_IDS, BATTERY_HOLD, BATTERY_LOW_BELOW, HELD_HOLD, SILENT_TIMEOUT, buildPreset, type PresetId } from './rule-presets';
 import type { ProfileMetric, RuleWarning } from '@/lib/api/event-processing';
 import '@/i18n/lazy/deviceProfiles';
 
 type Mode = 'form' | 'canvas' | 'nl';
+
+// The picker button that is not one of PRESET_IDS: it opens steps rather than filling the form.
+const UNUSUAL_PRESET = 'unusualReading';
 
 export function DetectionRuleAuthoring({
   profileToken,
@@ -45,6 +50,9 @@ export function DetectionRuleAuthoring({
   // `presetNonce` remounts the form so picking a second preset (or the same one again) re-fills it.
   const [preset, setPreset] = useState<{ id: PresetId; definition: string; metricToConfirm: boolean } | null>(null);
   const [presetNonce, setPresetNonce] = useState(0);
+  // "Unlike its own past" takes a metric and a distance before there is a rule to fill in, so it has
+  // its own steps in place of the form.
+  const [unusual, setUnusual] = useState(false);
   const [metrics, setMetrics] = useState<string[]>([]);
   useEffect(() => {
     if (!creating) return;
@@ -86,7 +94,16 @@ export function DetectionRuleAuthoring({
       { metrics },
       { name: t(`preset${id[0].toUpperCase()}${id.slice(1)}Name`), description: t(`preset${id[0].toUpperCase()}${id.slice(1)}Description`) },
     );
+    setUnusual(false);
     setPreset({ id, definition: out.definition, metricToConfirm: out.metricToConfirm });
+    setNlDraft(undefined);
+    setNlWarnings([]);
+    setPresetNonce((n) => n + 1);
+  };
+
+  const pickUnusual = () => {
+    setUnusual(true);
+    setPreset(null);
     setNlDraft(undefined);
     setNlWarnings([]);
     setPresetNonce((n) => n + 1);
@@ -125,6 +142,7 @@ export function DetectionRuleAuthoring({
           onDrafted={(definition, warnings) => {
             // Land the compiled draft in the form for the human to review and save.
             setPreset(null);
+            setUnusual(false);
             setNlDraft(definition);
             setNlWarnings(warnings);
             // eslint-disable-next-line i18next/no-literal-string -- 'form' is the Mode discriminant.
@@ -138,18 +156,24 @@ export function DetectionRuleAuthoring({
               active={preset?.id ?? null}
               metricToConfirm={preset?.metricToConfirm ?? false}
               onPick={pickPreset}
+              unusualActive={unusual}
+              onPickUnusual={pickUnusual}
             />
           )}
-          <DetectionRuleForm
-            key={presetNonce}
-            profileToken={profileToken}
-            profileMetrics={profileMetrics}
-            entity={entity}
-            initialDefinition={entity ? undefined : (preset?.definition ?? nlDraft)}
-            initialWarnings={entity || preset ? undefined : nlWarnings}
-            authoredVia={authoredVia}
-            onDone={onDone}
-          />
+          {unusual ? (
+            <UnusualReading key={presetNonce} profileToken={profileToken} onDone={onDone} />
+          ) : (
+            <DetectionRuleForm
+              key={presetNonce}
+              profileToken={profileToken}
+              profileMetrics={profileMetrics}
+              entity={entity}
+              initialDefinition={entity ? undefined : (preset?.definition ?? nlDraft)}
+              initialWarnings={entity || preset ? undefined : nlWarnings}
+              authoredVia={authoredVia}
+              onDone={onDone}
+            />
+          )}
         </>
       ) : (
         <CanvasEditor profileToken={profileToken} entity={entity} onDone={onDone} />
@@ -165,12 +189,18 @@ function PresetPicker({
   active,
   metricToConfirm,
   onPick,
+  unusualActive,
+  onPickUnusual,
 }: {
   active: PresetId | null;
   metricToConfirm: boolean;
   onPick: (id: PresetId) => void;
+  unusualActive: boolean;
+  onPickUnusual: () => void;
 }) {
   const { t } = useTranslation('deviceProfiles');
+  // Offered only where live averages are known to be on; `undefined` (loading, failed) says nothing.
+  const averages = useQuery(liveAveragesEnabled, []).current;
   // The documented defaults, composed into the help text from the same constants the preset uses.
   const values: Record<PresetId, Record<string, string | number>> = {
     deviceSilent: { timeout: SILENT_TIMEOUT },
@@ -196,7 +226,25 @@ function PresetPicker({
             {t(`preset${id[0].toUpperCase()}${id.slice(1)}Name`)}
           </Button>
         ))}
+        {averages === true && (
+          <Button
+            size="sm"
+            variant={unusualActive ? 'default' : 'outline'}
+            // The longest name of the row: it wraps rather than run out of its button on a phone.
+            className="h-auto min-h-9 whitespace-normal py-1.5"
+            data-shot="rule-preset"
+            data-shot-preset={UNUSUAL_PRESET}
+            onClick={onPickUnusual}
+          >
+            {t('presetUnusualReadingName')}
+          </Button>
+        )}
       </div>
+      {averages === false && (
+        <p className="text-xs text-muted-foreground" data-testid="unusual-off">
+          {t('presetUnusualReadingOff')}
+        </p>
+      )}
       {active != null && (
         <div className="space-y-1" data-testid="preset-help">
           <p className="text-xs text-muted-foreground">

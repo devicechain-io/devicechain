@@ -19,7 +19,7 @@ import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
 import { errMessage } from '@/routes/common';
 import { testMetricFormula, type MetricFormulaTest } from '@/lib/api/device-management';
-import { AverageForm, AverageNotice, withAverage } from './FormulaAverage';
+import { AverageForm, AverageNotice, DistanceForm, withAverage } from './FormulaAverage';
 import { FormulaHistory } from './FormulaHistory';
 import { optNum } from '@/lib/utils';
 import '@/i18n/lazy/deviceProfiles';
@@ -165,6 +165,9 @@ export function FormulaEditor({
           box?.focus();
         }}
       />
+
+      {/* The whole formula, so only for an empty one of the type it produces. */}
+      {!trimmed && dataType === 'DOUBLE' && <DistanceForm profileToken={profileToken} onInsert={onChange} />}
 
       {tooLong && (
         <p role="alert" className="text-sm text-destructive">

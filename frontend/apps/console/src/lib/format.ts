@@ -26,8 +26,17 @@ export function formatDate(value: Timestamp): string {
 }
 
 /** Display a number in the same language as the surrounding console text. */
-export function formatNumber(value: number): string {
-  return value.toLocaleString(i18n.resolvedLanguage ?? 'en');
+export function formatNumber(value: number | string, maximumFractionDigits?: number): string {
+  const locale = i18n.resolvedLanguage ?? 'en';
+  const n = Number(value);
+  if (typeof value === 'string' && (!value.trim() || !Number.isFinite(n))) return value;
+  if (maximumFractionDigits === undefined) return n.toLocaleString(locale);
+  // Keep small non-zero readings visible within the same decimal-place budget.
+  const magnitude = Math.abs(n);
+  return n.toLocaleString(locale, {
+    maximumFractionDigits,
+    notation: magnitude > 0 && magnitude < 10 ** -maximumFractionDigits ? 'scientific' : 'standard',
+  });
 }
 
 /** Every digit of the value, for a limit someone approves: 0.0004 is never shown as 0. */

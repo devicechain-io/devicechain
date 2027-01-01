@@ -29,9 +29,9 @@ func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
 	large := strings.Repeat("</3441/0>,", 250)
 	session := make(chan mux.Conn, 1)
 	srv, err := newServer(Config{Addr: "127.0.0.1:0", MaxSessions: 1,
-		Credentials: map[string][]byte{testIdentity: testPSK}}, Metrics{}, true, func(r *mux.Router) error {
+		Credentials: map[string][]byte{testIdentity: testPSK}}, Metrics{}, true, replies.MaxBodyBytes, func(r *mux.Router) error {
 		return r.Handle("/rd", mux.HandlerFunc(func(w mux.ResponseWriter, m *mux.Message) {
-			body, err := m.ReadBody()
+			body, err := replies.MaxBodyBytes.ReadBody(m.Message)
 			assert.NoError(t, err)
 			assert.Equal(t, large, string(body))
 			session <- w.Conn()
@@ -49,8 +49,11 @@ func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
 	router.HandleFunc("/3/0/0", func(w mux.ResponseWriter, r *mux.Message) {
 		assert.NoError(t, w.SetResponse(codes.Content, message.TextPlain, strings.NewReader(large)))
 	})
+	// Observe follow-up GETs must serve the same value as block zero.
+	var current atomic.Value
+	current.Store(large)
 	router.HandleFunc("/3441/0", func(w mux.ResponseWriter, r *mux.Message) {
-		assert.NoError(t, w.SetResponse(codes.Content, message.TextPlain, strings.NewReader(large)))
+		assert.NoError(t, w.SetResponse(codes.Content, message.TextPlain, strings.NewReader(current.Load().(string))))
 		if r.HasOption(message.Observe) {
 			w.Message().SetObserve(1)
 		}
@@ -93,8 +96,12 @@ func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
 	}
 	// While that token is still reserved, Observe reassembles on the same session.
 	observed := make(chan string, 1)
-	_, err = conn.Observe(ctx, "/3441/0", func(m *pool.Message) {
-		body, err := m.ReadBody()
+	watch, err := conn.NewObserveRequest(ctx, "/3441/0")
+	require.NoError(t, err)
+	defer conn.ReleaseMessage(watch)
+	token := append(message.Token(nil), watch.Token()...)
+	_, err = conn.DoObserve(watch, func(m *pool.Message) {
+		body, err := replies.MaxBodyBytes.ReadBody(m)
 		assert.NoError(t, err)
 		observed <- string(body)
 	})
@@ -105,5 +112,29 @@ func TestCommandFenceNoAutomaticBlockGET(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	update := device.AcquireMessage(ctx)
+	defer device.ReleaseMessage(update)
+	update.SetCode(codes.Content)
+	update.SetToken(token)
+	update.SetType(message.Confirmable)
+	update.SetObserve(2)
+	update.SetContentFormat(message.TextPlain)
+	changed := strings.ReplaceAll(large, "/0>", "/1>")
+	current.Store(changed)
+	update.SetBody(strings.NewReader(changed))
+	require.NoError(t, device.WriteMessage(update))
+	select {
+	case got := <-observed:
+		require.Equal(t, changed, got)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	require.Equal(t, int32(1), gets.Load())
+	// A normal Read uses automatic Block2 reassembly.
+	read, err := conn.Get(ctx, "/3/0/0")
+	require.NoError(t, err)
+	defer conn.ReleaseMessage(read)
+	body, err := replies.MaxBodyBytes.ReadBody(read)
+	require.NoError(t, err)
+	require.Equal(t, large, string(body))
 }

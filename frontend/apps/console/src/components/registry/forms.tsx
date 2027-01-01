@@ -70,6 +70,7 @@ import { errMessage } from '@/routes/common';
 import { isStaleWrite } from '@devicechain/client';
 import { Textarea } from '@/components/ui/textarea';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 // Capitalize the first letter. Still used by device-profile definition toasts
 // (DefinitionsPanel) pending that area's sweep; the registry forms below now take

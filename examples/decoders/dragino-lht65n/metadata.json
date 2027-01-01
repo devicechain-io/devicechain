@@ -1,0 +1,44 @@
+{
+  "vendor": "Dragino",
+  "model": "LHT65N",
+  "kind": "Temperature and humidity, optional external probe",
+  "fPort": 2,
+  "metrics": [
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "temperature",
+      "type": "DOUBLE",
+      "unit": "Cel"
+    },
+    {
+      "key": "humidity",
+      "type": "DOUBLE",
+      "unit": "%"
+    },
+    {
+      "key": "probe_temperature",
+      "type": "DOUBLE",
+      "unit": "Cel"
+    }
+  ],
+  "datasheet": {
+    "title": "LHT65N LoRaWAN Temperature & Humidity Sensor Manual, section 2.4 Uplink Payload",
+    "url": "https://wiki.dragino.com/docs/LoRaWAN-End-Node/temperature-humidity-sensors/lht65n/"
+  },
+  "notes": [
+    "The external probe reading is stored only for probe type 1 (the E3 temperature probe); 0x7FFF means no probe is connected and stores nothing.",
+    "For probe types 2, 4, 6, 8 and 17 only the built-in readings and the battery are stored.",
+    "The two timestamp modes (probe types 9 and 16) lay the bytes out differently and are refused, not misread."
+  ],
+  "vectors": {
+    "room with probe": "built",
+    "below zero": "built",
+    "probe not connected": "built",
+    "no external sensor": "built",
+    "another port": "built"
+  }
+}

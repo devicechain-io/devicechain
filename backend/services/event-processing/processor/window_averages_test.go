@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	dmmodel "github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-event-processing/internal/averages"
 	detectcore "github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/preview"
@@ -36,6 +38,11 @@ func averageProcessor(t *testing.T, store *model.SnapshotStore, w messaging.Mess
 		When: rules0.Condition{Metric: "mean", Op: rules0.OpGt, Threshold: &bound}}, rules0.Limits{})
 	require.NoError(t, err)
 	reg := runtime.NewRuleRegistry([]runtime.ScopedRule{{Tenant: "acme", ProfileVersionToken: "p@1", Compiled: rule}})
+	return windowProcessor(t, store, w, reg)
+}
+
+func windowProcessor(t *testing.T, store *model.SnapshotStore, w messaging.MessageWriter, reg *runtime.RuleRegistry) *ResolvedEventsProcessor {
+	t.Helper()
 	rp := &ResolvedEventsProcessor{
 		Store: store,
 		cfg: Config{PartitionId: "singleton", CheckpointEvents: 1000, CheckpointInterval: time.Hour,
@@ -49,13 +56,22 @@ func averageProcessor(t *testing.T, store *model.SnapshotStore, w messaging.Mess
 
 func averageMsg(t *testing.T, seq uint64, tenant string, at time.Time, value string) messaging.Message {
 	t.Helper()
+	return temperatureMsg(t, seq, tenant, at, value, nil)
+}
+
+func temperatureMsg(t *testing.T, seq uint64, tenant string, at time.Time, value string, profile *dmmodel.ProfileResolution) messaging.Message {
+	t.Helper()
+	payload := &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
+		OccurredTime: at, Entries: []resolvedevent.ResolvedMeasurementEntry{{Name: "temp", Value: value}}}}}
+	defs := []*resolvedevent.PWindowAverage{{Key: "mean", Expression: `window.avg(temp, "15m")`, DataType: "DOUBLE",
+		Inputs: []*resolvedevent.PWindowAverage_Input{{Key: "temp", DataType: "DOUBLE"}}}}
+	if profile != nil {
+		defs = profile.WindowAverages(payload)
+		require.Len(t, defs, 1)
+	}
 	b, err := resolvedevent.MarshalResolvedEvent(&resolvedevent.ResolvedEvent{
 		Source: "http1", SourceDeviceToken: "d1", ProfileVersionToken: "p@1", OccurredTime: at, ProcessedTime: at,
-		EventType: eventtype.Measurement,
-		Averages: []*resolvedevent.PWindowAverage{{Key: "mean", Expression: `window.avg(temp, "15m")`, DataType: "DOUBLE",
-			Inputs: []*resolvedevent.PWindowAverage_Input{{Key: "temp", DataType: "DOUBLE"}}}},
-		Payload: &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
-			OccurredTime: at, Entries: []resolvedevent.ResolvedMeasurementEntry{{Name: "temp", Value: value}}}}},
+		EventType: eventtype.Measurement, Averages: defs, Payload: payload,
 	})
 	require.NoError(t, err)
 	ack := &fakeAck{}
@@ -299,10 +315,13 @@ func TestAnEvictedGapHoldsAveragesBack(t *testing.T) {
 	}
 }
 
-type previewHistory struct{ msgs []messaging.Message }
+type previewHistory struct {
+	msgs  []messaging.Message
+	first time.Time
+}
 
 func (h previewHistory) NewReplayReaderFromTime(_ string, _ time.Time) (messaging.ReplayReader, time.Time, error) {
-	return &h, time.Time{}, nil
+	return &h, h.first, nil
 }
 
 func (h *previewHistory) Read(context.Context) (messaging.Message, error) {
@@ -325,11 +344,15 @@ func TestPreviewRaisesAtLiveAverageCrossing(t *testing.T) {
 	}
 	require.True(t, live.checkpoint(context.Background()))
 	require.Equal(t, []string{"raised 16m0s", "resolved 36m0s"}, alarms(t, w))
-	res, err := preview.Run(context.Background(), previewHistory{msgs}, "resolved-events", live.registry,
+	res, err := preview.Run(context.Background(), previewHistory{msgs: msgs}, "resolved-events", live.registry,
 		"acme", "p@1", preview.TimeRange{Start: testBase, End: testBase.Add(time.Hour)}, 0, 0, 0, nil, nil)
 	require.NoError(t, err)
 	require.Empty(t, res.Degraded)
 	require.Len(t, res.Firings, 2)
+	require.Equal(t, alarms(t, w), previewEdges(res))
+}
+
+func previewEdges(res preview.Result) []string {
 	var edges []string
 	for _, f := range res.Firings {
 		edge := "resolved"
@@ -338,5 +361,142 @@ func TestPreviewRaisesAtLiveAverageCrossing(t *testing.T) {
 		}
 		edges = append(edges, fmt.Sprint(edge, " ", f.OccurredAt.Sub(testBase)))
 	}
-	require.Equal(t, alarms(t, w), edges)
+	return edges
+}
+
+const distanceExpression = `math.abs(temp - window.avg(temp, "15m"))`
+
+func distanceRegistry(t *testing.T) *runtime.RuleRegistry {
+	t.Helper()
+	bound := 5.0
+	var scoped []runtime.ScopedRule
+	for _, tenant := range []string{"acme", "other"} {
+		rule, err := rules0.Compile(rules0.Rule{
+			ID: tenant + "/p@1/unusual", Name: "unusual", Type: rules0.TypeThreshold, Severity: rules0.SeverityWarning,
+			When:    rules0.Condition{Metric: "temp_gap", Op: rules0.OpGt, Threshold: &bound},
+			Actions: []rules0.Action{{Type: rules0.ActionRaiseAlarm, RaiseAlarm: &rules0.RaiseAlarmAction{AlarmKey: "unusual-temp"}}},
+		}, rules0.Limits{})
+		require.NoError(t, err)
+		scoped = append(scoped, runtime.ScopedRule{Tenant: tenant, ProfileVersionToken: "p@1", Compiled: rule})
+	}
+	return runtime.NewRuleRegistry(scoped)
+}
+
+type temperature struct {
+	minute int
+	value  string
+}
+
+func distanceReadings(t *testing.T, readings []temperature) (*dmmodel.ProfileResolution, []messaging.Message) {
+	t.Helper()
+	profile := dmmodel.NewProfileResolution(dmmodel.ProfileScope{ProfileVersionToken: "p@1"}, []*dmmodel.MetricDefinition{
+		{MetricKey: "temp", DataType: "DOUBLE"},
+		{MetricKey: "temp_gap", DataType: "DOUBLE", Expression: sql.NullString{String: distanceExpression, Valid: true}},
+	})
+	var msgs []messaging.Message
+	var appended time.Time
+	for _, r := range readings {
+		at := testBase.Add(time.Duration(r.minute) * time.Minute)
+		if at.After(appended) {
+			appended = at
+		}
+		// Both tenants use the same device and profile. The second signal stays flat.
+		for _, tenant := range []string{"acme", "other"} {
+			value := r.value
+			if tenant == "other" {
+				value = "1000"
+			}
+			m := temperatureMsg(t, uint64(len(msgs)+1), tenant, at, value, &profile)
+			m.AppendTime = appended
+			msgs = append(msgs, m)
+		}
+	}
+	return &profile, msgs
+}
+
+func TestUnusualReadingLiveAndPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		readings []temperature
+		want     []string
+	}{
+		{"up", []temperature{{0, "20"}, {1, "20"}, {2, "32"}, {3, "20"}}, []string{"raised 2m0s", "resolved 3m0s"}},
+		// 88 is six below 94. The next mean is 91.5, exactly five above 86.5.
+		{"down", []temperature{{0, "100"}, {1, "88"}, {2, "86.5"}}, []string{"raised 1m0s", "resolved 2m0s"}},
+		{"quiet window", []temperature{{0, "20"}, {1, "32"}, {16, "100"}}, []string{"raised 1m0s", "resolved 16m0s"}},
+		// The repeat adds nothing. The late 44 emits nothing but moves the next
+		// mean to 26. Counting the repeat would leave the gap at only 4.8.
+		{"duplicate and late", []temperature{{0, "20"}, {2, "20"}, {2, "20"}, {1, "44"}, {3, "20"}, {4, "26"}},
+			[]string{"raised 3m0s", "resolved 4m0s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft, msgs := distanceReadings(t, tc.readings)
+			w := &recordingWriter{}
+			live := windowProcessor(t, newTestStore(t), w, distanceRegistry(t))
+			for _, m := range msgs {
+				live.handle(m)
+			}
+			require.True(t, live.checkpoint(context.Background()))
+			require.Equal(t, tc.want, alarms(t, w))
+			for _, tenant := range []string{"acme", "other"} {
+				res, err := preview.Run(context.Background(), previewHistory{msgs: msgs}, "resolved-events", live.registry,
+					tenant, "p@1", preview.TimeRange{Start: testBase, End: testBase.Add(time.Hour)}, 0, 0, 0, nil, draft)
+				require.NoError(t, err)
+				require.Empty(t, res.Degraded)
+				if tenant == "other" {
+					require.Empty(t, res.Firings)
+					continue
+				}
+				require.Equal(t, tc.want, previewEdges(res))
+			}
+		})
+	}
+}
+
+func TestUnusualReadingMissingLeadIn(t *testing.T) {
+	draft, msgs := distanceReadings(t, []temperature{{0, "20"}, {1, "32"}, {16, "100"}, {17, "88"}})
+	// Only ten minutes of lead-in survive. Omit the early spike until a full window is available.
+	res, err := preview.Run(context.Background(), previewHistory{msgs: msgs, first: testBase.Add(-10 * time.Minute)},
+		"resolved-events", distanceRegistry(t), "acme", "p@1",
+		preview.TimeRange{Start: testBase, End: testBase.Add(time.Hour)}, 0, 0, 0, nil, draft)
+	require.NoError(t, err)
+	require.Contains(t, res.Degraded, "average lead-in")
+	require.Equal(t, []string{"raised 17m0s"}, previewEdges(res))
+	require.Equal(t, 6.0, res.Firings[0].Value)
+}
+
+func TestUnusualReadingTakeover(t *testing.T) {
+	ctx := context.Background()
+	readings := []temperature{
+		{0, "20"}, {1, "20"}, {2, "32"}, {3, "20"}, {4, "8"}, {5, "20"},
+		{20, "20"}, {22, "20"}, {22, "20"}, {21, "44"}, {23, "20"}, {24, "26"},
+	}
+	run := func(cut int) ([]string, *model.DetectSnapshot) {
+		_, msgs := distanceReadings(t, readings)
+		store, w := newTestStore(t), &recordingWriter{}
+		reg := distanceRegistry(t)
+		rp := windowProcessor(t, store, w, reg)
+		for i, m := range msgs {
+			rp.handle(m)
+			if i+1 == cut {
+				require.True(t, rp.checkpoint(ctx))
+				rp = windowProcessor(t, store, w, reg)
+			}
+		}
+		require.True(t, rp.checkpoint(ctx))
+		snap, ok, err := store.Load(ctx, "singleton")
+		require.NoError(t, err)
+		require.True(t, ok)
+		return alarms(t, w), snap
+	}
+	want, saved := run(0)
+	require.Equal(t, []string{"raised 2m0s", "resolved 3m0s", "raised 4m0s", "resolved 5m0s", "raised 23m0s", "resolved 24m0s"}, want)
+	require.NotEmpty(t, saved.Averages)
+	require.EqualValues(t, 2*len(readings), saved.StreamSeq)
+	for cut := 1; cut <= int(saved.StreamSeq); cut++ {
+		got, snap := run(cut)
+		require.Equal(t, want, got, "restart after %d", cut)
+		require.Equal(t, saved.Averages, snap.Averages, "restart after %d", cut)
+		require.Equal(t, saved.Payload, snap.Payload, "restart after %d", cut)
+	}
 }

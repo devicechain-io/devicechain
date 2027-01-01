@@ -269,7 +269,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 **Command** 选择器会列出设备配置文件声明的命令。选择一条后，控制台会显示其参数表单。
 
-<GuideShot id="device-commands-parameter-form" alt="已选择“Set temperature setpoint (set-setpoint)”的 Commands 部分。出现两个参数字段：标记为必填的 setpoint，提示为“Target temperature · in Cel · 10–30”；以及显示“Select a value”的 mode 选择器，提示为“Operating mode”。Issue command 按钮现在可用。" />
+<GuideShot id="device-commands-parameter-form" alt="已选择“Set temperature setpoint (set-setpoint)”的 Commands 部分。出现两个参数字段：标记为必填的 setpoint，提示为“Target temperature · in °C · 10–30”；以及显示“Select a value”的 mode 选择器，提示为“Operating mode”。Issue command 按钮现在可用。" />
 
 填写参数并选择 **Issue command**（下发命令）。表单会在发送之前按配置文件检查每个值，例如允许的范围。如果配置文件没有声明任何命令，你可以改为输入任意命令名称和可选的载荷。
 

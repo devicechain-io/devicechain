@@ -13,6 +13,7 @@ import { Fact } from '@/routes/command-batches/Fact';
 import { splitDuration } from '@/routes/maintenance-windows/slots';
 import { holidayText } from './rolloutPlan';
 import '@/i18n/lazy/updates';
+import '@/i18n/lazy/entities';
 
 export function SchedulePanel({ rollout }: { rollout: UpdateRollout }) {
   const { t, i18n } = useTranslation('updates');

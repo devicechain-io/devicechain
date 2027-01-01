@@ -55,6 +55,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择预设会填充表单。在你创建规则之前不会保存任何内容，每个字段仍可编辑。对于监视某个指标的两个预设，表单会在你创建规则前要求你确认该指标。每个预设所填的确切值，见[预设表](/concepts/event-processing#start-from-a-preset)。
 
+当运维人员已启用时间窗口平均值时，该行还提供**偏离自身近期水平（预览）**：当读数远离该设备自身的近期均值时触发告警。它会依次保存一个计算指标和一条规则，参见[偏离自身近期水平](calculated-metrics.md#unlike-its-own-past)。
+
 ### 会有人收到通知吗？ {#will-anyone-be-notified}
 
 当规则触发带严重程度的告警时，**Notifications** 面板会检查是否有已启用的通知策略，通过可用的渠道发送该严重程度的告警，并回答 *Covered*（已覆盖）或 *Not covered*（未覆盖）。
@@ -106,7 +108,7 @@ Describe 需要实例的 AI 服务，并且租户必须被允许使用它。不�
 
 **Rule Health** 选项卡回答“我的规则在工作吗？”，针对的是配置文件的生效已发布版本。
 
-<GuideShot id="rule-health" alt="Building Pulse Thermostat Profile 的 Rule Health 选项卡。表格列出规则 Early heat warning 和 Building Pulse over-temperature，状态均为 Active，并显示各自的最近触发时间和触发次数。下方是标有 live 的 Live detections 部分，规则触发时会在此显示。" />
+<GuideShot id="rule-health" alt="Building Pulse Thermostat Profile 的 Rule Health 选项卡。表格列出规则 Building Pulse over-temperature，状态为 Active，并显示其最近触发时间和触发次数。下方是标有 live 的 Live detections 部分，规则触发时会在此显示。" />
 
 - 表格列出当前已发布版本中每条已启用的规则，包括它的 **Status**（状态）、**Last fired**（最近触发时间）和 **Fires**（触发次数）。该计数是近似值：它以异步方式写入，崩溃、过载或写入失败都可能丢失计数，重放也可能把重新发布的检测再计一次。**Active**（运行中）表示规则正在运行。**Compile error**（编译错误）表示已发布的规则无法编译，并附有消息说明原因。
 - **Live detections**（实时检测）会在触发发生时显示它们，每条都标明是触发还是解除。标题旁的圆点表示数据流是否已连接。

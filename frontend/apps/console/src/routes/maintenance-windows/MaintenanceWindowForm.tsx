@@ -38,6 +38,7 @@ import {
 import { SlotEditor } from './SlotEditor';
 import { OpeningPanel } from './OpeningPanel';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 /**
  * The update request for an edit: ONLY what differs from the stored window. Pure so the

@@ -1,0 +1,40 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "status",
+      "when": "fPort in [106, -1] && size(frame) == 5",
+      "outputs": [
+        {"key": "leak", "expr": "bit(frame, 0, 0)"},
+        {"key": "battery", "expr": "double(25 + bits(frame, 1, 0, 4)) / 10.0"},
+        {"key": "board_temperature", "expr": "bits(frame, 2, 0, 7) - 32"},
+        {"key": "humidity", "expr": "bits(frame, 3, 0, 7)", "when": "bits(frame, 3, 0, 7) != 127"},
+        {"key": "temperature", "expr": "bits(frame, 4, 0, 7) - 32"}
+      ]
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 106",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "leak",
+      "input": {"frameHex": "210B365535", "fPort": 106},
+      "expect": {"leak": 1, "battery": 3.6, "board_temperature": 22, "humidity": 85, "temperature": 21}
+    },
+    {
+      "name": "dry, humidity error, frost",
+      "input": {"frameHex": "000A1B7F19", "fPort": 106},
+      "expect": {"leak": 0, "battery": 3.5, "board_temperature": -5, "temperature": -7}
+    },
+    {
+      "name": "another port",
+      "input": {"frameHex": "00", "fPort": 204},
+      "expect": {}
+    }
+  ]
+}

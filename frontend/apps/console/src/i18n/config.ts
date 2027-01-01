@@ -43,7 +43,6 @@ import enMembers from './locales/en/members.json';
 import enSecurity from './locales/en/security.json';
 import enAiPackaging from './locales/en/aiPackaging.json';
 import enAdminAudit from './locales/en/adminAudit.json';
-import enEntities from './locales/en/entities.json';
 import enVersions from './locales/en/versions.json';
 
 
@@ -197,7 +196,6 @@ const enResources = {
     roles: enRoles,
     aiPackaging: enAiPackaging,
     adminAudit: enAdminAudit,
-    entities: enEntities,
     versions: enVersions,
     members: enMembers,
     security: enSecurity,

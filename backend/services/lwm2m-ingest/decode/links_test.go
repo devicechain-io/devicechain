@@ -113,3 +113,22 @@ func TestObservationsDuplicatePastCapDoesNotInflateOverflow(t *testing.T) {
 	assert.Len(t, paths, MaxObservationsPerRegistration)
 	assert.Equal(t, 0, overflow) // duplicates are not overflow
 }
+
+func FuzzRegistrationLinks(f *testing.F) {
+	f.Add([]byte(`</>;rt="oma.lwm2m",</3303/0>,</3303/0/5700>`))
+	f.Add([]byte(`</3/0>,</3300/65535>,</3303/1>;title="a,b"`))
+	f.Add([]byte(strings.Repeat("</3303/0>,", 6600)))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		paths, overflow := Observations(body, DefaultObjectAllowlist)
+		require.LessOrEqual(t, len(paths), MaxObservationsPerRegistration)
+		require.GreaterOrEqual(t, overflow, 0)
+		seen := make(map[string]bool)
+		for _, path := range paths {
+			id, canonical, ok := objectInstancePath(path)
+			require.True(t, ok && DefaultObjectAllowlist.Permits(id))
+			require.Equal(t, canonical, path)
+			require.False(t, seen[path])
+			seen[path] = true
+		}
+	})
+}

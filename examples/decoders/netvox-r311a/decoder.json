@@ -1,0 +1,48 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "state",
+      "when": "fPort in [6, -1] && size(frame) == 11 && u8(frame, 0) == 1 && u8(frame, 1) == 2 && u8(frame, 2) == 1",
+      "outputs": [
+        {"key": "door_open", "expr": "u8(frame, 4)"},
+        {"key": "battery", "expr": "double(bits(frame, 3, 0, 7)) / 10.0", "when": "u8(frame, 3) != 0"},
+        {"key": "battery_low", "expr": "bit(frame, 3, 7)", "when": "u8(frame, 3) != 0"}
+      ]
+    },
+    {
+      "name": "version report",
+      "when": "size(frame) == 11 && u8(frame, 2) == 0",
+      "ignore": true
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 6",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "open",
+      "input": {"frameHex": "0102011C01000000000000", "fPort": 6},
+      "expect": {"door_open": 1, "battery": 2.8, "battery_low": 0}
+    },
+    {
+      "name": "closed with a low battery",
+      "input": {"frameHex": "0102019B00000000000000", "fPort": 6},
+      "expect": {"door_open": 0, "battery": 2.7, "battery_low": 1}
+    },
+    {
+      "name": "mains powered",
+      "input": {"frameHex": "0102010000000000000000", "fPort": 6},
+      "expect": {"door_open": 0}
+    },
+    {
+      "name": "version report",
+      "input": {"frameHex": "0102000A0A201705030000", "fPort": 6},
+      "expect": {}
+    }
+  ]
+}

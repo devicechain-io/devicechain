@@ -169,6 +169,64 @@ func emailsOf(r *BoardReport) (out []string) {
 	return out
 }
 
+func TestCSVSaveWithoutConsent(t *testing.T) {
+	api, _, base := reportsFixture(t)
+	ana := person(base, "acme", "ana@x.io")
+	req := aReport("weekly", "ana@x.io")
+	req.AttachCSV = new(true)
+	made, err := api.SaveBoardReport(ana, req)
+	require.NoError(t, err)
+	require.Equal(t, &made.Permission, made.CSVPermission)
+	req.ExpectedUpdatedAt = dcgraphql.FormatTime(made.UpdatedAt)
+	req.AttachCSV = nil
+	saved, err := api.SaveBoardReport(ana, req)
+	require.NoError(t, err)
+	require.Nil(t, saved.CSVPermission)
+}
+
+func TestCSVRecipientChange(t *testing.T) {
+	api, _, base := reportsFixture(t)
+	ana := person(base, "acme", "ana@x.io")
+	req := aReport("weekly", "ana@x.io")
+	req.AttachCSV = new(true)
+	made, err := api.SaveBoardReport(ana, req)
+	require.NoError(t, err)
+	edit := aReport("weekly", "ben@x.io")
+	edit.ExpectedUpdatedAt = dcgraphql.FormatTime(made.UpdatedAt)
+	saved, err := api.SaveBoardReport(ana, edit)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ben@x.io"}, emailsOf(saved))
+	require.Nil(t, saved.CSVPermission)
+	req.ExpectedUpdatedAt = edit.ExpectedUpdatedAt
+	_, err = api.SaveBoardReport(ana, req)
+	require.ErrorIs(t, err, ErrBoardReportMoved)
+	current, err := api.BoardReport(ana, "weekly")
+	require.NoError(t, err)
+	require.Nil(t, current.CSVPermission)
+}
+
+func TestCSVSameTokenOtherTenant(t *testing.T) {
+	api, _, base := reportsFixture(t)
+	other := tenantCtx("globex")
+	reportChannelFixture(t, api, other, "mail")
+	api.BoardReports.Tenants["globex"] = true
+	ben := person(other, "globex", "ben@x.io")
+	untouched, err := api.SaveBoardReport(ben, aReport("weekly", "ben@x.io"))
+	require.NoError(t, err)
+	ana := person(base, "acme", "ana@x.io")
+	req := aReport("weekly", "ana@x.io")
+	made, err := api.SaveBoardReport(ana, req)
+	require.NoError(t, err)
+	req.ExpectedUpdatedAt, req.AttachCSV = dcgraphql.FormatTime(made.UpdatedAt), new(true)
+	edited, err := api.SaveBoardReport(ana, req)
+	require.NoError(t, err)
+	require.Equal(t, &edited.Permission, edited.CSVPermission)
+	got, err := api.BoardReport(ben, "weekly")
+	require.NoError(t, err)
+	require.Nil(t, got.CSVPermission)
+	require.Equal(t, untouched.Permission, got.Permission)
+}
+
 func TestSaveBoardReportCreatesAndReplaces(t *testing.T) {
 	api, peers, base := reportsFixture(t)
 	ana := person(base, "acme", "ana@x.io")

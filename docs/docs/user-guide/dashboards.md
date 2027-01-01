@@ -317,6 +317,10 @@ link cannot show a flow diagram, and a viewer on an older release shows it as an
 
 <GuideShot id="dashboards-flow-diagram" alt="The Where the water went flow diagram: the Water main divides into eight buildings, each with its litres and its share, the Pool the widest, and a hatched Unaccounted flow for what no building meter explains. Below are a hint for reading a flow and a Show as table button." />
 
+A board can put these together. This one follows a campus's water, from the main meter to each building:
+
+<GuideShot id="dashboards-campus-water" alt="A campus water board in full page: a picture of the campus with each building's flow rate, the water supplied in one campus day against the previous one, a chart of water by building, a table of the buildings sorted by flow, the Where the water went flow diagram and the heat map of water by building through the day." />
+
 A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
 device, and the map draws the path that device took over the board's time range, up to 31 days. A control
 under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
@@ -331,6 +335,11 @@ device and shows their current positions. A viewer on an older release shows the
 public link cannot show a map.
 
 <GuideShot id="dashboards-trip-playback" alt="The Route map of the haul truck sp-hauler-01 with trip playback: the path along the haul road drawn as a closed loop with a marker on it, and under the map a Play button, a Speed 1× button, a time slider, and the time and speed at the marker." />
+
+A **Building** widget (Preview) shows the rooms of a [building plan](./buildings.md) with their devices,
+readings and alarms. Each viewer sees only the rooms and devices they may see. It shows the current state, and
+a dashboard that holds one cannot get a public link. A viewer on an older release shows it as an unsupported
+widget. See [A building on a dashboard](./buildings.md#dashboard) for its settings and the rights a viewer needs.
 
 ### Time-series styles and comparisons {#time-series-styles}
 
@@ -453,7 +462,7 @@ draft only. Viewers see nothing new until you publish a version.
 | Alarms | Alarm table, Alarm count, Alarm severity |
 | Control | Command button, Command slider, Command toggle |
 | Navigation | Entity selector, which lets a viewer choose which device or entity the dashboard shows |
-| Location | Map, which draws on the tenant's map (see [Tenant settings](/user-guide/tenant-settings)) |
+| Location | Map, which draws on the tenant's map (see [Tenant settings](/user-guide/tenant-settings)); [Building](./buildings.md#dashboard) (Preview) |
 
 Each entry shows the size, in cells, the widget is added at, such as *4×3*. Scroll the menu for the
 groups after **Telemetry**. Choose a widget to add it to the first free space on the canvas, then
@@ -787,7 +796,8 @@ back to live data.
 
 <GuideShot id="dashboard-preview" alt="The Widget Lab dashboard in preview mode, with the generator picker set to Sine wave and the Preview button highlighted. The chart shows smooth sine curves, the alarm count shows 1 alarm, worst Major, the cards and gauge show generated values, and the table lists a single generated value." />
 
-Generated data stays in your browser and is never saved.
+Generated data stays in your browser and is never saved. A **Building** widget has no generated data: it says
+that it is shown on the live dashboard only.
 
 ## Exporting {#exporting}
 

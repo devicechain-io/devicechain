@@ -267,7 +267,7 @@ dcctl upgrade   local acme --lwm2m-identities identities.json
 :::warning 密钥移出发布之前就已配置的实例
 由早期 `dcctl` 构建的实例，其密钥保存在 Helm 发布的值中，以及由 chart 渲染的 Secret `dci-<实例>-lwm2m-psk` 中。用此版本对它执行的第一次 `dcctl upgrade` 会迁移这些密钥：在发布变更**之前**先把密钥复制到新的 Secret，然后再升级；由于旧 Secret 不再出现在清单中，Helm 会将其删除。新的 Pod 使用已存在的新 Secret 启动。仍在运行的 Pod 在其环境中保留着密钥，但仅持续到容器重启为止，因此请在 lwm2m-ingest 可以接受重启时执行升级。
 
-Helm 最多保留十个更早的发布版本记录，这些记录仍然保存着旧的值；`dcctl` 不会改写 Helm 的历史记录。如果这些密钥必须作废，`helm rollback` 到迁移之前的版本记录会用该记录中的密钥重新渲染旧 Secret，因此在任何这类回滚之后也要轮换。要作废这些密钥，请在升级后轮换：用包含新密钥的文件运行 `dcctl upgrade ... --lwm2m-identities`（并重新配置设备），同时在旧版本记录过期之前，限制谁能读取 `default` 命名空间中的 Secret。
+Helm 最多保留十个更早的发布版本记录，这些记录仍然保存着旧的值；`dcctl` 不会改写 Helm 的历史记录。如果这些密钥必须作废，请在升级后轮换：用包含新密钥的文件运行 `dcctl upgrade ... --lwm2m-identities`（并重新配置设备），同时在旧版本记录过期之前，限制谁能读取 `default` 命名空间中的 Secret。`helm rollback` 到迁移之前的版本记录会让旧密钥重新生效，因为它会用该记录中的密钥重新渲染旧 Secret，因此在任何这类回滚之后也要轮换。
 :::
 
 ### 使用客户端证书的 LwM2M 设备（预览） {#lwm2m-certificates}

@@ -284,6 +284,8 @@ READERS = [
         "deploy/opentofu/modules/nats/main.tf",
     ], [], "messaging/rebalanceable_streams_test.go:32, dedup_window_test.go:443"),
     ("backend/core", "semantic", ["NOTICE"], [], "semantic/semantic_test.go:487"),
+    # examples_test.go runs every ready decoder in examples/decoders through this engine.
+    ("backend/core", "payloaddecode", ["examples/decoders/**"], [], "payloaddecode/examples_test.go"),
     # core/core: the production-hardening page (hardening_docs_test.go:19); functionalareas*.go
     # name ".." only in a comment about os.ReadDir.
     ("backend/core", "core", ["docs/docs/deployment/production-hardening.md"], [], "core/hardening_docs_test.go:19"),
@@ -847,6 +849,7 @@ FRONTEND_INPUTS = [
     "backend/services/*/processor/*replay*.go",
     "backend/services/event-management/model/failed_replay.go",
     "backend/fleet/provider/openapi.yaml",                # apps/fleet/scripts/generate.mjs reads it
+    "examples/decoders/**",                              # device-profiles/decoder/import.test.ts
     "docs/src/**",                                       # packages/brand/tools/verify.mjs:107
     "deploy/helm/**",
     "deploy/nginx.conf",

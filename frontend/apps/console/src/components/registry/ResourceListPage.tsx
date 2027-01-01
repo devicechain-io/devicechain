@@ -25,6 +25,7 @@ import {
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
 import type { RegistryResource } from '@/components/registry/types';
+import '@/i18n/lazy/entities';
 
 const pageSize = 20;
 

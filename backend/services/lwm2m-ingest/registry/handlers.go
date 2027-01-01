@@ -5,6 +5,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-lwm2m-ingest/config"
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
 	"github.com/devicechain-io/dc-lwm2m-ingest/observe"
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 )
 
 // observer is the telemetry-lifecycle seam the handler drives after a Register/Update
@@ -162,9 +164,13 @@ func (h *Handlers) handleRd(w mux.ResponseWriter, r *mux.Message) {
 		Msg("LwM2M Register received (ep is logged, not trusted for tenancy).")
 
 	// The registration payload is the CoRE-Link object list the observations are selected from
-	// (L2b). Read it before responding; an unreadable body yields no telemetry (presence still
-	// registers), never a refused registration. Reading it does not affect the response write.
-	body, err := r.ReadBody()
+	// (L2b). Refuse an over-budget body before registering presence. Other read
+	// errors still allow registration without observations.
+	body, err := session.PreviewBodyLimit.ReadBody(r.Message)
+	if errors.Is(err, session.ErrBodyTooLarge) {
+		h.respond(w, codes.RequestEntityTooLarge)
+		return
+	}
 	if err != nil {
 		body = nil
 		log.Debug().Err(err).Str("tenant", binding.Tenant).Str("externalId", binding.ExternalId).

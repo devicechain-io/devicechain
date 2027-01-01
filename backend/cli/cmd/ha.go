@@ -320,8 +320,8 @@ func init() {
 			"primary alias; empty skips that check (and says so in the report)")
 	haVerifyDbCmd.Flags().IntVar(&dbInstances, "instances", 0,
 		"expected instance count (default: read from the live Cluster spec). State it "+
-			"explicitly for the negative control — read from the spec, a single-instance "+
-			"store expects one instance and duly has one, so it can never fail")
+			"explicitly for the negative control. A single-instance spec expects just "+
+			"one instance, so the count alone cannot detect missing redundancy")
 	haVerifyDbCmd.Flags().BoolVar(&dbRequireSync, "require-synchronous", false,
 		"demand synchronous replication. Deliberately NOT derived from the Cluster spec: "+
 			"a pruned or misspelled field leaves a spec that asks for nothing, which a "+
@@ -333,10 +333,11 @@ func init() {
 			"instead of applying backpressure to ingest, so checking it against "+
 			"\"required\" would report a correct configuration as broken")
 	haVerifyDbCmd.Flags().BoolVar(&dbTimescale, "timescale-jobs", false,
-		"also assert TimescaleDB background-job health across every database on the "+
-			"server. Continuous aggregates, retention and compression are all background "+
-			"jobs: if the scheduler stops, the database stays up, replicates, fails over "+
-			"and passes every other check here while silently no longer aggregating")
+		"also check TimescaleDB background jobs in databases that allow connections, "+
+			"excluding templates and postgres. Continuous aggregates, retention and "+
+			"compression are all background jobs. If the scheduler stops, the database "+
+			"stays up, replicates, fails over and passes every other check here while "+
+			"silently no longer aggregating")
 	haVerifyDbCmd.Flags().DurationVar(&haSettle, "settle", 90*time.Second,
 		"keep re-checking for this long while assertions fail, for the interval in which "+
 			"a failover is completing or a standby rejoining. Never turns a failure into a "+

@@ -59,88 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
-	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmAssignments": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
-		Symbol: "readOwners",
-		Why:    "The batched assignment probe runs separately. An old pod leaves both alarm views without ownership.",
-	},
-	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmsByOwner": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
-		Symbol: "readOwners",
-		Why:    "Only a positive assignment probe enables filtering. A later refusal fails the list or export without dropping the owner.",
-	},
-	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmOwnerHistory": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
-		Symbol: "readOwners",
-		Why:    "The assignment probe enables history. A refusal on another pod stays in the drawer with Retry.",
-	},
-	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerMembers": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
-		Symbol: "ownerNames",
-		Why:    "A directory refusal leaves history entries visible with anonymous labels.",
-	},
-	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#SetAlarmOwner": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
-		Symbol: "readOwners",
-		Why:    "Only an assignment from the probe enables a write. Any refusal or uncertain answer refreshes the rows without replaying the mutation.",
-	},
-	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerAccess": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
-		Symbol: "ownerAccess",
-		Why:    "The access probe follows assignment support. An older directory leaves owner actions disabled.",
-	},
-	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerCandidates": {
-		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
-		Symbol: "ownerAccess",
-		Why:    "Only a successful session probe with member access opens the picker. A later refusal offers no candidates.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
-		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
-		Symbol:         "AlarmsDocument",
-		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
-		OnlyInputField: "AlarmSearchCriteria.owner",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
-		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
-		Symbol:         "AlarmsNamedDocument",
-		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
-		OnlyInputField: "AlarmSearchCriteria.owner",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmsBase": {
-		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
-		Symbol:         "ALARMS_QUERY_BASE",
-		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
-		OnlyInputField: "AlarmSearchCriteria.owner",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
-		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
-		Symbol:         "ALARMS_QUERY",
-		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
-		OnlyInputField: "AlarmSearchCriteria.owner",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
-		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
-		Symbol:         "ALARMS_CURSOR_QUERY_BASE",
-		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
-		OnlyInputField: "AlarmSearchCriteria.owner",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
-		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
-		Symbol:         "ALARMS_CURSOR_QUERY",
-		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
-		OnlyInputField: "AlarmSearchCriteria.owner",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmTypeCounts": {
-		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
-		Symbol:         "ALARM_TYPE_COUNTS",
-		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
-		OnlyInputField: "AlarmCountCriteria.owner",
-	},
-	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmSeverityCounts": {
-		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
-		Symbol:         "ALARM_SEVERITY_COUNTS",
-		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
-		OnlyInputField: "AlarmCountCriteria.owner",
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#SaveBoardReport": {
+		Probe:          "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol:         "saveBoardReport",
+		Why:            "ReportForm submits only the previous release's fields. TestBoardReportSaveOmitsCSV pins that fallback until the Console can handle older pods.",
+		OnlyInputField: "BoardReportSaveRequest.attachCsv",
 	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
@@ -276,6 +199,89 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/packages/dashboards/src/building.ts",
 		Symbol: "readBuilding",
 		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
+	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmAssignments": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "The batched assignment probe runs separately. An old pod leaves both alarm views without ownership.",
+	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmsByOwner": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "Only a positive assignment probe enables filtering. A later refusal fails the list or export without dropping the owner.",
+	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmOwnerHistory": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "The assignment probe enables history. A refusal on another pod stays in the drawer with Retry.",
+	},
+	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerMembers": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
+		Symbol: "ownerNames",
+		Why:    "A directory refusal leaves history entries visible with anonymous labels.",
+	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#SetAlarmOwner": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "Only an assignment from the probe enables a write. Any refusal or uncertain answer refreshes the rows without replaying the mutation.",
+	},
+	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerAccess": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
+		Symbol: "ownerAccess",
+		Why:    "The access probe follows assignment support. An older directory leaves owner actions disabled.",
+	},
+	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerCandidates": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
+		Symbol: "ownerAccess",
+		Why:    "Only a successful session probe with member access opens the picker. A later refusal offers no candidates.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsNamedDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmsBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmTypeCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_TYPE_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmSeverityCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_SEVERITY_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
 	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#CreateBuilding": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
@@ -667,6 +673,20 @@ func skewDocuments(t *testing.T, cur skewSchemas) (docs []skewDocument, unmatche
 		docs = append(docs, sd)
 	}
 	return docs, unmatched
+}
+
+// An older server refuses even attachCsv: false. Revisit the exemption when
+// the Console starts offering CSV, before sending the new field to any pod.
+func TestBoardReportSaveOmitsCSV(t *testing.T) {
+	for _, file := range []string{"routes/board-reports/ReportForm.tsx", "lib/api/board-reports.ts"} {
+		src, err := os.ReadFile(filepath.Join(repoRoot, "frontend/apps/console/src", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(src), "attachCsv") {
+			t.Errorf("%s uses attachCsv: replace the SaveBoardReport exemption with the rolling-upgrade handling", file)
+		}
+	}
 }
 
 func TestFrontendOperationsWorkAgainstThePreviousRelease(t *testing.T) {

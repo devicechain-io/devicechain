@@ -1,5 +1,6 @@
 ALTER SEQUENCE "event-management".audit_events_id_seq OWNED BY "event-management".audit_events.id;
 ALTER SEQUENCE "event-management".calculated_backfills_id_seq OWNED BY "event-management".calculated_backfills.id;
+ALTER SEQUENCE "event-management".export_batch_seq OWNED BY "event-management".parquet_markers.batch_id;
 ALTER TABLE ONLY "event-management".analytics_surface_generation
  ADD CONSTRAINT analytics_surface_generation_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "event-management".audit_events
@@ -16,6 +17,10 @@ ALTER TABLE ONLY "event-management".event_management_migrations
  ADD CONSTRAINT event_management_migrations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "event-management".events
  ADD CONSTRAINT events_pkey PRIMARY KEY (tenant_id, occurred_time, event_id);
+ALTER TABLE ONLY "event-management".parquet_exports
+ ADD CONSTRAINT parquet_exports_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".parquet_markers
+ ADD CONSTRAINT parquet_markers_pkey PRIMARY KEY (tenant_id, export_id, batch_id);
 ALTER TABLE ONLY "event-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY "event-management".replay_budgets
@@ -107,6 +112,12 @@ CREATE SEQUENCE "event-management".audit_events_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "event-management".calculated_backfills_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "event-management".export_batch_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -270,7 +281,25 @@ CREATE TABLE "event-management".measurement_events (
  classifier bigint,
  unit text,
  data_type character varying(32),
- text_value text
+ text_value text,
+ batch_id bigint
+);
+CREATE TABLE "event-management".parquet_exports (
+ tenant_id character varying(128) NOT NULL,
+ token text NOT NULL,
+ enabled boolean NOT NULL,
+ coverage_start timestamp with time zone NOT NULL,
+ revision bigint NOT NULL,
+ incarnation timestamp with time zone NOT NULL
+);
+CREATE TABLE "event-management".parquet_markers (
+ tenant_id character varying(128) NOT NULL,
+ export_id text NOT NULL,
+ batch_id bigint NOT NULL,
+ earliest timestamp with time zone NOT NULL,
+ latest timestamp with time zone NOT NULL,
+ count bigint NOT NULL,
+ CONSTRAINT parquet_markers_positive CHECK ((count > 0))
 );
 CREATE TABLE "event-management".purged_tenants (
  token character varying(128) NOT NULL,

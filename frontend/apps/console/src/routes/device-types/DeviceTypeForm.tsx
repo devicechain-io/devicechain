@@ -26,6 +26,7 @@ import { createDeviceType, updateDeviceType, type DeviceType } from '@/lib/api/d
 import { listMaintenanceWindows } from '@/lib/api/maintenance-windows';
 import { maintenanceWindowArg } from './windowArg';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 export function DeviceTypeForm({
   entity,

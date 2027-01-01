@@ -16,7 +16,7 @@ DeviceChain 的开发过程是公开的。如果某个功能无法正常工作�
 | 问题，或让你困惑的内容 | [Discussions](https://github.com/devicechain-io/devicechain/discussions) |
 | 想法或功能请求 | [Discussions → Ideas](https://github.com/devicechain-io/devicechain/discussions/categories/ideas) |
 | 功能出现故障 | [提交 Issue](https://github.com/devicechain-io/devicechain/issues/new/choose) |
-| 安全漏洞 | 发送邮件至 **admin@devicechain.io**，请不要公开提交 |
+| 安全漏洞 | [在 GitHub 上私下报告](https://github.com/devicechain-io/devicechain/security/advisories/new)；如果无法使用 GitHub，请发送邮件至 **admin@devicechain.io**。请不要公开提交 |
 
 无需确定问题一定是缺陷才反馈。如果你无法判断观察到的行为是否符合设计，这种不明确之处本身就值得报告。
 

@@ -15,22 +15,28 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 	// Check each operation and its arguments, and each dedicated type and its members.
 	// Shared pagination stays covered even where a Preview operation uses it.
 	surfaces := map[string][]string{
-		"user-management": {
-			"Query.alarmOwnerSession", "Query.alarmOwnerCandidates", "Query.alarmOwnerMembers", "Query.alarmOwnerTarget",
-			"AlarmOwnerSession", "AlarmOwnerMember", "AlarmOwnerPage",
-		},
 		"device-management": {
-			"Alarm.assignment", "AlarmSearchCriteria.owner", "AlarmCountCriteria.owner", "AlarmOwnerFilter",
-			"Query.alarmAssignmentHistory", "Mutation.setAlarmOwner", "AlarmOwnerTarget", "AlarmAssignment",
-			"AlarmAssignmentHistoryPage", "AlarmAssignmentChange",
+			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
+			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
+			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
+			"GeoFence.roomOwner", "RoomFenceOwner",
+			"BuildingPlan.roomFences", "RoomFence", "RoomFenceRequest", "RoomFenceChange",
+			"Query.previewBuildingPublication", "Mutation.bindRoomFence", "Mutation.retireRoomFence",
+			"Mutation.publishBuilding", "Mutation.refreshBuildingFrame",
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
 			"Mutation.submitDelegatedAlarmAck", "Mutation.approveDelegatedAlarmAck",
 			"Mutation.rejectDelegatedAlarmAck", "DelegatedAlarmAckInput", "DelegatedAlarmAckTarget",
 			"DelegatedAlarmAckPreview", "DelegatedAlarmAckReceipt", "DelegatedAlarmAckReceiptPage",
 			"PaginationInput", "SearchResultsPagination",
+			"Alarm.assignment", "AlarmSearchCriteria.owner", "AlarmCountCriteria.owner", "AlarmOwnerFilter",
+			"Query.alarmAssignmentHistory", "Mutation.setAlarmOwner", "AlarmOwnerTarget", "AlarmAssignment",
+			"AlarmAssignmentHistoryPage", "AlarmAssignmentChange",
 		},
 	}
+	surfaces["user-management"] = append(surfaces["user-management"],
+		"Query.alarmOwnerSession", "Query.alarmOwnerCandidates", "Query.alarmOwnerMembers", "Query.alarmOwnerTarget",
+		"AlarmOwnerSession", "AlarmOwnerMember", "AlarmOwnerPage")
 	served, err := sdldesc.LoadServed("../../../services")
 	if err != nil {
 		t.Fatal(err)

@@ -86,29 +86,33 @@ type MetricKind = 'measured' | 'calculated';
 export function MetricDefinitionForm({
   profileToken,
   entity,
+  initial,
   onDone,
 }: {
   profileToken: string;
   entity?: MetricDefinition;
-  onDone: (message: string) => void;
+  // Pre-fills a NEW calculated metric (the "Unlike its own past" preset); every field stays editable.
+  initial?: { metricKey: string; name: string; unit: string; expression: string };
+  // `createdKey` is the key of a metric this save created, as the person left it.
+  onDone: (message: string, createdKey?: string) => void;
 }) {
   // A number box holding text that is not a number reads as blank, which would drop the bound.
   // Save waits until it is fixed.
   const numbers = useNumberValidity();
   const { t } = useTranslation(['deviceProfiles', 'common']);
   const editing = entity != null;
-  const [metricKey, setMetricKey] = useState(entity?.metricKey ?? '');
+  const [metricKey, setMetricKey] = useState(entity?.metricKey ?? initial?.metricKey ?? '');
   const [token, setToken] = useState(entity?.token ?? '');
-  const [name, setName] = useState(entity?.name ?? '');
+  const [name, setName] = useState(entity?.name ?? initial?.name ?? '');
   const [dataType, setDataType] = useState(entity?.dataType ?? 'DOUBLE');
-  const [unit, setUnit] = useState(entity?.unit ?? '');
+  const [unit, setUnit] = useState(entity?.unit ?? initial?.unit ?? '');
   const [minValue, setMinValue] = useState(entity?.minValue?.toString() ?? '');
   const [maxValue, setMaxValue] = useState(entity?.maxValue?.toString() ?? '');
   const [description, setDescription] = useState(entity?.description ?? '');
   // Measured or calculated is fixed when the metric is created: the API refuses a switch in
   // either direction, so an edit shows the kind but cannot change it.
-  const [calculated, setCalculated] = useState(entity?.calculated ?? false);
-  const [expression, setExpression] = useState(entity?.expression ?? '');
+  const [calculated, setCalculated] = useState(entity?.calculated ?? initial != null);
+  const [expression, setExpression] = useState(entity?.expression ?? initial?.expression ?? '');
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // A text metric has no unit, bounds or formula.
@@ -159,7 +163,7 @@ export function MetricDefinitionForm({
           semanticPointClass: null,
         };
         await createMetricDefinition(created);
-        onDone(t('deviceProfiles:defMetricCreatedToast', { key: created.metricKey }));
+        onDone(t('deviceProfiles:defMetricCreatedToast', { key: created.metricKey }), created.metricKey);
       }
     } catch (err) {
       setFormError(errMessage(err));

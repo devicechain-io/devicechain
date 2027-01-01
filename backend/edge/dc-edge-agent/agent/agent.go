@@ -347,6 +347,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.streamEpoch = epoch
 
+	if a.cfg.IndustrialReads.Enabled {
+		a.uplink.config = a.newGatewayConfig()
+	}
+
 	// Metrics and the updater belong to the process, not to a broker connection.
 	if err := a.startMetrics(); err != nil {
 		return fmt.Errorf("start metrics endpoint: %w", err)
@@ -482,6 +486,12 @@ func (a *Agent) serve(parent context.Context, onReady func()) error {
 		if err := a.startChildConfig(ctx); err != nil {
 			return fmt.Errorf("child configuration: %w", err)
 		}
+	}
+
+	if a.cfg.IndustrialReads.Enabled {
+		join := a.startGatewayConfig(ctx)
+		defer join()
+		defer stop()
 	}
 
 	// The uplink runs its own bounded-backoff reconnect loop for the life of ctx.

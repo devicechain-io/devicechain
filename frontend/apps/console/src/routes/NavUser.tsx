@@ -11,7 +11,7 @@ import { useCurrentUser } from '@/auth/CurrentUserProvider';
 import { useMetricsAvailable } from '@/lib/hooks/use-metrics-available';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
-import { FormDrawer } from '@/components/registry';
+import { FormDrawer } from '@/components/registry/FormDrawer';
 import { ProfileForm } from '@/routes/ProfileForm';
 import { LinkSsoAccount } from '@/routes/LinkSsoAccount';
 import { useToast } from '@/components/ui/toast';

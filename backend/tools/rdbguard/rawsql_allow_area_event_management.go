@@ -6,6 +6,15 @@ package rdbguard
 var rawAllowEventManagement = rawAreaAllowList{
 	sql: []siteEntry{
 		{
+			Path: "backend/services/event-management/model/parquet_capture.go", Func: "requireParquetCapture", Count: 1,
+			Why: "reads the trigger catalog of the measurements table; touches no rows of it",
+		},
+		{
+			Path: "backend/services/event-management/model/parquet_capture.go", Func: "reconcileParquetCapture", Count: 1,
+			Why: "DDL installing the three export capture triggers from constants in the same file; touches no rows. " +
+				"The trigger bodies match each row by its own tenant_id",
+		},
+		{
 			Path: "backend/services/event-management/model/analytics.go", Func: "ReconcileAnalyticsSurface", Count: 2,
 			Why: "role catalog lookup and the grant/revoke statements that reconcile the analytics surface; " +
 				"the analytics views enforce their own tenant filter in SQL, and these statements read no rows",

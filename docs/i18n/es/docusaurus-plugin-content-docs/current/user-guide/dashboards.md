@@ -300,6 +300,10 @@ como widget no compatible.
 
 <GuideShot id="dashboards-flow-diagram" alt="El diagrama de flujo Where the water went: Water main se reparte entre ocho edificios, cada uno con sus litros y su proporción, el de Pool el más ancho, y un flujo rayado Sin explicar para lo que no explica ningún contador de edificio. Debajo hay una indicación para leer un flujo y el botón Mostrar como tabla." />
 
+Un panel puede reunirlos. Este sigue el agua de un campus, desde el contador principal hasta cada edificio:
+
+<GuideShot id="dashboards-campus-water" alt="Un panel del agua de un campus a página completa: una imagen del campus con el caudal de cada edificio, el agua suministrada en un día del campus frente al anterior, un gráfico del agua por edificio, una tabla de los edificios ordenada por caudal, el diagrama de flujo Where the water went y el mapa de calor del agua por edificio a lo largo del día." />
+
 Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
 vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
 panel, hasta 31 días. Un control bajo el mapa lo reproduce de principio a fin en unos 30 segundos, o cuatro
@@ -315,6 +319,12 @@ posiciones actuales. Un visor de una versión anterior muestra el mapa sin el re
 no puede mostrar un mapa.
 
 <GuideShot id="dashboards-trip-playback" alt="El mapa Route del camión de acarreo sp-hauler-01 con la reproducción del recorrido: el trayecto por la pista dibujado como un circuito cerrado con un marcador, y debajo del mapa los botones Reproducir y Velocidad 1×, un control deslizante de tiempo y la hora y la velocidad en el marcador." />
+
+El widget **Edificio** (vista previa) muestra las salas de un [plano de edificio](./buildings.md) con sus
+dispositivos, lecturas y alarmas. Cada persona ve solo las salas y los dispositivos que puede ver. Muestra el
+estado actual, y un panel que lo contiene no puede tener un enlace público. Un visor de una versión anterior lo
+muestra como widget no compatible. En [Un edificio en un panel](./buildings.md#dashboard) encontrarás sus ajustes
+y los permisos que necesita quien lo ve.
 
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 
@@ -429,7 +439,7 @@ solo cambia el borrador. Los espectadores no ven nada nuevo hasta que publicas u
 | Alarmas | Tabla de alarmas, Contador de alarmas, Severidad de alarmas |
 | Control | Botón de comando, Control deslizante de comando, Interruptor de comando |
 | Navegación | Selector de entidad, que permite al espectador elegir qué dispositivo o entidad muestra el panel |
-| Ubicación | Mapa, que dibuja sobre el mapa del inquilino (consulta [Configuración del inquilino](./tenant-settings.md)) |
+| Ubicación | Mapa, que dibuja sobre el mapa del inquilino (consulta [Configuración del inquilino](./tenant-settings.md)); [Edificio](./buildings.md#dashboard) (vista previa) |
 
 Cada entrada muestra el tamaño, en celdas, con el que se añade el widget, por ejemplo *4×3*. Desplaza
 el menú para ver los grupos que siguen a **Telemetría**. Elige un widget para añadirlo en el primer
@@ -639,7 +649,8 @@ los datos en vivo.
 
 <GuideShot id="dashboard-preview" alt="El panel Widget Lab en modo de vista previa, con el selector de generador en Onda senoidal y el botón Vista previa resaltado. El gráfico muestra curvas sinusoidales suaves, el recuento de alarmas muestra 1 alarma de severidad mayor, las tarjetas y el indicador muestran valores generados y la tabla muestra un único valor generado." />
 
-Los datos generados se quedan en tu navegador y nunca se guardan.
+Los datos generados se quedan en tu navegador y nunca se guardan. El widget **Edificio** no tiene datos
+generados: dice que solo se muestra en el panel en vivo.
 
 ## Exportar {#exporting}
 

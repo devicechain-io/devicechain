@@ -100,6 +100,11 @@ que la compruebes antes de crear la regla. La
 [tabla de preajustes](../concepts/event-processing.md#start-from-a-preset) recoge los valores
 exactos que rellena cada uno.
 
+Donde tu operador ha activado los promedios en una ventana de tiempo, la fila ofrece además **Fuera
+de lo habitual (Vista previa)**, que genera una alarma cuando una lectura está lejos de la media
+reciente del propio dispositivo. Guarda una métrica calculada y después una regla: consulta
+[Fuera de lo habitual](calculated-metrics.md#unlike-its-own-past).
+
 ### ¿Se notificará a alguien?
 
 Cuando la regla genera una alarma con una severidad, el panel **Notificaciones** comprueba si alguna
@@ -185,7 +190,7 @@ consulta [Probar tus reglas](../guides/testing-your-rules.md).
 La pestaña **Estado de reglas** responde a «¿funciona mi regla?» para la versión activa publicada del
 perfil.
 
-<GuideShot id="rule-health" alt="La pestaña Estado de reglas del perfil Building Pulse Thermostat Profile. Una tabla muestra las reglas Early heat warning y Building Pulse over-temperature, ambas con estado Activa, cuándo se disparó cada una por última vez y cuántas veces se ha disparado. Debajo, una sección Detecciones en vivo, marcada en vivo, donde aparecen los disparos a medida que se activan las reglas." />
+<GuideShot id="rule-health" alt="La pestaña Estado de reglas del perfil Building Pulse Thermostat Profile. Una tabla muestra la regla Building Pulse over-temperature con estado Activa, cuándo se disparó por última vez y cuántas veces se ha disparado. Debajo, una sección Detecciones en vivo, marcada en vivo, donde aparecen los disparos a medida que se activan las reglas." />
 
 - La tabla muestra cada regla habilitada de la versión publicada activa con su **Estado**, cuándo fue su **Último disparo** y
   cuántos **Disparos** acumula. La cifra es aproximada: se escribe de forma asíncrona, así que un fallo, una sobrecarga o una escritura fallida pueden perder cuentas, y una reproducción puede contar de nuevo una detección republicada. **Activa** significa que la regla se está ejecutando. **Error de
