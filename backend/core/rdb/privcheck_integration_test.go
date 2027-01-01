@@ -886,6 +886,7 @@ func TestVerifyOnlyWaitsThroughAFirstMigration(t *testing.T) {
 // while the ordinary runtime manifest owns the schema comment.
 func TestAuxiliaryPrivilegesPostgres(t *testing.T) {
 	f, install := fenceFixture(t)
+	fxExec(t, f.super, "DROP EXTENSION IF EXISTS timescaledb CASCADE")
 	install()
 	ctx := context.Background()
 	role := f.role + "_reader"
