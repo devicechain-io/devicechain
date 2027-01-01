@@ -19,7 +19,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/ota"
 )
 
-const gatewayFile = "gateway-config"
+const (
+	gatewayFile = "gateway-config"
+	// While this file exists in the store directory, no equipment is read.
+	industrialStopFile = "industrial-reads.stop"
+)
 
 // Last fences even a rejected revision. Only a successful replacement changes
 // Accepted, so a rejected document (which might contain secrets) never lands.
