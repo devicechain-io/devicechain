@@ -35,11 +35,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 筛选 {#filtering}
 
-表格上方有四个筛选器：状态（**Active** 或 **Cleared**）、严重程度、确认情况（**Unacknowledged**（未确认）或 **Acknowledged**），以及维护历史。每个筛选器都会打开一个可搜索的简短列表。
+你可以按状态（**Active** 或 **Cleared**）、严重程度、确认情况（**Unacknowledged**（未确认）或 **Acknowledged**）以及维护历史筛选告警。每个筛选器都会打开一个可搜索的简短列表。
 
 <GuideShot id="alarms-filter" alt="Alarms 页面，状态筛选器已展开，提供 Active 和 Cleared，位于告警列表上方。" />
 
-筛选器可以组合。例如，选择 **Active** 和 **Unacknowledged** 可以看到还没有人接手的告警。点击筛选器内的 × 即可清除该筛选。
+筛选器可以组合。例如，选择 **Active** 和 **Unacknowledged** 可以看到仍待确认的活动告警。点击筛选器内的 × 即可清除该筛选。
 
 ## 确认与清除 {#acknowledging-and-clearing}
 
@@ -54,6 +54,49 @@ import GuideShot from '@site/src/components/GuideShot';
 - 已确认的告警保留 **Clear** 按钮，但不再有 **Acknowledge**。
 - 如果已确认的告警被清除，之后其条件又重新出现，平台会重新打开同一条告警，并清除其确认状态，因此需要再次确认。
 - 只有你的角色允许修改告警时才会出现这些按钮。没有该权限时，页面是只读的。
+
+## 告警负责人（v2.3 预览版） {#alarm-owners}
+
+**Owner**（负责人）一列显示谁在处理当前的活动告警。
+接手告警不会改变告警的确认状态。
+通知和升级流程仍按策略继续。
+成为负责人不会让你获得额外权限。
+告警清除后再次触发时，起初没有负责人。
+
+只有登录后能访问整个租户的用户才能使用这项功能。
+有了 `alarm:read` 权限，你就能看到告警由你负责、由别人负责，还是无人负责。
+你可以按负责人筛选出自己负责或无人负责的活动告警。
+负责人变更记录会记下谁在什么时候更改了指派。
+只要系统还保留之前各次告警的历史，你就能查看当时的变更记录。
+
+要接手、转交活动告警或取消指派，你需要同时拥有 `alarm:read` 和 `alarm:write` 权限。
+
+- 如果告警无人负责，点击 **Take**（接手） 就能成为负责人。
+- 点击 **Assign to...**（指派给...），就能把告警交给同一租户中符合条件的其他成员。
+  对方也需要在整个租户内拥有 `alarm:read` 和 `alarm:write` 权限。
+  要选择其他成员或在列表和历史记录中查看姓名，你需要 `member:read` 权限。
+- 点击 **Release**（取消指派） 后，告警就无人负责了。
+  任何有权更改指派的人都可以取消指派。
+
+要成为基于位置数据或尚未分类的告警的负责人，你还需要 `location:read` 权限。
+如果负责人的账号被停用，或负责人被移出租户，告警仍归原负责人。
+有了 `member:read` 权限，你就能看到该负责人已不可用。
+这时你可以取消指派或把告警交给其他人。
+
+如果两个人同时接手同一条告警，只有第一个操作会成功。
+如果系统提示指派已变更，说明你看到的信息已经过时。
+告警也可能已经清除或进入了新一轮告警周期。
+请刷新列表，核对当前负责人后再试。
+
+**运维设置**
+
+这项预览功能默认关闭。
+请等到 `device-management` 和 `user-management` 的所有 Pod 都运行 v2.3 或更高版本。
+请在 `values.yaml` 中保留现有设置，因为 `--values` 会替换已保存的设置。
+在文件顶层加入 `alarmOwnersPreview: {enabled: true}`。
+单独执行一次 `dcctl upgrade <provider> <instance> --values values.yaml` 来启用这项功能。
+要关闭预览功能，请将 `enabled` 改为 `false` 后再次执行该命令。
+关闭后，系统会保留已有的负责人变更记录。
 
 ## 导出列表 {#exporting-the-list}
 

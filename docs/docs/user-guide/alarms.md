@@ -44,13 +44,13 @@ In device-management GraphQL, add `alarmName`, `originatorName`, `lastValueMetri
 
 ## Filtering
 
-Four filters sit above the table: state (**Active** or **Cleared**), severity,
+You can filter by state (**Active** or **Cleared**), severity,
 acknowledgement (**Unacknowledged** or **Acknowledged**), and maintenance history. Each opens a short list you can search.
 
 <GuideShot id="alarms-filter" alt="The Alarms page with the state filter open, offering Active and Cleared, above the alarm list." />
 
-Filters combine. For example, choose **Active** and **Unacknowledged** to see what nobody has
-picked up yet. Clear a filter with the × inside it.
+Filters combine. For example, choose **Active** and **Unacknowledged** to find active alarms
+that still need acknowledgement. Clear a filter with the × inside it.
 
 ## Acknowledging and clearing
 
@@ -70,6 +70,47 @@ Things to expect:
   alarm with its acknowledgement cleared, so it needs acknowledging again.
 - The buttons appear only if your role lets you change alarms. Without that right the page is read
   only.
+
+## Alarm owners (v2.3 Preview) {#alarm-owners}
+
+The **Owner** column shows who is responsible for an active alarm.
+Taking an alarm does not acknowledge it.
+Escalation and notifications continue according to policy.
+Ownership grants no extra permissions.
+If the alarm clears and comes back, it starts without an owner.
+
+Only people signed in with access to the whole tenant can use this feature.
+With `alarm:read`, you can see whether an alarm is assigned to you, to someone else or to nobody.
+The owner filter lets you find your active alarms or those without an owner.
+The owner history records who changed each assignment and when.
+You can also review changes from earlier cycles while the system retains them.
+
+To take, hand over or release an active alarm, you need both `alarm:read` and `alarm:write`.
+
+- **Take** makes you the owner if the alarm has no owner.
+- **Assign to...** hands the alarm to another eligible member of your tenant.
+  The recipient also needs tenant-wide `alarm:read` and `alarm:write`.
+  You need `member:read` to choose another member or see names in the list and history.
+- **Release** leaves the alarm without an owner.
+  Anyone who can change the assignment can release it.
+
+You need `location:read` to become the owner of a location-based alarm or an alarm awaiting classification.
+If the owner's account is disabled or the owner is removed from the tenant, the alarm stays assigned.
+People with `member:read` can see that the owner is unavailable.
+Release the alarm or assign it to someone else.
+
+If two people take the same alarm at once, only the first change succeeds.
+A message that the assignment changed means your view is out of date.
+The alarm may also have cleared or started a new cycle.
+Refresh the list and check the owner before trying again.
+
+**For operators.** The Preview is off by default.
+Wait until every pod of `device-management` and `user-management` runs v2.3 or later.
+Keep your existing settings in `values.yaml` because `--values` replaces the saved settings.
+Add `alarmOwnersPreview: {enabled: true}` at the top level.
+Run a separate upgrade with `dcctl upgrade <provider> <instance> --values values.yaml`.
+To turn the Preview off, set `enabled` to `false` and repeat the command.
+Turning it off keeps the recorded history.
 
 ## Exporting the list
 
