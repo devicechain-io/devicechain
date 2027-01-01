@@ -59,6 +59,54 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsNamedDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmsBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmTypeCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_TYPE_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmSeverityCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_SEVERITY_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
 		Symbol: "packagesOffered",

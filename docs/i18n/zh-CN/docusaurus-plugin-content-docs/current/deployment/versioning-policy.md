@@ -100,7 +100,7 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 
 自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**在后续的某个次版本中，须待审批采用通用审批模型之后**。
 
-**告警负责人（预览）。** user-management 的 `alarmOwnerSession`、`alarmOwnerCandidates`、`alarmOwnerMembers` 和 `alarmOwnerTarget` 查询默认关闭，可能在次版本中变更。
+**告警负责人（预览）。** user-management 的 `alarmOwnerSession`、`alarmOwnerCandidates`、`alarmOwnerMembers` 和 `alarmOwnerTarget` 查询默认关闭，可能在次版本中变更。同一预览还包括 device-management 的 `assignment` 字段、`owner` 筛选条件、`alarmAssignmentHistory` 和 `setAlarmOwner`。
 
 **委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程将**在后续的某个次版本中提升，须待审批采用通用审批模型之后**。
 

@@ -142,6 +142,11 @@ func TestIsolationSweep(t *testing.T) {
 		// stopping at an unknown entity type or an invalid filter.
 		Literals: map[string]string{"ids": `"50"`, "areaTypeToken": `"floor"`, "assetTypeToken": `"machine"`, "customerTypeToken": `"retail"`, "originatorType": `"device"`, "state": `"ACTIVE"`, "severity": `"WARNING"`},
 	})
+	for _, op := range []string{"query alarmAssignmentHistory", "mutation setAlarmOwner"} {
+		o, reached := isolationsweep.OutcomeOf(out, op)
+		require.True(t, reached, op)
+		require.False(t, o.Data, op)
+	}
 	counts := map[string]int{}
 	for _, o := range out {
 		switch {

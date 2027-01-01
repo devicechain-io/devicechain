@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -86,6 +87,7 @@ type AlarmAssignmentRequest struct {
 	ExpectedRevision   int64
 	ActorMembershipID  int64
 	TargetMembershipID *int64
+	RequireNonPosition bool
 }
 
 // SetAlarmAssignment serializes with old writers on the alarm row. Read
@@ -112,6 +114,10 @@ func (api *Api) SetAlarmAssignment(ctx context.Context, req AlarmAssignmentReque
 		}
 		if a.Token != req.Token {
 			return gorm.ErrRecordNotFound
+		}
+		// The classification can change after directory validation within one cycle.
+		if req.RequireNonPosition && (a.PositionDerived == nil || *a.PositionDerived) {
+			return auth.ErrForbidden
 		}
 		if a.State != string(AlarmStateActive) {
 			return ErrAlarmAssignmentMoved

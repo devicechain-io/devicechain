@@ -147,7 +147,7 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
 promotion: **in a later minor, after approvals move to a common approval model**.
 
-**Alarm owners (Preview).** The user-management queries `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` and `alarmOwnerTarget` are off by default. Their contract may change in a minor release.
+**Alarm owners (Preview).** The user-management queries `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` and `alarmOwnerTarget` are off by default. Their contract may change in a minor release. Device-management adds `assignment` on alarms, the `owner` filter, `alarmAssignmentHistory` and `setAlarmOwner` under the same Preview.
 
 **Delegated alarm acknowledgement (Preview).** The user-management queries `delegatedAlarmAckProposalAuthority` and
 `delegatedAlarmAckReviewAuthority` return null unless enabled. In device-management, proposers use

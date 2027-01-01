@@ -86,6 +86,7 @@ var frozenPackageEdges = []string{
 	"evidenceexport -> evidencekeys",
 	"evidenceexport -> model",
 	"gqlclient -> model",
+	"graphql -> alarmowners",
 	"graphql -> config",
 	"graphql -> evidenceexport",
 	"graphql -> internal/intentseam",

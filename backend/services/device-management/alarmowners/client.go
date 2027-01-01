@@ -78,10 +78,19 @@ type Page struct {
 }
 
 func local(ctx context.Context, ref string) bool {
+	_, err := MembershipID(ctx, ref)
+	return err == nil
+}
+
+// MembershipID accepts only canonical references bound to this tenant.
+func MembershipID(ctx context.Context, ref string) (int64, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	raw, bound := strings.CutPrefix(ref, tenant+":")
-	_, err := deviceidentity.ParseID(raw)
-	return ok && bound && err == nil && raw[0] != '0'
+	id, err := deviceidentity.ParseID(raw)
+	if !ok || !bound || err != nil || raw[0] == '0' {
+		return 0, ErrUnknown
+	}
+	return int64(id), nil
 }
 
 // Only an explicit, data-free authorization refusal is definitive. Every other
@@ -136,18 +145,22 @@ func (c *Client) query(ctx context.Context, doc string, vars, out any) error {
 	return nil
 }
 
+const sessionFields = "alarmOwnerSession{reference canWrite canReadMembers locationRead}"
+
+type sessionRow struct {
+	Reference                              string
+	CanWrite, CanReadMembers, LocationRead *bool
+}
+
 func (c *Client) Session(ctx context.Context) (Session, error) {
-	const doc = `{alarmOwnerSession{reference canWrite canReadMembers locationRead}}`
-	var data struct {
-		AlarmOwnerSession struct {
-			Reference                              string
-			CanWrite, CanReadMembers, LocationRead *bool
-		}
-	}
-	if err := c.query(ctx, doc, map[string]any{}, &data); err != nil {
+	var data struct{ AlarmOwnerSession sessionRow }
+	if err := c.query(ctx, "{"+sessionFields+"}", map[string]any{}, &data); err != nil {
 		return Session{}, err
 	}
-	s := data.AlarmOwnerSession
+	return data.AlarmOwnerSession.session(ctx)
+}
+
+func (s sessionRow) session(ctx context.Context) (Session, error) {
 	if !local(ctx, s.Reference) || s.CanWrite == nil || s.CanReadMembers == nil || s.LocationRead == nil {
 		return Session{}, ErrUnknown
 	}
@@ -230,6 +243,25 @@ func (c *Client) Candidates(ctx context.Context, number, size int32) (Page, erro
 // Members preserves input order, including repeated and unavailable references.
 // All batches share one deadline. No labels escape if any batch fails.
 func (c *Client) Members(ctx context.Context, refs []string) ([]Member, error) {
+	return c.members(ctx, refs, nil)
+}
+
+// Directory asks for caller and labels in one operation on the first batch.
+// A token without member:read can still learn its own reference.
+func (c *Client) Directory(ctx context.Context, refs []string) (Session, []Member, error) {
+	if len(refs) == 0 || auth.Authorize(ctx, auth.MemberRead) != nil {
+		s, err := c.Session(ctx)
+		return s, nil, err
+	}
+	var s Session
+	rows, err := c.members(ctx, refs, &s)
+	if err != nil {
+		return Session{}, nil, err
+	}
+	return s, rows, nil
+}
+
+func (c *Client) members(ctx context.Context, refs []string, session *Session) ([]Member, error) {
 	if len(refs) > rdb.MaxLookupKeys {
 		return nil, limit.Exceeded("references", len(refs), rdb.MaxLookupKeys)
 	}
@@ -240,12 +272,28 @@ func (c *Client) Members(ctx context.Context, refs []string) ([]Member, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	const doc = `query($references:[String!]!){alarmOwnerMembers(references:$references)` + fields + `}`
+	const lookup = "alarmOwnerMembers(references:$references)" + fields
+	const batchQuery = "query($references:[String!]!){" + lookup + "}"
 	out := make([]Member, 0, len(refs))
 	for batch := range slices.Chunk(refs, rdb.DefaultPageSize) {
-		var data struct{ AlarmOwnerMembers []row }
+		var data struct {
+			AlarmOwnerSession sessionRow
+			AlarmOwnerMembers []row
+		}
+		doc := batchQuery
+		if session != nil {
+			doc = "query($references:[String!]!){" + sessionFields + lookup + "}"
+		}
 		if err := c.query(ctx, doc, map[string][]string{"references": batch}, &data); err != nil {
 			return nil, err
+		}
+		if session != nil {
+			s, err := data.AlarmOwnerSession.session(ctx)
+			if err != nil {
+				return nil, err
+			}
+			*session = s
+			session = nil
 		}
 		if len(data.AlarmOwnerMembers) != len(batch) {
 			return nil, ErrUnknown
