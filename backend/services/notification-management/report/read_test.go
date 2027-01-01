@@ -138,14 +138,14 @@ func TestReadSummarisesTheBoardsSeries(t *testing.T) {
 	require.Equal(t, []string{"Wind", "All pumps"}, got.NotIncluded, "named, never silently missing")
 	before := 1.5
 	temp := Figures{Readings: 20, Min: 1, Avg: 2.5, Max: 4, PreviousAvg: &before, Points: []Point{
-		{At: time.Date(2027, 6, 1, 1, 0, 0, 0, time.UTC), Min: 1, Avg: 2, Max: 3},
-		{At: time.Date(2027, 6, 1, 5, 0, 0, 0, time.UTC), Min: 2, Avg: 3, Max: 4},
+		{Start: time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC), Count: 10, At: time.Date(2027, 6, 1, 1, 0, 0, 0, time.UTC), Min: 1, Avg: 2, Max: 3},
+		{Start: time.Date(2027, 6, 1, 4, 0, 0, 0, time.UTC), Count: 10, At: time.Date(2027, 6, 1, 5, 0, 0, 0, time.UTC), Min: 2, Avg: 3, Max: 4},
 	}}
 	require.Equal(t, []Row{
-		{Widget: "Boiler", Device: "pump-1", Measurement: "temp", Unit: "C", Decimals: 1, Figures: temp},
-		{Device: "pump-1", Measurement: "temp", Decimals: -1, Figures: temp},
-		{Device: "pump-1", Measurement: "mode", Decimals: -1, Figures: Figures{Text: true}},
-		{Device: "pump-2", Measurement: "flow", Decimals: -1},
+		{Ordinal: 2, Widget: "Boiler", Device: "pump-1", Measurement: "temp", Unit: "C", Decimals: 1, Figures: temp},
+		{Ordinal: 3, Device: "pump-1", Measurement: "temp", Decimals: -1, Figures: temp},
+		{Ordinal: 3, Device: "pump-1", Measurement: "mode", Decimals: -1, Figures: Figures{Text: true}},
+		{Ordinal: 4, Device: "pump-2", Measurement: "flow", Decimals: -1},
 	}, got.Rows)
 
 	require.Len(t, p.asked, 3, "a series two widgets show is read once")
@@ -155,6 +155,25 @@ func TestReadSummarisesTheBoardsSeries(t *testing.T) {
 	require.EqualValues(t, 86400, p.asked[0]["previous"]["intervalSeconds"])
 	require.Equal(t, "2027-05-24T05:00:00Z", p.asked[0]["previous"]["startTime"])
 	require.Equal(t, "2027-05-31T04:59:59.999Z", p.asked[0]["previous"]["endTime"], "no minute is counted in both periods")
+}
+
+func TestPDFKeepsPartialBuckets(t *testing.T) {
+	p := newPeers(t)
+	p.serve(t, "42", plantBoard)
+	p.series["pump-1/temp"] = `{"data":{"current":[
+		{"bucketStart":"2027-05-31T04:00:00Z","min":1,"max":3,"sum":4,"count":2},
+		{"bucketStart":"2027-06-07T04:00:00Z","min":5,"max":5,"sum":5,"count":1}]}}`
+	w := aWindow(t)
+	got, err := NewReader(p.URL, p.URL).Read(t.Context(), "owner", "plant", 42, w)
+	require.NoError(t, err)
+	pts := got.Rows[0].Points
+	require.Len(t, pts, 2)
+	require.True(t, pts[0].At.Equal(w.From))
+	require.True(t, pts[1].At.Equal(w.To))
+	require.Equal(t, pts, got.Rows[1].Points)
+	pdf, err := PDF(got, Letter{})
+	require.NoError(t, err)
+	require.NotEmpty(t, pdf)
 }
 
 func TestReadFailsRatherThanShowingPart(t *testing.T) {
