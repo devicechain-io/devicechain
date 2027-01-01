@@ -401,7 +401,8 @@ esa frontera.
 :::danger Ninguno de los tres identificadores es el que escribiste
 Todo dispositivo en un transporte de borde lleva tres identificadores con tres funciones distintas, y
 los fallos por confundirlos son silenciosos o engañosos. Un dispositivo aprovisionado automáticamente
-llega **sin nombre**, y la consola no puede buscarlo. Lee esta sección antes de aprovisionar.
+llega **sin nombre**, y la consola no puede buscarlo por id externo. Lee esta sección antes de
+aprovisionar.
 :::
 
 Dos de los identificadores parecen nombres y el tercero es generado, por eso es fácil confundirlos.
@@ -422,18 +423,18 @@ se reducirían a la misma cadena.
 
 La consecuencia práctica es peor de lo que parece: un dispositivo aprovisionado automáticamente llega
 **sin nombre alguno**. El registro lleva solo el token, el id externo y el tipo de dispositivo. Por
-eso la lista de dispositivos de la consola lo muestra bajo su token generado `sp-…` / `lw-…`, con un
-`—` en la columna Nombre. No hay nada ahí por lo que reconocerlo.
+eso la lista de dispositivos de la consola solo muestra el token generado `sp-…` / `lw-…` en la
+columna Nombre. No hay nada ahí por lo que reconocerlo.
 
-Tampoco puedes buscarlo. La lista de dispositivos de la consola **no tiene caja de búsqueda**. Es un
-listado paginado sin más de Estado, Token, Nombre, Tipo, Descripción y Creado, sin columna de id
-externo. La búsqueda de dispositivos de la API admite número de página y tamaño de página, y puede filtrar
-por tipo de dispositivo, perfil de aprovisionamiento o un alias exacto, pero no tiene búsqueda por
-id externo. Para encontrar el dispositivo:
+Tampoco puedes buscarlo por id externo. La lista de dispositivos de la consola tiene una caja de
+búsqueda que compara con el nombre o el ID (el token), y las columnas Estado, Nombre, Tipo,
+Descripción, Aprovisionamiento y Creado, sin columna de id externo. La búsqueda de dispositivos de la
+API puede filtrar por nombre o token, tipo de dispositivo, perfil de aprovisionamiento o un alias
+exacto, pero no tiene búsqueda por id externo. Para encontrar el dispositivo:
 
-- **En la consola**, localízalo por su token. El token generado incrusta el id externo
-  (`plant-a/line-3/press-1` → `sp-plant-a-line-3-press-1-…`), así que paginar la lista y leer la
-  columna del token es toda la técnica.
+- **En la consola**, busca parte de su token. El token generado incrusta el id externo en forma
+  simplificada (`plant-a/line-3/press-1` → `sp-plant-a-line-3-press-1-…`), así que al buscar
+  `plant-a-line-3-press-1` lo encuentras.
 - **Por la API**, usa `devicesByExternalId`, que recibe ids externos exactos y devuelve los
   dispositivos. Es una consulta de coincidencia exacta, no una búsqueda: sin prefijos ni subcadenas.
   Nada en la consola la invoca, así que esta vía es solo de API.

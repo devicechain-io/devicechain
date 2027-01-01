@@ -370,7 +370,8 @@ own broker**, which is where that boundary actually lives.
 :::danger None of the three identifiers is the one you typed
 Every device on an edge transport carries three identifiers with three different jobs, and the
 failures from confusing them are silent or misdirected. An auto-provisioned device arrives with **no
-name**, and the console cannot search for it. Read this section before provisioning.
+name**, and the console cannot search for it by external id. Read this section before
+provisioning.
 :::
 
 Two of the identifiers look like names and the third is generated, which is why they are easy to
@@ -392,17 +393,17 @@ otherwise reduce to the same string.
 
 The practical consequence is worse than it sounds: an auto-provisioned device arrives with **no name
 at all**. The registration carries only the token, the external id and the device type. The console's
-device list therefore shows the device under its generated `sp-…` / `lw-…` token, with `—` in the Name
-column. There is nothing there to recognise it by.
+device list therefore shows only the generated `sp-…` / `lw-…` token in the Name column. There is
+nothing there to recognise it by.
 
-You also cannot search for it. The console's device list has **no search box**. It is a plain paged
-listing of Status, Token, Name, Type, Description and Created, with no external-id column. The API's
-device search takes a page number and a page size, and can filter by device type, provisioning
-profile or an exact alias, but it has no search on an external id. To find the device:
+You also cannot search for it by external id. The console's device list has a search box that matches
+the name or the ID (the token), and the columns Status, Name, Type, Description, Provisioning and
+Created, with no external-id column. The API's device search can filter by name or token, device type,
+provisioning profile or an exact alias, but it has no search on an external id. To find the device:
 
-- **In the console**, find it by its token. The generated token embeds the external id
-  (`plant-a/line-3/press-1` → `sp-plant-a-line-3-press-1-…`), so paging the list and reading the
-  token column is the whole technique.
+- **In the console**, search for part of its token. The generated token embeds the external id in a
+  simplified form (`plant-a/line-3/press-1` → `sp-plant-a-line-3-press-1-…`), so a search for
+  `plant-a-line-3-press-1` finds it.
 - **Over the API**, use `devicesByExternalId`, which takes exact external ids and returns the
   devices. It is an exact-match lookup, not a search: no prefixes, no substrings. Nothing in the
   console calls it, so this is an API-only route.
