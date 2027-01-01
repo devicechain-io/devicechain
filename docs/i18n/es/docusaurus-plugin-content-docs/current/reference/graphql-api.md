@@ -76,6 +76,8 @@ son `https://<tu-host>/api/<area>/graphql`:
 
 `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.
 
+**Responsables de alarmas (vista previa).** Se necesita una sesión personal con `alarm:read` y acceso a todo el inquilino. En `user-management`, `alarmOwnerSession` devuelve tu membresía y permisos. Con `member:read`, usa `alarmOwnerCandidates` para buscar y `alarmOwnerMembers` para resolver referencias en orden. Consulta `hasMore` incluso si la página está vacía. Con ambos permisos y `alarm:write`, usa `alarmOwnerTarget` para verificar la selección. Si falla la consulta, se desconoce la elegibilidad.
+
 El **reconocimiento delegado de alarmas (vista previa)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Usa `previewDelegatedAlarmAck` y pasa los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulta tus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
 
 Para activar la vista previa de edificios, pasa a `dcctl` con `--values` los valores del chart `buildingsPreview.enabled: true` y `fleetSnapshotScalePreview.enabled: true`.

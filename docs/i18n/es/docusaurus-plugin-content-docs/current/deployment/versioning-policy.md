@@ -148,6 +148,8 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
 promoción: **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
+**Responsables de alarmas (vista previa).** Las consultas de user-management `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` y `alarmOwnerTarget` están desactivadas de forma predeterminada. Su contrato puede cambiar en una versión menor.
+
 **Reconocimiento delegado de alarmas (vista previa).** Las consultas `delegatedAlarmAckProposalAuthority` y
 `delegatedAlarmAckReviewAuthority` de user-management devuelven null a menos que estén habilitadas.
 En device-management, quien propone usa `previewDelegatedAlarmAck` y `submitDelegatedAlarmAck`, y

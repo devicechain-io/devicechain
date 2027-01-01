@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/alarmowners"
 	"github.com/devicechain-io/dc-device-management/automationreview"
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
@@ -664,6 +665,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 		return nil, nil, err
 	}
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = alarmowners.Enabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
 	if _, err = model.BuildingsPreviewEnabled(os.Getenv); err != nil {

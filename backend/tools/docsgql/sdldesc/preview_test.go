@@ -15,6 +15,10 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 	// Check each operation and its arguments, and each dedicated type and its members.
 	// Shared pagination stays covered even where a Preview operation uses it.
 	surfaces := map[string][]string{
+		"user-management": {
+			"Query.alarmOwnerSession", "Query.alarmOwnerCandidates", "Query.alarmOwnerMembers", "Query.alarmOwnerTarget",
+			"AlarmOwnerSession", "AlarmOwnerMember", "AlarmOwnerPage",
+		},
 		"device-management": {
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
