@@ -65,7 +65,7 @@ Para los dispositivos que se registran solos, elige **Ninguna** e indica `provis
 
 ### Cómo se tratan los secretos {#secrets}
 
-`credentialValue` es de **solo escritura**. Se almacena únicamente como un resumen con clave, exactamente igual que al registrar una credencial por separado, y no aparece en ningún resultado, mensaje, línea de registro ni archivo de resultados. El archivo de **filas fallidas** nunca contiene una columna de secretos, así que un archivo corregido necesita que añadas de nuevo los secretos desde tu propia fuente. En la consola los secretos permanecen en la página solo mientras dura la importación y se borran al terminar. El archivo en sí sigue siendo responsabilidad tuya.
+`credentialValue` es de **solo escritura**. Se almacena únicamente como un resumen con clave, exactamente igual que al registrar una credencial por separado, y no aparece en ningún resultado, mensaje, línea de registro ni archivo de resultados. El archivo de **filas fallidas** no contiene contraseñas ni tokens de acceso, así que añádelos de nuevo desde tu propia fuente antes de volver a importarlo. En la consola los secretos permanecen en la página solo mientras dura la importación y se borran al terminar. El archivo en sí sigue siendo responsabilidad tuya.
 
 En una nueva ejecución, una fila cuyo dispositivo e id de credencial ya existen es `EXISTS`; el secreto **no se compara**, así que una contraseña distinta en una nueva ejecución no cambia nada. Para rotar una contraseña usa la actualización de la propia credencial.
 

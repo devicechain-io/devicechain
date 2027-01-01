@@ -11,15 +11,19 @@ import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblem, type TracedRoom } from './RoomTracer';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
+import { settledBody, settledPipe, type Equipment, type Pipe } from './equipment';
 import { holds } from './rings';
 import { mm, type Backdrop, type Point } from './transform';
 
 export interface PlanDocument {
-  /** 1 with one floor, 2 with several. */
-  schemaVersion: 1 | 2;
+  /** 1 with one floor, 2 with several, 3 with equipment. */
+  schemaVersion: 1 | 2 | 3;
   frame: { id: string; token: string; revision: number; latitude: number; longitude: number; elevationMeters: number; yawDegrees: number };
   /** In the order they were added. The ground floor has order 0 and is always there. */
   floors: Floor[];
+  /** There in version 3 alone, even when empty. */
+  equipment?: Equipment[];
+  pipes?: Pipe[];
 }
 
 export interface Floor {
@@ -56,16 +60,19 @@ export function newPlan({ id, token, revision, latitude, longitude, elevationMet
 /**
  * The plan as the server stores it, names without spaces around them and heights in whole millimetres, so
  * that what was sent can be recognised again. The order follows the elevation: it is counted anew only
- * when someone moved a floor past another.
+ * when someone moved a floor past another. What stands on no floor of the plan is left out: nobody could
+ * see it, and the server would refuse the whole plan for it.
  */
 export function trimmed(plan: PlanDocument): PlanDocument {
   const up = byElevation(plan.floors);
   const inOrder = up.every((floor, i) => i === 0 || up[i - 1].order < floor.order);
   const ground = up.indexOf(groundOf(up));
+  const floorOf = ({ floorKey }: Equipment | Pipe) => plan.floors.find(({ key }) => key === floorKey);
   return { ...plan, floors: plan.floors.map((floor) => ({
     ...floor, name: floor.name.trim(), short: floor.short.trim(), z: mm(floor.z), height: mm(floor.height), order: inOrder ? floor.order : up.indexOf(floor) - ground,
     rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })),
-  })) };
+  })), ...(plan.equipment && { equipment: plan.equipment.flatMap((body) => { const of = floorOf(body); return of ? settledBody(body, of) : []; }) }),
+  ...(plan.pipes && { pipes: plan.pipes.filter(floorOf).map(settledPipe) }) };
 }
 
 const byKey = (_: string, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value)
@@ -100,7 +107,7 @@ export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['pl
 export const withFloor = (plan: PlanDocument, key: string, change: Partial<Floor>): PlanDocument =>
   ({ ...plan, floors: plan.floors.map((floor) => (floor.key === key ? { ...floor, ...change } : floor)) });
 
-const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: floors.length === 1 ? 1 : 2, floors });
+const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: plan.schemaVersion === 3 ? 3 : floors.length === 1 ? 1 : 2, floors });
 
 export const MAX_FLOORS = 60;
 

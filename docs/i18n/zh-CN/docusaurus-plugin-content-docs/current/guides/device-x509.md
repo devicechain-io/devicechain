@@ -122,7 +122,7 @@ mutation {
 
 设备令牌由其通用名称派生，这对下面的客户端 ID 很重要。常规首次连接注册会创建新设备。对于预先创建并指定给该配置的设备，请使用固定凭据（方案 A）。
 
-若要让符合条件的证书设备使用原有设备记录重新注册，请按 [`resetDeviceCertificates` 操作步骤](../concepts/device-certificates.md#certificate-reset-and-recovery)重置证书，然后使用同一身份的有效证书重新连接以注册新的固定凭据。已启用续期的预配置文件可按[原地续期](#renewal)流程进行常规续期。
+若要让符合条件的证书设备使用原有设备记录重新注册，请按 [`resetDeviceCertificates` 操作步骤](../concepts/device-certificates.md#certificate-reset-and-recovery)重置证书，然后使用同一身份的有效证书重新连接以注册新的固定凭据。对于已启用续期的配置文件，常规续期请参见[原地续期](#renewal)。
 
 ## 连接 {#connect}
 
@@ -192,7 +192,7 @@ echo "devicechain:acme:pv-$slug-$hash"     # devicechain:acme:pv-SN-000123-06e08
 
 - **带退避地重试。** 因 `jit_rate_limited` 或 `jit_busy` 被拒绝的设备并没有错；MQTT 无法表达“稍后再试”。请使用带完全抖动（full jitter）的指数退避，避免一批出厂设备冲击消息代理。
 - **会话在最早到期时结束。** 证书链中最早的证书到期时，平台会关闭会话。续期宽限期只影响旧凭据能否授权换发。
-- **5 分钟的容差**用于刚刚签发的证书，以及时钟略慢的设备。
+- **5 分钟的容差**用于这种情况：证书刚刚签发，而设备的时钟略慢。
 
 ## 原地续期设备证书 {#renewal}
 

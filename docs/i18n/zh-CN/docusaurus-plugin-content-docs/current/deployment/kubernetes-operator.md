@@ -160,7 +160,7 @@ resourceVersion 均与归档一致。仅凭 Lease 过期无法确认工作已停
 
 ### 执行已批准的请求 {#executor-runner}
 
-只有在您允许之后，并且您的运行器处于连接状态时，提供方才能更改您的实例。运行器就是在已管理该实例的机器上
+只有在你允许之后，并且你的运行器处于连接状态时，提供方才能更改你的实例。运行器就是在已管理该实例的机器上
 运行的 `dcctl`：它使用该机器上的实例基础设施状态和托管文件，两者都不会离开该机器。
 
 ```bash
@@ -171,7 +171,7 @@ dcctl executor run local --kube-context prod
 - `dcctl executor manage` 允许已注册的提供方按照指定的纳管计划请求更改一个实例，该计划的摘要（`sha256:` 加 64 个字符）由提供方提供，
   此处保存在 `$PLAN` 中。
   `dcctl executor unmanage` 用于撤回。
-- `dcctl executor run` 逐个执行已接受的请求，直到您停止它。每个请求都会先预演，并经过与手动输入命令相同的检查。
+- `dcctl executor run` 逐个执行已接受的请求，直到你停止它。每个请求都会先预演，并经过与手动输入命令相同的检查。
   运行器只部署其自身 `dcctl` 的版本，因此在升级到新版本之前，请先用新版本运行 `dcctl install`、
   `dcctl executor enroll` 和 `dcctl executor releases allow`。
 
@@ -239,6 +239,7 @@ Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `
 它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
 同一个 Operator 会在命名空间创建后发现新实例。它拥有集群范围内对 Pod 和 ReplicaSet
 的 `list` 和 `watch` 权限。监视器只选择带实例标签的对象，状态查询只访问对应实例的命名空间。
+Operator 的服务账户可以列出整个集群中的 Pod 和 ReplicaSet，包括完整的 Pod 规约。
 
 | 位置 | 含义 | 写入者 |
 |---|---|---|
@@ -374,9 +375,9 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。升级不会向任何人授予该权限，提供方现有的管理员也不例外。要将其授予内置账户，请先运行 `dcctl fleet-manager provider resolve --subject <email>`，输出该账户的当前化身（incarnation）。然后运行 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant)，并指定 `--permission usage:read`、`--issuer`、`--subject`，以及用 `--incarnation` 指定该化身。对于外部身份提供商的用户，只需运行 `grant`，并省略 `--incarnation`。这两个命令还需要 `--kube-context`、`--plan`、`--escrow`、`--passphrase-file` 和 `--request` ID，每个命令使用一个新的 ID。
 
-在[提供方控制台](./fleet-manager.md#provider-console)中打开您的项目，然后选择**查看用量**。页面显示当月总数、每日图表和实例表格。选择某个实例可查看其租户，选择某个租户可查看其每日用量和更正记录。图表中，缺失的日期以斜线填充，部分实例尚未封存的日期颜色较浅。您可以使用两个按钮将当月数据下载为 CSV。
+在[提供方控制台](./fleet-manager.md#provider-console)中打开你的项目，然后选择**查看用量**。页面显示当月总数、每日图表和实例表格。选择某个实例可查看其租户，选择某个租户可查看其每日用量和更正记录。图表中，缺失的日期以斜线填充，部分实例尚未封存的日期颜色较浅。你可以使用两个按钮将当月数据下载为 CSV。
 
-控制台使用的 API 也可供您自己的工具调用：
+控制台使用的 API 也可供你自己的工具调用：
 
 | `/provider/v1/projects/{project}` 下的请求 | 返回内容 |
 |---|---|
@@ -422,7 +423,7 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 如果更改在 15 分钟内无法发送，则会失败，且未做任何更改。已发送的更改会一直被跟踪，直到实例所在集群报告其结束。
 如果提供方无法再获知结果，控制台会予以说明，并保持该更改处于未结束状态。请先检查实例，然后停止跟踪该更改。
 
-控制台本身不持有您集群的任何凭据。更改由观察集群的进程发送，并且仅当该集群的条目设置了 `"operate": true`，
+控制台本身不持有你的集群的任何凭据。更改由观察集群的进程发送，并且仅当该集群的条目设置了 `"operate": true`，
 且其 kubeconfig 具有 `dc-executor-requester` 角色时才会发送。请参阅
 [提供方设置说明](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider#changes)。
 

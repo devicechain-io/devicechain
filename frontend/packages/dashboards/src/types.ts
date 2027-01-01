@@ -215,6 +215,8 @@ export const WIDGET_TYPES = [
   'scada-symbol',
   'status-grid',
   'state-timeline',
+  // Preview: may change in a minor release.
+  'building',
 ] as const;
 
 export type WidgetType = (typeof WIDGET_TYPES)[number];

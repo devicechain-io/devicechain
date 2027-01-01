@@ -133,7 +133,7 @@ Schema 表达不了的内容：
 
 ¹ 每个事件都应发送 `device`。严格来说，当凭据认证了该事件时，平台容忍其缺失，并将事件归属于该凭据所属的设备。
 
-**通过 MQTT 时的凭据。** 不要发送。在平台的 MQTT 消息代理上，设备在连接时完成认证，主题已经指明设备，因此 `credentialType`、`credentialId` 和 `credentialSecret` 必须缺省：携带其中任何一个的事件会被拒绝（参见[拒绝表](#rejections-at-the-door)）。请把这样做过的设备的凭据视为已暴露并轮换。由您自己运维、作为外部 MQTT 源接入的消息代理不会为平台认证设备，因此来自它的事件仍像 HTTP 一样携带凭据。
+**通过 MQTT 时的凭据。** 不要发送。在平台的 MQTT 消息代理上，设备在连接时完成认证，主题已经指明设备，因此 `credentialType`、`credentialId` 和 `credentialSecret` 必须缺省：携带其中任何一个的事件会被拒绝（参见[拒绝表](#rejections-at-the-door)）。请把这样做过的设备的凭据视为已暴露并轮换。由你自己运维、作为外部 MQTT 源接入的消息代理不会为平台认证设备，因此来自它的事件仍像 HTTP 一样携带凭据。
 
 **通过 HTTP 时的凭据。** 默认的设备认证模式是 `required`：没有凭据的事件会被拒绝（见[拒绝表](#rejections)）。只有在配置为 `optional` 或 `disabled` 的实例上才可以省略凭据。只有当 `credentialType` 和非空的 `credentialId` 同时存在时，平台才会读取凭据。见[设备凭据](../guides/device-credentials.md)。
 
@@ -210,7 +210,7 @@ Schema 表达不了的内容：
 
 ## 设备自身的载荷 {#raw-payload}
 
-设备如果无法发送[事件 JSON](#device-event)，因为它发布的是紧凑的二进制帧，或是自成一格的 JSON，就可以原样发布该载荷，由其设备类型配置文件上的[解码器](../guides/payload-decoders.md)把它转换为事件。解码器就是在控制台 **Decoder** 选项卡中编写的那个；同一个解码器既服务于[入站集成](../guides/inbound-integrations.md)，也服务于设备自己的连接。
+设备如果无法发送[事件 JSON](#device-event)，因为它发布的是紧凑的二进制帧，或是自成一格的 JSON，就可以原样发布该载荷，由其设备类型配置文件上的[解码器](../guides/payload-decoders.md)把它转换为事件。解码器就是在控制台 **解码器** 选项卡中编写的那个；同一个解码器既服务于[入站集成](../guides/inbound-integrations.md)，也服务于设备自己的连接。
 
 把字节直接发布（不加信封）到设备自己的原始载荷主题：
 
@@ -282,15 +282,15 @@ MQTT 无法回应设备，因此平台无法处理的载荷会记录下来供运
 
 ## 自注册 {#self-registration}
 
-尚无凭据的设备可以通过 HTTPS 自行注册，使用来自[自动注册配置（provisioning profile）](../guides/device-self-registration.md)的整个设备群共用的**预配密钥与密文**。设备自己生成凭据并只发送一次，平台返回设备令牌和 MQTT 客户端 ID。平台只保存凭据的摘要，任何响应都不包含密文。
+尚无凭据的设备可以通过 HTTPS 自行注册，使用来自[自动注册配置（provisioning profile）](../guides/device-self-registration.md)的整个设备群共用的**预配密钥与机密**。设备自己生成凭据并只发送一次，平台返回设备令牌和 MQTT 客户端 ID。平台只保存凭据的摘要，任何响应都不包含机密。
 
 ```text
 POST /api/device-management/provisioning/{tenant}/register
 ```
 
-- **仅限 HTTPS。**请求正文中携带预配密文。不存在使用密文的 MQTT 注册。持有客户端证书的设备可以在首次通过 MQTT 连接时，由[证书配置](../guides/device-x509.md#registration)为其注册；证书配置没有注册密文，也不使用此端点。
+- **仅限 HTTPS。**请求正文中携带预配机密。不存在使用机密的 MQTT 注册。持有客户端证书的设备可以在首次通过 MQTT 连接时，由[证书配置](../guides/device-x509.md#registration)为其注册；证书配置没有注册机密，也不使用此端点。
 - **需要实例的 API Ingress**，它把 `/api/<area>` 路由到各服务并去掉前缀。`ingress.enabled: false` 时该路由没有公开路径。[`dcctl device register`](./dcctl.md#dcctl-device-register) 与其他命令使用相同的 `--server` 主机。
-- **没有 `Authorization` 请求头。**正文中的预配密钥和密文就是认证。
+- **没有 `Authorization` 请求头。**正文中的预配密钥和机密就是认证。
 
 ### 请求 {#self-registration-request}
 
@@ -309,7 +309,7 @@ POST /api/device-management/provisioning/{tenant}/register
 
 | 字段 | 必填 | 规则 |
 | --- | :---: | --- |
-| `provisionKey`、`provisionSecret` | 是 | 各 1 到 256 字节。密文是服务器为该配置生成的那一个。 |
+| `provisionKey`、`provisionSecret` | 是 | 各 1 到 256 字节。机密是服务器为该配置生成的那一个。 |
 | `externalId` | 是 | 设备的序列号或其他 ID，1 到 256 个字符。平台依靠它找到设备。 |
 | `credentialSecret` | 是 | 设备自己的凭据内容，会成为它的访问令牌。**base64url**（字母、数字、`-` 和 `_`，无填充），**22 到 256 个字符**。生成 32 个随机字节并编码（43 个字符）。 |
 | `name` | 否 | 最多 128 个字符。仅在本次请求创建设备时使用。 |
@@ -319,7 +319,7 @@ POST /api/device-management/provisioning/{tenant}/register
 
 ### 响应 {#self-registration-response}
 
-请求创建了设备时返回 `201`，采用已有设备或识别为重放时返回 `200`。三种情况的正文相同，且不含任何密文：
+请求创建了设备时返回 `201`，采用已有设备或识别为重放时返回 `200`。三种情况的正文相同，且不含任何机密：
 
 ```json
 {
@@ -359,12 +359,12 @@ POST /api/device-management/provisioning/{tenant}/register
 
 ### 错误 {#self-registration-errors}
 
-错误响应为 `{ "code": "...", "message": "..." }`。错误码集合是封闭的。`429`，以及因容量不足的 `503`，还会携带以秒为单位的 `Retry-After`。消息从不包含密文，也从不说明认证的哪一部分失败。
+错误响应为 `{ "code": "...", "message": "..." }`。错误码集合是封闭的。`429`，以及因容量不足的 `503`，还会携带以秒为单位的 `Retry-After`。消息从不包含机密，也从不说明认证的哪一部分失败。
 
 | 状态 | `code` | 何时 |
 | :---: | --- | --- |
 | `400` | `INVALID_VALUE` | 路径中的租户不是有效令牌；正文不是单个 JSON 对象，或带有未定义的字段；字段超出范围（消息会指出字段，但绝不给出其值）。 |
-| `401` | `PROVISIONING_FAILED` | 预配密钥或密文无效。**所有原因都是同一个答案**：未知租户、未知密钥、错误的密文、已禁用或已过期的配置、其密文从未由服务器生成的配置（见[轮换它](../guides/device-self-registration.md#rotate-required)），以及正在删除的租户。 |
+| `401` | `PROVISIONING_FAILED` | 预配密钥或机密无效。**所有原因都是同一个答案**：未知租户、未知密钥、错误的机密、已禁用或已过期的配置、其机密从未由服务器生成的配置（见[轮换它](../guides/device-self-registration.md#rotate-required)），以及正在删除的租户。 |
 | `403` | `DEVICE_DISABLED` | 上述步骤 1。 |
 | `404` | `DEVICE_NOT_REGISTERED` | `CHECK_PRE_PROVISIONED` 下的未知设备。 |
 | `408` | `INVALID_VALUE` | 正文未在读取期限内到达（默认 10 秒）。连接会被关闭。 |
@@ -376,7 +376,7 @@ POST /api/device-management/provisioning/{tenant}/register
 | `500` | `PROVISIONING_MISCONFIGURED` | 该配置无法注册任何设备：其设备类型已删除，或其策略不是平台已知的策略。需要运维人员修复配置。 |
 | `500` | `PROVISIONING_UNAVAILABLE` | 内部故障。注册未完成；请稍后重试。 |
 | `501` | `CREDENTIAL_TYPE_UNSUPPORTED` | 配置要签发的凭据类型，此构建无法签发。终态；绝不会回退到另一种类型。 |
-| `503` | `PROVISIONING_UNAVAILABLE` | 副本繁忙（带 `Retry-After`），或实例没有用于校验预配密文的密钥（不带）。 |
+| `503` | `PROVISIONING_UNAVAILABLE` | 副本繁忙（带 `Retry-After`），或实例没有用于校验预配机密的密钥（不带）。 |
 
 ### 限制 {#self-registration-limits}
 
@@ -386,10 +386,10 @@ POST /api/device-management/provisioning/{tenant}/register
 2. **大小上限与解析。**8 KiB，并且正文先被读取和校验，之后请求才计入下面的任何限制。
 3. **并发请求上限**：每个副本 64 个（`provisioning.maxInFlight`），超出则返回带 `Retry-After` 的 `503`。
 4. **按来源的配额**：每个客户端地址、每个副本，突发 60 个请求，之后每秒一个（`provisioning.sourceBurst`、`provisioning.sourceEvery`）。IPv6 客户端按 /64 计数。成功过的来源不享有豁免。只有在告知服务应信任哪些代理时，该地址才是真实客户端的地址：见[客户端地址与受信任代理](../deployment/bootstrap.md#trusted-proxies)。
-5. **每租户上限**，仅在预配密钥和密文被接受之后才计入：默认突发 500，每秒 20 次注册，与其他[治理](../concepts/governance.md)上限一样，通过租户的[层级与覆盖](../concepts/tenant-tiers.md)解析。缺失或无法获取的设置意味着平台默认值，绝不是无限制。
+5. **每租户上限**，仅在预配密钥和机密被接受之后才计入：默认突发 500，每秒 20 次注册，与其他[治理](../concepts/governance.md)上限一样，通过租户的[层级与覆盖](../concepts/tenant-tiers.md)解析。缺失或无法获取的设置意味着平台默认值，绝不是无限制。
 6. **每个配置的上限**：由运维人员设置的 `maxDevices`。未设置时，配置没有上限。
 
-对预配密文没有猜测次数限制，因为它无法被猜出：它是 256 位随机数，以常数时间比较，未知密钥与错误密文花费相同的工作量。持续大量的 `401` 会触发[告警](../deployment/observability.md#self-registration-alerts)。
+对预配机密没有猜测次数限制，因为它无法被猜出：它是 256 位随机数，以常数时间比较，未知密钥与错误机密花费相同的工作量。持续大量的 `401` 会触发[告警](../deployment/observability.md#self-registration-alerts)。
 
 ### 重试约定 {#self-registration-retry}
 
