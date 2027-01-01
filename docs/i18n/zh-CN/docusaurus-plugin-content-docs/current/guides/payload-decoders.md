@@ -23,6 +23,8 @@ title: 载荷解码器
 - 帧中携带 Cayenne LPP 载荷，`lpp.decode` 一次调用就能读取；
 - 设备自己直接连接平台，中间没有网络服务器，并发布紧凑的二进制帧或自成一格的 JSON：它可以[原样发送该载荷](#device-connection)。
 
+在自己编写之前，先看看[常见传感器的解码器](./common-sensor-decoders.md)里有没有你的设备。
+
 ## 解码器是什么 {#what-it-is}
 
 解码器属于某个设备配置文件，并随它一起流转：
