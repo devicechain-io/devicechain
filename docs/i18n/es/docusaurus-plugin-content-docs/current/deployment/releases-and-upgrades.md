@@ -101,8 +101,8 @@ durante este período; nuevamente, las notas de la versión son las que se lo in
 
 Las imágenes se publican en el Registro de Contenedores de GitHub público bajo
 `ghcr.io/devicechain-io`, por ejemplo, `ghcr.io/devicechain-io/device-management`. Son
-multiarquitectura (`linux/amd64` y `linux/arm64`) y se construyen sobre una base distroless sin
-privilegios de root, por lo que se ejecutan como un usuario sin privilegios, sin shell y con una superficie de ataque mínima.
+multiarquitectura (`linux/amd64` y `linux/arm64`). Los servicios usan una base distroless sin privilegios de root,
+sin shell y con una superficie de ataque mínima. La consola ejecuta nginx sin privilegios en Alpine.
 
 Debido a que el registro es público, no se requieren credenciales para descargar las imágenes publicadas.
 
@@ -115,8 +115,8 @@ Descarga el binario de `dcctl` de la versión que quieras en la
 etiqueta en ambos comandos. Este ejemplo crea una instancia local.
 
 ```bash
-dcctl install local --compact --version <version>
-dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
+dcctl install local --compact --version "<version>"
+dcctl bootstrap local devicechain --host localhost --no-tls --version "<version>"
 ```
 
 El chart que instala `dcctl` también se publica como artefacto OCI. La etiqueta del chart
@@ -156,7 +156,7 @@ helm get values dc -n default -o yaml > dc-values.yaml
 helm upgrade dc deploy/helm/devicechain \
   -n default \
   -f dc-values.yaml \
-  --set image.tag=<new-version>
+  --set-string image.tag="<new-version>"
 
 rm dc-values.yaml   # este archivo contiene los secretos de su instancia
 ```
@@ -165,78 +165,89 @@ rm dc-values.yaml   # este archivo contiene los secretos de su instancia
 La regla de Helm es la trampa. Una actualización que **no** pasa ningún valor reutiliza los que
 ya están en la versión desplegada. Pero en cuanto pasa *cualquier* valor —incluido el único
 `--set` que cambia la versión, que es justamente el objetivo de una actualización— Helm parte
-de los valores predeterminados del chart y todo lo que usted fijó al instalar desaparece. Eso
+de los valores predeterminados del chart y todo lo que fijaste al instalar desaparece. Eso
 incluye la clave raíz de la instancia, sin la cual los secretos almacenados de una instancia en
 funcionamiento no se pueden leer.
 
-Cuando eso ocurre no se corrompe nada, porque el chart se niega a renderizar sin la clave raíz:
+Si Helm escribe el Secret de configuración, el chart rechaza el renderizado cuando falta la clave raíz. Este es el mensaje de v1.18.
 
 ```
-Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config.yaml:21:4): instance.config.infrastructure.secrets.rootKey is required: every instance seals its token-signing key under it, along with any integration credentials it stores, and user-management cannot start without it. Set it to a base64 256-bit key (openssl rand -base64 32); dcctl bootstrap mints one automatically.
+instance.config.infrastructure.secrets.rootKey is required when Helm writes Secret dci-devicechain-config entry instance. Supply a base64-encoded 256-bit key there so v1.11 pods can start, and keep the deployed key unchanged on upgrade.
 ```
 
 `--reuse-values` también funciona, pero conserva en silencio entradas obsoletas cuando los
 valores predeterminados del chart cambian entre versiones, así que es preferible volcar los
-valores y pasarlos con `-f`, donde puede verlos.
+valores y pasarlos con `-f`, donde puedes verlos.
 :::
 
-:::caution Si la configuración de instancia procede de un Secret que usted gestiona
+:::caution Si la configuración de instancia procede de un Secret que gestionas
 Una instalación que monta su configuración de instancia desde un Secret que el chart no
 escribe —fijado con `instance.existingSecret`, el patrón que producen External Secrets y
-sealed-secrets— tiene ahora que cumplir cinco condiciones, y `helm upgrade` **hace fallar el
-renderizado** en lugar de continuar cuando alguna no se cumple. Cuando eso ocurre, nada cambia
-en la release; el rechazo es todo el efecto.
+sealed-secrets— debe pasar las comprobaciones del chart de destino. Si alguna falla, `helm upgrade` **rechaza el renderizado** y la versión desplegada queda intacta.
 
 - **El Secret debe llamarse `dci-<instance.id>-config`**, en el namespace de la instancia.
   Cualquier otro nombre se rechaza, porque `dcctl` vuelve a leer la configuración exactamente
   por ese nombre para decidir si una instancia ya existe, y trata un Secret ausente como una
   instalación nueva: una nueva ejecución acuñaría una nueva clave raíz y nuevas credenciales de
-  base de datos y de broker sobre una instancia en funcionamiento. Si su Secret está bajo otro
-  nombre, créelo de nuevo bajo este (el `target.name` de External Secrets, el `metadata.name`
+  base de datos y de broker sobre una instancia en funcionamiento. Si tu Secret tiene otro
+  nombre, vuelve a crearlo con este (el `target.name` de External Secrets, el `metadata.name`
   de un sealed secret) antes de actualizar.
 - **`instance.existingSecretChecksum` es obligatorio**: el sha256 del documento bajo la clave
-  `instance-runtime` del Secret, como 64 caracteres hexadecimales en minúsculas. El chart no puede leer
-  su Secret, así que esto es lo que reinicia los pods cuando la configuración cambia; sin él,
-  una credencial rotada se aplicaría sin problemas, no reiniciaría nada e informaría éxito.
-  Vuelva a calcularlo cada vez que el documento cambie:
+  `instance-runtime` del Secret, con 64 caracteres hexadecimales en minúsculas. Durante la actualización, Helm consulta ambos Secrets para comprobar la clave raíz. Solo comprueba el formato de la suma. Cambiarla reinicia los pods para que lean la nueva configuración. Con una suma desactualizada, el cambio de credencial puede completarse con éxito y los pods pueden seguir usando la anterior. Vuelve a calcularla cada vez que cambie el documento:
 
   ```bash
-  kubectl get secret dci-<instance.id>-config -n dci-<instance.id> \
+  kubectl get secret "dci-<instance.id>-config" -n "dci-<instance.id>" \
     -o jsonpath='{.data.instance-runtime}' | base64 -d | sha256sum | cut -d' ' -f1
   ```
 
 - **`networkPolicy.externalConfigPorts` es obligatorio mientras `networkPolicy.enabled` esté
   activado**, con las claves `nats` y `rdb` repitiendo los puertos del broker y de la base de
-  datos que nombra su documento. De lo contrario el chart los tomaría de sus propios valores
+  datos que nombra tu documento. De lo contrario el chart los tomaría de sus propios valores
   predeterminados, y un puerto que no coincida bloquea en silencio la salida de los propios
   servicios, lo que se presenta como una caída del broker o de la base de datos.
-- **`metrics.natsBrokerHost` es obligatorio mientras `metrics.natsPodMonitor` esté activado**:
-  el nombre de host del broker tal como lo nombra su documento (el nombre corto del Service
+- **`metrics.natsBrokerHost` es obligatorio mientras estén activados `metrics.enabled` y `metrics.natsPodMonitor`**:
+  el nombre de host del broker tal como lo nombra tu documento (el nombre corto del Service
   para un broker en el namespace de esta instancia, `<service>.<namespace>` para uno en otro
   lugar). Decide qué namespace vigila el PodMonitor; un valor predeterminado que no coincida no
-  monitoriza nada. O bien fije `metrics.natsPodMonitor=false`.
+  monitoriza nada. También puedes fijar `metrics.natsPodMonitor=false`.
 - **`instance.existingRootKeySecret` es obligatorio**: configúralo como `dci-<instance.id>-root-key`,
   un Secret en el namespace de la instancia cuya entrada `rootKey` contiene la clave original de
   la instancia (256 bits en base64). Conserva esa misma clave original también en la entrada
   `instance` del Secret `dci-<instance.id>-config`; el renderizado se rechaza si difieren o si
   falta alguna. No cambies nunca la clave en una actualización.
 
-Cada error de `helm` nombra el valor que necesita y por qué. Las dos transformaciones que el
-chart aplica normalmente al escribir el documento —el bloque `infrastructure.shutdown` y la
-eliminación de `infrastructure.aiInference` cuando esa área no está desplegada— siguen
-correspondiéndole a usted reproducirlas, como hasta ahora.
+- **Omite `infrastructure.secrets.rootKey` en el JSON de `instance-runtime`.** Conserva la entrada `instance` original para que los pods de v1.11 puedan arrancar.
+- **Proporciona el Secret de migración de device-management.** `dci-<instance.id>-config-device-management-migrate` debe existir antes de actualizar y contener, en la clave `instance`, el documento de la instancia reducido a `persistence.rdb`. Asigna el SHA-256 de esa entrada a `instance.areaMigrateConfigChecksums.device-management`. Los charts de v1.18 y anteriores no lo piden.
+- **Si habilitas `automation`**, crea su usuario de base de datos e indica el nombre del Secret de sus credenciales en `instance.areaDatabaseSecrets.automation`. Guarda la configuración reducida de ejecución en `dci-<instance.id>-config-automation` y solo la de base de datos en `dci-<instance.id>-config-automation-migrate`. Asigna el SHA-256 de la entrada `instance` de cada Secret a `instance.areaConfigChecksums.automation` y `instance.areaMigrateConfigChecksums.automation`, respectivamente.
+
+Reproduce la configuración del chart de destino. Incluye `infrastructure.shutdown` y las audiencias que el chart calcula en `infrastructure.tokenAudience`. Quita `infrastructure.aiInference` si no despliegas esa área, el bloque de trazas si están desactivadas y `infrastructure.egress.devAllowedDestinations` si está vacío.
 :::
 
 <a id="zero-downtime-upgrades"></a>
 
 :::caution Dos cosas más para una instalación solo con el chart
 - **Con `instance.existingSecret`, crea tú mismo cualquier copia de `instance.configMountSecret`.** El chart no la prepara, y `dcctl upgrade` no se aplica a una instalación solo con el chart. Deja el valor vacío salvo que hayas creado una copia versionada llamada `dci-<instance.id>-config-mount-` seguida de 16 caracteres hexadecimales en minúscula.
-- **Elimina `DC_POD_UID`, y `DC_REPLAY_WRITER_ROLLOUT` de event-management, de `extraEnv` antes de actualizar.** El chart establece ambas por sí mismo, y una versión que establezca cualquiera de ellas no se renderiza y nombra la entrada.
+- **Elimina `DC_POD_UID`, `DC_REPLAY_WRITER_ROLLOUT` de event-management y `DC_NOTIFICATION_ROLLOUT` de notification-management de `extraEnv` antes de actualizar.** El chart establece estas variables por sí mismo, y, si las defines, rechaza el renderizado e indica la entrada.
 :::
 
 ## Actualizaciones progresivas {#rolling-upgrades}
 
-Para actualizar se usan **dos comandos**. Ejecuta el primero para el clúster y el segundo para cada instancia.
+En cada versión, ejecuta `dcctl install` una vez para el clúster y `dcctl upgrade` para cada instancia. Avanza de una versión menor a la siguiente. Saltarte una con `--allow-skipped-minor` no tiene soporte.
+
+**Para [pasar de v1.18 a v2.0](#v200-before-upgrade), programa una pausa del servicio.**
+
+1. Usa la versión aprobada de v1.18 en todas las instancias. Completa los siguientes pasos en v1.18 y pasa por v2.0 antes de instalar una versión posterior de v2.
+2. Si el almacenamiento cambió de `v1beta1` a `v1`, ejecuta `dcctl instances rewrite-storage --kube-context "<context>"` con el `dcctl` de v1.18. Comprueba que haya constancia de la reescritura completa o de que se usó `v1` desde el principio.
+3. Con el `dcctl` de v1.18, fija `functionalAreas.user-management.unscopedClientCredentials` en `enforce`. Espera a que se actualicen todas las réplicas de user-management y los demás servicios de todas las instancias antes de ejecutar el `dcctl install` de v2.0.
+4. Revisa la pausa de cada instancia. Acéptala cuando se te pregunte o pasa `--accept-major-pause`.
+
+:::warning Pausa programada del servicio
+La API y la consola no estarán disponibles. Comprueba las escrituras interrumpidas antes de reintentarlas.
+Solo se pueden conservar las publicaciones que lleguen al almacenamiento limitado de captura del bróker. Si el búfer se llena o cambia el líder, se pueden perder mensajes ya confirmados. MQTT QoS 0 hace lo posible por entregarlos sin garantía. Las conexiones nuevas y las reconexiones pueden fallar.
+Durante la pausa no se aceptan ni se almacenan los datos de entrada HTTP ni los webhooks de LoRaWAN. Tampoco se almacenan en búfer los mensajes de LwM2M, MQTT externo ni Sparkplug.
+:::
+
+En una actualización progresiva dentro de una misma versión mayor, prevé estas interrupciones.
 Un área con varias réplicas puede seguir atendiendo solicitudes si sus pods se actualizan uno a uno.
 El servicio de notificaciones detiene todos los pods antiguos antes de iniciar sus reemplazos.
 Durante ese intervalo se interrumpen las entregas y la API de notificaciones, incluso con varias réplicas.
@@ -247,17 +258,17 @@ visible; la **`v0.9.0`, la `v0.10.0` y cualquier instancia creada por la `v0.16.
 versión anterior, a las que no se puede actualizar en absoluto**; y la **`v0.19.0` para una
 instancia cuyo almacén de eventos guarda más de 4 000 000 de filas aún sin comprimir**, o una
 tabla de más de 500 fragmentos cuyos eventos más antiguos no se pueden eliminar
-([Comprueba el número de filas](https://github.com/devicechain-io/devicechain/blob/v0.19.0/docs/i18n/es/docusaurus-plugin-content-docs/current/deployment/releases-and-upgrades.md#v0190-row-count)). Consulte las notas de la
+([Comprueba el número de filas](https://github.com/devicechain-io/devicechain/blob/v0.19.0/docs/i18n/es/docusaurus-plugin-content-docs/current/deployment/releases-and-upgrades.md#v0190-row-count)). Consulta las notas de la
 versión a la que va a migrar antes de ejecutarlo:
 
 ```bash
-dcctl install local --version <new-version>
-dcctl upgrade local devicechain --version <new-version>
+dcctl install local --compact --version "<new-version>"
+dcctl upgrade local devicechain --version "<new-version>"
 ```
 
-Ejecuta ambos con el `dcctl` de la versión a la que vas a pasar: un `dcctl` instala y actualiza solo a su propia versión, y `dcctl upgrade` se niega si la instalación del clúster la hizo uno más antiguo. Da a `dcctl install` los mismos ajustes con los que se instaló el clúster, como `--ha` o `--compact`. Se niega a cambiarlos mientras una instancia se ejecuta en el clúster; consulta [Volver a ejecutar install](./bootstrap.md#re-running-install).
+Usa el `dcctl` de destino para ambos comandos. Una instalación anterior del clúster bloquea `dcctl upgrade`. Repite los ajustes de la instalación original, como `--ha` o `--compact`. Mientras haya instancias en ejecución, rechaza los cambios de modalidad pero permite recargar `max_wal_size`; consulta [Volver a ejecutar install](./bootstrap.md#re-running-install).
 
-En un clúster existente, `dcctl install` y un `dcctl upgrade` normal, que no sea un ensayo (`--dry-run`), comprueban el CRD de Instance activo y los permisos del instalador. Antes de que install cambie el almacenamiento de un CRD existente de `v1beta1` a `v1`, exige un recibo verificado de una instantánea del plano de control para el UID de ese CRD. Si el registro de imágenes, la versión de la imagen, el perfil o las áreas adicionales de la declaración cambian después de planificar, revisa el cambio y vuelve a ejecutar la actualización a partir de la declaración actual.
+En un clúster existente, ambos comandos comprueban el CRD de Instance activo, incluso con `dcctl upgrade --dry-run`. Antes de cambiar el almacenamiento de `v1beta1` a `v1`, el instalador de v1 exige un recibo verificado de una instantánea del plano de control para el UID de ese CRD. Si el registro de imágenes, la versión de la imagen, el perfil o las áreas adicionales de la declaración cambian después de planificar, revisa el cambio y vuelve a ejecutar la actualización a partir de la declaración actual.
 
 :::note Qué se ha medido
 La actualización se ha ensayado a mano en un clúster local: una instancia instalada con `--ha` se
@@ -269,8 +280,7 @@ mensajes que el broker había confirmado seguían almacenados después (11 009 d
 MQTT cambiaba de líder. Con `mqttFailClosed` desactivado, espere una breve ventana de pérdida como esta en
 cada reinicio del broker, con cualquier volumen de tráfico; vea
 [MQTT: el bróker de la plataforma](../reference/transport-matrix.md#mqtt--the-platform-broker). Los
-ensayos son manuales. La comprobación automática de actualización que condiciona cada versión se ejecuta
-sin tráfico.
+ensayos son manuales. La prueba automática de la versión inicia un cambio masivo antes de actualizar y comprueba que termine después.
 
 No se ha medido una actualización bajo carga sostenida de producción en un clúster de tamaño de producción,
 así que DeviceChain no promete una actualización sin interrupción. Prevea una breve interrupción donde se
@@ -291,12 +301,12 @@ campo que añadiera una versión posterior. Este comando mueve además el resto 
 previos compartidos del clúster; consulte
 [Instalar el clúster](./bootstrap.md#install).
 
-**`dcctl upgrade` mueve una instancia**, y no mueve nada de lo compartido:
+**`dcctl upgrade` actualiza una instancia.** Si cambias las rutas de las alertas, también las publica en todas las instancias del clúster. En la instancia que actualizas, modifica lo siguiente:
 
 1. **la infraestructura de la instancia**: su bróker de mensajería (NATS) y su almacén de
    eventos, aplicados desde la configuración de OpenTofu que trae esta versión, de modo que un
    cambio en cualquiera de los dos llega a las instancias existentes y no solo a las nuevas.
-   Consulte [Qué aplica una actualización a la infraestructura](#upgrade-infrastructure);
+   Consulta [Qué aplica una actualización a la infraestructura](#upgrade-infrastructure);
 2. **el documento de configuración** del que cada servicio lee sus credenciales y sus
    endpoints, recompuesto a partir del chart de esta versión y escrito por `dcctl`, que es su
    dueño;
@@ -317,29 +327,24 @@ mano** no la lleva, y `dcctl` no puede distinguir una instalación manual delibe
 un `dcctl` más antiguo sobrescribió. En lugar de pasar por encima de una decisión que no puede
 ver, esa comprobación imprime una nota con el comando de instalación y continúa. Si no
 instalaste el operador a mano, toma esa nota como el rechazo que habría sido y ejecuta
-`dcctl install` antes de seguir. La comprobación de instalación de más abajo es independiente
-y sigue aplicándose: un clúster en el que `dcctl install` nunca terminó no tiene registro de
-instalación, y su actualización se rechaza hasta que se ejecute `dcctl install`.
+`dcctl install` antes de seguir. La comprobación de la instalación se hace por separado. Una instalación interrumpida puede dejar un registro que indica que sigue en curso. Termina `dcctl install` antes de actualizar.
 
-**La actualización también comprueba que la instalación se ejecutó, y solo avanza a la versión de su propio dcctl.** Las definiciones de un operador pueden seguir iguales entre versiones mientras su controlador cambia, así que la comprobación del operador por sí sola no detecta que se omitió `dcctl install`. Por eso `dcctl upgrade` lee además el registro de instalación del clúster, que nombra el `dcctl` que terminó por última vez `dcctl install`, y **se niega** cuando ese es anterior al `dcctl` que hace la actualización, cuando una instalación empezó y no terminó, o cuando el clúster no tiene un registro utilizable. El rechazo nombra el comando de instalación que hay que ejecutar antes y no cambia nada. Repetir la actualización con la versión que se instaló no se rechaza, ni tampoco un clúster instalado por un `dcctl` más nuevo. Un `dcctl` compilado desde el código fuente no se compara. Desde esta versión, un `dcctl upgrade` normal con una versión de parche más nueva de `dcctl` también necesita `dcctl install` antes.
+**La actualización también comprueba la última instalación completa.** Las definiciones de un operador pueden seguir iguales entre versiones mientras su controlador cambia, así que la comprobación del operador por sí sola no detecta que se omitió `dcctl install`. Por eso `dcctl upgrade` lee además el registro de instalación del clúster, que nombra el `dcctl` que terminó por última vez `dcctl install`, y **se niega** cuando ese es anterior al `dcctl` que hace la actualización, cuando una instalación empezó y no terminó, o cuando el clúster no tiene un registro utilizable. El rechazo indica el comando de instalación que hay que ejecutar antes y no cambia nada. Repetir la actualización con la versión que se instaló no se rechaza, ni tampoco un clúster instalado por un `dcctl` más nuevo. Las compilaciones de desarrollo sin versión publicada omiten esta comparación. Desde esta versión, un `dcctl upgrade` normal con una versión de parche más nueva de `dcctl` también necesita `dcctl install` antes.
 
-Un `--version` explícito se rige por la misma regla, en ambos sentidos, en `dcctl upgrade` y en `dcctl install`. Se rechaza una versión **anterior** a la del `dcctl` que se ejecuta, porque su chart y su configuración de infraestructura son los de su propia versión y se planificarían alrededor de imágenes que nunca los han visto; para retroceder, cuando las notas de esa versión lo permitan, usa el `dcctl` de la versión anterior. También se rechaza una versión **más nueva** que la del `dcctl` que se ejecuta, y instalarla con este `dcctl` no ayudaría: el registro de instalación nombra el `dcctl` que ejecutó la instalación, no el `--version` que recibió. Obtén el `dcctl` de la versión más nueva, ejecuta `dcctl install` con él y después actualiza. No se ven afectados `--version` igual a la versión del `dcctl` en ejecución, ni una etiqueta de un registro propio (`--registry`). Una actualización sin `--version` se rechaza cuando la instancia está declarada en una versión más nueva que la del `dcctl` en ejecución y, desde v1.16, cuando sustituiría por etiquetas las imágenes fijadas de la versión de la instancia (consulte [v1.16.0](#v1160-before-upgrade)). Ninguno de los dos rechazos tiene una forma de omitirse.
+Usa el `dcctl` de la versión de destino para ambos comandos. Ambos rechazan otra versión en `--version`, incluso en un registro espejo, porque usan el chart y la configuración de infraestructura que acompañan al binario. El registro de instalación identifica el binario que ejecutaste. **No puedes volver a una versión anterior**, ni siquiera con un binario antiguo. Avanza a una versión corregida o restaura una copia con el `dcctl` actual. Sin `--version`, la actualización usa la versión declarada. Rechaza una declaración más nueva y, desde v1.16, sustituir por etiquetas las imágenes fijadas de la versión (consulta [v1.16.0](#v1160-before-upgrade)). Ninguno de los dos rechazos admite excepciones. En v2, la versión y el registro de destino deben coincidir con el manifiesto de la versión que lleva `dcctl`, incluso si omites `--version`.
 
-Ejecute cualquiera de los dos con `--dry-run` primero si quiere ver qué movería. `dcctl
-upgrade` toma el clúster de destino del propio registro de la instancia en lugar de
-adivinarlo, y dice cuál es.
+Ejecuta primero cualquiera de los dos con `--dry-run` para ver qué cambiaría. Comprueba el contexto que indica `dcctl upgrade`. Rechaza un `--kube-context` que contradiga el registro de la instancia. Si no puede leer el registro, indica el contexto explícitamente. Si faltan ambos, supone que es `kind-<instance>`.
 
 :::warning Actualice la plataforma antes que los agentes de borde
 Un agente de borde en el [enlace ascendente de pasarela](./edge-services.md#gateway-identity) publica en el espacio de nombres de pasarela. Una plataforma cuyo `event-sources` no conoce ese espacio de nombres, con `infrastructure.nats.mqttFailClosed` activado, confirma esos mensajes en el broker y los descarta, y nada en el agente lo muestra. Termine de actualizar el clúster y cada instancia (todas las réplicas de `event-sources` y de `device-management`, y las concesiones del broker) antes de reiniciar cualquier agente en una versión que lo use. Un agente cuyo broker no se ha actualizado no puede suscribirse a sus avisos y no informa de su enlace ascendente como conectado.
 :::
 
-:::tip Lee todas las credenciales y no acuña ninguna
-`dcctl upgrade` conserva aquello sobre lo que la instancia está funcionando: las contraseñas
+:::tip Credenciales que se reutilizan al actualizar
+`dcctl upgrade` conserva las credenciales que usa la instancia, incluidas las contraseñas
 propietarias de las bases de datos, la autoridad y los inicios de sesión del bróker, el secreto
 entre servicios, la clave raíz del almacén de secretos y —cuando el clúster los ejecuta— la
 contraseña de administrador del panel de monitoreo y la credencial del almacén de objetos de
-respaldo interno del clúster. Un cambio de versión no puede convertirse en un cambio de
-credenciales.
+respaldo interno del clúster. También puede crear usuarios de base de datos, credenciales del bróker y claves, y retirar la credencial compartida del bróker.
 
 Esto está verificado, no solo afirmado. Se comprobó la actualización de una instancia en
 funcionamiento comparando un resumen criptográfico (digest) de cada una de esas credenciales
@@ -348,8 +353,7 @@ servicios, en la consola y en el operador.
 :::
 
 :::warning Una actualización no sirve para rotar credenciales
-Como las conserva por diseño, no rota nada. Si necesita cambiar una credencial, una
-actualización no lo hará — y para varias de ellas hoy no existe un procedimiento admitido.
+La actualización conserva la clave raíz. Puedes sustituir las claves de LwM2M y las contraseñas de Sparkplug con archivos nuevos. Para varias credenciales sigue sin haber un procedimiento de rotación admitido.
 :::
 
 :::note Mueve una versión, no la forma de una instancia
@@ -360,20 +364,18 @@ número de réplicas, por ejemplo, no vuelve a replicar los streams de mensajer�
 con el número anterior. Para añadir un área funcional a una instancia en marcha, usa
 [`dcctl enable-area`](./bootstrap.md#enable-area), que la registra en esa declaración.
 
-Una cosa queda además deliberadamente fuera de este comando: no toca los datos de las bases de
-datos más allá de dejar que los servicios ejecuten sus propias migraciones, y nunca cambia el
-tamaño de un volumen.
+Los servicios ejecutan sus propias migraciones. La actualización puede crear roles de base de datos y ajustar los límites de conexiones. Conserva el tamaño de los volúmenes de JetStream y del almacén de eventos.
 :::
 
 ### El ajuste del operador se conserva {#upgrade-tuning}
 
-Una actualización no cambia la forma de una instancia, pero sí conserva el ajuste que le diste. Un archivo de valores pasado a `dcctl bootstrap --values` o a `dcctl upgrade --values` se registra en la instancia y lo aplica de nuevo cada actualización posterior; `--reset-values` lo elimina. Consulta [Ajustar una instancia](./tuning-an-instance.md).
+Una actualización no cambia la forma de una instancia, pero sí conserva el ajuste que le diste. Un archivo de valores pasado a `dcctl bootstrap --values` o a `dcctl upgrade --values` se registra en la instancia y lo aplica de nuevo cada actualización posterior hasta que lo sustituyas por otro con `--values`; `--reset-values` lo elimina. Consulta [Ajustar una instancia](./tuning-an-instance.md).
 
 La confirmación MQTT a prueba de fallos se conserva del mismo modo: `--mqtt-fail-closed` en `dcctl bootstrap` o `dcctl upgrade` se registra en la instancia, y una actualización que omite el indicador conserva lo registrado, activado o desactivado. Consulta [MQTT con fail-closed](./observability.md#mqtt-fail-closed).
 
 ### Las credenciales aprovisionadas se conservan {#upgrade-provisioned-credentials}
 
-Las credenciales que diste a `dcctl` con un archivo, las [claves precompartidas de LwM2M](./edge-services.md#lwm2m-identities) y las [contraseñas del broker de Sparkplug](./edge-services.md#sparkplug-sources), se guardan en Secrets que `dcctl` escribe él mismo, fuera de la versión de Helm. Una actualización no los toca y no lee nada secreto de la versión. La primera actualización de una instancia aprovisionada con claves LwM2M por una versión anterior las traslada a su propio Secret antes de que cambie la versión; las revisiones anteriores del historial de Helm siguen teniendo los valores antiguos, así que rota las claves después si eso te importa. Los ajustes que pusieras a mano en el bloque `lwm2m-ingest` de la versión ya no se conservan entre actualizaciones (solo las identidades y su proyección); ponlos en un [archivo de valores](./tuning-an-instance.md) indicado con `--values`. Quitar una clave, o todo el Secret en una retirada, espera a que la release haya terminado bien, así que una actualización fallida nunca deja un pod que sigue en ejecución sin una clave que lee cuando su contenedor se reinicia; si la release termina bien y solo falla esa limpieza, `dcctl` avisa con el comando que la termina.
+Las credenciales que diste a `dcctl` con un archivo, las [claves precompartidas de LwM2M](./edge-services.md#lwm2m-identities) y las [contraseñas del broker de Sparkplug](./edge-services.md#sparkplug-sources), se guardan en Secrets que `dcctl` escribe él mismo, fuera de la versión de Helm. La actualización las reutiliza salvo que las sustituyas o retires. Puede leer las claves antiguas de los valores de Helm. La primera actualización de una instancia aprovisionada con claves LwM2M por una versión anterior las traslada a su propio Secret antes de que cambie la versión; las revisiones anteriores del historial de Helm siguen teniendo los valores antiguos, así que rota las claves después si eso te importa. Para `lwm2m-ingest`, `dcctl` conserva `config.security.identities`. Para `sparkplug-ingest`, conserva `config.sources`. En ambos casos conserva las entradas permitidas de `extraEnv`. Pon los demás ajustes en un [archivo de valores](./tuning-an-instance.md) indicado con `--values`. Quitar una clave, o todo el Secret en una retirada, espera a que la release haya terminado bien, así que una actualización fallida nunca deja un pod que sigue en ejecución sin una clave que lee cuando su contenedor se reinicia; si la release termina bien y solo falla esa limpieza, `dcctl` avisa con el comando que la termina.
 
 ### Qué aplica una actualización a la infraestructura {#upgrade-infrastructure}
 
@@ -386,45 +388,38 @@ primero y muestra lo que va a cambiar; con `--dry-run` muestra el plan y se deti
 proveedores (o su réplica) por sus proveedores; una ejecución en seco también lo hace, en el
 directorio de trabajo local en el que planifica.
 
-Conserva aquello con lo que funciona la instancia. Conserva todas las credenciales, como se
-indica arriba. El volumen de JetStream y el del almacén de eventos conservan su tamaño. Si esta
+Reutiliza las credenciales con las excepciones indicadas arriba. El volumen de JetStream y el del almacén de eventos conservan su tamaño. Si esta
 versión crea otro tamaño para las instancias nuevas, la actualización lo dice, y
-[Volumen del almacén de eventos](./bootstrap.md#event-store-volume) muestra cómo ampliar uno
-usted mismo. El almacén de eventos conserva la ruta bajo la que archiva, y un almacén restaurado
+[Volumen del almacén de eventos](./bootstrap.md#event-store-volume) te explica cómo ampliarlo.
+El almacén de eventos conserva la ruta bajo la que archiva, y un almacén restaurado
 conserva el archivo desde el que se restauró.
 
-Se niega, sin cambiar nada, cuando:
+Estas comprobaciones impiden aplicar el plan de infraestructura. Al prepararlo, `dcctl` puede haber actualizado archivos locales.
 
-- **Esta máquina no tiene el estado de la instancia.** El estado de la configuración vive en
-  `~/.devicechain/instances/<instancia>/` en la máquina que la creó. Ejecute allí la
-  actualización, o copie antes ese directorio. Contiene credenciales, así que manténgalo privado
+- **El plan volvería a crear la versión de Helm del bróker o del almacén de eventos porque falta su estado.** El estado se guarda en
+  `~/.devicechain/instances/<instancia>/` en la máquina que la creó. Ejecuta allí la
+  actualización, o copia antes ese directorio. Contiene credenciales, así que mantenlo privado
   (modo `0700`).
-- **El plan borraría o reemplazaría algo que gestiona la configuración**, como el bróker o el
-  almacén de eventos. El rechazo dice qué. Las notas de una versión así explican cómo pasar a
+- **El plan eliminaría o sustituiría un recurso gestionado**, como el bróker o el
+  almacén de eventos. Al sustituir `terraform_data` solo se repite una comprobación. El rechazo indica el recurso. Las notas de la versión explican cómo pasar a
   ella. Esto juzga los recursos que gestiona la configuración; un objeto que desaparece dentro de
   uno de ellos se muestra como un cambio de ese recurso.
 - **El plan acortaría la ventana de recuperación del almacén de eventos o dejaría de declarar un
   lector de analítica** que nada de lo que lee esta actualización declara. Son valores puestos a
   mano, y aplicar sin ellos podaría respaldos o dejaría sin gestionar la contraseña de un lector.
-  Declárelos como se describe abajo y vuelva a ejecutar la actualización.
+  Decláralos como se describe abajo y vuelve a ejecutar la actualización.
 - **El plan desactivaría los respaldos del almacén de eventos.** Ninguna declaración lo deja
   pasar: `dcctl` decide si los respaldos están activos según cómo se instaló el clúster.
-  `--skip-infrastructure` mueve los servicios y deja el almacén de eventos como está.
+  omite la aplicación de cambios al almacén de eventos, con las restricciones siguientes.
 - **El bróker o el almacén de eventos no está sano antes de empezar**, por ejemplo un servidor
-  que no está listo o un almacén a mitad de una conmutación por error. Recupérelo primero. La
-  única excepción es un bróker cuyo último despliegue gradual no terminó, con algunos servidores
-  ya en los ajustes nuevos y uno de ellos sin estar listo. Solo una aplicación puede cambiar los
-  ajustes hacia los que avanza, así que la actualización aplica sobre él, lo indica junto al plan
-  y espera a que los ajustes nuevos terminen de desplegarse. Un bróker al que le falta un servidor
-  con los ajustes que ya ejecutan todos, por ejemplo tras perder un nodo, se sigue rechazando.
+  que no está listo o un almacén en plena conmutación por error. Recupéralo primero. Si el bróker quedó a medio actualizar entre dos revisiones, solo una aplicación puede cambiar los ajustes de destino. La actualización lo indica en el plan, aplica la configuración y espera a que termine el despliegue. Si todos usan la misma revisión y falta un servidor, la actualización se rechaza. Si quitaste el StatefulSet para ampliar el almacenamiento, la actualización puede volver a crearlo tras comprobar los servidores y volúmenes restantes.
 - **El plan cambia la imagen del almacén de eventos y sus ajustes a la vez** en un almacén de más
   de una instancia, algo que rechaza el operador de la base de datos. El rechazo indica el orden
   en que aplicarlos.
 
-`--skip-infrastructure` mueve solo los servicios, como hacían las actualizaciones anteriores a
-esta versión, y al terminar dice lo que dejó sin aplicar.
+Con `--skip-infrastructure` se omite la aplicación de OpenTofu al bróker y al almacén de eventos. La renovación del certificado aún puede reiniciar el bróker. Si expones MQTT, ejecuta el comando sin esta opción o cierra primero el acceso con `--mqtt-exposure none`.
 
-**Valores que usted mismo dio a la configuración.** Una actualización aplica la configuración con
+**Valores que configuraste manualmente.** Una actualización aplica la configuración con
 los valores de `dcctl`, como hace un bootstrap. Un valor se conserva cuando está declarado en un
 archivo `terraform.tfvars` o `*.auto.tfvars` junto al estado de la instancia, en
 `~/.devicechain/instances/<instancia>/infra/instance/`, o en una variable de entorno
@@ -436,16 +431,12 @@ mano con `-var` no se conserva. Entre los valores que se indica fijar así está
 actualización bajaría se muestra como aviso junto al plan.
 
 Esto solo funciona para una variable que `dcctl` no pasa por sí mismo, porque OpenTofu deja que un
-`-var` en la línea de órdenes prevalezca sobre esos archivos y sobre `TF_VAR_`. `dcctl` pasa, en
-cada aplicación:
+`-var` de la línea de órdenes prevalezca sobre esos archivos y sobre `TF_VAR_`. Por ejemplo, `dcctl` pasa estos valores:
 
 - **en una instancia instalada con `--compact`**, las solicitudes del bróker `nats_cpu_request` y
   `nats_memory_request`, y los tamaños de sus volúmenes. Fijar esas solicitudes en
-  `terraform.tfvars` no tiene efecto en una instancia compacta. `nats_memory_limit` no está entre
-  ellas.
-- **según cómo se instaló el clúster**, si los respaldos de base de datos están activos
-  (`enable_database_backups`), la clase de instantánea (`backup_snapshot_class`) y la ubicación de
-  las bases de datos en los nodos. Cámbielos con `dcctl install`, no en ese archivo.
+  `terraform.tfvars` no tiene efecto en una instancia compacta. Un ajuste de tamaño puede aportar ambas solicitudes y `nats_memory_limit` si no los defines tú.
+- **según la configuración del clúster**, `enable_database_backups=false` si desactivas las copias, `backup_snapshot_class` si la defines y la ubicación de las bases de datos en los nodos en cada aplicación. Cámbialos con `dcctl install`, no en este archivo.
 
 Los avisos y rechazos de la actualización indican en qué caso está cada valor.
 
@@ -460,10 +451,8 @@ Lo que ve una instancia en marcha:
   sitio, y la actualización falla tras hasta 15 minutos diciéndolo.
 - **La devolución de llamada de autenticación de dispositivos va cifrada y sus claves cambian de
   sitio.** La contraseña de un dispositivo cruzaba el bróker en claro hacia cualquier servicio que
-  escuchara. `dcctl upgrade` crea un Secret llamado `dci-<instancia>-callout` con la semilla de
-  firma de la devolución de llamada y una nueva semilla de cifrado, montado solo en
-  `device-management`; la configuración de la instancia conserva únicamente sus mitades públicas. La
-  primera actualización que lo hace aplica el bróker en dos pasos para que los dispositivos sigan
+  escuchara. Con la autenticación habilitada, `dcctl upgrade` crea un Secret llamado `dci-<instancia>-callout` con la semilla de
+  firma y una nueva semilla de cifrado. Solo `device-management` las recibe como variables de entorno. La configuración conserva únicamente las claves públicas. Si falta activar el cifrado, la actualización aplica el bróker en dos pasos para que los dispositivos sigan
   conectando: primero se despliegan los servicios con un respondedor que lee solicitudes cifradas y
   sin cifrar, y solo después se vuelve a aplicar el bróker con el cifrado activado. Ese segundo paso
   es un reinicio progresivo más de los servidores NATS. Los dispositivos conectados al servidor que
@@ -474,8 +463,8 @@ Lo que ve una instancia en marcha:
   tokens de actualización, los códigos de autorización OAuth, los registros de inicio de sesión único
   y la limitación de intentos vivían en la cuenta NATS que comparten todos los servicios, donde
   cualquier credencial de servicio podía leerlos o copiarlos a un stream propio. `dcctl upgrade` crea
-  una credencial nueva y un Secret llamado `dci-<instancia>-identity` que guarda su contraseña y se
-  monta solo en `user-management`. El bróker recibe una cuenta `IDENTITY` aparte, a la que solo esa
+  una credencial y guarda su contraseña en el Secret `dci-<instancia>-identity`, que
+  entrega la contraseña mediante `DC_NATS_IDENTITY_PASSWORD` solo a `user-management`. El bróker recibe una cuenta `IDENTITY` aparte, a la que solo esa
   credencial puede entrar y que no comparte nada con la otra cuenta. Los buckets antiguos se
   **eliminan, no se copian**: sus tokens eran legibles por todos los servicios, así que trasladarlos
   mantendría viva la exposición. Todas las sesiones anteriores a la actualización terminan: las
@@ -487,13 +476,9 @@ Lo que ve una instancia en marcha:
   vez que arranca, y `dcctl upgrade` lo indica al terminar. El bróker se reinicia una vez, servidor a
   servidor con `--ha`, para añadir la cuenta. `user-management` se niega a arrancar si la instancia
   dice que la cuenta existe y falta su contraseña, en lugar de recurrir a la cuenta compartida.
-- **Cada área recibe una credencial propia para el bróker.** Hasta ahora todos los servicios entraban
+- **Cada credencial del bróker tiene sus propios permisos.** Hasta ahora todos los servicios entraban
   al bróker de mensajes con una sola credencial compartida, de modo que cualquier pod podía presentar,
-  y cualquier fuga de su configuración exponía, la credencial de todos. `dcctl upgrade` crea una
-  credencial por cada área que usa el bróker, y otra para la administración del bróker, y guarda cada
-  una en un Secret llamado `dci-<instancia>-nats-<área>` que se monta solo en el pod de esa área.
-  `mcp` y `ai-inference` nunca abren una conexión con el bróker y no montan ninguna. Cada credencial
-  queda limitada a lo que usa su área, y a nada más: los streams en los que escribe, los consumidores
+  y cualquier fuga de su configuración exponía la credencial de todos. Con la autenticación activa, `dcctl upgrade` crea credenciales para las áreas que usan el bróker, para administración y para reproducción. Cada una tiene su Secret `dci-<instancia>-nats-<principal>`. `mcp`, `ai-inference` y `automation` no necesitan credencial del bróker. La reproducción usa `event-replay` y `event-replay-resolver`. Cada credencial queda limitada a lo que usa: los streams en los que escribe, los consumidores
   con los que lee (con nombre exacto, así que un área no puede reescribir, tomar mensajes de ni
   confirmar los de otra), los buckets clave-valor que abre y
   sus propios subjects de respuesta. Una credencial ya no puede publicar en los streams de otra área,
@@ -501,12 +486,9 @@ Lo que ve una instancia en marcha:
   partir de las mismas declaraciones contra las que se comprueban los servicios, así que no pueden
   quedar por detrás de lo que un servicio hace. La credencial compartida sigue en su sitio junto a
   las nuevas durante esta actualización, con los permisos que siempre tuvo, de modo que los servicios que aún no se han
-  reiniciado siguen conectándose; hasta la siguiente actualización
-  sigue en la configuración que lee cada pod, así que un pod aún puede presentarla, y esto todavía no es una frontera frente a un
-  servicio comprometido. Ejecute `dcctl upgrade` una vez más para retirarla. Cuando cada área ya usa su propia credencial y la actualización anterior terminó, esa
-  actualización elimina la credencial compartida del bróker y de la configuración de la instancia, con un reinicio más del bróker, y su
+  reiniciado siguen conectándose. Mientras la credencial compartida siga en la configuración, cualquier pod que la lea puede usarla. **Un servicio comprometido aún puede usarla.** Vuelve a ejecutar `dcctl upgrade` sin `--skip-infrastructure`. La ejecución anterior debe haber terminado en `Ready`, ya deben existir todos los Secrets y usuarios del bróker y la versión desplegada debe incluir el Job de administración del bróker. Solo entonces se elimina la credencial compartida del bróker y de la configuración de la instancia, con un reinicio más del bróker, y su
   resumen final indica qué fase se ejecutó (o por qué no retiró la credencial). Una instancia nueva nunca tiene una credencial
-  compartida. Una vez retirada, no se admite volver a una versión anterior: ejecute de nuevo el `dcctl upgrade` más reciente. Dos permisos son
+  compartida. Una vez retirada, no se admite volver a una versión anterior: ejecuta de nuevo el `dcctl upgrade` más reciente. Dos permisos son
   más amplios a propósito: event-sources conserva permisos de actualización sobre los almacenes MQTT
   del bróker, y user-management puede purgar los datos de un tenant eliminado en todos los streams, salvo los
   consumidores con los que event-sources conserva la durabilidad de los mensajes confirmados.
@@ -521,17 +503,14 @@ Lo que ve una instancia en marcha:
   capturar o falsificar mensajes. El chart ejecuta ahora un job, `<instancia>-broker-admin`, antes de cada instalación y
   actualización (un hook de Helm pre-install y pre-upgrade). Entra con la credencial de administración del
   bróker, que ningún Deployment monta, y hace lo que antes hacía cada servicio por su cuenta al arrancar:
-  crea lo que falta, restablece los subjects, la ventana de duplicados, la política de descarte, los límites de tamaño y el
-  número de réplicas de lo que existe y, para el único stream de captura que una versión anterior creó con otra
+  crea lo que falta, restablece los subjects, la ventana de duplicados y la política de descarte, comprueba que sea seguro reducir los límites y aumenta el número de réplicas si hace falta. Para el único stream de captura que una versión anterior creó con otra
   retención, espera a que su lector lo vacíe antes de recrearlo como se declara. Esa espera puede tardar unos
-  minutos. Un servicio ya no crea ni cambia nada: comprueba que cada stream y bucket que abre coincide con lo
+  minutos. Cada servicio comprueba que los streams y buckets que abre coincidan con lo
   que declara su versión, y se niega a arrancar, indicando el stream y en qué difiere, cuando falta alguno o es
   incorrecto. Si el job falla, la actualización falla antes de que se actualice ningún servicio, y `dcctl upgrade`
   muestra el log del job; los servicios de la versión anterior siguen funcionando. `dcctl broker reconcile
   <instancia>` ejecuta de nuevo el mismo job, que es también la forma de recuperar un stream o bucket borrado a mano.
-  Las credenciales de área ya no tienen derecho a crear, actualizar ni borrar un stream o bucket, con dos
-  excepciones que se mantienen a propósito: event-sources conserva sus derechos sobre los almacenes MQTT propios
-  del bróker, y user-management conserva el derecho a borrar las copias antiguas de los buckets de inicio de sesión.
+  Las credenciales de área tienen permisos de gestión limitados. event-sources gestiona los almacenes MQTT del bróker. user-management puede borrar los antiguos buckets de inicio de sesión y gestiona los nuevos en la cuenta exclusiva.
   Las reproducciones del stream resolved-events que hace event-processing (su puesta al día tras un reinicio, el
   relleno de huecos en vivo y la vista previa de reglas) leen ahora el stream por secuencia, lo que no crea ningún consumidor en
   el bróker, así que ningún área tiene derechos sobre los consumidores de otra área en un stream de mensajes; el job de
@@ -549,8 +528,7 @@ Lo que ve una instancia en marcha:
   ubicación nuevas. Un cambio solo de ajustes se recarga sin reinicio. Con `--ha` se reinician
   primero las réplicas en espera y después el rol primario pasa a una de ellas. Sin `--ha` se
   reinicia la única instancia, y event-management no puede almacenar eventos hasta que vuelva.
-  Esos eventos esperan en el stream de ingesta y se reintentan, y uno solo se abandona tras unos
-  cuatro minutos de reintentos fallidos.
+  Los eventos esperan en `resolved-events`. Si detecta una interrupción del almacén, el servicio deja los eventos sin confirmar hasta que el almacén responda. Otros errores recuperables siguen sujetos a un límite de entregas.
 - **Los dos pueden reiniciarse a la vez.** Se aplican juntos, y la actualización espera a que
   ambos estén sanos antes de mover los servicios.
 
@@ -562,12 +540,12 @@ qué más necesita.
 
 Reiniciar de forma gradual los servidores del broker deja al reiniciado en último lugar sin liderar ningún stream
 ni consumidor, mientras los demás lideran todo; con una carga medida, eso casi duplicó la latencia de confirmación
-de publicación. Cuando los servicios ya se han reiniciado, una actualización que tocó el broker pide al líder de cada
-stream y consumidor sobrecargado que ceda el liderazgo a una réplica al día, e imprime cuántos lidera cada servidor
+de publicación. Tras actualizar los servicios, `dcctl` compara los identificadores de los pods del bróker con los que leyó al principio. Si no coinciden o no puede compararlos, pide a cada líder de stream o consumidor apto para el cambio
+que ceda el liderazgo a una réplica al día. Indica cuántos lidera cada servidor
 antes y después. Los movimientos se hacen de uno en uno, y cada uno espera a que el nuevo líder esté al día antes del siguiente. El paso está acotado y es de mejor esfuerzo: si no puede terminar, avisa y la actualización sigue
 siendo correcta.
-Los streams con datos de dispositivo ya confirmados al dispositivo no se reequilibran deliberadamente nunca: los streams MQTT del broker, el stream de captura de dispositivos y todo stream en el que escribe un servicio de ingesta. Un cambio de líder en ellos ha perdido mensajes que se habían dicho seguros a los dispositivos, así que ninguna ganancia de latencia lo compensa y no hay opción para incluirlos. Su desequilibrio se resuelve en el siguiente reinicio del broker, o por sí solo. `dcctl broker rebalance <instance>` ejecuta el mismo paso a demanda, para un broker reiniciado de otro modo.
-Antes de equilibrar, el stream que transporta cada evento resuelto se aparta del servidor que lidera la captura de dispositivos o el stream de entrada, que el equilibrado por sí solo podía dejar en un mismo servidor. El resumen termina indicando dónde se lideran esos streams: el de eventos resueltos aparece como "separated"; como "SHARED" cuando ninguna réplica al día está en un servidor libre (menos servidores que streams de este tipo, un servidor libre que no tiene réplica de él, como con cinco servidores y tres réplicas, o réplicas retrasadas); y como "NOT CONFIRMED" cuando el movimiento falló o se omitió. Los streams de captura y de entrada nunca se mueven, así que si un mismo servidor lidera ambos, la línea lo indica como información, y se resuelve en el siguiente reinicio del broker.
+Los streams con datos de dispositivo ya confirmados al dispositivo no se reequilibran deliberadamente nunca: los streams MQTT del broker, el stream de captura de dispositivos y todo stream en el que escribe un servicio de ingesta. Un cambio de líder en ellos ha perdido mensajes que se habían dicho seguros a los dispositivos, así que ninguna ganancia de latencia lo compensa y no hay opción para incluirlos. La carga puede seguir desequilibrada incluso tras reiniciar el bróker. `dcctl broker rebalance "<instance>"` ejecuta el mismo paso a demanda, para un broker reiniciado de otro modo.
+Antes de equilibrar, `dcctl` intenta que el líder de resolved-events quede en un servidor distinto de los que lideran la captura de dispositivos, la entrada y `$MQTT_msgs`. El equilibrado por sí solo podría dejarlos juntos. El resumen termina indicando dónde se lideran esos streams: el de eventos resueltos aparece como "separated"; como "SHARED" cuando ninguna réplica al día está en un servidor libre (menos servidores que streams de este tipo, un servidor libre que no tiene réplica de él, como con cinco servidores y tres réplicas, o réplicas retrasadas); y como "NOT CONFIRMED" cuando el movimiento falló o se omitió. Los líderes de captura, entrada y `$MQTT_msgs` no se mueven durante el equilibrado. El resumen indica si comparten servidor. Pueden seguir compartiéndolo después del siguiente reinicio del bróker.
 
 ### Qué más comprueba una actualización {#upgrade-checks}
 
@@ -577,8 +555,7 @@ una instancia en funcionamiento, y un calendario no.
 **El certificado del bróker.** El bróker de mensajería sirve un certificado válido durante un
 año, emitido por una autoridad que `dcctl` acuña en el arranque inicial y conserva en el
 clúster. Una actualización vuelve a emitir ese certificado cuando está dentro de sus últimos 30
-días, o cuando ya no cubre todos los nombres por los que los bróker se llaman entre sí —que es
-lo que le hace escalar una instancia a un certificado que, por lo demás, sigue holgadamente en
+días o si deja de cubrir algún nombre entre brókeres o el host MQTT externo (`--mqtt-host`). Si amplías la instancia o añades ese host, el certificado puede seguir en
 vigor. La reemisión se hace bajo la **misma** autoridad, así que nada tiene que volver a
 confiar en nada. Cuando solo cambia el certificado, el bróker **no** se reinicia: intercambia el
 certificado en caliente, y la actualización espera, hasta cinco minutos, a que todos los bróker
@@ -598,19 +575,15 @@ ya mantiene. Un reinicio que sí haga la actualización es un reinicio progresiv
 bróker cada vez, y reconecta los dispositivos como cualquier reinicio del bróker.
 
 Una instancia arrancada antes de que `dcctl` conservara esa autoridad no puede tener su
-certificado reemitido en sitio. La actualización lo indica y continúa en lugar de fallar;
-recrear la instancia es lo que acuña una autoridad y un certificado nuevos.
+certificado reemitido en el clúster. Al recrear la instancia se generan una autoridad y un certificado nuevos. Si falta un host MQTT necesario en el certificado y no está disponible la autoridad firmante, la actualización se detiene. Restaura la autoridad firmante o desactiva el acceso externo a MQTT con `--mqtt-exposure none` y vuelve a intentarlo.
 
-**El depósito (escrow) de la clave raíz.** Cada actualización comprueba que el artefacto de
-depósito de esta instancia siga protegiendo la clave sobre la que la instancia está realmente
-funcionando. Esa comprobación **no necesita contraseña**: el artefacto registra una huella de
-la clave que protege, así que compararla con la que está en uso no abre nada.
+**La custodia de la clave raíz.** Tras una actualización de versión correcta, `dcctl` compara la huella del archivo de custodia con la de la clave en uso. Puede hacerlo **sin contraseña** porque la huella está en la cabecera. Proporciona la contraseña para comprobar que el archivo se abre y recupera esa clave.
 
 | Qué encuentra | Qué hace |
 |---|---|
-| El artefacto protege la clave en uso | Lo indica y lo deja intacto |
-| El artefacto protege una clave **distinta** | Avisa con claridad. Lo más habitual es que pertenezca a una instancia anterior con el mismo nombre, y restaurar desde él recuperaría un clúster incapaz de leer sus propios secretos |
-| No hay artefacto | Escribe uno, si usted pasó `--escrow-passphrase-file` (o fijó `DCCTL_ESCROW_PASSPHRASE`). Si no, avisa de que la única copia de la clave raíz está dentro del clúster |
+| La huella coincide | Conserva el archivo e indica si verificó la clave, faltaba la contraseña o falló la apertura. Si falla, comprueba la contraseña o aparta el archivo y repite con `--escrow-passphrase-file` |
+| La huella corresponde a una clave **distinta** | Avisa con claridad. Lo más habitual es que pertenezca a una instancia anterior con el mismo nombre, y restaurar desde él recuperaría un clúster incapaz de leer sus propios secretos |
+| No hay artefacto | Escribe uno si pasaste `--escrow-passphrase-file` (o fijaste `DCCTL_ESCROW_PASSPHRASE`). Si no, avisa de que la única copia de la clave raíz está dentro del clúster |
 
 Así es como una instancia creada al principio con `--no-escrow` obtiene un depósito más tarde.
 Ninguno de esos desenlaces hace fallar la actualización: un problema de depósito trata de un
@@ -668,16 +641,11 @@ Lo que hace que el despliegue sea seguro:
   migraciones y el resto espera; sin condiciones de carrera, sin DDL duplicado.
 
 :::tip Ejecute al menos dos réplicas en producción
-Para seguir sirviendo durante un despliegue, ejecute `replicas: 2` (o más) para cada área que
-pueda servir desde más de un pod, de modo que el despliegue siempre tenga un pod activo sirviendo tráfico.
-Una sola réplica igualmente tiene una breve brecha mientras se reemplaza su único pod.
-Configúrelo globalmente con `--set replicas=2`, o por área bajo
+Para seguir atendiendo solicitudes durante una actualización progresiva, usa `replicas: 2` o más en las áreas que lo admitan. Incluso con una réplica, la estrategia predeterminada `RollingUpdate` inicia el reemplazo antes de detener el pod anterior. Prevé una interrupción si el antiguo se detiene primero. Fija el número globalmente con `--set replicas=2`, o
 `functionalAreas.<area>.replicas`. Las cuatro áreas de un solo pod mencionadas arriba son la excepción:
 `mcp`, `sparkplug-ingest` y `lwm2m-ingest` rechazan más de una réplica con cualquier estrategia, y
-`event-processing` acepta una segunda réplica solo como reserva en caliente, con `strategy: RollingUpdate`
-configurada junto a ella; en cualquier otro caso el renderizado falla y explica por qué. Un
-`PodDisruptionBudget` se genera automáticamente para cualquier área con más de una réplica, de modo que
-los drenajes de nodo no puedan expulsar a todas las réplicas a la vez.
+`event-processing` admite réplicas adicionales solo como reservas en caliente, con `strategy: RollingUpdate`
+configurada a su lado. De lo contrario, el chart rechaza el renderizado y explica por qué. Si usas el ajuste global, configura por separado cada área habilitada que exige una sola réplica. Por defecto, `podDisruptionBudget.enabled` añade un `PodDisruptionBudget` a las áreas con varias réplicas. Su valor predeterminado `maxUnavailable: 1` limita las expulsiones voluntarias al vaciar un nodo.
 
 Los techos de tasa los aplica cada réplica por separado, de modo que dos réplicas de `event-sources`,
 `outbound-connectors` o `ai-inference` pueden admitir hasta el doble del techo de un inquilino. Consulte
@@ -686,8 +654,7 @@ Los techos de tasa los aplica cada réplica por separado, de modo que dos répli
 
 ### El formato de los eventos en el bróker {#event-wire-format}
 
-Cada evento que envía un dispositivo cruza el bróker dos veces como mensaje en un flujo retenido:
-una vez tal como se recibió, y otra resuelto contra su dispositivo.
+Un evento suele pasar por `inbound-events` tal como se recibe y por `resolved-events` una vez asociado a su dispositivo. La captura MQTT del bróker añade antes `device-events-capture`.
 `infrastructure.messaging.wireFormat` en la configuración de la instancia define cómo se codifican
 esos mensajes:
 
@@ -696,9 +663,7 @@ esos mensajes:
 | `compact` | **El valor por defecto desde `v0.24.0`.** Cada instante como un recuento de nanosegundos y el sello de cada credencial de dispositivo en binario. Alrededor de un tercio más pequeño por mensaje, lo que significa menos disco, red y retención del bróker por evento. |
 | `legacy` | Cada instante como texto y cada sello en su forma de texto, byte a byte lo que escribían `v0.22.0` y anteriores. `v0.23.0` lo escribe por defecto. |
 
-Cualquier otro valor, incluido `Compact`, se rechaza: el servicio no arranca y su registro nombra
-la clave. Forma parte de la configuración montada, como el
-[nivel de registro](./observability.md#el-nivel-de-registro), y se establece de la misma forma.
+Una cadena vacía selecciona `compact`. Cualquier valor desconocido, incluido `Compact`, se rechaza: el servicio no arranca y el registro indica la clave. Configúralo en la configuración montada, junto al [nivel de registro](./observability.md#el-nivel-de-registro). El archivo de valores de `dcctl` acepta los ajustes de los sobres pero excluye `wireFormat`.
 
 - **Todas las versiones desde `v0.23.0` leen ambos.** Los mensajes escritos en la forma `legacy`
   antes de una actualización siguen en los flujos retenidos y se leen como antes, incluida la
@@ -727,23 +692,18 @@ un mensaje por evento. Reduce el trabajo que hace el bróker por evento. Lo acti
 `infrastructure.messaging.envelopes.inbound` (event-sources escribe los eventos de entrada como
 sobres, esperando como máximo `inboundLingerMillis`, 5 por defecto y 10 como máximo, a un segundo
 evento de un tenant con mucho tráfico). Se establecen en un archivo de valores bajo
-`instance.config.infrastructure.messaging.envelopes`; consulte [Ajustar una instancia](./tuning-an-instance.md).
+`instance.config.infrastructure.messaging.envelopes`; consulta [Ajustar una instancia](./tuning-an-instance.md).
 Leer no es un interruptor: desde `v1.1.0` todos los servicios leen sobres y mensajes de un solo
 evento por igual, sean cuales sean los valores; los valores solo deciden si un servicio los
 escribe. Todas las reglas siguientes valen para cualquiera de los dos y para ambos.
 
 - **Cuándo es seguro activarlo.** Cuando todos los pods de la instancia ejecutan `v1.1.0` o
   posterior, y no antes. Un pod de una versión anterior no puede leer un sobre y lo aparta como
-  fallido, y los eventos que contiene se pierden para ese pod. Actualice primero, espere a que todos
-  los pods se hayan renovado y entonces establezca el valor.
+  fallido, y los eventos que contiene se pierden para ese pod. Actualiza primero, espera a que todos
+  los pods estén en la nueva versión y activa el ajuste.
 - **Qué hace el motor de detección con un duplicado.** En casos raros, como una confirmación
   perdida durante un reintento, un evento llega dos veces al flujo. El almacenamiento de eventos y
-  el estado de los dispositivos ya lo absorben. Con el valor activado, el motor de detección
-  también recuerda la identidad de cada evento que aplicó durante los últimos diez minutos
-  aproximadamente de tiempo del bróker (el intervalo de reentrega de la propia plataforma), omite
-  una segunda copia y la cuenta en `detect_duplicate_events_skipped_total`. Una tasa sostenida
-  distinta de cero significa que algo aguas arriba está almacenando eventos dos veces. Con el valor
-  desactivado el motor de detección no guarda esa memoria y su coste y comportamiento no cambian.
+  el estado de los dispositivos ya lo absorben. Con cualquiera de los dos ajustes activo, el motor de detección recuerda los eventos unos diez minutos según el reloj del bróker (el intervalo de reentrega de la plataforma). Omite las copias y las cuenta en `devicechain_eventprocessing_detect_duplicate_events_skipped_total`. Una tasa sostenida por encima de cero indica que siguen llegando duplicados. Revisa los reintentos y las reentregas antes de concluir que se almacenaron dos veces. Con ambos ajustes desactivados, el motor no guarda esa memoria.
   La identidad es la que usa el almacenamiento de eventos, de modo que dos lecturas idénticas de un
   mismo dispositivo en el mismo nanosegundo se cuentan una sola vez en ambos.
 - **Qué cuesta.** Con unos 20 000 eventos por segundo la memoria guarda unos 12 millones de
@@ -755,25 +715,11 @@ escribe. Todas las reglas siguientes valen para cualquiera de los dos y para amb
   se aplica un tope y la memoria cubre menos de diez minutos (unos 2,7 minutos con 100 000 por
   segundo). Tras un reinicio o un cambio de líder, el motor de detección vuelve a leer los últimos
   diez minutos del flujo antes de continuar, así que ese paso tarda más en un flujo con mucho
-  tráfico; se informa en `detect_guard_prime_seconds` y `detect_guard_prime_events_total`, y
-  `detect_guard_prime_partial_total` cuenta las veces que el flujo ya no llegaba tan atrás.
-- **Qué no cubre.** Una copia que llega más de diez minutos después de la primera, por ejemplo
-  cuando se recrea un consumidor de entrada y vuelve a entregar desde su inicio, el motor de
-  detección la aplica una segunda vez, lo que puede contarla dos veces en una regla de conteo o de
-  ventana.
-- **Desactivarlo.** Establezca el valor en `false`. Los sobres que ya están en el flujo permanecen
-  hasta que caducan o se consumen, y se siguen leyendo.
-- **Pasar a una versión anterior a `v1.1.0`.** `dcctl upgrade` registra cuándo se activa el valor
-  y, cuando se desactiva, registra la posición del mensaje más reciente de los flujos de entrada y
-  resuelto. Pasar a una versión anterior a `v1.1.0` se rechaza mientras el valor esté activado,
-  mientras alguno de los flujos conserve un mensaje anterior a la desactivación, mientras falte el
-  registro de cuándo se desactivó (ejecute `dcctl upgrade` una vez más en la versión actual para
-  crearlo) y cuando se encuentra un sobre en una muestra de los flujos (el mensaje retenido más
-  antiguo y los 256 más recientes de cada uno, lo que también detecta un valor cambiado fuera de
-  `dcctl`). También se niega cuando no puede comprobarlo o cuando el destino no es una etiqueta de
-  versión. Una ejecución que no cambia de versión nunca se rechaza. `--allow-envelope-downgrade`
-  omite el rechazo con una advertencia: un servicio de la versión anterior aparta un sobre como
-  fallido y los eventos que contiene se pierden para ese servicio.
+  tráfico; se informa en `devicechain_eventprocessing_detect_guard_prime_seconds` y `devicechain_eventprocessing_detect_guard_prime_events_total`, y
+  `devicechain_eventprocessing_detect_guard_prime_partial_total` cuenta las veces que el flujo ya no llegaba tan atrás.
+- **Qué queda fuera.** Cada repetición renueva el tiempo que el motor recuerda el evento. Si la entrada caduca o la caché la descarta por falta de espacio, una copia posterior puede contar dos veces en una regla de conteo o de ventana. Puede ocurrir al volver a crear un consumidor de entrada que lee desde el principio.
+- **Cómo desactivarlo.** Pon ambos ajustes en `false` para desactivar la detección de duplicados. Los sobres que ya están en los flujos permanecen hasta que caducan o se consumen, y se siguen leyendo.
+- **Pasar a una versión anterior a `v1.1.0`.** `dcctl upgrade` rechaza las bajadas de versión. También comprueba los sobres al pasar de una versión que los lee a un destino anterior a `v1.1.0` o desconocido. Omite esta comprobación si la etiqueta es la misma. Si activas cualquiera de los ajustes, `dcctl` lo registra. Al desactivar ambos, registra la última posición de cada flujo. La comprobación impide continuar si algún ajuste sigue activo, si no puede inspeccionar los flujos o si encuentra un sobre en el mensaje más antiguo o en los 256 más recientes de cualquiera de los dos. La muestra puede pasar por alto sobres intermedios, incluso los escritos fuera de `dcctl`. Tras un uso registrado, también bloquean el cambio las posiciones ausentes o ilegibles y los mensajes que quedan en esas posiciones o antes. Vuelve a ejecutar `dcctl upgrade` en la versión actual para registrar las posiciones que faltan. Deja que se vacíen ambos flujos o espera a que venza el plazo de retención. `--allow-envelope-downgrade` solo omite la comprobación de sobres y muestra una advertencia. **Un servicio anterior marca el sobre como fallido y pierde los eventos que contiene.**
 
 ## Actualizar desde una versión anterior {#pre-declaration-recreate}
 
@@ -804,7 +750,7 @@ dcctl bootstrap local devicechain
 
 Para un clúster al que se accede con `--kube-context`, que `dcctl` nunca elimina, pase ese `--kube-context` también a `destroy`, recree el clúster con lo que lo creó y páselo además a `install` y `bootstrap`. `dcctl upgrade` imprime esta receta cuando se niega.
 
-Ahora `dcctl` guarda su estado local en `~/.devicechain/instances/<instance>/`. Las versiones anteriores lo guardaban en `~/.devicechain/<instance>/`, que el nuevo `dcctl` no lee, no lista ni elimina, de modo que `destroy` deduce el clúster a partir del nombre de la instancia y necesita `--without-state`. Cuando la instancia ya no exista, elimine usted mismo ese directorio antiguo (`rm -rf ~/.devicechain/<instance>`; contiene el estado de la infraestructura en texto claro) y no toque `~/.devicechain/escrow/`: allí vive el artefacto de custodia de la clave raíz, que sigue abriendo las copias de seguridad de la base de datos de esa instancia ([Recuperación ante desastres](./disaster-recovery.md#after-destroy)).
+Ahora `dcctl` guarda su estado local en `~/.devicechain/instances/<instance>/`. Las versiones anteriores lo guardaban en `~/.devicechain/<instance>/`, que el nuevo `dcctl` no lee, no lista ni elimina, de modo que `destroy` deduce el clúster a partir del nombre de la instancia y necesita `--without-state`. Cuando la instancia ya no exista, comprueba la ruta exacta y elimina ese directorio antiguo (`rm -rf ~/.devicechain/"<instance>"`; contiene el estado de la infraestructura en texto claro) y no toques `~/.devicechain/escrow/`. Allí se guarda por defecto `<instance>-rootkey.escrow`. Conserva también cualquier archivo de custodia que hayas guardado en otra ruta. La clave raíz sigue abriendo las copias de seguridad de la base de datos de esa instancia ([Recuperación ante desastres](./disaster-recovery.md#after-destroy)).
 
 :::caution Exporte primero: recrear descarta sus datos
 La [protección de destrucción](#data-durability) protege las bases de datos frente a una
@@ -813,7 +759,7 @@ contiene telemetría, definiciones de dispositivos o paneles que le importan, vu
 de empezar.
 :::
 
-Cuando esté en una versión que registra una declaración, las actualizaciones normales in situ se reanudan.
+Cuando tu versión registre una declaración, sigue los [pasos de actualización](#rolling-upgrades), incluidas las [comprobaciones y la pausa de v1.18 a v2.0](#v200-before-upgrade).
 
 ## Versiones recientes {#recent-releases}
 
