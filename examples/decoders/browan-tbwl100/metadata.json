@@ -1,0 +1,45 @@
+{
+  "vendor": "Browan",
+  "model": "TBWL100",
+  "kind": "Water leak with temperature and humidity",
+  "fPort": 106,
+  "metrics": [
+    {
+      "key": "leak",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "board_temperature",
+      "type": "INT",
+      "unit": "Cel"
+    },
+    {
+      "key": "humidity",
+      "type": "INT",
+      "unit": "%"
+    },
+    {
+      "key": "temperature",
+      "type": "INT",
+      "unit": "Cel"
+    }
+  ],
+  "datasheet": {
+    "title": "Browan Water Leak Sensor Reference Manual, section 4 Messages",
+    "url": "https://cdn.shopify.com/s/files/1/0447/5633/6807/files/RM_Water_leak_Sensor_20200707_BQW_02_0012.pdf"
+  },
+  "notes": [
+    "A humidity of 127 means a measurement error and stores nothing.",
+    "temperature is the environment sensor, board_temperature the one on the circuit board."
+  ],
+  "vectors": {
+    "leak": "built",
+    "dry, humidity error, frost": "built",
+    "another port": "built"
+  }
+}

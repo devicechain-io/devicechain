@@ -1,0 +1,38 @@
+{
+  "vendor": "Dragino",
+  "model": "LDS02",
+  "kind": "Door contact",
+  "fPort": 10,
+  "metrics": [
+    {
+      "key": "door_open",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "open_count",
+      "type": "INT"
+    },
+    {
+      "key": "last_open_duration",
+      "type": "INT",
+      "unit": "min"
+    }
+  ],
+  "datasheet": {
+    "title": "LDS02 LoRaWAN Door Sensor User Manual, section 4.3 Uplink Payload",
+    "url": "https://wiki.dragino.com/docs/LoRaWAN-End-Node/door-water-leak-contact-sensors/lds02/"
+  },
+  "notes": [
+    "The 5-byte EDC mode uplink on fPort 7 is ignored."
+  ],
+  "vectors": {
+    "open": "built",
+    "closed": "built",
+    "EDC mode uplink": "built"
+  }
+}

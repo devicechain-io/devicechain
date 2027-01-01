@@ -1,0 +1,36 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "let": [
+    { "name": "battery_at", "expr": "bit(frame, 4, 0) == 1 ? 9 : 5" }
+  ],
+  "sections": [
+    {
+      "name": "version 2",
+      "when": "u8(frame, 0) == 2",
+      "outputs": [
+        {"key": "temperature", "expr": "math.round((175.0 * double(u16be(frame, 5)) / 65535.0 - 45.0) * 100.0) / 100.0", "when": "bit(frame, 4, 0) == 1"},
+        {"key": "humidity", "expr": "math.round(10000.0 * double(u16be(frame, 7)) / 65535.0) / 100.0", "when": "bit(frame, 4, 0) == 1"},
+        {"key": "battery", "expr": "double(u16be(frame, battery_at)) / 1000.0", "when": "bit(frame, 4, 1) == 1"}
+      ]
+    }
+  ],
+  "vectors": [
+    {
+      "name": "all sensors",
+      "input": {"frameHex": "02030E000364A079B10C60"},
+      "expect": {"temperature": 23.79, "humidity": 47.54, "battery": 3.168}
+    },
+    {
+      "name": "battery only",
+      "input": {"frameHex": "02030E00020C60"},
+      "expect": {"battery": 3.168}
+    },
+    {
+      "name": "below zero",
+      "input": {"frameHex": "02030E0003333380000C60"},
+      "expect": {"temperature": -10, "humidity": 50, "battery": 3.168}
+    }
+  ]
+}

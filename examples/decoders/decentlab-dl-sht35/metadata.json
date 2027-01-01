@@ -1,0 +1,36 @@
+{
+  "vendor": "Decentlab",
+  "model": "DL-SHT35",
+  "kind": "Air temperature and humidity",
+  "fPort": null,
+  "metrics": [
+    {
+      "key": "temperature",
+      "type": "DOUBLE",
+      "unit": "Cel"
+    },
+    {
+      "key": "humidity",
+      "type": "DOUBLE",
+      "unit": "%"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    }
+  ],
+  "datasheet": {
+    "title": "DL-SHT35 Datasheet, Sensor data message format",
+    "url": "https://cdn.decentlab.com/download/datasheets/Decentlab-DL-SHT35-datasheet.pdf"
+  },
+  "notes": [
+    "Protocol version 2. The datasheet does not name an fPort.",
+    "The flags say which readings a message carries; temperature and humidity are rounded to two decimals."
+  ],
+  "vectors": {
+    "all sensors": "datasheet",
+    "battery only": "datasheet",
+    "below zero": "built"
+  }
+}

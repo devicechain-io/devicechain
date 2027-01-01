@@ -36,7 +36,7 @@ Both follow the same three steps, counted from the moment the project becomes aw
 | --- | --- | --- |
 | Early warning | within 24 hours | within 24 hours |
 | Notification, with what is known so far | within 72 hours | within 72 hours |
-| Final report | 14 days after a corrective or mitigating measure is available | 1 month after the notification; if the incident is still ongoing then, a progress report at that point and the final report within 1 month of handling it |
+| Final report | 14 days after a corrective or mitigating measure is available | within 1 month after the notification |
 
 The runbook the maintainers follow:
 
@@ -44,9 +44,11 @@ The runbook the maintainers follow:
    used the weakness against a real system without the owner's permission. A proof of concept sent
    by a researcher does not start it. A report of use in the wild does.
 2. **Send the early warning** through the single reporting platform the EU agency for cybersecurity
-   operates, which routes it to the national coordinator (CSIRT) of the member states concerned.
-   It states that the report is an early warning, whether malicious action is suspected, and the
-   member states where the product is available.
+   operates. It is addressed to the national coordinator (CSIRT) of the member state where the
+   manufacturer has its main establishment, which shares it with the CSIRTs of the other member
+   states where the product is available. It states that the report is an early warning and the
+   member states where the product is known to be available. For a severe incident, it also states
+   whether malicious action is suspected.
 3. **Send the notification** within 72 hours: the nature of the vulnerability, the affected versions, any
    mitigation already available, and an assessment of severity.
 4. **Tell users without undue delay**, as soon as the early warning is out and before a fix exists: what is
