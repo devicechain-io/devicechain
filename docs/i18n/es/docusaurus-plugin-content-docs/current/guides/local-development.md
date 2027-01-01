@@ -197,7 +197,7 @@ guardan como artefacto del workflow.
 
 Cada servicio es un único binario que no acepta banderas. No arranca con un entorno vacío. Al
 iniciarse, lee su identidad de variables de entorno y sus ajustes de dos documentos en rutas fijas.
-El chart de Helm monta esos mismos dos documentos en cada pod.
+El chart de Helm monta un documento propio de cada servicio en sus pods. `automation` recibe además una copia limitada del documento de la instancia.
 
 - `DC_INSTANCE_ID` y `DC_MS_FUNCTIONAL_AREA` son **obligatorias**: la instancia a la que pertenece
   el servicio y el área del propio servicio (`event-sources` para el comando de abajo). El servicio
@@ -220,7 +220,7 @@ El chart de Helm monta esos mismos dos documentos en cada pod.
 
 Ambos documentos se decodifican de forma estricta: una clave desconocida se rechaza, no se ignora.
 Ambas rutas son constantes, sin bandera ni variable de entorno que las sustituya. Para ejecutar un
-servicio contra tu propia infraestructura, escribe esos dos archivos bajo `/etc` y exporta las
+servicio con tu propia infraestructura, escribe esos dos archivos en `/etc`. Para `event-sources`, guarda también la clave raíz de 256 bits de la instancia codificada en base64 en `/etc/dci-root-key/rootKey`. Después exporta las
 variables:
 
 ```bash

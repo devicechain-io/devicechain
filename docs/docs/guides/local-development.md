@@ -186,7 +186,7 @@ as a workflow artifact.
 
 Each service is a single binary that takes no flags. It does not start on an empty environment. At
 startup it reads its identity from environment variables and its settings from two documents at
-fixed paths. The Helm chart mounts the same two documents on every pod.
+fixed paths. The Helm chart mounts a service-specific document on each pod. `automation` also gets a restricted copy of the instance document.
 
 - `DC_INSTANCE_ID` and `DC_MS_FUNCTIONAL_AREA` are **required**: the instance the service
   belongs to, and the service's own area (`event-sources` for the command below). The service
@@ -209,7 +209,7 @@ fixed paths. The Helm chart mounts the same two documents on every pod.
 
 Both documents are decoded strictly: an unknown key is refused, not ignored. Both paths are
 constants with no flag or environment override. To run a service against your own infrastructure,
-write those two files under `/etc` and export the variables:
+write those two files under `/etc`. For `event-sources`, also put the instance's base64-encoded 256-bit root key in `/etc/dci-root-key/rootKey`. Then export the variables:
 
 ```bash
 export DC_INSTANCE_ID=dc-local DC_MS_FUNCTIONAL_AREA=event-sources DC_LOG_CONSOLE=1

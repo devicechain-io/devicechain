@@ -103,7 +103,7 @@ To recover:
 
 ## Disable a device, do not delete it {#disable-dont-delete}
 
-Disable a unit you want kept out. Do not delete it. A deleted device's serial number is unknown again, so under `ALLOW_NEW` the next unit to present it registers as a new device.
+Disable a unit you want kept out. Do not delete it. Under `ALLOW_NEW`, a unit with the same serial number can register again once the derived device token is available. During quarantine, registration returns `409` with `TOKEN_QUARANTINED`.
 
 ## Deleting a profile and its devices {#deleting}
 

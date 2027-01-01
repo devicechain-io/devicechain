@@ -79,7 +79,7 @@ mkdir -p "$ROOT/slots/a" && cp bin/ota-device "$ROOT/slots/a/"
 
 在 Windows 上请构建 `ota-device.exe`；启动器要找的就是这个名字。
 
-把签名者的公钥放入信任文件，然后在启动器下启动设备：
+把签名者的公钥放入信任文件，将 `<credentialId>` 连同尖括号替换为设备的凭据 ID，然后在启动器下启动设备：
 
 ```bash
 openssl pkey -in signer.pem -pubout -out trust.pem
