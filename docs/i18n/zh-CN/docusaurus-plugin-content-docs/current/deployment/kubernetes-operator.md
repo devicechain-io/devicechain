@@ -197,12 +197,13 @@ Bootstrap 请求在封闭的 `spec.bootstrap` 块中声明执行时拟安装的�
 
 ### 执行器指标 {#executor-metrics}
 
-执行器在 `dc-executor-system` 中自己 Pod 的指标端点上导出三个计数器。它们没有 `devicechain_` 前缀，
-也不按实例或操作打标签，而且 chart 的 Prometheus 不会抓取该命名空间，如需使用请自行配置抓取。
+执行器有三个计数器。`dc-executor-system` 中的部署默认用 `--metrics-bind-address=0` 关闭指标端点。
+要采集这些指标，请将该参数改为 `--metrics-bind-address=:8080`，再配置 Prometheus 抓取执行器 Pod。
+chart 的 Prometheus 默认不抓取该命名空间。计数器没有 `devicechain_` 前缀，也没有实例或操作标签。
 
 | 指标 | 含义 |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | 统计此版本写入 `InstanceOperation` 的 `Refused` 判定次数。`reason` 标签指明未通过的检查，包括注册或目标实例检查（`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`）、[版本批准检查](#executor-approved-releases)（`ReleaseNotAllowed`）或 [Bootstrap 参数检查](#executor-bootstrap-requests)（`BootstrapInputInvalid`、`BootstrapDigestMismatch`）。没有已连接的运行器可以执行的请求会以 `NotExecutableInThisBuild` 为由被拒绝。 |
+| `dc_executor_decisions_total{verdict,reason}` | 统计写入 `InstanceOperation` 的每次判定，包括等待运行器接手时原因是 `Accepted` 的 `Pending` 判定。对于 `Refused` 判定，`reason` 标签指明未通过的检查，包括注册或目标实例检查（`StaleEnrollment`、`InstanceExists`、`InstanceNotFound`、`StaleTarget`）、[版本批准检查](#executor-approved-releases)（`ReleaseNotAllowed`）或 [Bootstrap 参数检查](#executor-bootstrap-requests)（`BootstrapInputInvalid`、`BootstrapDigestMismatch`）。没有已连接的运行器可以执行的请求会以 `NotExecutableInThisBuild` 为由被拒绝。 |
 | `dc_executor_operations_skipped_total{reason}` | 执行器跳过的操作数，原因是请求指定了更新的协议（`protocol`）或未知的动作（`action`）。 |
 | `dc_executor_status_writes_total{kind,result}` | 写入 `InstanceOperation` 或 `ExecutorEnrollment`（`kind`）状态的尝试，按 `result` 区分：`success`、`conflict`（另一个写入者抢先；执行器立即重试）或 `error`。偶尔的冲突属正常。`error` 速率持续偏高，说明执行器无法写入状态，操作因此一直没有判定；请检查执行器的日志及其 RBAC。 |
 
@@ -482,7 +483,7 @@ kubectl delete instance prod    # does not return; the object stays, now termina
 - 显示 `Destroying` 而不是 `Ready`，让下一个读取者知道拆除正在进行。
 
 :::note 引导和升级会拒绝销毁了一半的实例
-对这样的声明运行 `dcctl bootstrap` 或 `dcctl upgrade` 都会拒绝，而不会在半个旧实例上构建半个新实例。拒绝信息会要求用可恢复执行的 `dcctl destroy <id>` 完成拆除；或者，如果确定实例已无任何残留，可用不会销毁任何内容的 `dcctl instances release <id>` 删除声明。
+对这样的声明运行 `dcctl bootstrap` 或 `dcctl upgrade` 都会拒绝，而不会在半个旧实例上构建半个新实例。要继续拆除，请运行 `dcctl destroy <provider> <id>`。如果确定实例已无任何残留，可用不会销毁任何内容的 `dcctl instances release <id>` 删除声明。
 :::
 
 ### 移除声明而不销毁任何内容 {#release}
