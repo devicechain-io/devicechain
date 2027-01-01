@@ -91,6 +91,7 @@ const WIDGET_SOURCES: Record<WidgetType, string> = {
   'scada-symbol': 'widgets/scada-symbol.tsx',
   'status-grid': 'widgets/status-grid.tsx',
   'state-timeline': 'widgets/state-timeline.tsx',
+  building: 'widgets/building.tsx',
 };
 
 const ENTITY_INFO_SOURCE = 'widgets/entity-info.tsx';
@@ -294,7 +295,6 @@ describe('the option-read scan', () => {
       'widgets/flow-diagram.tsx',
       'widgets/event-log.tsx',
       'widgets/incident-widgets.tsx',
-      'widgets/building.tsx',
     ];
     expect(sorted(found)).toEqual(sorted(listed));
   });
@@ -585,6 +585,7 @@ const VALID: { [T in WidgetType]: WidgetOptions<T> } = {
     staleAfterSeconds: 900,
     windowSeconds: 21600,
   },
+  building: { title: 'Building', buildingToken: 'hq' },
 };
 
 describe('validateWidgetOptions', () => {

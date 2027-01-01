@@ -60,7 +60,7 @@ describe('the entry points to buildings', () => {
     h.ask.mockResolvedValue({ buildingsByToken: [] });
     render(<Entries masks={rows} />);
     await settle();
-    expect(await offered()).toEqual({ page: true, widget: false, mask: true });
+    expect(await offered()).toEqual({ page: true, widget: true, mask: true });
     expect(h.ask).toHaveBeenCalledTimes(1);
   });
 

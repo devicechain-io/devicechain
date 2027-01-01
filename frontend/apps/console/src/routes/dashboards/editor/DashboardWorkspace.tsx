@@ -1609,6 +1609,7 @@ export function DashboardWorkspace({
               key={selected.id}
               widget={selected}
               depth={working.canvas.depth !== undefined}
+              preview={preview}
               registry={registry}
               datasource={resolveConcrete(working, selected)}
               slotName={widgetSlotName(selected)}

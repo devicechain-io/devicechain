@@ -1767,7 +1767,8 @@ export declare const HOST_OPTION_CONTROLS: readonly [
     'command-vocabulary',
     'slot-target',
     'basemap',
-    'device-type'
+    'device-type',
+    'building-token'
 ];
 ```
 
@@ -3365,7 +3366,8 @@ export declare const WIDGET_TYPES: readonly [
     'history-table',
     'scada-symbol',
     'status-grid',
-    'state-timeline'
+    'state-timeline',
+    'building'
 ];
 ```
 

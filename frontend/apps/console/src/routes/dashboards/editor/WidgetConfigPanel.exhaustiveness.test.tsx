@@ -382,6 +382,8 @@ async function renderReadyPanel(...args: Parameters<typeof renderPanel>) {
   // The command and device-type queries use in-memory promises. Flush their updates
   // once per mount so field discovery and reads see the settled controls.
   await act(async () => {});
+  // The building picker loads its API first.
+  await act(() => vi.dynamicImportSettled());
   return panel;
 }
 
