@@ -59,7 +59,10 @@ export function ChosenEquipment({ body, place, device, equipment }: { body: Live
     ...(reading ? [[reading.name, `${readingText(reading)} · ${formatDateTime(reading.occurredTime)}`] as [string, string]] : binding.metricKey ? [[t('metric'), binding.metricKey] as [string, string]] : []),
     ...(body.kind === 'tank' && binding.min !== undefined && binding.max !== undefined ? [[t('tankScale'), `${formatNumber(binding.min)} – ${formatNumber(binding.max)}`] as [string, string]] : []),
     ...(body.kind === 'pipe' ? [
-      ...ENDS.map((end): [string, string] => [t(`pipeEnd_${end}`), body[end].port && t(`port_${body[end].port}`, { name: nameOf(body[end].equipmentKey) })]),
+      ...ENDS.flatMap((end): [string, string][] => {
+        const port = body[end];
+        return port ? [[t(`pipeEnd_${end}`), port.port && t(`port_${port.port}`, { name: nameOf(port.equipmentKey) })]] : [];
+      }),
       [t('diameter'), formatNumber(body.diameter)] as [string, string],
     ] : [
       [t('sizeOf'), body.size.map(metresText).join(' × ')] as [string, string],
@@ -70,6 +73,7 @@ export function ChosenEquipment({ body, place, device, equipment }: { body: Live
     <div className="mb-4 space-y-2 rounded-md border border-border p-3 text-sm" data-testid="chosen-equipment">
       <p className="flex items-center gap-2 font-medium"><EquipmentMark of={body} /><span className="min-w-0 wrap-anywhere">{body.label}</span></p>
       <p className="text-muted-foreground">{place}</p>
+      {body.kind === 'pipe' && (!body.from || !body.to) && <p>{t('pipeEndsWithheld')}</p>}
       <p>{equipmentText(body, t)}</p>
       {body.alarms.map((alarm) => (
         <p key={alarm.token} className="flex flex-wrap items-center gap-2"><AlarmSeverityBadge severity={alarm.severity} /><span className="wrap-anywhere">{alarm.alarmKey}</span><span className="text-xs text-muted-foreground">{formatDateTime(alarm.raisedTime)}</span></p>

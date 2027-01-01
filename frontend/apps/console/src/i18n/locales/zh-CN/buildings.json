@@ -366,6 +366,7 @@
   "bendRemove": "移除弯头 {{number}}",
   "bendSet": "弯头 {{number}} 已设置：{{place}}。",
   "bendsHelp": "管道从起点依次直线经过每个弯头到终点。如需竖直管段，请在同一位置添加两个高度不同的弯头。",
+  "pipeEndsWithheld": "你没有权限查看这条管道的两端。",
   "pipeBetween": "{{from}} → {{to}}",
   "pipeStarts": "管道起点为{{port}}。",
   "pipeEnds": "管道终点为{{port}}。",

@@ -501,10 +501,13 @@ it('equipment is chosen on the plan and in the list alike, and is in the list al
   expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
 });
 
-it('without the right to places equipment and pipes are in the list alone, and a device that is gone is never read', async () => {
+it.each([
+  { server: 'nullable ends', from: null, to: null },
+  { server: 'older pod', from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' } },
+])('a withheld pipe stays in the list and hides its connections in both the row and the panel ($server)', async ({ from, to }) => {
   const gone = { ...standing[0].binding, device: null };
   const equipment = [{ ...standing[0], base: null }, { ...standing[0], key: 'e2', label: 'Old pump', base: null, binding: gone }];
-  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' }, bends: null, binding: gone }];
+  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from, to, bends: null, binding: gone }];
   live({ ...withheldPlan(), equipment, pipes } as object as BuildingPlan);
   const asked: unknown[] = [];
   on.LatestMeasurements = (variables) => { asked.push(variables); return { latestMeasurements: [{ ...reading('running', 1), occurredTime: new Date().toISOString() }] }; };
@@ -512,7 +515,17 @@ it('without the right to places equipment and pipes are in the list alone, and a
   const rows = await list();
   await waitFor(() => expect(rows.getByRole('button', { name: /^Feed pump/ }).textContent).toContain('Running'));
   expect(rows.getByRole('button', { name: /^Old pump/ }).textContent).toContain('No device linked');
-  expect(rows.getByRole('button', { name: /^Feed line/ }).textContent).toContain('No device linked');
+  const row = screen.getByRole('button', { name: /^Feed line/ });
+  const hidden = 'You don’t have permission to see the ends of this pipe.';
+  expect(row.textContent).toContain(hidden);
+  expect(row.textContent).toContain('No device linked');
+  expect(row.textContent).not.toMatch(/Feed pump|Old pump|→/);
+  fireEvent.click(row);
+  const detail = within(screen.getByTestId('chosen-equipment'));
+  expect(detail.getByText(hidden)).toBeTruthy();
+  expect(detail.getByText('Diameter (m)')).toBeTruthy();
+  expect(detail.queryByText(/Feed pump|Old pump|Inlet|Outlet|^From$|^To$/)).toBeNull();
+  expect(document.querySelector('[data-pipe]')).toBeNull();
   expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
   expect(JSON.stringify(asked)).not.toMatch(/null|""/);
 });
@@ -528,7 +541,10 @@ it('a pipe is read, listed on its floor with its state and value, and chosen in 
   fireEvent.click(row());
   const button = document.querySelector<HTMLElement>('[data-body="p1"]')!;
   expect(button.getAttribute('aria-pressed')).toBe('true');
-  expect(screen.getByTestId('chosen-equipment').textContent).toContain('Outlet of Feed pump');
+  const detail = within(screen.getByTestId('chosen-equipment'));
+  expect(detail.getByText('Outlet of Feed pump')).toBeTruthy();
+  expect(detail.getByText('Inlet of Tank')).toBeTruthy();
+  expect(detail.queryByText(/permission to see the ends/)).toBeNull();
   fireEvent.click(button);
   expect(row().getAttribute('aria-pressed')).toBe('false');
 });

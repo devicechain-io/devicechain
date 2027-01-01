@@ -366,6 +366,7 @@
   "bendRemove": "Remove bend {{number}}",
   "bendSet": "Bend {{number}} set: {{place}}.",
   "bendsHelp": "The pipe runs straight from its start through each bend to its end. For a riser, add two bends at the same place with different heights.",
+  "pipeEndsWithheld": "You don’t have permission to see the ends of this pipe.",
   "pipeBetween": "{{from}} → {{to}}",
   "pipeStarts": "The pipe starts here: {{port}}.",
   "pipeEnds": "The pipe ends here: {{port}}.",

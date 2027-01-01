@@ -11948,7 +11948,7 @@ type BuildingVersion {
 type BuildingView {
     """Preview. Building token.""" token: String!
     """Preview. Building name.""" name: String!
-    """Preview. The published version. A member limited to some customers gets a value that changes only with the rooms they see.""" version: String!
+    """Preview. Opaque value for equality comparisons. For members limited to some customers it changes only when their visible rooms change.""" version: String!
     """Preview. True when the caller lacks installed-position access, even when there are no devices.""" positionWithheld: Boolean!
     """Preview. Visible floors from lowest to highest.""" floors: [BuildingViewFloor!]!
 }
@@ -11992,7 +11992,7 @@ building. The floor, room and point are null unless the status is PLACED.
 """
 type BuildingReportedPosition {
     """Preview. Current device token.""" token: String!
-    """Preview. The plan the position was looked up in. Compare it with version of buildingView before drawing.""" version: String!
+    """Preview. Opaque value identifying the plan used for this position. Draw it only if this value equals buildingView.version.""" version: String!
     """Preview. Whether the position was placed, or why not.""" status: BuildingReportedPositionStatus!
     """Preview. Floor number as in buildingView.""" floor: Int
     """Preview. Room key within the building.""" room: String
@@ -12002,8 +12002,9 @@ type BuildingReportedPosition {
 }
 
 """
-Preview: may change in a minor release. Whether a reported position was placed in a room. A member
-limited to some customers gets UNKNOWN for every position that is not in a room they can see.
+Preview: may change in a minor release. Whether a reported position was placed in a room. Members
+limited to some customers still get NO_FIX, STALE and INVALID_FIX. For a usable position they get
+PLACED only in a room they can see and UNKNOWN otherwise.
 """
 enum BuildingReportedPositionStatus {
     """Preview. Certainly inside one room the caller can see."""
@@ -12103,8 +12104,8 @@ type BuildingPipe {
     """Pipe label.""" label: String!
     """Floor shared by both ends.""" floorKey: String!
     """Diameter in metres.""" diameter: Float!
-    """Start port.""" from: BuildingPipeEnd!
-    """Destination port.""" to: BuildingPipeEnd!
+    """Start port. Null when installed positions are withheld.""" from: BuildingPipeEnd
+    """Destination port. Null when installed positions are withheld.""" to: BuildingPipeEnd
     """Intermediate points in floor-local metres. Null when positions are withheld.""" bends: [LocalPoint!]
     """Reading that drives this pipe.""" binding: BuildingBinding!
 }
