@@ -54,6 +54,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
+	"github.com/devicechain-io/dc-edge-agent/industrial"
 )
 
 const (
@@ -252,6 +253,10 @@ type Agent struct {
 	// scan resumes at (see shedOnce).
 	shedMu     sync.Mutex
 	shedCursor [numClasses]uint64
+
+	// reads is nil unless the site allows equipment to be read.
+	industrialDrivers map[string]industrial.Driver
+	reads             *industrial.Supervisor
 }
 
 // New builds an Agent from validated config (the uplink credential is resolved
@@ -288,6 +293,7 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		cfg: cfg, log: log, uplink: up, Version: "dev", startedAt: time.Now().UTC(), localPassword: localPassword, ready: make(chan struct{}),
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
+		industrialDrivers: map[string]industrial.Driver{industrial.ModbusTCP: industrial.NewModbus()},
 	}
 	up.onNotice = a.handleNotice
 	if cfg.ChildConfiguration {
@@ -348,6 +354,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.streamEpoch = epoch
 
 	if a.cfg.IndustrialReads.Enabled {
+		// One for the life of the process: a plan that ended in memory must not come back from a
+		// store that could not be changed, and the counters go on. Before the metrics that read it.
+		a.reads = a.newIndustrial()
 		a.uplink.config = a.newGatewayConfig()
 	}
 
