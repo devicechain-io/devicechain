@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/mail"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -100,6 +101,159 @@ func TestReportEmailAttachesThePDF(t *testing.T) {
 	require.Equal(t, pdf, got)
 	_, err = parts.NextPart()
 	require.ErrorIs(t, err, io.EOF)
+}
+
+// Pin the pre-CSV wire format apart from the date and random boundaries.
+func TestReportCSVOffPreservesWireBytes(t *testing.T) {
+	email := model.ReportEmail{Subject: "s", MessageID: "report-1", Text: "t", HTML: "<p>h</p>", PDFName: "r.pdf", PDF: []byte("pdf")}
+	raw, err := buildReportEmail("reports@x.io", "eva@x.io", email)
+	require.NoError(t, err)
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	require.NoError(t, err)
+	got := strings.ReplaceAll(string(raw), msg.Header.Get("Date"), "DATE")
+	got = regexp.MustCompile(`[a-f0-9]{60}`).ReplaceAllString(got, "BOUNDARY")
+	want := `From: reports@x.io
+To: eva@x.io
+Subject: s
+Date: DATE
+Message-ID: <report-1@x.io>
+Auto-Submitted: auto-generated
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=BOUNDARY
+
+--BOUNDARY
+Content-Type: multipart/alternative; boundary=BOUNDARY
+
+--BOUNDARY
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/plain; charset=UTF-8
+
+t
+--BOUNDARY
+Content-Transfer-Encoding: quoted-printable
+Content-Type: text/html; charset=UTF-8
+
+<p>h</p>
+--BOUNDARY--
+
+--BOUNDARY
+Content-Disposition: attachment; filename=r.pdf
+Content-Transfer-Encoding: base64
+Content-Type: application/pdf
+
+cGRm
+
+--BOUNDARY--
+`
+	require.Equal(t, strings.ReplaceAll(want, "\n", "\r\n"), got)
+}
+
+func TestReportCSVAttachments(t *testing.T) {
+	files := []model.ReportCSVFile{
+		{Name: "widget-003-2027-06-07.csv", Data: bytes.Repeat([]byte("\ufeff温度,1\r\n"), 50)},
+		{Name: "widget-005-2027-06-07.csv", Data: []byte("pump,2\r\n")},
+	}
+	for _, pdf := range [][]byte{nil, []byte("%PDF")} {
+		email := model.ReportEmail{Text: "text", HTML: "<p>html</p>", PDF: pdf, PDFName: "report.pdf", CSV: files}
+		raw, err := buildReportEmail("reports@x.io", "eva@x.io", email)
+		require.NoError(t, err)
+		parts := reportMixed(t, raw, "text", "<p>html</p>")
+		if len(pdf) > 0 {
+			checkReportFile(t, parts, "application/pdf", email.PDFName, pdf)
+		}
+		for _, file := range files {
+			checkReportFile(t, parts, "text/csv; charset=utf-8", file.Name, file.Data)
+		}
+		_, err = parts.NextPart()
+		require.ErrorIs(t, err, io.EOF)
+	}
+}
+
+func reportMixed(t *testing.T, raw []byte, plain, html string) *multipart.Reader {
+	t.Helper()
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	require.NoError(t, err)
+	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "multipart/mixed", kind)
+	parts := multipart.NewReader(msg.Body, params["boundary"])
+	message, err := parts.NextPart()
+	require.NoError(t, err)
+	kind, params, err = mime.ParseMediaType(message.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "multipart/alternative", kind)
+	forms := multipart.NewReader(message, params["boundary"])
+	for _, want := range []string{plain, html} {
+		form, err := forms.NextPart()
+		require.NoError(t, err)
+		body, err := io.ReadAll(form)
+		require.NoError(t, err)
+		require.True(t, bytes.Contains(body, []byte(want)), "missing %q in %s", want, form.Header.Get("Content-Type"))
+	}
+	return parts
+}
+
+func checkReportFile(t *testing.T, parts *multipart.Reader, kind, name string, data []byte) {
+	t.Helper()
+	file, err := parts.NextPart()
+	require.NoError(t, err)
+	require.Equal(t, kind, file.Header.Get("Content-Type"))
+	require.Equal(t, name, file.FileName())
+	require.Equal(t, "base64", file.Header.Get("Content-Transfer-Encoding"))
+	encoded, err := io.ReadAll(file)
+	require.NoError(t, err)
+	for line := range bytes.SplitSeq(encoded, []byte("\r\n")) {
+		if len(line) > 76 || bytes.ContainsRune(line, '\n') {
+			t.Fatalf("bad base64 line in %s (%d bytes)", name, len(line))
+		}
+	}
+	got, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(encoded)))
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(data, got), "wrong bytes for %s", name)
+}
+
+func TestReportCSVEncodedBudget(t *testing.T) {
+	// Raw attachments fit easily. Base64, line breaks and the quoted body take
+	// the second file over the limit. Even the first must then be absent.
+	email := model.ReportEmail{
+		MessageID: "report-1",
+		Text:      "summary",
+		HTML:      "<body>" + strings.Repeat("x", 512<<10) + "</body>",
+		PDFName:   "report.pdf",
+		PDF:       make([]byte, 5<<20),
+		CSV: []model.ReportCSVFile{
+			{Name: "widget-001-2027-06-07.csv", Data: make([]byte, 1<<20)},
+			{Name: "widget-002-2027-06-07.csv", Data: make([]byte, 1<<20)},
+		},
+	}
+	raw, err := buildReportEmail("reports@x.io", "eva@x.io", email)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(raw), 10<<20)
+	require.True(t, bytes.Contains(raw, []byte("Message-ID: <report-1@x.io>")))
+	const why = "No CSV files are attached because the email would exceed 10 MiB."
+	parts := reportMixed(t, raw, why, why)
+	checkReportFile(t, parts, "application/pdf", email.PDFName, email.PDF)
+	_, err = parts.NextPart()
+	require.ErrorIs(t, err, io.EOF)
+	require.Len(t, email.CSV, 2)
+}
+
+func TestReportCSVUnconfirmedIsSentOnce(t *testing.T) {
+	clock := insideQuiet
+	n, api, _, ctx := quietFixture(t, "", "", "", &clock)
+	recordPairs(t, n)
+	planned, err := api.NotificationChannelsByToken(ctx, []string{"smtp-1"})
+	require.NoError(t, err)
+	m := NewReportMailer(api, nil, time.Second)
+	calls := 0
+	m.transmit = func(_ context.Context, _ string, _ *model.SMTPConfig, _ string, _ []string, message []byte) error {
+		calls++
+		require.True(t, bytes.Contains(message, []byte("widget-001-2027-06-07.csv")))
+		return model.ErrMailUnconfirmed
+	}
+	email := model.ReportEmail{CSV: []model.ReportCSVFile{{Name: "widget-001-2027-06-07.csv", Data: []byte("pump,1\r\n")}}}
+	require.ErrorIs(t, m.Mail(ctx, planned[0], "eva@x.io", email), model.ErrMailUnconfirmed)
+	require.Equal(t, 1, calls)
 }
 
 // smtpServer answers one conversation. It says finished to a whole message, or closes the

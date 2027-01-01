@@ -101,6 +101,57 @@ func TestComposeAttachesThePDFOrSaysWhyNot(t *testing.T) {
 	require.NotContains(t, got.Text, "No PDF")
 }
 
+func TestReportCSVOffPreservesBothBodies(t *testing.T) {
+	content := csvExample(t)
+	letter := Letter{Report: "Plant", Owner: "ana@x.io"}
+	want, err := Render(content, letter)
+	require.NoError(t, err)
+	got, err := Compose(content, letter)
+	require.NoError(t, err)
+	require.NotEmpty(t, got.PDF)
+	got.PDF, got.PDFName = nil, ""
+	require.Equal(t, want, got)
+	require.NotContains(t, got.Text+got.HTML, "CSV")
+}
+
+func TestComposeCSVWithAndWithoutPDF(t *testing.T) {
+	content := csvExample(t)
+	for _, device := range []string{"pump", "펌프"} {
+		content.Rows[0].Device = device
+		want, err := EncodeCSV(content)
+		require.NoError(t, err)
+		got, err := Compose(content, Letter{AttachCSV: true})
+		require.NoError(t, err)
+		require.Equal(t, want, got.CSV)
+		require.Equal(t, device == "pump", len(got.PDF) > 0)
+		require.NotContains(t, got.Text+got.HTML, "No CSV")
+	}
+}
+
+func TestComposeCSVRefusalInBothBodies(t *testing.T) {
+	content := csvExample(t)
+	last := content.Rows[0]
+	last.Ordinal++
+	last.Points = []Point{{Start: content.Window.From, Count: 0}}
+	content.Rows = append(content.Rows, last)
+	got, err := Compose(content, Letter{AttachCSV: true})
+	require.NoError(t, err)
+	require.Empty(t, got.CSV)
+	require.NotEmpty(t, got.PDF)
+	for _, form := range []string{got.Text, got.HTML} {
+		require.Contains(t, form, "No CSV files")
+		require.Contains(t, form, ErrCSVInterval.Error())
+	}
+
+	content.Rows = nil
+	got, err = Compose(content, Letter{AttachCSV: true})
+	require.NoError(t, err)
+	require.Empty(t, got.CSV)
+	for _, form := range []string{got.Text, got.HTML} {
+		require.Contains(t, form, "no numeric intervals")
+	}
+}
+
 // The drawing runs in the service that delivers alarms.
 func TestAPanicWhileDrawingIsAnError(t *testing.T) {
 	_, err := PDF(nil, Letter{})

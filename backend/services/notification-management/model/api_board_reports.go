@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strings"
@@ -55,6 +56,25 @@ type ReportEmail struct {
 	// PDF is the report with its charts, to be attached under PDFName. Empty for none.
 	PDF     []byte
 	PDFName string
+	CSV     []ReportCSVFile
+}
+
+// ReportCSVFile holds one generated widget attachment.
+type ReportCSVFile struct {
+	Name string
+	Data []byte
+}
+
+// OmitCSV explains an all-or-nothing refusal in both forms of the rendered mail.
+func (email *ReportEmail) OmitCSV(reason string) {
+	email.CSV = nil
+	note := "No CSV files are attached because " + reason + "."
+	email.Text += "\n" + note + "\n"
+	body, rest, closed := strings.Cut(email.HTML, "</body>")
+	email.HTML = body + "<p>" + html.EscapeString(note) + "</p>\n"
+	if closed {
+		email.HTML += "</body>" + rest
+	}
 }
 
 // PublishedBoards reads a dashboard's published version with a member's own token. A dashboard the
