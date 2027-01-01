@@ -6,6 +6,9 @@
 // drawer form; the credential is write-only, so an edit shows only whether one is stored and
 // replaces it only when a new one is typed.
 
+import '@/i18n/lazy/deviceProfiles';
+import { readSmsPreview } from '@/lib/api/sms';
+import { SmsAttempts, SmsFields } from './SmsFields';
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -69,7 +72,7 @@ const SOURCE_PLACEHOLDER = 'devicechain';
 const LINK_PLACEHOLDER = 'https://console.example.com';
 
 export default function NotificationChannelsPage() {
-  const { t } = useTranslation(['entities', 'common']);
+  const { t } = useTranslation(['entities', 'common', 'deviceProfiles']);
   const { toast } = useToast();
   const confirm = useConfirm();
   const { claims } = useAuth();
@@ -82,7 +85,9 @@ export default function NotificationChannelsPage() {
     [pageNumber, version],
   );
   const types = useQuery(() => listNotificationChannelTypes(), []);
-  const labelOf = (id: string) => types.data?.find((x) => x.id === id)?.label ?? id;
+  const { current: preview } = useQuery(readSmsPreview, [version]);
+  const labelOf = (id: string) =>
+    id === 'sms' ? t('deviceProfiles:smsType') : types.data?.find((x) => x.id === id)?.label ?? id;
 
   const results = data?.results ?? [];
 
@@ -123,6 +128,13 @@ export default function NotificationChannelsPage() {
         ) : undefined
       }
     >
+      {preview === null && results.some((c) => c.channelType === 'sms') && <HintText size="md">{t('deviceProfiles:smsUnavailable')}</HintText>}
+      {preview && (
+        <div className="mb-4 space-y-1 text-sm">
+          <p>{t('deviceProfiles:smsUsage', { used: preview.usedToday, limit: preview.dailyLimit })}</p>
+          {!preview.available && <p className="text-warning">{t('deviceProfiles:smsLimit')}</p>}
+        </div>
+      )}
       <FormDrawer
         shot="notification-channel"
         open={editing !== null}
@@ -138,6 +150,7 @@ export default function NotificationChannelsPage() {
             key={editing === NEW ? NEW : editing.token}
             entity={editing === NEW ? undefined : editing}
             canWrite={canWrite}
+            offered={!!preview}
             types={types.data ?? []}
             onDone={(message) => {
               toast(message);
@@ -217,14 +230,16 @@ function ChannelForm({
   entity,
   canWrite,
   types,
+  offered,
   onDone,
 }: {
   entity?: NotificationChannelRecord;
   canWrite: boolean;
+  offered: boolean;
   types: { id: string; label: string; available: boolean }[];
   onDone: (message: string) => void;
 }) {
-  const { t } = useTranslation(['entities', 'common']);
+  const { t } = useTranslation(['entities', 'common', 'deviceProfiles']);
   const editing = entity !== undefined;
   const [token, setToken] = useState(entity?.token ?? '');
   const [draft, setDraft] = useState<ChannelDraft>(() => (entity ? draftOf(entity) : emptyDraft('slack')));
@@ -232,6 +247,8 @@ function ChannelForm({
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<ChannelDraft>) => setDraft((d) => ({ ...d, ...patch }));
 
+  const confirm = useConfirm();
+  const sms = draft.channelType === 'sms';
   const native = isNative(draft.channelType);
   // Switching a channel OFF must always be possible, even one that lost its credential.
   const found = draftProblem(draft, entity?.hasSecret ?? false);
@@ -239,12 +256,17 @@ function ChannelForm({
   const request = entity ? editRequest(entity, draft) : null;
   const dirty = request !== null && Object.keys(request).length > 0;
 
-  const submit = async () => {
+  const submit = async (endConsent = false) => {
+    if (endConsent && !(await confirm({
+      title: t('deviceProfiles:smsEndTitle'),
+      description: t('deviceProfiles:smsEndHelp'),
+      confirmLabel: t('deviceProfiles:smsEnd'),
+    }))) return;
     setFormError(null);
     setBusy(true);
     try {
       if (entity && request) {
-        await updateNotificationChannel(entity.token, request);
+        await updateNotificationChannel(entity.token, endConsent ? { secret: null, enabled: false } : request);
         onDone(t('entities:notificationChannelUpdatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         const trimmed = token.trim();
@@ -252,7 +274,10 @@ function ChannelForm({
         onDone(t('entities:notificationChannelCreatedToast', { token: recordName({ token: trimmed, name: draft.name }) }));
       }
     } catch (err) {
-      setFormError(errMessage(err));
+      // The server names the faulty field, never its value. Show nothing that was typed all the same.
+      const message = errMessage(err);
+      const typed = Object.values(draft.sms).some((v) => typeof v === 'string' && v !== '' && message.includes(v));
+      setFormError(typed ? t('deviceProfiles:smsSaveError') : message);
     } finally {
       setBusy(false);
     }
@@ -283,15 +308,20 @@ function ChannelForm({
             id="nc-type"
             value={draft.channelType}
             disabled={editing}
-            onChange={(v) => set({ channelType: v })}
+            onChange={(v) => {
+              if (sms || v === 'sms') {
+                set({ ...emptyDraft(v), name: draft.name, description: draft.description, enabled: draft.enabled });
+              } else set({ channelType: v });
+            }}
           >
             {types
-              .filter((x) => x.available)
+              .filter((x) => x.available && x.id !== 'sms')
               .map((x) => (
                 <SelectItem key={x.id} value={x.id}>
                   {x.label}
                 </SelectItem>
               ))}
+            {offered && <SelectItem value="sms">{t('deviceProfiles:smsType')}</SelectItem>}
           </Select>
         </FormField>
         <FormField label={t('common:colName')} htmlFor="nc-name">
@@ -319,22 +349,26 @@ function ChannelForm({
           onChange={(c) => set({ enabled: c })}
         />
 
-        <FormField
-          label={secretLabel}
-          htmlFor="nc-secret"
-          description={
-            entity?.hasSecret ? t('entities:notificationChannelSecretKeepHint') : secretHelp
-          }
-        >
-          <Input
-            id="nc-secret"
-            type="password"
-            autoComplete="off"
-            value={draft.secret}
-            placeholder={entity?.hasSecret ? t('entities:notificationChannelSecretStoredPlaceholder') : ''}
-            onChange={(e) => set({ secret: e.target.value })}
-          />
-        </FormField>
+        {sms ? (
+          canWrite && offered && <SmsFields draft={draft} set={set} stored={!!entity?.hasSecret} />
+        ) : (
+          <FormField
+            label={secretLabel}
+            htmlFor="nc-secret"
+            description={
+              entity?.hasSecret ? t('entities:notificationChannelSecretKeepHint') : secretHelp
+            }
+          >
+            <Input
+              id="nc-secret"
+              type="password"
+              autoComplete="off"
+              value={draft.secret}
+              placeholder={entity?.hasSecret ? t('entities:notificationChannelSecretStoredPlaceholder') : ''}
+              onChange={(e) => set({ secret: e.target.value })}
+            />
+          </FormField>
+        )}
 
         {draft.channelType === 'pagerduty' && (
           <>
@@ -365,7 +399,7 @@ function ChannelForm({
             </FormField>
           </>
         )}
-        {!native && entity?.hasSecret && (
+        {!sms && !native && entity?.hasSecret && (
           <CheckboxField
             label={t('entities:notificationChannelClearSecret')}
             checked={draft.clearSecret}
@@ -390,7 +424,7 @@ function ChannelForm({
             />
           </FormField>
         )}
-        {!native && (
+        {!sms && !native && (
           <FormField
             label={t('entities:notificationChannelConfig')}
             htmlFor="nc-config"
@@ -403,6 +437,9 @@ function ChannelForm({
             />
           </FormField>
         )}
+        {problem === 'consent' && offered && canWrite && (
+          <HintText size="md">{t('deviceProfiles:smsRequired')}</HintText>
+        )}
         {problem === 'secret' && (
           <HintText size="md">{t('entities:notificationChannelNeedsSecret')}</HintText>
         )}
@@ -410,15 +447,24 @@ function ChannelForm({
           <p className="text-destructive text-xs">{t('entities:notificationChannelConfigInvalid')}</p>
         )}
       </fieldset>
+      {sms && entity?.hasSecret && (!canWrite || !offered) && (
+        <HintText size="md">{t('deviceProfiles:smsStored')}</HintText>
+      )}
+      {sms && entity && <SmsAttempts token={entity.token} />}
       {canWrite && (
         <div className="flex gap-2">
           <Button
-            onClick={submit}
+            onClick={() => void submit()}
             loading={busy}
-            disabled={busy || problem !== null || (editing ? !dirty : !token.trim())}
+            disabled={busy || (sms && !offered) || problem !== null || (editing ? !dirty : !token.trim())}
           >
             {editing ? t('common:saveChanges') : t('entities:notificationChannelCreateAction')}
           </Button>
+          {sms && entity?.hasSecret && (
+            <Button variant="outline" disabled={busy} onClick={() => void submit(true)}>
+              {t('deviceProfiles:smsEnd')}
+            </Button>
+          )}
         </div>
       )}
     </div>
