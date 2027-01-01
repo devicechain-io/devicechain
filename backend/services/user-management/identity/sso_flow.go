@@ -766,8 +766,7 @@ func (m *Manager) connectionSecret(ctx context.Context, conn *iam.IdpConnection)
 // address carrying only a coarse error class: the person is told what to do next, never
 // which check failed.
 func (m *Manager) ssoRefusal(ctx context.Context, conn *iam.IdpConnection, outcome, email, returnTo string, params url.Values) SsoCallbackResult {
-	// An answer that names the wrong issuer is refused before anything in it was verified.
-	if strings.HasPrefix(outcome, "refused_") && outcome != SsoOutcomeRefusedIssuerMismatch {
+	if strings.HasPrefix(outcome, "refused_") {
 		// The actor is the address the provider asserted, which is exactly why it is worth
 		// recording; nothing else about the token is. (A link's return in the wrong browser has
 		// no assertion: its actor is the identity the link was begun for.)

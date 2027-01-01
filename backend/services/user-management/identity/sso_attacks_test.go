@@ -19,6 +19,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/golang-jwt/jwt/v5"
@@ -125,8 +126,10 @@ func TestRfc9207IssuerParameterMustMatch(t *testing.T) {
 	begin, err := e.m.BeginSso(context.Background(), BeginSsoInput{Connection: "acme-idp", ReturnTo: ssoTestReturnTo, CodeChallenge: challenge}, e.source())
 	require.NoError(t, err)
 	state, code := e.op.authorize(begin.AuthorizationURL, "sub-pat", linkedEmail)
+	before := e.auditCount(t, rdb.AuditOpSsoRefused)
 	l := e.callback(t, "acme-idp", url.Values{"state": {state}, "code": {code}, "iss": {"https://evil.example"}})
 	e.refused(t, l, "acme-idp", SsoOutcomeRefusedIssuerMismatch)
+	require.Equal(t, before+1, e.auditCount(t, rdb.AuditOpSsoRefused), "the refusal is missing from the journal")
 
 	// Control: the connection's own issuer in the parameter passes.
 	begin, err = e.m.BeginSso(context.Background(), BeginSsoInput{Connection: "acme-idp", ReturnTo: ssoTestReturnTo, CodeChallenge: challenge}, e.source())
