@@ -8,7 +8,7 @@
 // it shows the stored-inputs caveat on every result, the tally by reason and the newest samples;
 // a range the server refuses as too large says to narrow it; and the hand-typed sample stays.
 import i18n from '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { GraphQLRequestError } from '@devicechain/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -119,6 +119,31 @@ describe('FormulaEditor: recent history', () => {
     expect(tally).toContain('1 skipped: an input or device constant the formula reads is missing');
     expect(screen.getByText(/voltage=230 current=10/)).toBeTruthy();
     expect(screen.getByText(/→ 2\.3/)).toBeTruthy();
+  });
+
+  it('localizes readings and results to four decimal places without losing tiny values', async () => {
+    const [sample] = history.calculatedEvents.samples;
+    install(() => ({
+      calculatedEvents: {
+        ...history.calculatedEvents,
+        samples: [
+          { ...sample, inputs: [{ key: 'voltage', value: '230.123456' }], value: '24.767438586545456' },
+          { ...sample, eventId: 'tiny', inputs: [{ key: 'current', value: '0.00001234' }], value: '0.00001234' },
+        ],
+        computed: 2, skipped: [],
+      },
+    }));
+    renderEditor();
+    await runOnHistory();
+    const result = await screen.findByTestId('formula-history-result');
+    expect(screen.getByText('→ 24.7674')).toBeTruthy();
+    expect(screen.getByText('voltage=230.1235')).toBeTruthy();
+    expect(result.textContent).toContain('current=1.234E-5');
+    expect(result.textContent).toContain('→ 1.234E-5');
+
+    await act(async () => { await i18n.changeLanguage('es'); });
+    expect(result.textContent).toContain('→ 24,7674');
+    expect(result.textContent).toContain('voltage=230,1235');
   });
 
   it('says to narrow the window when the server refuses it as too large', async () => {
