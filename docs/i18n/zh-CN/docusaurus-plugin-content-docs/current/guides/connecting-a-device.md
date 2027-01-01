@@ -23,7 +23,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 | --- | --- | --- |
 | **设备 ID** | 注册表中的设备身份，例如 `sensor-001`。由你选择。 | 事件正文的 `device` 字段和主题中的 `{token}` 段。二者必须一致：事件声称的设备与主题不同，就会被拒绝。 |
 | **凭据 ID** | 设备用来证明自身身份的值。对于 `ACCESS_TOKEN` 凭据，控制台标注为**访问令牌**；对于 `MQTT_BASIC`，标注为**用户名**。 | 通过 MQTT 时认证连接，事件正文不携带凭据。通过 HTTP 时从正文认证每个事件。MQTT 用户名为 `{tenant}:{credentialId}`。访问令牌只在设置时显示一次，之后无法读回。 |
-| **MQTT 客户端 ID** | `{instanceId}:{tenant}:{deviceToken}`。它是会话键，不是标签。 | 用于 MQTT 连接。**发送数据**中的 MQTT 命令会显示客户端 ID，其中实例 ID 用占位符表示。 |
+| **MQTT 客户端 ID** | `{instanceId}:{tenant}:{deviceToken}`。它是会话键，不是标签。 | 用于 MQTT 连接。**Send data**（发送数据）中的 MQTT 命令会显示客户端 ID，其中实例 ID 用占位符表示。 |
 
 :::warning MQTT 用户名不是单独的凭据 ID
 它是 **`{tenant}:{credentialId}`**。直接将控制台的“用户名”值复制到客户端，是最常见的连接失败原因。
@@ -35,7 +35,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 设备无法连接时，请按以下顺序检查：
 
-1. 客户端 ID。在**发送数据**的 MQTT 命令中，把 `-i` 参数里的 `<instance-id>` 替换为安装时选定的实例 ID。
+1. 客户端 ID。在 **Send data** 的 MQTT 命令中，把 `-i` 参数里的 `<instance-id>` 替换为安装时选定的实例 ID。
 2. 用户名中的 `{tenant}:` 前缀。
 3. 凭据本身。
 
@@ -217,7 +217,7 @@ MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devic
 ### 发布事件 {#publishing-an-event}
 
 :::tip 让控制台来写
-控制台设备页面上的 **发送数据** 部分会为该设备生成这条命令以及下文的 HTTP 命令：包括它的令牌、凭据，以及其已发布配置文件所声明指标的示例读数。参见[发送数据](/user-guide/devices#send-data)。
+控制台设备页面上的 **Send data**（发送数据）部分会为该设备生成这条命令以及下文的 HTTP 命令：包括它的令牌、凭据，以及其已发布配置文件所声明指标的示例读数。参见[发送数据](/user-guide/devices#send-data)。
 :::
 
 将事件正文发布到设备自己的事件主题：
