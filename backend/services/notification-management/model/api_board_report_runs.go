@@ -260,6 +260,9 @@ func firings(report *BoardReport, from, now time.Time) ([]time.Time, error) {
 // firing that is already stored is left as it is.
 func planRun(tx *gorm.DB, report *BoardReport, at, now time.Time, send bool) error {
 	run := &BoardReportRun{CreatedAt: now, ReportID: report.ID, ScheduledFor: at.UTC(), Status: ReportPending, NextAttemptAt: &now}
+	if report.AttachCSV() {
+		run.CSVPermission = report.CSVPermission
+	}
 	if !send {
 		run.Status, run.Reason, run.NextAttemptAt, run.FinishedAt = ReportMissed, reasonOf(ReportReasonLate), nil, &now
 	}
@@ -337,7 +340,8 @@ func (r *BoardReportRunner) send(ctx context.Context, tenant string, report *Boa
 	if read.Refusal != "" {
 		return reasonFor(read.Refusal), true
 	}
-	email, err := policy.Sender.Compose(ctx, report, read.Token, ReportOccasion{End: run.ScheduledFor, Late: late})
+	attachCSV := report.AttachCSV() && run.CSVPermission != nil && *run.CSVPermission == report.Permission
+	email, err := policy.Sender.Compose(ctx, report, read.Token, ReportOccasion{End: run.ScheduledFor, Late: late, AttachCSV: attachCSV})
 	if err != nil {
 		var refusal *integrity.Refusal
 		if errors.As(err, &refusal) || errors.Is(err, auth.ErrForbidden) {
