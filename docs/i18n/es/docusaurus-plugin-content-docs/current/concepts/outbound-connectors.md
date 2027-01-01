@@ -64,7 +64,7 @@ Un conector es un **recurso con alcance de inquilino** con el mismo ciclo de vid
 
 - un **tipo** (`mqtt`, `kafka`, `aws_sns`, `aws_sqs`)
 - la **configuración de destino** para ese tipo: direcciones de broker, topic, cola o ARN, y opciones como QoS o TLS
-- una **credencial** opcional, referenciada por manejador. El valor se escribe en el almacén de secretos y **nunca se devuelve en texto claro**, exactamente igual que el secreto de un canal de notificación.
+- una **credencial** opcional, referenciada por manejador. El valor se escribe en el almacén de secretos y **nunca se devuelve en texto claro**, exactamente igual que el secreto de un canal de notificación. Cambiar el tipo o destino de una credencial almacenada requiere `secret` en la misma solicitud; omitirlo devuelve `SECRET_RESUPPLY_REQUIRED`. Vuelve a enviar la credencial o bórrala con `secret: null`. Con `dcctl product apply`, establece el identificador de credencial del manifiesto antes de cambiar su destino. Los cambios de tema, QoS e identidad conservan la credencial.
 
 Como los conectores son de nivel de inquilino, un inquilino nunca ve ni envía a través de los conectores de otro.
 
@@ -118,5 +118,3 @@ El servicio outbound-connectors se ejecuta en su **propio proceso**, separado de
 - **[Procesamiento de Eventos y Alarmas](./event-processing.md)**: donde se crean las reglas y sus acciones.
 - **[Arquitectura](./architecture.md)**: dónde se ubica outbound-connectors entre los servicios.
 - Las credenciales se guardan en el **almacén de secretos** cifrado descrito en [Manejo de secretos](./architecture.md#secret-handling).
-
-Cambiar el tipo o destino de una credencial almacenada requiere `secret` en la misma solicitud; omitirlo devuelve `SECRET_RESUPPLY_REQUIRED`. Vuelve a enviar la credencial o bórrala con `secret: null`. Con `dcctl product apply`, establece el identificador de credencial del manifiesto antes de cambiar su destino. Los cambios de tema, QoS e identidad conservan la credencial.

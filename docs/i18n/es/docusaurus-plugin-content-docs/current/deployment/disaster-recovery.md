@@ -153,15 +153,15 @@ El bootstrap toma la frase de contraseña de la primera de estas fuentes que enc
 | Fuente | Cuándo usarla |
 |--------|---------------|
 | `--escrow-passphrase-file <path>` | Automatización con un gestor de secretos; se elimina el salto de línea final. |
-| `DCCTL_ESCROW_PASSPHRASE` | CI e instalaciones automatizadas. Definida pero vacía es un error, no un respaldo. |
+| `DCCTL_ESCROW_PASSPHRASE` | CI e instalaciones automatizadas. Si la defines y la dejas vacía, se produce un error en vez de usar otra opción. |
 | Solicitud interactiva | Una persona en un terminal. Se pide dos veces, para detectar un error de tecleo ahora y no durante una recuperación. |
 
 Si no hay ninguna disponible y no hay terminal donde preguntar, el bootstrap falla. Es deliberado:
 la alternativa es producir en silencio una instancia cuyos secretos mueren con su clúster.
 
 :::warning Guarda el archivo y la frase de contraseña por separado, y fuera del clúster
-Ambos en el mismo sitio están a un compromiso de no ser ninguna protección. Ambos en el clúster
-están a un desastre de no ser ninguna copia de seguridad.
+Si ambos están en el mismo sitio, una sola intrusión puede dejarte sin ninguna protección. Si ambos
+están en el clúster, un solo desastre puede dejarte sin copia de seguridad.
 :::
 
 ### Desactivarlo
@@ -558,10 +558,10 @@ crear.
 El historial de eventos sí se puede trasladar. El almacén de eventos no contiene texto cifrado, así
 que sus copias de seguridad no necesitan la clave raíz. Destruye con `--keep-backups` y ejecuta
 bootstrap con `--restore-tsdb-from`, como en [Recuperar una instancia](#recover). El historial se
-guarda asociado a los tokens de tenant y de dispositivo, así que coincide con los tenants y
-dispositivos originales que vuelvas a crear con los mismos tokens. Antes de hacerlo, concilia el registro
-y el historial de eliminaciones. Conserva los tokens retirados y asigna tokens nuevos a los inquilinos
-de reemplazo. La telemetría de un tenant que no vuelvas a
+guarda asociado a los tokens de tenant y de dispositivo. Antes de volver a crear los tenants y
+dispositivos originales con sus direcciones anteriores, concilia el registro y el historial de
+retirada. Mantén reservados los tokens retirados y asigna tokens nuevos a los tenants de
+reemplazo. La telemetría de un tenant que no vuelvas a
 crear queda en el almacén de eventos sin una fila de tenant que dirija su eliminación. Sin
 `--keep-backups`, destroy elimina las copias de seguridad del almacén de eventos guardadas en el
 almacén de objetos propio del clúster.

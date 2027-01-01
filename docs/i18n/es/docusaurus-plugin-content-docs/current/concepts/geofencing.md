@@ -40,7 +40,7 @@ Si ningún nivel tiene una fuente de teselas —un operador definió el valor po
 
 ## Reglas de los contornos {#what-a-boundary-may-be}
 
-Los contornos se almacenan como GeoJSON, con las posiciones en orden `[longitude, latitude]` y los anillos cerrados de forma explícita (la primera posición repetida como última). La consola se encarga de eso por ti; una integración que autora a través de GraphQL suministra el documento directamente.
+Los contornos se almacenan como GeoJSON, con las posiciones en orden `[longitude, latitude]` y los anillos cerrados de forma explícita (la primera posición repetida como última). La consola se encarga de eso por ti; una integración que crea geocercas mediante GraphQL suministra el documento directamente.
 
 Se aplican tres límites, y cada uno acota un costo distinto:
 
@@ -188,7 +188,7 @@ Tres casos límite, cada uno decidido de una manera y aplicado de forma uniforme
 
 - **El borde está dentro.** Una posición que cae exactamente sobre la arista de una geocerca está contenida. Si se dejara a la biblioteca de geometría subyacente, el borde se repartiría entre regiones adyacentes, así que dos geocercas que comparten una arista reclamarían cada una una parte y ninguna reclamaría el resto. Una prueba explícita de «sobre la arista» lo evita, con una tolerancia de unos 6 mm sobre el terreno.
 - **El borde de un hueco también está dentro**, por la misma regla. Una posición estrictamente dentro de un hueco está fuera de la geocerca; una posición sobre el anillo del hueco está dentro de la geocerca. Dos geocercas adyacentes, o una geocerca y su propio hueco, nunca discrepan sobre un punto que comparten.
-- **El sentido del anillo da igual.** Las versiones en sentido horario y antihorario del mismo anillo dan la misma respuesta. El sentido se normaliza en lugar de darse por bueno, así que una integración que autora GeoJSON sobre la API no tiene que acertarlo. La única forma que esto no puede rescatar es una «geocerca» tan grande que envuelve casi todo el globo, donde «la región más pequeña» es ambigua. El límite de posiciones y la exigencia de delimitar un área dejan eso muy lejos de lo que parece una geocerca real.
+- **El sentido del anillo da igual.** Las versiones en sentido horario y antihorario del mismo anillo dan la misma respuesta. El sentido se normaliza en lugar de darse por bueno, así que una integración que genera GeoJSON mediante la API no tiene que acertarlo. La única forma que esto no puede rescatar es una «geocerca» tan grande que envuelve casi todo el globo, donde «la región más pequeña» es ambigua. El límite de posiciones y la exigencia de delimitar un área dejan eso muy lejos de lo que parece una geocerca real.
 
 ## Versiones e historial del conjunto de geocercas {#fences-change}
 
@@ -242,7 +242,7 @@ Cuatro situaciones lo producen, y solo la primera es un error:
 | --- | --- |
 | El token está mal escrito, o la geocerca se eliminó | Errores de evaluación en cada evento de ubicación, desde que la regla entra en vigor |
 | Previsualizar una regla sobre eventos **anteriores a que se dibujara la geocerca** | Errores durante todo el tramo previo a su existencia — la geocerca realmente no estaba en el conjunto entonces |
-| Una regla autorada contra una geocerca que existe en una versión *posterior* a los eventos que se reproducen | Lo mismo, y por la misma razón |
+| Una regla creada para una geocerca que existe en una versión *posterior* a los eventos que se reproducen | Lo mismo, y por la misma razón |
 | La primerísima regla de geocerca de un inquilino, en los segundos posteriores a publicarla | Transitorio; el motor carga el conjunto de geocercas al llegar la regla |
 
 Los errores de evaluación aparecen solo en dos sitios:
@@ -260,7 +260,7 @@ No se pierde nada del historial cuando eso ocurre. La instantánea de cada versi
 
 El motor también vuelve a leer el conjunto de geocercas actual de cada inquilino desde el historial almacenado cada pocos minutos. Normalmente eso no cambia nada, porque una edición de geocerca se le anuncia al motor en el momento. Importa en un caso poco común: guardar una geocerca nunca falla porque no se haya podido enviar el anuncio, así que si ese anuncio se pierde, el motor seguiría evaluando contra la versión anterior hasta su siguiente reinicio. La relectura periódica cierra ese hueco, así que **una edición de geocerca surte efecto en unos pocos minutos como mucho, incluso si su anuncio nunca llega** — sin reinicio y sin necesidad de volver a guardar la geocerca.
 
-Para saber cómo se autoran y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
+Para saber cómo se crean y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
 
 ## Leer la trayectoria de un dispositivo (vista previa) {#device-path}
 
@@ -288,7 +288,7 @@ Copia los números del marco local o de una de sus revisiones. `z` es null cuand
 
 `geo.inFence` dice si una posición está dentro de una geocerca. Un dron a velocidad de carrera puede enviar una posición antes de una puerta y la siguiente después, y ninguna dentro. Una regla de **paso por una puerta** mira el trayecto entre dos posiciones, así que encuentra ese paso, su momento y su sentido.
 
-La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta**, o escribe la definición mediante GraphQL:
+La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta (vista previa)**, o escribe la definición mediante GraphQL:
 
 ```json
 { "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
