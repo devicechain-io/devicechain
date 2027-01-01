@@ -61,6 +61,36 @@ func TestWindowUsesOnlyEmittedAverages(t *testing.T) {
 	}
 }
 
+func TestDistanceFromAverage(t *testing.T) {
+	p, err := NewPlan([]Input{{Key: "temp", Type: Double}}, []Definition{
+		def("temp_gap", `math.abs(temp - window.avg(temp, "15m"))`, Double),
+	})
+	require.NoError(t, err)
+	require.Empty(t, p.Problems())
+	f := p.Step(0).Formula
+	w := NewAverageWindow(15 * time.Minute)
+	for _, tc := range []struct {
+		minute int
+		temp   string
+		gap    string
+	}{
+		{0, "20", "0"},
+		{1, "20", "0"},
+		{2, "32", "8"},
+		{3, "20", "3"},
+		{4, "8", "12"},
+		{5, "20", "0"},
+		{20, "100", "0"}, // the reading at the left edge has expired
+		{21, "90", "5"},
+	} {
+		s := fill(t, p, map[string]string{"temp": tc.temp})
+		got, emit := f.EvalWindow(s, time.Unix(int64(tc.minute)*60, 0), w)
+		s.Release()
+		require.True(t, emit, "minute %d", tc.minute)
+		require.Equal(t, tc.gap, got.Value, "minute %d", tc.minute)
+	}
+}
+
 func TestWindowIntegerInput(t *testing.T) {
 	p, err := NewPlan(planMeasured, []Definition{
 		def("mean", `window.avg(fan, "1m")`, Double),

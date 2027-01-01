@@ -100,6 +100,11 @@ que la compruebes antes de crear la regla. La
 [tabla de preajustes](../concepts/event-processing.md#start-from-a-preset) recoge los valores
 exactos que rellena cada uno.
 
+Donde tu operador ha activado los promedios en una ventana de tiempo, la fila ofrece además **Fuera
+de lo habitual (Vista previa)**, que genera una alarma cuando una lectura está lejos de la media
+reciente del propio dispositivo. Guarda una métrica calculada y después una regla: consulta
+[Fuera de lo habitual](calculated-metrics.md#unlike-its-own-past).
+
 ### ¿Se notificará a alguien?
 
 Cuando la regla genera una alarma con una severidad, el panel **Notificaciones** comprueba si alguna
