@@ -25,7 +25,7 @@ Las columnas:
   alguien la ha despejado, y **Reconocida** para una alarma activa de la que alguien se ha hecho
   cargo.
 - **Originador**: el dispositivo que generó la alarma.
-- **Alarma**: la clave de la alarma, con la métrica debajo.
+- **Alarma**: el nombre de la alarma o, si no tiene nombre, su clave. Debajo aparece la métrica.
 - **Valor**: la última lectura que vio la alarma.
 - **Generada**: cuándo se generó la alarma.
 - **Acciones**: **Reconocer** y **Resolver**, para una alarma activa.

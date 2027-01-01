@@ -181,7 +181,7 @@ mutation ProtectProfile($profileToken: String!, $settings: AutomationReviewPolic
 
 ## 使用审查发布 {#publish-with-the-review}
 
-打开**版本**，在**已批准的审阅**中选择当前草稿的已批准审查，然后发布。发布者需要 `device:write`，但不必是批准者。
+打开**版本**，在**已批准的审阅**中选择当前草稿已获批准的审阅，然后发布。发布需要 `device:write`，这条规则的 `sendCommand` 动作还需要 `command:write`。你不必是批准者。
 
 ```graphql
 mutation PublishReviewedProfile($token: String!, $automationReviewToken: String!) {

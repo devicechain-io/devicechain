@@ -24,7 +24,7 @@ Cada fila es un evento rechazado, del más reciente al más antiguo:
 | **Lo que indicó la plataforma** | El texto de la propia plataforma, acortado a 512 bytes. |
 | **Agrupados además** | Cuántos registros adicionales del mismo motivo y del mismo dispositivo se contaron en esta fila. Ve el [límite de inundación](#flood-bound). |
 
-Las filas son un informe. **No son una cola**: no se reenvía nada, y los eventos originales no se almacenan en los datos de tu tenant. Corrige la causa y los siguientes eventos del dispositivo se aceptan.
+El informe **nunca reintenta el envío automáticamente**. Corrige primero la causa. Si el operador ha activado la [reproducción de eventos fallidos](../user-guide/ingest-failures.md#replay) (vista previa), elige **Vista previa** para comprobar los eventos y luego **Reproducir** para añadir los que cumplan los requisitos al historial una sola vez. La reproducción nunca genera alarmas, envía comandos ni cambia el último estado conocido.
 
 ## Motivos y qué hacer {#reasons}
 

@@ -143,7 +143,7 @@ A fault changes how events reach the platform, not what the device measured. A f
 | Fault | Example | Effect |
 | --- | --- | --- |
 | `gap` | `gap: { device: boiler-1, from: 1h, for: 30m }` | The samples in the window are lost for good. `metric` narrows it to one metric. |
-| `offline` | `offline: { device: boiler-1, from: 1h, for: 30m }` | The device keeps sampling while disconnected and uploads when it reconnects: the samples keep their own times and arrive together at the end of the window, behind readings that occurred after them. |
+| `offline` | `offline: { device: boiler-1, from: 1h, for: 30m }` | The device keeps sampling while disconnected and uploads when it reconnects: the samples keep their own times and arrive together at the end of the window, oldest first, unless `reorder` changes the order. |
 | `duplicate` | `duplicate: { probability: 0.1 }` | Each event is delivered a second time with that probability. |
 | `reorder` | `reorder: { probability: 0.2, maxDelay: 10m }` | Each event is delayed by a random time up to `maxDelay` with that probability, so it arrives behind later events. |
 
@@ -219,10 +219,10 @@ An evaluation is exact about the rules and honest about what it leaves out.
 - **Geofence rules.** A rule that tests geofence containment is refused, because the events carry no position.
 - **Metrics no event carries.** A rule that watches a metric none of the scenario's events report can only stay silent; the result carries a warning naming it.
 - **Commands and connectors.** An intent is what the rule asks for. Whether the command exists on the device, or the connector exists in the tenant, is checked where the request is sent, not here.
-- **Limits.** One evaluation takes at most 250,000 events and 256 rules, and the request body is limited by the instance's GraphQL body limit; a scenario over any of them is refused, with the reason. It shares the replay preview's per-tenant concurrency limit, and the platform runs only a few evaluations at once across all tenants, so evaluations cannot crowd out live detection.
+- **Limits.** `dcctl test` accepts up to 100,000 events per evaluation. GraphQL callers can raise that limit to 250,000. Each evaluation can use up to 256 rules. The instance's GraphQL request size limit also applies. If a scenario exceeds a limit, the platform tells you which one. Each evaluation shares the replay preview's per-tenant concurrency limit, and the platform runs only a few evaluations at once across all tenants, so evaluations cannot crowd out live detection.
 
 ## Determinism {#determinism}
 
-The same scenario files always produce the same events, and the same events always produce the same result. Every random choice comes from a generator seeded by the scenario's `seed` and the identity of the thing it generates, so adding a device to a scenario does not change what another device reports. The evaluation reads no clock: a command's expiry is measured from the instant of the edge that caused it, not from the time you ran the test.
+The same scenario files always produce the same events, and the same events always produce the same result. With the same `seed`, adding a device preserves the other devices' `randomWalk` values but can change which events a shared `duplicate` or `reorder` fault affects. The evaluation reads no clock: a command's expiry is measured from the instant of the edge that caused it, not from the time you ran the test.
 
 That is the property that makes a failure worth acting on. A failing test fails again, in the same way, until the rule or the expectation is fixed, and a fix is shown by the same run passing.

@@ -45,14 +45,14 @@ producto en `product.yaml`.
 5 change(s).
 ```
 
-Una línea empieza por `+` (crear), `~` (actualizar), `-` (eliminar) o `^` (publicar). Frente a un
-tenant que ya contiene el paquete, `plan` imprime `No changes`. Añade `--fail-on-changes` para salir
+Cada cambio empieza por `+` (crear), `~` (actualizar), `-` (eliminar) o `^` (publicar). El plan también puede mostrar `note:` o `blocked:`.
+Si no hay cambios ni bloqueos, `plan` imprime `No changes`. Añade `--fail-on-changes` para salir
 con código distinto de cero cuando haya algún cambio, lo que convierte el plan en una comprobación de
 desviación en CI.
 
 `apply` construye el mismo plan, lo imprime y lo ejecuta. Pasa `--yes` para no imprimir el plan
-primero. Es un upsert por token, así que ejecutarlo dos veces equivale a ejecutarlo una, y una
-ejecución que falla a medias se termina volviendo a ejecutarla.
+primero. El comando actualiza los recursos por token. Si falla a medias, vuelve a ejecutarlo. Si guardó
+un cambio de regla o de posición en el borrador pero no lo publicó, vuelve a intentarlo con `--republish`.
 
 Pasa `--kinds` para limitar un comando a algunos de `device-types`, `profiles`, `integrations`,
 `connectors` y `dashboards`. Sin él, `export` omite los conectores con una advertencia en una
@@ -70,11 +70,11 @@ connectors/<token>.yaml
 dashboards/<token>.json
 ```
 
-Cada archivo se llama como el token que contiene, y cada archivo lleva un `kind`. La lectura es
-estricta: un campo desconocido, un directorio desconocido, un archivo cuyo nombre no es su token o un
-token duplicado es un error que nombra el archivo. Las claves se escriben en orden alfabético, y todo
-documento JSON dentro de un archivo se escribe en forma canónica (claves ordenadas, sin espacios
-innecesarios), sea cual sea el formato en que lo devolvió el servidor.
+El manifiesto se llama `product.yaml`. Cada archivo de recurso lleva el nombre de su token y un `kind`.
+Al leer el paquete se rechazan los campos desconocidos, los directorios inesperados en la raíz salvo
+los que empiezan por `.`, los nombres que no coinciden con el token y los tokens duplicados.
+La exportación ordena las claves YAML y normaliza el JSON incrustado. El JSON de los paneles lleva
+sangría y empieza por `kind` y `token`.
 
 ### Tipos de dispositivo
 
@@ -93,6 +93,8 @@ metadata: {sku: T-1}
 
 Un archivo de perfil contiene el perfil y todo lo que se ha creado en él.
 
+Como `temp-c` lleva un guion, tienes que leerlo a través de `m`.
+
 ```yaml
 kind: DeviceProfile
 token: thermostat
@@ -109,7 +111,7 @@ decoder:                      # el documento del decodificador de carga útil, c
 metrics:
   - {token: m-temp-c, key: temp-c, dataType: DOUBLE, unit: Cel, min: -40, max: 85}
 calculatedMetrics:
-  - {token: m-temp-f, key: temp-f, dataType: DOUBLE, expression: temp-c * 9 / 5 + 32}
+  - {token: m-temp-f, key: temp-f, dataType: DOUBLE, expression: 'double(m["temp-c"]) * 9.0 / 5.0 + 32.0'}
 commands:
   - token: c-reboot
     key: reboot
@@ -185,11 +187,11 @@ Un paquete nunca contiene el valor de un secreto, y esto se impone desde tres la
   archivo y la regla y nunca imprime el valor. `--allow-suspected-secrets` en `plan` y `apply`
   desactiva el análisis para un valor que sabes que no es un secreto.
 
-`apply` envía la credencial de un conector solo a un conector que no tiene ninguna. La plataforma no
-puede decirte qué hay almacenado, así que no puede saber si la variable ha cambiado; pasa
-`--rotate-secrets` para enviarla a todos los conectores cuya variable esté definida. Un conector que
-necesita una credencial y cuya variable no está definida bloquea el plan. Quitar `credential` del
-archivo de un conector elimina la credencial almacenada.
+`apply` envía la credencial cuando el conector aún no tiene una. Si un cambio de tipo o de configuración
+cambia el destinatario y la variable está definida, `apply` vuelve a enviarla. Comprueba primero el destino.
+Si solo cambias la variable, usa `--rotate-secrets` para actualizar todos los conectores cuya variable
+esté definida. Si un conector necesita una credencial nueva y falta la variable, el plan se bloquea.
+Quitar `credential` del archivo de un conector elimina la credencial almacenada.
 
 El token de portador de una integración de entrada lo genera el servidor cuando se crea la
 integración. `apply` no lo solicita, de modo que nunca se recibe, se imprime ni se guarda. Para
@@ -216,10 +218,10 @@ eliminación pueda reutilizarse.
   publica todos los perfiles, conectores y paneles del paquete aunque no parezca haber cambiado
   nada: úsalo para terminar una publicación que se omitió o falló después de escribir el borrador.
   Las versiones publicadas llevan la etiqueta `dcctl product apply`.
-- **Solo lo que nombra el paquete.** Un tipo de dispositivo, perfil, integración, conector o panel
-  que está en el tenant y no en el paquete se deja como está, y `plan` lo muestra como nota. La única
-  excepción son las definiciones bajo un perfil que el paquete contiene, que convergen a las del
-  paquete: `apply` elimina una métrica, un comando o una regla en borrador que no figura en él.
+- **Recursos fuera del paquete.** `plan` enumera en notas los recursos que omites. `apply` los deja
+  en su sitio, pero puede trasladar una definición de un perfil omitido a otro si el paquete incluye
+  su token en ese otro perfil. En los perfiles incluidos, `apply` elimina las métricas, los comandos
+  y las reglas en borrador que no figuran en el paquete.
 - **Traslados.** Una definición cuyo token se quiere bajo otro perfil se traslada con una
   actualización, no se elimina y se vuelve a crear.
 - **Lo que no puede cambiar.** El tipo de una integración, y si una métrica es medida o calculada, se

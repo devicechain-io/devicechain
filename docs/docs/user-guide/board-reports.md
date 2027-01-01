@@ -30,7 +30,7 @@ Choose **Monitor → Board reports**. You see the reports you set up and the one
 | **Owner** | The person whose rights the report is read with. |
 | **Schedule** | When it is sent, in the report's own time zone. |
 | **Next sending** | The next time it is sent, in your own time zone. A dash means that nothing is planned. |
-| **Status** | **Active**, **Paused**, or **Must be saved again** (see [below](#renew)). **Stopped for you** means that you do not receive it. |
+| **Status** | **Active**, **Paused**, **Paused by an administrator**, or **Must be saved again** (see [below](#renew)). **Stopped for you** means that you do not receive it. |
 
 <GuideShot id="board-reports-list" alt="The Board reports page with one report, Lobby climate, weekly, for the dashboard lobby-climate. It shows the owner's address, the schedule Monday at 07:00 (America/Chicago), the next sending and an Active badge, with a menu button at the end of the row. A New report button is at the top right." />
 
@@ -68,7 +68,7 @@ A report runs on its owner's permission, which lasts 180 days from the last save
 
 ## Why somebody did not get it {#history}
 
-Choose **History** in the report's menu. It shows the sendings of the last 90 days, what became of each, and one line for each recipient. After an outage, the sendings that were missed are added, for at most the last 31 days, and only the newest of them has lines for the recipients.
+If you own the report or have both `member:write` and `report:write`, you can choose **History** in the report's menu. It shows the sendings of the last 90 days, what became of each, and one line for each recipient. After an outage, the sendings that were missed are added, for at most the last 31 days, and only the newest of them has lines for the recipients.
 
 | Status | What happened |
 | --- | --- |

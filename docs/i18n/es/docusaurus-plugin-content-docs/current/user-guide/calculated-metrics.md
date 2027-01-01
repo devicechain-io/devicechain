@@ -336,9 +336,10 @@ las alarmas pueden usarlo por su clave.
 
 - **Las alarmas usan el promedio nuevo de inmediato.** Los gráficos, el historial y los últimos
   valores pueden mostrarlo unos 10 segundos después.
-- **Empieza con la primera lectura después de publicar.** Hasta que pasa una duración completa,
-  promedia las lecturas que han llegado desde entonces. Cambiar la unidad de la métrica o
-  sustituir el dispositivo también empieza un promedio nuevo.
+- **Al volver a publicar, el promedio puede incluir lecturas anteriores.** Se puede usar la misma ventana
+  si se mantienen el dispositivo, la métrica de entrada, su unidad y la duración. Si cambias la unidad
+  de entrada o sustituyes el dispositivo, empieza una ventana nueva. Hasta que se llena, el promedio
+  usa las lecturas recibidas hasta ese momento.
 - **Una lectura tardía**, más antigua que la más reciente de esa métrica, no recibe promedio propio.
   Cuenta en los promedios siguientes y nunca cambia un promedio almacenado ni una alarma. Una
   lectura que llega una duración completa o más después de tomarse no da promedio, así que una carga

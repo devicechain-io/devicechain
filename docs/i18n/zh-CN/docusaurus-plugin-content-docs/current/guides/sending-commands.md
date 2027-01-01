@@ -63,7 +63,7 @@ mutation {
 
 使用已有令牌重新发出，不会创建第二条命令，而是原样返回原命令。因此网络故障后的重试安全。命令是物理控制操作，响应丢失不能导致设备重启两次。
 
-这种重放只适用于**你**拥有的命令。如果令牌属于平台为批次创建的命令，返回 `TOKEN_IN_USE`。将另一台设备的操作当作你的命令返回，比拒绝更糟。
+请为每条新命令选择唯一的令牌。你直接重试时，即使租户中使用该令牌的命令由其他成员创建，也会返回那条命令。如果令牌属于批次命令，你会收到 `TOKEN_IN_USE`。
 
 ## 入队被拒绝时 {#when-an-enqueue-is-refused}
 
@@ -88,7 +88,7 @@ mutation {
 | `COMMAND_NAME_TOO_LONG` | 命令名称超过 128 字节。 | 否 |
 | `EXPIRES_AT_INVALID` | `expiresAt` 不是 RFC3339 时间戳。 | 否 |
 | `DELIVERY_OPTION_INVALID` / `DELIVERY_OPTION_NOT_APPLICABLE` | `deliveryMode` 或 `maxAttempts` 不是平台认识的值，或设备未使用[通过 HTTP 拉取命令的通道](../concepts/commands.md#http-command-pull)；这两个选项仅适用于该通道。 | 否 |
-| `TOKEN_IN_USE` | 令牌由不属于你的命令占用，实际通常是平台为批次创建的命令。 | 否，请换令牌 |
+| `TOKEN_IN_USE` | 批次命令已占用该令牌，或你在重发命令时使用了已被其他操作占用的令牌。 | 否，请换令牌 |
 | `COMMAND_REJECTED` | 收到没有分类的拒绝。 | 否 |
 
 列表不是封闭的。未知代码应视为无法分类的拒绝，绝不视为成功。
@@ -116,7 +116,7 @@ query {
   commands(criteria: {
     pageNumber: 1, pageSize: 50,
     deviceToken: "sensor-001",
-    statuses: ["HELD", "PARKED", "SENT"]
+    statuses: ["QUEUED", "HELD", "PARKED", "SENT"]
   }) {
     results { token name status queuedTime }
     pagination { totalRecords }
@@ -126,6 +126,7 @@ query {
 
 关注状态集合时使用 `statuses`。“此设备所有仍在处理的命令”包括：
 
+- `QUEUED`：已排队，等待派发。
 - `HELD`：设备缺席或已停用，因此保留。
 - `PARKED`：已发布，但设备实际未唤醒。
 - `SENT`：已派发，尚无答复。
@@ -185,7 +186,7 @@ mutation {
 成员对租户的访问可以限定为你的部分客户。这样的成员只能处理[分配](./managing-assignments.md)给这些客户的设备：
 
 - **读取。** `commands`、`commandsById` 和 `commandsByToken` 返回设备分配给该成员某个客户期间发给它的命令。命令会记录发送时设备分配给了谁，因此之后重新分配设备，不会移动已发给它的命令。实例开始记录这一信息之前发送的命令，不会显示给这样的成员。
-- **发送。** 持有 `command:write` 时，成员可以向当前分配给其某个客户的设备发送命令。其他任何设备都以 `DEVICE_NOT_FOUND` 拒绝，措辞与不存在的设备完全相同，无论该命令还有什么其他问题。
+- **发送。** 持有 `command:write` 时，成员可以向当前分配给其某个客户的设备发送命令。检查设备时，超出范围的设备和不存在的设备都会返回 `DEVICE_NOT_FOUND`。如果输入有误，例如 JSON 格式无效，你可能会先收到输入错误。
 - **保留。** `deviceCommandHold` 只对当前分配给该成员某个客户的设备作答，并统计为其保留的全部命令。其他任何设备都以 `NOT_FOUND` 失败。
 - **其他所有操作**都以 `FORBIDDEN` 失败：取消命令，以及所有批量命令操作。
 
@@ -206,7 +207,7 @@ mutation {
 
 应用调用这些操作，会与平台投递流程争夺物理操作控制权。
 
-`drainableCommands` 是这些传输先进行的读取。它由 **`command:claim`** 控制，与 `markCommandSent` 相同，而不是再新增一项权限：有权认领设备命令的调用方，也正是有权查询待认领命令的调用方。给定设备令牌，它返回仍等待该设备的 `HELD` 和 `PARKED`，排除过期命令，按**最旧优先**排列，并受 `limit` 限制。省略或非正 `limit` 使用 32，上限 1000。
+`drainableCommands` 是这些传输先进行的读取。它由 **`command:claim`** 控制，与 `markCommandSent` 相同，而不是再新增一项权限：有权认领设备命令的调用方，也正是有权查询待认领命令的调用方。给定设备令牌，它返回当前可发送的 `HELD` 和 `PARKED` 命令，排除已过期、处于发送窗口之外或发往已停用设备的命令，按**最旧优先**排列，并受 `limit` 限制。省略或非正 `limit` 使用 32，上限 1000。
 
 如果命令必须按顺序执行，请[等每条命令返回结果后再发送下一条](../concepts/commands.md#delivery-order)。
 
