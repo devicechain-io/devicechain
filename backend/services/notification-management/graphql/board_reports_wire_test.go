@@ -71,6 +71,31 @@ func reportVariables() map[string]any {
 		"channelToken": "mail", "recipients": []any{"ana@x.io", "ben@x.io"}, "cron": "0 7 * * 1", "timeZone": "Europe/Madrid", "windowDays": 7}}
 }
 
+func TestBoardReportCSVOnTheWire(t *testing.T) {
+	ctx, _ := reportWire(t)
+	ana := as(ctx, "ana@x.io", auth.ReportWrite, auth.DashboardRead, auth.MemberRead)
+	const save = `mutation($request: BoardReportSaveRequest!) {
+		saveBoardReport(request: $request) { attachCsv updatedAt }
+	}`
+	var version string
+	for _, value := range []any{"omit", true, nil, true, false, true, "omit"} {
+		vars := reportVariables()
+		req := vars["request"].(map[string]any)
+		if version != "" {
+			req["expectedUpdatedAt"] = version
+		}
+		if value != "omit" {
+			req["attachCsv"] = value
+		}
+		got := execReport(ana, save, vars)
+		requireNoErrors(t, got)
+		var out struct{ SaveBoardReport map[string]any }
+		require.NoError(t, json.Unmarshal(got.Data, &out))
+		require.Equal(t, value == true, out.SaveBoardReport["attachCsv"], "input %v", value)
+		version = out.SaveBoardReport["updatedAt"].(string)
+	}
+}
+
 func TestBoardReportOnTheWire(t *testing.T) {
 	ctx, api := reportWire(t)
 	ana := as(ctx, "ana@x.io", auth.ReportWrite, auth.DashboardRead, auth.MemberRead)

@@ -16,6 +16,11 @@ export type BoardReportRunSearchCriteria = {
 
 /** (Preview: may change in a minor release.) A board report's whole definition. */
 export type BoardReportSaveRequest = {
+  /**
+   * Preview: may change in a minor release. Attach numeric intervals as CSV files for all recipients.
+   * Set true on every save to renew consent. Omission, null or false clears it.
+   */
+  attachCsv?: boolean | null | undefined;
   /** Token of an enabled smtp channel whose connection is encrypted. */
   channelToken: string;
   /**
