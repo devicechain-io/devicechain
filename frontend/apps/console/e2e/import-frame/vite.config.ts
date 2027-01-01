@@ -11,11 +11,17 @@ import base from '../../vite.config';
 
 const app = path.resolve(import.meta.dirname, '../..');
 
-export default defineConfig((env) => mergeConfig(base(env), {
-  root: app,
-  build: {
-    outDir: path.join(import.meta.dirname, 'dist'),
-    emptyOutDir: true,
-    rolldownOptions: { input: [path.join(app, 'index.html'), path.join(import.meta.dirname, 'index.html')] },
-  },
-}));
+export default defineConfig((env) => {
+  const config = mergeConfig(base(env), {
+    root: app,
+    build: {
+      outDir: path.join(import.meta.dirname, 'dist'),
+      emptyOutDir: true,
+      rolldownOptions: { input: [path.join(app, 'index.html'), path.join(import.meta.dirname, 'index.html')] },
+    },
+  });
+  // The console puts all its first modules in one file. With two pages that file would start both of
+  // them on each, so the bundler splits this build by itself.
+  config.build.rolldownOptions.output = {};
+  return config;
+});
