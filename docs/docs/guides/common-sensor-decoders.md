@@ -33,21 +33,23 @@ Each folder holds `decoder.json` (the decoder document with its test vectors) an
 ## Use one {#use}
 
 1. On a [device profile](../user-guide/device-types-and-profiles.md), declare every metric listed in the decoder's `metadata.json`, with the key, the type and the unit given there. Saving is refused while a metric the decoder writes is not declared.
-2. Save the decoder document on the profile's draft. The Decoder tab has no box to paste a whole document into, so send it over [GraphQL](./payload-decoders.md#graphql), with a token that may edit devices:
+2. Open the profile's **Decoder** tab and choose **Import decoder**. Paste the contents of `decoder.json`, or choose the file, then choose **Import**. The dialog names anything it cannot import and any metric the profile does not declare yet. The decoder fills the tab's rows and test vectors, replacing what was there. Choose **Save decoder**: nothing is stored until you do.
 
-```bash
-# HOST, TOKEN (a tenant access token) and PROFILE (the device profile's token) are yours.
-jq -n --arg token "$PROFILE" \
-  --rawfile document examples/decoders/dragino-lht65n/decoder.json \
-  '{query: "mutation($token: String!, $document: String!) { setDeviceProfileDecoder(profileToken: $token, document: $document) { token } }",
-    variables: {token: $token, document: $document}}' |
-curl -sS "https://$HOST/api/device-management/graphql" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d @-
-```
+   To send the document from a script instead, use [GraphQL](./payload-decoders.md#graphql), with a token that may edit devices:
 
-3. Open the profile's **Decoder** tab. The decoder is there as editable rows, and every test vector is listed as passing or failing.
+   ```bash
+   # HOST, TOKEN (a tenant access token) and PROFILE (the device profile's token) are yours.
+   jq -n --arg token "$PROFILE" \
+     --rawfile document examples/decoders/dragino-lht65n/decoder.json \
+     '{query: "mutation($token: String!, $document: String!) { setDeviceProfileDecoder(profileToken: $token, document: $document) { token } }",
+       variables: {token: $token, document: $document}}' |
+   curl -sS "https://$HOST/api/device-management/graphql" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d @-
+   ```
+
+3. In the **Decoder** tab the decoder is there as editable rows, and every test vector is listed as passing or failing.
 4. In the **Test** panel choose **Frame**, paste a frame from your device (hex or base64), set its `fPort`, and run it. Nothing is stored. Check the readings against what the device should report.
 5. **Publish** the profile. Live uplinks of an [inbound integration](./inbound-integrations.md) are then decoded with it.
 

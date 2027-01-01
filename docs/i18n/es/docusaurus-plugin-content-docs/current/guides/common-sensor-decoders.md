@@ -33,21 +33,23 @@ Cada carpeta contiene `decoder.json` (el documento del decodificador con sus vec
 ## Usa uno {#use}
 
 1. En un [perfil de dispositivo](../user-guide/device-types-and-profiles.md), declara todas las métricas que figuran en el `metadata.json` del decodificador, con la clave, el tipo y la unidad que aparecen ahí. El guardado se rechaza mientras falte declarar una métrica que el decodificador escribe.
-2. Guarda el documento del decodificador en el borrador del perfil. La pestaña Decodificador no tiene un cuadro donde pegar un documento completo, así que envíalo por [GraphQL](./payload-decoders.md#graphql), con un token que permita editar dispositivos:
+2. Abre la pestaña **Decodificador** del perfil y elige **Importar decodificador**. Pega el contenido de `decoder.json`, o elige el archivo, y después elige **Importar**. El cuadro de diálogo nombra lo que no puede importar y las métricas que el perfil aún no declara. El decodificador rellena las filas y los vectores de prueba de la pestaña y sustituye lo que hubiera. Elige **Guardar decodificador**: hasta entonces no se guarda nada.
 
-```bash
-# HOST, TOKEN (a tenant access token) and PROFILE (the device profile's token) are yours.
-jq -n --arg token "$PROFILE" \
-  --rawfile document examples/decoders/dragino-lht65n/decoder.json \
-  '{query: "mutation($token: String!, $document: String!) { setDeviceProfileDecoder(profileToken: $token, document: $document) { token } }",
-    variables: {token: $token, document: $document}}' |
-curl -sS "https://$HOST/api/device-management/graphql" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d @-
-```
+   Para enviar el documento desde un script, usa [GraphQL](./payload-decoders.md#graphql), con un token que permita editar dispositivos:
 
-3. Abre la pestaña **Decodificador** del perfil. El decodificador aparece como filas editables, y cada vector de prueba figura como superado o fallido.
+   ```bash
+   # HOST, TOKEN (a tenant access token) and PROFILE (the device profile's token) are yours.
+   jq -n --arg token "$PROFILE" \
+     --rawfile document examples/decoders/dragino-lht65n/decoder.json \
+     '{query: "mutation($token: String!, $document: String!) { setDeviceProfileDecoder(profileToken: $token, document: $document) { token } }",
+       variables: {token: $token, document: $document}}' |
+   curl -sS "https://$HOST/api/device-management/graphql" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d @-
+   ```
+
+3. En la pestaña **Decodificador**, el decodificador aparece como filas editables, y cada vector de prueba figura como superado o fallido.
 4. En el panel **Prueba** elige **Trama**, pega una trama de tu dispositivo (hexadecimal o base64), indica su `fPort` y ejecútalo. No se guarda nada. Compara las lecturas con lo que el dispositivo debería informar.
 5. **Publica** el perfil. A partir de ahí, los uplinks en vivo de una [integración de entrada](./inbound-integrations.md) se decodifican con él.
 

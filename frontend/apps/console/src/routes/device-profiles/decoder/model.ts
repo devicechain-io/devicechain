@@ -621,6 +621,17 @@ export function parseDocument(text: string): Parsed {
   };
 }
 
+/**
+ * The metrics the decoder writes that the profile does not declare, as a save refuses them: every
+ * scalar row of a section that is not ignored. A map row's keys are only known when it runs.
+ */
+export function undeclaredKeys(st: EditorState, declared: readonly string[]): string[] {
+  const written = st.sections
+    .filter((s) => !s.ignore)
+    .flatMap((s) => s.rows.map((r) => (r.kind === 'field' ? r.field.key : r.kind === 'cel' ? r.key : '')));
+  return [...new Set(written)].filter((key) => key !== '' && !declared.includes(key));
+}
+
 /** Converts a table row to a raw-CEL row. It leaves the table for good: nothing turns it back. */
 export function toRaw(r: Row, input: InputKind): Row {
   if (r.kind !== 'field') return r;
