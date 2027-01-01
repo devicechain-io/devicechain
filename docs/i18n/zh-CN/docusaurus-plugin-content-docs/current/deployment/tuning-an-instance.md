@@ -35,7 +35,7 @@ dcctl upgrade local my-instance --values tuning.yaml
 dcctl upgrade local my-instance --version <new-version>
 ```
 
-## Ingest metering {#ingest-metering}
+## 摄取计量 {#ingest-metering}
 
 要减少平台短暂停顿后对租户合规流量的丢弃，可以选择启用带延迟补偿额度的计量方式。
 默认值仍为 `legacy`。`lagCredit` 尚未经过生产规模的验证。请将以下设置添加到调优文件中。
@@ -112,7 +112,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `automationPackagesPreview.enabled` | 是否允许将已发布配置文件的告警规则导出为文件，并将该文件应用到另一个配置文件（预览），默认关闭。请在所有 Pod 都运行包含该功能的版本后启用 |
 | `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration`。启用后会新增 `gateway-desired` 流，它在每台持有副本的代理服务器上预留 128 MiB 的 JetStream 存储（使用 `--compact` 时为 16 MiB）：[容量表](./observability.md)中每秒 10,000 个事件的一行此时需要 23Gi。再次关闭后，该流及其预留会保留 |
 | `liveAveragesPreview.enabled` | 是否可以发布其计算指标按时间窗口求平均值的配置文件（预览），默认关闭。请在所有 Pod 都运行 v2.2 或更高版本后，通过一次单独的升级启用：只要仍有旧版本 Pod 在运行，或消息代理的存储卷容纳不下它新增的流（最多 1 GiB），`dcctl upgrade` 就会拒绝启用。关闭后会拒绝下一次发布；已发布的平均值继续运行，该流及其预留也会保留 |
-| `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
+| `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [摄取计量](#ingest-metering)。默认值为 `legacy` |
 | `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |
 
@@ -138,7 +138,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 
 ## 事件库容量规划 {#event-store-sizing}
 
-事件存储卷随流量增长，请按以下数量规划容量。
+事件存储卷是唯一一个增长量由流量决定的卷，请按以下数量规划容量。
 
 - **每个已存储事件的字节数。** 以**每个已存储事件 756 字节**作为规范容量基准：
   包含 `events` 和 `measurements` 两张表及其索引，压缩前，在 Google Kubernetes Engine（GKE）
@@ -204,7 +204,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 
 ### 在线扩卷 {#event-store-expand}
 
-在允许卷扩容的 StorageClass 上，提高事件库 Cluster 的容量。数据库算子会就地调整每个实例的卷声明，无需重启：
+在允许卷扩容的 StorageClass 上，提高事件库 Cluster 的容量。数据库 Operator会就地调整每个实例的卷声明，无需重启：
 
 ```bash
 kubectl -n <instance namespace> patch cluster dc-tsdb --type merge \
@@ -213,11 +213,11 @@ kubectl -n <instance namespace> get pvc -w
 ```
 
 如果数据库 Pod 已因磁盘写满而反复崩溃重启，请在其卷声明扩容后删除该 Pod，让它在更大的文件系统上重启。
-随后被保留的事件及其后的积压会入库，告警也会随空闲比例上升而恢复。还要把安装时 OpenTofu 配置中的 `timescale_storage` 设为新容量。Cluster 由该值应用：只要配置值不变，Helm 的三方合并就会保留手工修改的容量；配置值更小会让数据库算子拒绝缩容并使直接应用失败（`dcctl upgrade` 本身会保留卷当前的容量，不会缩小它）；灾难恢复重建则会回到配置的容量。如果 StorageClass 不支持扩容，就无法扩大卷。此时只能缩短保留期（删除分块时会释放空间），或将数据恢复到更大的集群中。
+随后被保留的事件及其后的积压会入库，告警也会随空闲比例上升而恢复。还要把安装时 OpenTofu 配置中的 `timescale_storage` 设为新容量。Cluster 由该值应用：只要配置值不变，Helm 的三方合并就会保留手工修改的容量；配置值更小会让数据库 Operator拒绝缩容并使直接应用失败（`dcctl upgrade` 本身会保留卷当前的容量，不会缩小它）；灾难恢复重建则会回到配置的容量。如果 StorageClass 不支持扩容，就无法扩大卷。此时只能缩短保留期（删除分块时会释放空间），或将数据恢复到更大的集群中。
 
 ### 调整容量没有传到卷上时 {#event-store-expand-pvc}
 
-数据库算子只有在协调 Cluster 时才会把新的 `spec.storage.size` 应用到卷声明上，而不健康的 Cluster 可能
+数据库 Operator只有在协调 Cluster 时才会把新的 `spec.storage.size` 应用到卷声明上，而不健康的 Cluster 可能
 不会协调。在促成这些说明的卷写满事件中，两个备库都因 `No space left on device` 反复崩溃，修改
 Cluster 约三分钟内没有改变卷声明；直接修改卷声明则生效。如果修改 Cluster 几分钟后 `kubectl get
 pvc` 仍显示旧容量，请自行扩容卷声明。关系型数据库（Cluster `dc-rdb`，卷声明 `dc-rdb-N`）同样适用，
@@ -240,7 +240,7 @@ pvc` 仍显示旧容量，请自行扩容卷声明。关系型数据库（Cluste
    done
    ```
 
-3. 让 Cluster 的 `spec.storage.size` 和 `timescale_storage` 设置保持同一容量（见上文），使算子和下一次
+3. 让 Cluster 的 `spec.storage.size` 和 `timescale_storage` 设置保持同一容量（见上文），使 Operator 和下一次
    应用与你的操作一致。
 
 确认完成之前请验证：

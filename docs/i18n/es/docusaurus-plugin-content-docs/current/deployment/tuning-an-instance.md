@@ -39,7 +39,7 @@ dcctl upgrade local my-instance --values tuning.yaml
 dcctl upgrade local my-instance --version <new-version>
 ```
 
-## Ingest metering {#ingest-metering}
+## Medición de ingesta {#ingest-metering}
 
 Para reducir el descarte de tráfico de un inquilino que cumple sus límites tras una breve pausa
 de la plataforma, activa la medición con crédito por retraso. El valor predeterminado sigue siendo
@@ -129,7 +129,7 @@ La tabla recoge los ajustes más habituales de la superposición. `dcctl` admite
 | `automationPackagesPreview.enabled` | Si se pueden exportar las reglas de alarma de un perfil publicado como archivo y aplicar ese archivo a otro perfil (vista previa), desactivado por defecto. Actívalo cuando todos los pods ejecuten una versión que lo incluya |
 | `gatewayConfigPreview.enabled` | Si device-management entrega la configuración de un dispositivo a través de la pasarela a la que está asignado (vista previa), desactivado por defecto. Mantenlo desactivado hasta que todos los pods y todos los agentes de borde que participen ejecuten una versión que lo incluya. Actívalo en una actualización independiente y, después, define `childConfiguration` en los agentes de borde. Activado, añade el flujo `gateway-desired`, que reserva 128 MiB de almacenamiento de JetStream en cada servidor del broker que tenga una réplica (16 MiB con `--compact`): la fila de 10 000 eventos por segundo de la [tabla de dimensionamiento](./observability.md) necesita entonces 23Gi. Si lo desactivas de nuevo, el flujo y su reserva permanecen |
 | `liveAveragesPreview.enabled` | Si se puede publicar un perfil cuya métrica calculada promedia sobre una ventana de tiempo (vista previa), desactivado por defecto. Actívalo en una actualización propia, cuando todos los pods ejecuten v2.2 o posterior: `dcctl upgrade` lo rechaza mientras quede un pod anterior, o si en el volumen del broker de mensajería no cabe el flujo que añade (hasta 1 GiB). Al desactivarlo se rechaza la próxima publicación; los promedios ya publicados siguen funcionando, y el flujo y su reserva permanecen |
-| `eventSources.ingestMetering` | Medición de ingesta con crédito por retraso opcional; consulta [Ingest metering](#ingest-metering). Predeterminado: `legacy` |
+| `eventSources.ingestMetering` | Medición de ingesta con crédito por retraso opcional; consulta [Medición de ingesta](#ingest-metering). Predeterminado: `legacy` |
 | `eventSources.deviceHttps` | La dirección HTTPS para [dispositivos con certificado de cliente](../guides/device-x509.md#https) (vista previa): el Secret TLS que la abre, y las anotaciones y los rangos de origen permitidos de su balanceador. Desactivada por defecto |
 | `brokerAdmin.allowCeilingShrink` | Permite que una actualización baje un techo de stream por debajo de lo que contiene. Fíjalo para esa actualización y quítalo después |
 
