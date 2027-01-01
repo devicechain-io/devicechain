@@ -49,12 +49,12 @@ var eventsFailedCmd = &cobra.Command{
 	Long: `List the events the platform refused or could not store for a tenant, newest first:
 the answer to "why isn't my device's data showing up".
 
-Each record names the reason, the device token the SENDER claimed (a claim, not proof
-the device exists) and the platform's error. Narrow with --reason, --device, --since and
---until. Reading is bounded by --limit: when more records match than were fetched, the
-output says so rather than letting a truncated list read as a complete one. The server
-reads at most 31 days back; an older --since is treated as 31 days ago. Durations have no
-day unit, so 31 days is 744h.
+Each record names the reason and the platform's error. When available, it also shows
+the device token the SENDER claimed. The claim does not prove the device exists.
+Narrow with --reason, --device, --since and --until. Reading is bounded by --limit:
+when more records match than were fetched, the output says so rather than letting a
+truncated list read as a complete one. The server reads at most 31 days back; an older
+--since is treated as 31 days ago. Durations have no day unit, so 31 days is 744h.
 
 With --provenance, show the recorded principal kind and target device. Records without
 provenance show unknown.

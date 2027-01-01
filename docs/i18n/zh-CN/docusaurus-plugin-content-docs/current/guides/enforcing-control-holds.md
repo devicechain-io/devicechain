@@ -187,7 +187,7 @@ mutation Confirm($request: ControlClaimsConfirmationRequest!) {
 | 阻碍 | 含义 |
 | --- | --- |
 | `TENANT_CREATION_HISTORY_UNAVAILABLE` | 租户在 v2.0 之前创建，或在未开启普查时创建。它会一直处于 `SHADOW`。 |
-| `PATH_OBSERVATION_MISSING` | 最近七天内没有观察到上述四项操作之一。 |
+| `PATH_OBSERVATION_MISSING` | 上述四项操作中，有某一项在最近七天内未被观察到。 |
 | `WRITER_UNVERIFIED`、`LIVE_OLD_WRITER` | 指出的 Pod 无法验证，或运行的是较早的版本。请完成滚动升级或移除该 Pod。 |
 | `USER_MANAGEMENT_RELEASE_UNPROVEN` | 指出的 user-management Pod 不在已验证的镜像列表中。 |
 | `ROUTE_CLOSURE_REFUSED` | 某条路径无法关闭。subject 字段说明原因，例如有设备类型使用 `HTTP_PULL` 通道。 |

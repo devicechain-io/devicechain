@@ -27,7 +27,7 @@ title: 指标参考
 | `command_dead_letters_not_ours_total` | 从共享流读取到的、描述其他类型工作的死信。已确认并忽略，因为所有生产者都写入同一个流。 |
 | `command_dead_letters_unreadable_total` | 此消费者无法处理的死信：没有可解析的租户、正文不是信封，或信封没有指明指令。已确认并计数而不重试，因为重投递不会让格式错误的消息变得可解析。 |
 | `command_delivery_claims_lost_total{path}` | 因另一个分发器先领取了指令而放弃的分发，按失败的分发路径区分。“sweep”是周期扫描，“nudge”是指令入队时发出的分发；两者争夺同一行属预期且安全（领取是比较并设置），因此应读取某一路径上有速率而另一路径没有，而不是总数。 |
-| `command_delivery_claims_stranded_total` | 因发布失败、释放也失败而停留在 SENT 的指令。在 LwM2M 上，滞留调和器会重新装载这些指令；在 MQTT 上它们仍会作为 TIMEOUT 过期，错误地归咎于设备。 |
+| `command_delivery_claims_stranded_total` | 释放或推迟指令分发认领失败的次数。即使发布失败，指令也可能停留在 `SENT`。调和器可以恢复符合条件的 LwM2M 指令。在 MQTT 上，`TIMEOUT` 可能把故障误归于设备。 |
 | `command_delivery_dispatches_exhausted_total` | 因平台向其设备发布的次数达到配置上限而失败的指令，平台因此停止重试。每一行记录为 FAILED 并指明平台为原因，而不是一直重试到 TTL，再针对一个它从未到达的设备记录 TIMEOUT。 |
 | `command_delivery_dispatch_deferred_total` | 因无法确定命令通道而继续排队的命令；每次延后投递尝试均计数。 |
 | `command_delivery_holds_placed_total` | 因设备确定缺席而被扣留、不予分发的指令。 |
@@ -36,8 +36,8 @@ title: 指标参考
 | `command_delivery_nudges_declined_total{reason}` | 排空流程拒绝处理的分发触发，按原因区分。较高且稳定的 reason="not_sole" 速率属预期（设备有多于一条排队指令时，触发会让步），不是故障。 |
 | `command_delivery_nudges_dropped_total` | 因队列已满而丢弃的分发触发。这是延迟信号，不是错误率：指令仍会在投递扫描时发出，扫描是所有触发之下的兜底。 |
 | `command_delivery_nudges_requested_total` | 被接受进入入队时分发队列的分发触发，每条通过 createCommand 创建的指令一个（机群批次不发出任何触发）。 |
-| `command_delivery_presence_read_errors_total` | 无法读取在线状态投影的扫描轮次；该门失败即放行，因此这里持续有速率，表示指令正在无门控地分发。 |
-| `command_delivery_presence_gate_off_dispatches_total` | 由于缺少配置（服务密钥或 device-state 端点）导致在线状态门被关闭，因而未经在线状态检查就分发的指令数。门已接通时为零。这里出现任何速率，都表示发往离线设备的指令正在被发布并丢弃：[`SafetyGateDisabled`](./observability.md#safety-gates) 告警会因同一原因触发，command-delivery 也会每小时最多一次重复输出一条点名缺失键的 WARN。 |
+| `command_delivery_presence_read_errors_total` | 分发、核查暂扣指令和恢复滞留指令时读取在线状态出错的次数。持续出错可能导致指令未经在线状态检查就下发。两个调和器都会跳过状态未查明的设备。 |
+| `command_delivery_presence_gate_off_dispatches_total` | 因缺少服务密钥或 device-state 端点而跳过在线状态检查的分发尝试次数，在认领指令前计数。在线状态门接通时为零。关闭时，消息代理可能丢弃发往离线设备的已发布指令。[`SafetyGateDisabled`](./observability.md#safety-gates) 告警会因同一原因触发，command-delivery 也会每小时最多一次重复输出一条点名缺失键的 WARN。 |
 | `command_delivery_disabled_gate_errors_total` | 无法为某个分发批次读取已停用设备记录（该批次不分发），或无法从 device-management 同步该记录的次数。持续有速率表示指令被延迟，而不是丢失。 |
 | `command_delivery_disabled_gate_ready` | 仪表。本进程列出租户并读取每个租户的已停用设备后为 `1`，此前为 `0`。尚未在任何地方填充过记录的租户在其为 `0` 时不会被分发；若它卡在 `0` 且 `command_delivery_disabled_gate_errors_total` 上升，说明重启发生在 user-management 或 device-management 故障期间。 |
 | `command_delivery_disabled_gate_pending_tenants` | 仪表。本进程尚未读取其已停用设备记录的租户数；这些租户的指令在等待。已删除或不再出现在列表中的租户不再计入。 |
@@ -48,6 +48,7 @@ title: 指标参考
 | `command_delivery_gateway_responses_total` | 代理为其后设备发送的应答，按 `result` 区分：`recorded` 已记录；`refused` 命令已结束，或并非由此代理承载；`failed` 未能存储，会再次向代理询问。 |
 | `command_delivery_responses_refused_total` | 因发布的设备并不拥有其所指指令而被拒绝的设备响应。预期为零：要么某设备在替另一设备应答，要么分发把指令发给了错误的设备。 |
 | `command_delivery_stranded_observed_total` | 发现停留在 SENT 且没有结果的指令，其停留时间超过平台仍可能在重试的时长。 |
+| `command_delivery_stranded_recovered_total{disposition}` | 可能因 `TIMEOUT` 过期的滞留指令，按恢复后的状态统计。`PARKED` 表示设备唤醒时可以重试，`CANCELLED` 表示批次已取消，停止重试。设备可能已经执行了指令。 |
 | `command_response_lost_not_actionable_total` | 此消费者不予处理的死信指令响应，因为其原因表明平台拒绝写入该应答，而不是尝试后失败。没有任何内容被结算：没有需要记录的丢失结果，所指指令可能仍然有效。若某个无人预料的原因出现速率上升，值得关注，因为此门默认刻意关闭。 |
 | `command_response_lost_not_answerable_total` | 指令状态未变。指令不处于 SENT 或 PARKED 状态，设备或下发标识不匹配，或旧版死信缺少下发标识。响应仍可在死信中查看。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
@@ -77,10 +78,10 @@ title: 指标参考
 | `alarm_events_pending` | Gauge。已提交、等待 broker 确认的告警状态转换数，不包括隔离行。 |
 | `alarm_event_oldest_age_seconds` | Gauge。按 id 排序的最早待发送转换的等待秒数；队列为空时为零，表示通知的延迟。 |
 | `alarm_events_quarantined` | Gauge。无法解码或编码的已存储事件数。事件及错误保留在数据库中，在操作员修复前不会重试。 |
-| `callout_in_flight` | 此刻正在授权的设备认证标注请求。 |
-| `callout_refused_busy_total` | 因达到并发上限而以通用拒绝回应的设备认证标注请求。 |
+| `callout_in_flight` | 此刻正在授权的设备认证回调请求。 |
+| `callout_refused_busy_total` | 因达到并发上限而以通用拒绝回应的设备认证回调请求。 |
 | `config_reports_rejected_total{reason}` | device-management 拒绝的 [device-reports 主题](../guides/connecting-a-device.md#reserved-device-topics)消息：`malformed`（无法解码）、`throttled`（在单设备冷却期内的 sync）、`unattributable`（主题中没有租户或设备）、`unknown_device`、`unknown_revision`、`digest_mismatch`、`stale`（比已记录的更旧）`device_disabled`（设备已被[停用](../guides/device-credentials.md#disabling-a-device)）和 `replaced_unit`（更换硬件后，无法证明来自当前在役设备的 [eSIM 报告](../reference/device-protocol.md#esim-inventory)；每条也会以该设备的名义写入死信）。某一批设备持续产生此类拒绝，说明设备端存在缺陷。 |
-| `credential_misconfigured_total{path}` | 因存储的密钥永远无法匹配而被拒绝的设备凭据检查：未存储任何密钥，或其摘要由与本实例根密钥所派生的不同密钥生成（最可能是数据库被恢复到了错误的根密钥旁）。path="connect" 是 MQTT 认证标注，path="event" 是逐事件检查。错误密码不在此计数。 |
+| `credential_misconfigured_total{path}` | 因存储的密钥永远无法匹配而被拒绝的设备凭据检查：未存储任何密钥，或其摘要由与本实例根密钥所派生的不同密钥生成（最可能是数据库被恢复到了错误的根密钥旁）。path="connect" 是 MQTT 认证回调，path="event" 是逐事件检查。错误密码不在此计数。 |
 | `device_reports_dead_lettered_total` | 因无法理解或引用了设备没有的配置修订而写入死信流的设备消息。使用 `dcctl dead-letters` 查看。 |
 | `live_subscription_dropped_total{suffix}` | 计数器。因订阅者跟不上而被丢弃的实时值，按订阅所跟随的流区分。此处 `suffix` 为 `alarm-events`，对应 `alarmStream` 订阅。速度慢的查看者会丢失它来不及接收的实时值；已存储的内容不受影响，普通查询仍会返回同样的历史。来自单个查看者的稳定速率通常意味着某个控制台标签页或客户端卡住了，或网络链路较差。许多查看者同时出现，则说明该 Pod 过载。`event-management` 为其测量订阅导出同一指标（`suffix` 为 `resolved-events`），`event-processing` 为检测订阅导出（`derived-events`），各自使用自己的前缀。 |
 | `geofence_set_publish_failures_total` | 无法发布的地理围栏集清单：序列化错误、代理拒绝或传输故障。每一条都表示事件处理未被告知某次围栏编辑，因此该租户的包含判定沿用先前的围栏集，直到协调扫描将其修复。持续的非零速率表示围栏编辑没有到达检测引擎。 |
@@ -224,7 +225,7 @@ title: 指标参考
 | 指标 | 含义 |
 | --- | --- |
 | `orphan_sweep_deleted_total` | 计数器。清扫移除的设备状态行数，原因是其设备已不存在，或已用同一令牌重新创建。清除或删除设备之后立即出现一阵增长是预期的，删除设备期间保持非零的稳定速率也是正常的。若没有删除任何设备而速率持续上升，则是故障：有东西在删除设备却没有通知 device-state。每一轮的数量见清扫的日志行（`Orphan sweep reconciled device states`）。 |
-| `orphan_sweep_stamped_total` | 计数器。清扫为其所属设备打上其版本标记（incarnation）的设备状态行数，这样之后用同一令牌重新创建的设备就会被识别为另一台设备。每行只打一次标记，因此升级后最初几轮出现一阵增长是预期的（在记录该标记之前写入的行在此补上），随后回落为零。速率一直不稳定则值得检查。 |
+| `orphan_sweep_stamped_total` | 计数器。清扫时已写入所属设备实例标识（incarnation）的设备状态行数，这样之后用同一令牌重新创建的设备就会被识别为另一台设备。每行只打一次标记，因此升级后最初几轮出现一阵增长是预期的（在记录该标记之前写入的行在此补上），随后回落为零。速率一直不稳定则值得检查。 |
 
 无法连接 device-management 的一轮会跳过该租户剩余的分页，并在下一轮重试；这不会计入上述任何一个指标。该轮本身显示在[维护任务](./observability.md#maintenance-passes)所述的 `orphan_sweep` 序列中。
 
@@ -383,7 +384,7 @@ title: 指标参考
 | `mfa_verifications_total{method,result}` | 已检查的代码，按方式（`totp`、`recovery`）和结果统计：`ok`、`invalid`（错误）、`replay`（已使用过的正确代码）、`locked`（因锁定被拒绝）、`expired`（无法使用的质询）、`budget`（检查次数超出额度的请求）、`rate_limited` 和 `unavailable`（无法执行检查）。 |
 | `mfa_challenges_total` | 因等待代码而被挂起的密码登录。 |
 | `mfa_enrollments_total{result}` | 设置事件：`begun`、`confirmed`、用户自行 `disabled`、运维人员 `reset`。 |
-| `mfa_identity_locks_total` | 触发账号全局锁定的尝试。任何增长都意味着有人在使用某个账号的密码，却无法通过它的第二因素。由 `MfaIdentityLocked` 监视。 |
+| `mfa_identity_locks_total` | 登录或在会话中加强身份验证时触发账号级身份验证器锁定的尝试次数。请检查密码或会话是否被盗用。`MfaIdentityLocked` 监控此指标。 |
 
 这些指标统计各副本对实例签名密钥的跟随情况。每个 user-management Pod 每三十秒执行一次，以便一个 Pod 签发的令牌能在其他 Pod 上通过验证。
 
@@ -403,12 +404,12 @@ title: 指标参考
 | `update_desired_publish_failures_total` | 无法写入设备 desired 主题的更新分配、下载授权和取消消息。设备会在下次 sync 时获取该状态。 |
 | `update_download_bytes_total` | 向设备流式传输的制品字节数。 |
 | `update_download_grants_total{result}` | 设备申请的下载授权，按结果分类：`granted`，或未授予的原因（`unknown_assignment`、`superseded`、`finished`、`cancel_requested`、`artifact_unavailable`、`not_configured`、`error`）。 |
-| `update_downloads_total{result}` | 制品下载请求，按结果分类：`served`、`aborted`（客户端离开或传输中途无法读取对象），或在发送任何字节前被拒绝的原因（`capability_malformed`、`capability_invalid`、`capability_expired`、`stale`、`gone`、`range_not_satisfiable`、`busy`、`device_disabled`、`error`）。`capability_invalid` 速率上升说明有人在猜测。 |
-| `update_reports_rejected_total{reason}` | update-management 在应用前拒绝的设备消息：`malformed`、`unattributable`、`throttled` 和 `device_disabled`（设备已被停用）。 |
+| `update_downloads_total{result}` | 制品下载请求，按结果分类：`served`、`aborted`（客户端离开或传输中途无法读取对象），或在发送任何字节前被拒绝的原因（`capability_malformed`、`capability_invalid`、`capability_expired`、`stale`、`gone`、`range_not_satisfiable`、`busy`、`device_disabled`、`error`）。`capability_invalid` 速率上升可能是因为有人在猜测令牌，或把有效令牌用在了错误的制品上。 |
+| `update_reports_rejected_total{reason}` | update-management 在应用前拒绝的设备消息：`malformed`、`unattributable`、`throttled`（设备在冷却期内请求同步或超过该设备的下载请求限额）和 `device_disabled`（设备已被停用）。 |
 | `update_rollout_dispatches_total{result}` | 设备组发布对设备作出的决定：`dispatched`（已分配更新，或按其已有的同一制品分配计入），或 `skipped`（被分配规则拒绝：不存在、已停用、不兼容、正忙于另一项更新）。 |
 | `update_rollout_step_failures_total{stage}` | 留待下一轮处理的发布驱动失败：`step`（某个发布的步骤失败：数据库错误、制品上无法读取的兼容配置文档，或因 device-management 不可达、未为 update-management 配置而导致所有设备查询失败）或 `list`（查询运行中发布失败，因此没有任何发布被推进）。持续上升说明发布没有推进。 |
 | `update_rollout_transitions_total{to}` | 服务自行改变状态的发布：`completed`、`paused_failure_threshold` 或 `paused_artifact_not_assignable`（制品被停用或失去要求的签名）。 |
-| `update_reports_total{verdict,kind}` | 更新进度和清单报告，按 `kind`（`progress`、`inventory`）和更新状态机给出的结论分类：`APPLIED`，或未应用的原因（`DUPLICATE`、`STALE_ATTEMPT`、`DIGEST_MISMATCH`、`WRONG_COMPONENT`、`REGRESSION`、`UNCONFIRMED`、`NOT_CANCELLABLE`、`LATE`、`CONFLICT`、`INVALID_ATTEMPT`、`WRONG_KIND`、`UNKNOWN_ASSIGNMENT`）。某一批设备的未应用速率上升说明设备端存在缺陷；请按 `kind="progress"` 判断，因为没有任何分配的设备发送的清单报告，按设计会得到 `UNKNOWN_ASSIGNMENT` 或 `UNCONFIRMED`。 |
+| `update_reports_total{verdict,kind}` | 更新进度和清单报告，按 `kind`（`progress`、`inventory`）和更新状态机给出的结论分类：`APPLIED`，或未应用的原因（`DUPLICATE`、`STALE_ATTEMPT`、`DIGEST_MISMATCH`、`WRONG_COMPONENT`、`REGRESSION`、`UNCONFIRMED`、`NOT_CANCELLABLE`、`LATE`、`CONFLICT`、`INVALID_ATTEMPT`、`WRONG_KIND`、`UNKNOWN_ASSIGNMENT`）。`DUPLICATE` 是无害的重试。请查看设备群中哪些其他结果的速率在上升，排查设备端缺陷。请按 `kind="progress"` 判断，因为没有任何分配的设备发送的清单报告，按设计会得到 `UNKNOWN_ASSIGNMENT` 或 `UNCONFIRMED`。 |
 
 ## 自动化 {#automation}
 

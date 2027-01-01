@@ -143,7 +143,7 @@ Un fallo cambia cómo llegan los eventos a la plataforma, no lo que midió el di
 | Fallo | Ejemplo | Efecto |
 | --- | --- | --- |
 | `gap` | `gap: { device: boiler-1, from: 1h, for: 30m }` | Las muestras de la ventana se pierden para siempre. `metric` lo limita a una métrica. |
-| `offline` | `offline: { device: boiler-1, from: 1h, for: 30m }` | El dispositivo sigue muestreando sin conexión y sube lo almacenado al reconectar: las muestras conservan su hora y llegan juntas al final de la ventana, detrás de lecturas que ocurrieron después. |
+| `offline` | `offline: { device: boiler-1, from: 1h, for: 30m }` | El dispositivo sigue muestreando sin conexión y sube lo almacenado al reconectar: las muestras conservan su hora y llegan juntas al final de la ventana, de la más antigua a la más reciente, salvo que `reorder` cambie el orden. |
 | `duplicate` | `duplicate: { probability: 0.1 }` | Cada evento se entrega una segunda vez con esa probabilidad. |
 | `reorder` | `reorder: { probability: 0.2, maxDelay: 10m }` | Cada evento se retrasa un tiempo aleatorio de hasta `maxDelay` con esa probabilidad, de modo que llega detrás de eventos posteriores. |
 
@@ -219,10 +219,10 @@ Una evaluación es exacta con las reglas y honesta sobre lo que deja fuera.
 - **Reglas de geovalla.** Una regla que prueba la pertenencia a una geovalla se rechaza, porque los eventos no llevan posición.
 - **Métricas que ningún evento lleva.** Una regla que vigila una métrica que ningún evento del escenario informa solo puede quedarse en silencio; el resultado incluye una advertencia que la nombra.
 - **Comandos y conectores.** Una intención es lo que la regla pide. Si el comando existe en el dispositivo, o el conector existe en el tenant, se comprueba donde se envía la solicitud, no aquí.
-- **Límites.** Una evaluación admite como máximo 250 000 eventos y 256 reglas, y el cuerpo de la solicitud está limitado por el límite de cuerpo GraphQL de la instancia; un escenario que supere cualquiera de ellos se rechaza, con el motivo. Comparte el límite de concurrencia por tenant de la vista previa con historial, y la plataforma ejecuta solo unas pocas evaluaciones a la vez entre todos los tenants, así que las evaluaciones no pueden desplazar a la detección en vivo.
+- **Límites.** `dcctl test` admite hasta 100 000 eventos por evaluación. Si usas GraphQL directamente, puedes elevar el límite a 250 000. Cada evaluación admite hasta 256 reglas. También se aplica el límite de tamaño de las solicitudes GraphQL de la instancia. Si el escenario supera algún límite, la plataforma te indica cuál. Cada evaluación comparte el límite de concurrencia por tenant de la vista previa con historial, y la plataforma ejecuta solo unas pocas evaluaciones a la vez entre todos los tenants, así que las evaluaciones no pueden desplazar a la detección en vivo.
 
 ## Determinismo {#determinism}
 
-Los mismos archivos de escenario producen siempre los mismos eventos, y los mismos eventos producen siempre el mismo resultado. Toda decisión aleatoria sale de un generador sembrado por el `seed` del escenario y la identidad de lo que genera, de modo que añadir un dispositivo a un escenario no cambia lo que informa otro. La evaluación no lee ningún reloj: la caducidad de un comando se mide desde el instante de la transición que lo causó, no desde la hora en que ejecutaste la prueba.
+Los mismos archivos de escenario producen siempre los mismos eventos, y los mismos eventos producen siempre el mismo resultado. Si mantienes la misma `seed` y añades un dispositivo, se conservan los valores de `randomWalk` de los demás, pero puede cambiar a qué eventos afecta un fallo compartido de tipo `duplicate` o `reorder`. La evaluación no lee ningún reloj: la caducidad de un comando se mide desde el instante de la transición que lo causó, no desde la hora en que ejecutaste la prueba.
 
 Esa es la propiedad que hace que un fallo merezca atención. Una prueba que falla vuelve a fallar, del mismo modo, hasta que se arregla la regla o la expectativa, y un arreglo se demuestra con la misma ejecución en verde.

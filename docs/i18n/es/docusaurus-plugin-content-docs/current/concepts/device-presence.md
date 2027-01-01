@@ -79,7 +79,7 @@ La fuente de presencia se muestra allí donde cambia el significado de una lectu
 
 ## Por qué importa la distinción {#why-the-distinction-matters}
 
-La presencia inferida es cómoda pero lenta y ambigua. «Fuera de línea» solo significa «no ha hablado recientemente», lo que tarda en detectar una desconexión real y es ciego para dispositivos que reportan con un intervalo largo. La presencia afirmada es inmediata e inequívoca: una desconexión es una desconexión en el instante en que el transporte la reporta. Eso es lo que quieres para cualquier cosa sobre la que vayas a alarmar o actuar.
+La presencia inferida es cómoda pero lenta y ambigua. «Fuera de línea» solo significa «no ha hablado recientemente», lo que tarda en detectar una desconexión real y es ciego para dispositivos que reportan con un intervalo largo. La presencia afirmada usa señales del transporte. Con `infrastructure.nats.mqttFailClosed` activado, el receptor MQTT suele retener durante 30 segundos una desconexión por `Protocol Violation`. Si el dispositivo se reconecta en ese plazo, la nueva sesión prevalece sobre la desconexión.
 
 Como el modo es una marca explícita por dispositivo, un dispositivo en un transporte sin conexión conserva su comportamiento habitual de tiempo de espera, un dispositivo en un transporte consciente de la presencia obtiene la señal autoritativa, y ambos nunca interfieren entre sí.
 
@@ -190,7 +190,7 @@ Conviene tener prevista la consecuencia. Un inquilino apretado contra su techo t
 
 **Una degradación pasa por la misma puerta.** A un inquilino apretado contra su techo se le puede rechazar la reparación junto con la rotación que causa la presión. No se pierde nada, porque una liberación rechazada deja el dispositivo afirmado y la siguiente pasada lo vuelve a encontrar, pero la reparación no llega antes de lo que el techo permite.
 
-Esto se aplica a la toma MQTT del broker de la plataforma. Sparkplug cobra sus lecturas DATA contra el techo del inquilino, pero no las transiciones de presencia que afirman sus nacimientos y muertes. LwM2M usa su propio límite, configurado por separado.
+Esto se aplica a la toma MQTT del broker de la plataforma. Sparkplug contabiliza sus lecturas DATA para el límite de ingesta del inquilino, pero no las transiciones de presencia que afirman sus nacimientos y muertes. LwM2M usa su propio límite, configurado por separado.
 
 **La contrapresión es distinta.** Mientras la plataforma rechaza eventos nuevos (consulta
 [Contrapresión en la ruta de ingesta](../deployment/observability.md#ingest-backpressure)), las

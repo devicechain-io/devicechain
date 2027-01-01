@@ -24,10 +24,12 @@
 #
 # Environment (defaults match `dcctl bootstrap local guide`):
 #   GUIDE_INSTANCE=guide  GUIDE_KUBE_CONTEXT=kind-devicechain
-#   GUIDE_SIMS="acme:8090 widgets:8091"   name:control-port, one actor per sim. The hero sim
+#   GUIDE_SIMS="acme:8090 widgets:8091 campus:8092 site:8093"   name:control-port, one actor per sim. The hero sim
 #       (buildingpulse) is required; any other sim whose handshake does not exist is skipped
 #       with a note (the dashboards chapter needs widgets: `dcctl sim create widgets
-#       --manifest widgetlab --control-addr http://localhost:8091 -i guide`).
+#       --manifest widgetlab --control-addr http://localhost:8091 -i guide`). `campus`
+#       (campuspulse) and `site` (sitepulse) carry the flow diagram, heat map and trip playback.
+#   GUIDE_PLAY_DEVICES=site   the sitepulse sim that plays its own device plane, so its trucks move.
 #
 # Git Bash on Windows is the supported shell; it works unchanged on Linux/macOS.
 # Never prints the sim handshake: that file holds the sim identity's password.
@@ -39,7 +41,8 @@ root="$(cd "$here/../.." && pwd)"
 run="$here/.run"
 instance="${GUIDE_INSTANCE:-guide}"
 kctx="${GUIDE_KUBE_CONTEXT:-kind-devicechain}"
-sims="${GUIDE_SIMS:-acme:8090 widgets:8091}"
+sims="${GUIDE_SIMS:-acme:8090 widgets:8091 campus:8092 site:8093}"
+play="${GUIDE_PLAY_DEVICES-site}"
 mqtt_port="${GUIDE_MQTT_FORWARD:-}"
 sims_dir="${GUIDE_SIMS_DIR:-$HOME/.devicechain/sims}" # session.ts reads the same variable
 
@@ -175,7 +178,9 @@ up() {
         (cd "$root/backend/sims/dc-simulator" && go build -o "$run/dc-simulator$exe" .)
         built=1
       fi
-      start_bg "dc-simulator-$name" "$run/dc-simulator$exe" --handshake "$sims_dir/$name.json" --port "${entry##*:}"
+      local flags=()
+      [[ " $play " == *" $name "* ]] && flags=(--play-devices)
+      start_bg "dc-simulator-$name" "$run/dc-simulator$exe" --handshake "$sims_dir/$name.json" --port "${entry##*:}" ${flags[@]+"${flags[@]}"}
       for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do port_open "$control" && break; sleep 1; done
       port_open "$control" || {
         echo "dc-simulator[$name] did not come up on $control; see $run/dc-simulator-$name.log" >&2

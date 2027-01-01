@@ -12,7 +12,7 @@ DeviceChain 由基于共享核心库构建的无状态 Go 微服务组成。Kube
 |---|---|
 | `event-sources` | 入站设备传输。接收 JSON 事件和供[配置文件载荷解码器](../guides/payload-decoders.md)处理的原始载荷，执行每租户接入速率限制，并将消息发布到流水线。 |
 | `device-management` | 管理设备、设备类型、支持版本管理的设备配置文件、带类型的关系图、告警对象及其生命周期，以及事件解析（为每个事件附加设备和组织上下文）。 |
-| `event-processing` | 检测与动作。流式核心在事件重放时产生相同结果，对已解析事件评估检测规则：阈值、持续时间、重复、变化率、缺失、连接状态、窗口聚合和区域关联。随后派发自动动作：触发告警、发送命令和调用出站连接器。检测在此运行；它触发的告警对象仍由 `device-management` 管理，连接器投递交给 `outbound-connectors`。 |
+| `event-processing` | 检测与动作。流式核心对已解析事件评估检测规则：阈值、持续时间、重复、变化率、缺失、连接状态、窗口聚合、区域关联和穿越门（预览）。随后派发自动动作：触发告警、发送命令和调用出站连接器。检测在此运行；它触发的告警对象仍由 `device-management` 管理，连接器投递交给 `outbound-connectors`。 |
 | `event-management` | 将已解析事件持久化到 TimescaleDB，执行数据生命周期策略（压缩、保留、汇总），并通过 GraphQL 提供时序查询。 |
 | `device-state` | 每台设备的实时最新已知状态投影：在线状态和每项测量的当前读数。 |
 | `command-delivery` | 向设备持久化投递双向命令，跟踪每条命令的生命周期。它可以一次向一台设备发送，也可以将面向整个设备群的发送记录为单个批次。 |
@@ -20,7 +20,7 @@ DeviceChain 由基于共享核心库构建的无状态 Go 微服务组成。Kube
 | `notification-management` | 根据每租户策略，通过电子邮件（SMTP）、webhook、Slack、Teams 和 PagerDuty 将已触发的告警通知人员。策略按严重程度路由，也可以按设定间隔，对持续未确认、未解除的告警再次通知。参见[通知渠道](../guides/notification-channels.md)。 |
 | `user-management` | 管理全局身份、各租户成员关系、角色目录，以及 JWT 签发与验证。 |
 | `sparkplug-ingest` _（可选启用）_ | 有状态的 Sparkplug B 主机应用。它向各租户的客户 MQTT 代理建立*出站*连接，运行 Sparkplug 会话状态机，并将数据送入流水线，包括确定设备在线状态。同一时间由一个副本提供服务，通过带隔离保护的租约选举。参见 [Sparkplug B](./sparkplug.md)。 |
-| `lwm2m-ingest` _（可选启用）_ | 通过 DTLS 终止基于 CoAP/UDP 的 OMA LwM2M 连接。设备建立*入站*连接，通过经过认证的 DTLS PSK 身份识别。注册驱动在线状态，观测资源被解码为测量，读取、写入和执行（包括固件更新序列）通过命令路径完成。参见 [LwM2M](./lwm2m.md)。 |
+| `lwm2m-ingest` _（可选启用）_ | 通过 DTLS 终止基于 CoAP/UDP 的 OMA LwM2M 连接。设备建立*入站*连接，通过已认证的 DTLS PSK 身份或配置的 DTLS 客户端证书 SHA-256 指纹识别。使用证书时，你还要为设备注册该证书。注册驱动在线状态，观测资源被解码为测量，读取、写入和执行（包括固件更新序列）通过命令路径完成。参见 [LwM2M](./lwm2m.md)。 |
 | `ai-inference` _（可选启用）_ | 根据自然语言描述起草检测规则，并使用其他编写界面所用的*同一个*编译器进行验证。模型提出规则，编译器判断其是否有效。它绝不参与规则评估路径。参见 [AI 辅助编写](./ai-authoring.md)。 |
 | `outbound-connectors` _（可选启用）_ | 向外部系统投递出站动作：HTTP/webhook 调用，以及向消息代理和云队列（MQTT、Kafka、AWS SNS/SQS）执行 `publish`。它使用限定于租户、支持版本管理的连接器，凭据保存在密钥存储中。服务在独立进程中运行，因此缓慢或行为异常的外部系统不会影响检测流水线。参见[出站连接器](./outbound-connectors.md)。 |
 | `mcp` _（可选启用）_ | Model Context Protocol 服务器，使 AI 助手能够代表用户访问租户。它是 GraphQL API 上的一层轻量 OAuth 2.1 资源服务器，携带调用方自己的租户作用域令牌。它没有服务令牌，提供经过选择的读取工具，并在启用 mcp 区域的 `agentActuation.enabled` 后提供[预览提议工具](./mcp.md#agent-proposals)，以及引导助手完成常见多步骤任务的[技能](./mcp.md#skills)。由人在控制台批准，MCP 不执行任何操作。参见 [AI 访问（MCP）](./mcp.md)。 |

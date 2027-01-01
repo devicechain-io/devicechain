@@ -10134,8 +10134,9 @@ type Mutation {
     refused with AGENT_ONLY and acts through acknowledgeAlarm and clearAlarm instead. The
     tenant's agent policy decides, and a request it allows waits for people to approve it. In
     this preview, off by default, the final approval carries out the action as the approving
-    person in one transaction after asking the policy again. If an alarm was raised again or
-    policy now refuses, it ends REFUSED without effects. Execution is never automatic.
+    person in one transaction after asking the policy again. The proposal ends REFUSED
+    without effects if policy now refuses or an alarm was raised again, was acknowledged,
+    changed state or gained or lost a contributing rule. Execution is never automatic.
     A member limited to part of the tenant is refused.
     """
     proposeAlarmAction(
@@ -10159,9 +10160,9 @@ type Mutation {
     must be the one shown for the proposal. The approver must be a person (never an agent), hold
     the write the action needs, be in an approver role of the agent policy, and have verified a
     second factor recently enough (STEP_UP_REQUIRED otherwise). The final approval carries out
-    the action as that person, after asking the policy again. If an alarm was raised again, a
-    bulk change plans differently or policy now refuses, the proposal ends REFUSED and nothing
-    is done.
+    the action as that person, after asking the policy again. The proposal ends REFUSED
+    without effects if an alarm was raised again, was acknowledged, changed state or gained
+    or lost a contributing rule, if a bulk change plans differently or if policy now refuses.
     Earlier approvals are recorded. This preview is off by default and never automatic.
     """
     approveAgentProposal(

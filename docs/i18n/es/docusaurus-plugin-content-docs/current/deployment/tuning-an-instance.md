@@ -94,7 +94,7 @@ documento de configuración además de a los pods.
 
 ## Qué puedes ajustar {#tunable}
 
-Una superposición solo puede fijar los valores siguientes. Todo lo demás se rechaza.
+La tabla recoge los ajustes más habituales de la superposición. `dcctl` admite algunos más, por ejemplo `claimReadinessCensus.enabled`, `buildingsPreview.enabled` y `usageReports`. Rechaza cualquier ajuste que no admita.
 
 | Valores | Qué controlan |
 | --- | --- |
@@ -124,7 +124,7 @@ Una superposición solo puede fijar los valores siguientes. Todo lo demás se re
 | `delegatedAlarmAckPreview.enabled` | Si los miembros de un cliente pueden proponer [reconocimientos de alarmas](../reference/graphql-api.md) para que los apruebe una segunda persona (vista previa), desactivado por defecto. Actívalo en una actualización independiente cuando todos los pods de user-management y device-management ejecuten la v2.0 o posterior |
 | `outcomeIntentsPreview.enabled` | Las intenciones de resultado (vista previa) están desactivadas por defecto. Actívalas solo cuando todos los pods de automation y device-management ejecuten la v2.2 o posterior y estén activadas las intenciones que actúan. Necesitan el [área de automatización](./automation-area.md#enable), y cada tenant debe además [permitir la revisión](../guides/intents.md#intent-promotion-review). Después de desactivarlas, los permisos abiertos terminan en unos cinco minutos. Mantenlas desactivadas al menos ese tiempo antes de volver a activarlas. De lo contrario, una intención ya iniciada puede continuar sin una nueva revisión ni un nuevo inicio. Los cambios ya enviados aún pueden aplicarse. |
 | `instance.config.infrastructure.messaging.envelopes.resolved`, `.inbound`, `.inboundLingerMillis` | Si los eventos se escriben como envelopes, desactivado por defecto |
-| `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Las audiencias siempre se aplican. Deja enforcement sin definir o usa `enforce`; `v1.4` rechaza `observe`. `externalResources` enumera servidores externos. El chart deriva y controla las otras dos claves. |
+| `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Las audiencias siempre se aplican. Deja enforcement sin definir o usa `enforce`; `v1.4` rechaza `observe`. Si defines `unscopedClientCredentials` aquí, usa `observe`. `externalResources` enumera los servidores de recursos externos a la plataforma. El chart deriva `areaBaseUrl` y `mcpResources`. |
 | `instance.config.infrastructure.mcp.commandProposals` | FIJO, desactivado por defecto. Activa las propuestas de comandos de agentes (Preview). Actívelo en una actualización independiente una vez completado el despliegue de la versión: los pods de una versión anterior rechazan esta clave. Mientras esté desactivado, command-delivery rechaza las propuestas de comandos y las aprobaciones; el rechazo, la lectura, la caducidad y la ruta de desactivación de agentes siguen funcionando, y MCP ofrece `propose_command` solo mientras esté activado. |
 | `automationPackagesPreview.enabled` | Si se pueden exportar las reglas de alarma de un perfil publicado como archivo y aplicar ese archivo a otro perfil (vista previa), desactivado por defecto. Actívalo cuando todos los pods ejecuten una versión que lo incluya |
 | `gatewayConfigPreview.enabled` | Si device-management entrega la configuración de un dispositivo a través de la pasarela a la que está asignado (vista previa), desactivado por defecto. Mantenlo desactivado hasta que todos los pods y todos los agentes de borde que participen ejecuten una versión que lo incluya. Actívalo en una actualización independiente y, después, define `childConfiguration` en los agentes de borde. Activado, añade el flujo `gateway-desired`, que reserva 128 MiB de almacenamiento de JetStream en cada servidor del broker que tenga una réplica (16 MiB con `--compact`): la fila de 10 000 eventos por segundo de la [tabla de dimensionamiento](./observability.md) necesita entonces 23Gi. Si lo desactivas de nuevo, el flujo y su reserva permanecen |
@@ -237,7 +237,7 @@ de lecturas por segundo.
   1,9. Para que los puntos de control del almacén de eventos sigan el reloj, fija `max_wal_size` en
   al menos 1,9 × `checkpoint_timeout` (900 segundos por defecto) × la tasa de registro en bytes por
   segundo. Mide la tasa en tu propio almacén (`wal_bytes` de `pg_stat_wal`, en una ventana);
-  depende del ancho de fila y de los índices. Ejemplo de una prueba de rendimiento en GKE: con el límite predeterminado
+  depende del ancho de fila y de los índices. Ejemplo de una prueba de rendimiento en GKE: con un límite
   de 13 GiB, el almacén de eventos hizo puntos de control por reloj a 8.000 eventos MQTT por segundo
   (9,4 MB/s de registro), pero a 12.000 por segundo (15,3 MB/s) solicitó un punto de control en lugar
   de esperar al temporizador, porque 15 MB/s escriben unos 7 GB en menos de ocho minutos. MB/s aquí
@@ -279,7 +279,9 @@ kubectl -n <instance namespace> get pvc -w
 Si el pod de la base de datos ya estaba en bucle de reinicios
 por el disco lleno, elimina ese pod cuando su reclamación haya crecido para que reinicie sobre el
 sistema de archivos mayor. Entonces se almacenan los eventos retenidos y la acumulación detrás de
-ellos, y las alertas se resuelven al subir la fracción libre. Fija también `timescale_storage` al nuevo tamaño en la configuración OpenTofu de la instalación. El Cluster se aplica desde ese valor: la fusión de tres vías de Helm conserva un tamaño modificado a mano solo mientras el valor configurado no cambie, un valor configurado menor hace que el operador de la base de datos rechace la reducción y falle una aplicación directa (la propia `dcctl upgrade` conserva el tamaño actual del volumen y nunca lo reduce), y una reconstrucción de recuperación ante desastres vuelve al tamaño configurado.
+ellos, y las alertas se resuelven al subir la fracción libre. Fija también `timescale_storage` al nuevo tamaño en la configuración OpenTofu de la instalación. El Cluster se aplica desde ese valor: la fusión de tres vías de Helm conserva un tamaño modificado a mano solo mientras el valor configurado no cambie, un valor configurado menor hace que el operador de la base de datos rechace la reducción y falle una aplicación directa (la propia `dcctl upgrade` conserva el tamaño actual del volumen y nunca lo reduce), y una reconstrucción de recuperación ante desastres vuelve al tamaño configurado. Una StorageClass sin expansión no permite
+ampliar un volumen: las únicas salidas son acortar la retención (lo que libera espacio a medida que
+se eliminan chunks) o restaurar en un clúster más grande.
 
 ### Cuando el cambio de tamaño no llega a los volúmenes {#event-store-expand-pvc}
 
@@ -384,6 +386,9 @@ Una versión nueva puede renombrar un valor o endurecer lo que acepta. Una actua
 la superposición registrada contra la versión a la que se mueve, antes de cambiar nada, y se
 detiene nombrando la clave si ya no encaja. Corrígela con `--values <archivo-corregido>` o quítala
 con `--reset-values`.
+
+Si no se puede leer en absoluto la superposición registrada, una actualización sin ninguna de las dos
+opciones se detiene en lugar de ejecutarse sin ella; `--values` o `--reset-values` la sustituye.
 
 ## Qué hace aplicarla {#rollout}
 

@@ -57,7 +57,7 @@ cambiarla, haz clic en **Reemplazar** y escribe un valor nuevo; para quitarla, h
 credencial: siempre en AWS, y en Kafka cuando SASL está activado. Si cambias las URL del broker u otro
 destino de la credencial, elige **Reemplazar** y vuelve a proporcionar la credencial antes de guardar.
 
-Limitación conocida: la credencial que vuelves a proporcionar para un nuevo destino también se usa en la versión publicada actualmente hasta que publiques el nuevo borrador, así que publícalo cuanto antes.
+Si cambias el destino de la credencial y guardas el borrador, se interrumpe la entrega a través de la versión publicada. La plataforma reintenta las entregas fallidas. Publica cuanto antes o restablece el destino anterior y su credencial.
 
 La consola comprueba los campos obligatorios sobre la marcha, pero el servidor vuelve a comprobar
 toda la configuración al guardar y de nuevo cuando el conector envía. Cuando un conector envía, la plataforma rechaza
@@ -78,8 +78,8 @@ transporte, crea un conector nuevo.
 <GuideShot id="connector-config" alt="La pestaña Configuración del conector Facilities event broker: Nombre, Descripción, el Tipo MQTT de solo lectura, URLs de los brokers con una dirección mqtts en el puerto 8883, el Tema acme/building-ops/alarms y QoS en 2, exactamente una vez." />
 
 Edita los campos y haz clic en **Guardar borrador**. Mientras tengas cambios sin guardar, la consola
-muestra **Cambios sin guardar** junto al botón. Guardar solo cambia el borrador. Las reglas siguen
-publicando a través de la última versión publicada hasta que vuelvas a publicar.
+muestra **Cambios sin guardar** junto al botón. Las reglas siguen usando la última configuración publicada.
+Si el destino sigue siendo el mismo, reemplazar o borrar la credencial surte efecto en cuanto guardas.
 
 ## Versiones
 

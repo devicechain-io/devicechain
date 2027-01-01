@@ -35,7 +35,7 @@ What a schema cannot say:
 - **"Required" describes what a device must send, not everything the platform refuses at the door.** Most required fields are enforced, as the [rejection tables](#rejections) list. These are not:
   - `device` may be missing when a credential authenticates the event; the event is attributed to the credential's device.
   - A `NewRelationship` event with no `payload`, or with `relationshipType`, `targetType` or `target` missing, is accepted (HTTP `202`): each missing value reads as an empty string, and the event then fails at resolution and is dead-lettered with reason `ApiCallFailed`.
-  - In a command response, a missing `success` reads as `false` and settles the command as `FAILED`; a missing `commandToken` matches no command and is dead-lettered with reason `exhausted` after its retries.
+  - If you omit `success`, the platform reads it as `false`. If you omit `commandToken`, the response matches no command. See [Command responses](#rejections-command-responses).
 
 ## Versioning {#versioning}
 
@@ -89,7 +89,7 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 
 Wait until all replicas have upgraded, then reconnect and publish the snapshot directly over MQTT. A v1.18 reader acknowledges the message without recording inventory. Resend any report sent during rollout.
 
-The device publishes to `{instanceId}/{tenant}/device-reports/{deviceToken}`. This release refuses new hardware swaps through `replaceDevice`. The following rules apply to swaps that already completed. After such a swap, reports on the ordinary topic are refused with the reason `replaced_unit` until no session of the outgoing unit can still be open.
+The device publishes to `{instanceId}/{tenant}/device-reports/{deviceToken}`. You can use `replaceDevice` when the instance and tenant pass the readiness checks. After a swap, reports on the ordinary topic are refused with the reason `replaced_unit` until no session of the outgoing unit can still be open.
 
 - **Publish to the topic with the replacement ID.** Use the decimal `replacement.id` from the completed swap and publish eSIM reports to `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`, for example `dc/acme/device-reports/modem~42`. The broker grants that topic only to the unit's own sessions, so its first report is recorded at once, whatever the clocks say. Keep the latest replacement ID when you rotate credentials. Configuration and update reports are accepted on this topic too.
 - **Or keep the ordinary topic, which counts again 13 hours after the replacement.** A report published after that is recorded, if the broker can show when it was published. A QoS 2 publish cannot show this, because a later session with the same client ID can release it, so QoS 2 reports on the ordinary topic are always refused after a replacement: publish at QoS 0 or 1, or use the topic with the ID. Firmware that reports only when its inventory changes may have sent its one report inside those 13 hours: have it report again afterwards, or use the topic with the ID.
@@ -113,7 +113,7 @@ Send one JSON object of at most 4096 bytes. Use the exact keys and case shown, w
 
 - Include at least one identifier as a string. An EID has 32 decimal digits whose last two are check digits (the whole number leaves 1 when divided by 97). An ICCID has 18–20 decimal digits including the Luhn check digit. A shorter ICCID may be padded on the right with `F` or `f` to 20 characters. The platform removes the padding.
 - Both labels are optional strings of 1–128 characters without surrounding whitespace or NUL, and with fewer than 18 numeric characters of any script (Arabic-Indic digits count, not only 0–9). Omit unknown fields instead of sending empty strings or `null`.
-- The broker append time orders snapshots. Only a strictly newer snapshot replaces the previous one, clearing omitted fields; one stamped at the same microsecond as the stored snapshot loses, so the first to arrive is kept. A snapshot stamped more than five minutes ahead of the platform's clock is refused and dead-lettered, so keep the broker and the platform on the same time source. An identifier already held by another device in the tenant is refused. Reporting inventory never changes the active profile.
+- The first device report on the topic with the replacement ID replaces any snapshot an operator entered, even if the report is older. If its timestamp is more than five minutes ahead, the platform uses database time. For all other reports, the broker append time orders snapshots. Only a strictly newer snapshot replaces the previous one, clearing omitted fields; one stamped at the same microsecond as the stored snapshot loses, so the first to arrive is kept. A snapshot stamped more than five minutes ahead of the platform's clock is refused and dead-lettered, so keep the broker and the platform on the same time source. An identifier already held by another device in the tenant is refused. Reporting inventory never changes the active profile.
 
 ## Device event {#device-event}
 
@@ -131,11 +131,11 @@ One JSON object per MQTT message or HTTP request. One message is one event.
 | `credentialId` | string | HTTP: see below. MQTT: never | For `ACCESS_TOKEN`, the token itself. For `MQTT_BASIC`, the username, without the `{tenant}:` prefix the MQTT connection uses. | `"5f98…98b2"` |
 | `credentialSecret` | string | HTTP, `MQTT_BASIC` only. MQTT: never | The `MQTT_BASIC` password. | |
 
-¹ Send `device` on every event. Strictly, the platform tolerates its absence when a credential authenticates the event, and then attributes the event to the credential's device.
+¹ Include `device` on direct MQTT events and on the HTTPS client certificate endpoint. On the ordinary HTTP endpoint you can omit it if a credential in the body identifies the device.
 
 **The credential, over MQTT.** Do not send one. On the platform's MQTT broker the device is authenticated when it connects, and the topic names the device, so `credentialType`, `credentialId` and `credentialSecret` must be absent: an event that carries any of them is refused (see the [rejection table](#rejections-at-the-door)). Treat the credential of a device that did so as exposed and rotate it. A broker you operate yourself and connect as an external MQTT source does not authenticate devices for the platform, so events from it still carry the credential, as over HTTP.
 
-**The credential, over HTTP.** The default device-authentication mode is `required`: an event with no credential is refused (see the [rejection table](#rejections)). Omit the credential only on an instance configured as `optional` or `disabled`. A credential is read only when both `credentialType` and a non-empty `credentialId` are present. See [Device credentials](../guides/device-credentials.md).
+**The credential, over HTTP.** On the HTTPS client certificate endpoint, send `device` and leave all credential fields out of the body. On the ordinary endpoint, the default device-authentication mode is `required`: an event with no credential is refused (see the [rejection table](#rejections)). Omit the credential only on an instance configured as `optional` or `disabled`. The platform reads a credential only when both `credentialType` and a non-empty `credentialId` are present. See [Device credentials](../guides/device-credentials.md).
 
 **Timestamps.** Every `occurredTime`, on the envelope or on an entry, is RFC 3339. The platform refuses one that is not, one that is `0001-01-01T00:00:00Z` (reserved to mean "no time was reported"), and one more than **366 days** before the platform received the message. A time far ahead of the platform's clock is stored at a ceiling rather than refused; see [Clocks that run ahead](../guides/connecting-a-device.md#clocks-that-run-ahead).
 
@@ -235,7 +235,7 @@ MQTT cannot answer a device, so a payload the platform cannot carry is recorded 
 | The payload is over a limit the decoder's input allows | Routed to `failed-decode` | `total_msg_failed_decode`; `device_uplink_messages_total` with `result="too_large"` |
 | Tenant is over its ingest ceiling, by messages or by readings | Acknowledged, then **dropped** | `total_msg_rate_limited`, `total_msg_reading_limited` |
 | device-management cannot be asked, or the pipeline is applying backpressure | Not refused: it waits in the capture stream and is offered again | `result="plan_unavailable"` or `"backpressure"` |
-| The decoder runs and fails (a refused output, `missing_input`) | Recorded on `failed-events` as `DECODE_FAILED`, with the decoder's own health and samples in the console | the decoder's health in the console |
+| The decoder runs and fails (a refused output, `missing_input`) | Recorded as `DECODE_FAILED` on `failed-events` until the device type reaches its recording limit. Further failures count as suppressed until capacity is available. | the decoder's health in the console |
 | Decoded | The events the decoder produces are stored | `result="accepted"` |
 
 :::caution Turn it on after the upgrade, not during it
@@ -271,7 +271,7 @@ What a device publishes on its `command-responses` topic to settle a command. Th
 | --- | --- | --- | --- | --- |
 | `commandToken` | string | yes | The `token` of the delivery being answered: the command's token, not the device's. | `"6f1c0f8e-…"` |
 | `dispatchNonce` | string | yes | The `dispatchNonce` of the delivery being answered. | `"0f6f4a2c-…"` |
-| `success` | boolean | yes | `true` settles the command as `SUCCESSFUL`, `false` as `FAILED`. Omitted, it reads as `false`. | `true` |
+| `success` | boolean | yes | `true` gives `SUCCESSFUL`. With `false` or no `success`, check `reach` below to distinguish `FAILED` from `TIMEOUT`. | `true` |
 | `payload` | any JSON value | no | The command's result data, stored with the command and returned by the API. A string is stored as its text; an object, array, number or boolean is stored as that JSON value, exactly as sent, so a device can return structured data directly. Omitted or `null`, the command has no response payload. | `"rebooting in 5s"` or `{"level":3}` |
 | `error` | string | no | Why the command failed. Stored only when `success` is `false`; ignored when it is `true`. | `"actuator jammed"` |
 | `reach` | string | no | For a gateway or protocol adapter that answers on a device's behalf; a device reporting its own outcome omits it. Read only when `success` is `false`. `"UNANSWERED"`: the command was put on the wire and nothing came back, so it settles as `TIMEOUT`. `"UNSENT"`: the adapter refused it before it reached the device, so it settles as `FAILED` and is recorded as never delivered. Omitted, a failure is the device's own answer. An unrecognised value is treated as `"UNANSWERED"`. | `"UNANSWERED"` |
@@ -410,17 +410,19 @@ What happens to a message the platform does not accept depends on where it is re
 
 ### At the door {#rejections-at-the-door}
 
-Checked by `event-sources` when the message is received and decoded.
+Checked by `event-sources` when the message is received and decoded. On the ordinary HTTP endpoint, you get
+`401` when the check confirms an unknown tenant or rejects the credential. If the check is
+unavailable or rate-limited, you may get `202` and the event can still fail later.
 
 | Condition | HTTP | MQTT | Where an operator sees it |
 | --- | --- | --- | --- |
 | Instance id in the path or topic is not this instance's | `404` | The broker refuses the publish: the device is not authorized for that topic | — |
 | Tenant in the path is not a valid token | `400` | The broker refuses the publish | — |
-| The tenant in the path does not exist | `401`, the same answer as a bad credential | The broker refuses the connection | `total_http_ingest_refused`, `reason="unknown_tenant"` |
-| The credential in the body will not authenticate: unknown, expired, the wrong secret, another device's, or missing where the instance requires one | `401`, always `{"error":"unauthorized"}` | Judged at the broker when the device connects | `total_http_ingest_refused`, `reason="bad_credential"` |
+| The tenant in the path does not exist | `401` if confirmed, the same answer as a bad credential | The broker refuses the connection | `total_http_ingest_refused`, `reason="unknown_tenant"` |
+| The credential in the body will not authenticate: unknown, expired, the wrong secret, another device's, or missing where the instance requires one | On a confirmed refusal, `401` with `{"error":"unauthorized"}` | Judged at the broker when the device connects | `total_http_ingest_refused`, `reason="bad_credential"` |
 | Tenant is over its ingest ceiling, by messages or by readings | `429` with `Retry-After: 1` | Acknowledged, then **dropped** | `total_msg_rate_limited`, `total_msg_reading_limited` |
 | Body cannot be read, or is over 1 MiB | `400` | — | — |
-| Body does not decode: not JSON, an unknown or platform-only `eventType` (`StateChange`, `CommandInvocation`, `CommandResponse`), a value of the wrong JSON type, no entries, an empty entry, a missing or out-of-range location field, an alert with no `type` or with a `level` over 2147483647 | `400`, with the reason and a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) to the value in the body | Acknowledged, then routed to the `failed-decode` stream | `total_msg_failed_decode` |
+| Body does not decode: not JSON, an unknown or platform-only `eventType` (`StateChange`, `CommandInvocation`, `CommandResponse`), a value of the wrong JSON type, no entries, an empty entry, a missing or out-of-range location field, an alert with no `type` or with a `level` over 2147483647 | `400` with plain text for malformed JSON. For valid JSON, `400` with the reason and a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) to the value in the body | Acknowledged, then routed to the `failed-decode` stream | `total_msg_failed_decode` |
 | A timestamp that is not RFC 3339, is `0001-01-01T00:00:00Z`, or is more than 366 days old | `400`, naming the field | Routed to `failed-decode` | `total_msg_failed_decode`, `total_msg_invalid_event_time` |
 | More than 256 readings | `400`, naming the count and the limit | Routed to `failed-decode` | `total_msg_failed_decode`, `total_msg_too_many_readings` |
 | The body's `device` is not the device in the topic | — | Routed to `failed-decode` | `total_msg_failed_decode` |
@@ -434,7 +436,7 @@ A `400` is terminal: the same request gets the same answer. A refusal at the doo
 
 ### After acceptance {#rejections-after-acceptance}
 
-An accepted event (`202`, or captured by the broker) is then resolved by `device-management`, which authenticates the device and attaches the event to it. These refusals are the same on both transports, and no device is told of them. The event is retried, then recorded on the `failed-events` stream with one of these reasons:
+An accepted event (`202`, or captured by the broker) is then resolved by `device-management`, which authenticates the device and attaches the event to it. These refusals are the same on both transports, and no device is told of them. When the platform writes a refusal to `failed-events`, look for one of these reasons.
 
 | Reason | Cause |
 | --- | --- |
@@ -444,20 +446,25 @@ An accepted event (`202`, or captured by the broker) is then resolved by `device
 | `ApiCallFailed` | A lookup or write the resolution needed failed, including a [`NewRelationship`](#new-relationship-payload) the platform could not create. |
 | `NotGatewayChild` | A gateway published for a device that is not assigned to it, or that does not exist, or the gateway is disabled. Not retried: it is recorded on the first delivery. |
 
-A refused event is retried until its fifth delivery, so a device registered or a database restored in the meantime still gets its event stored. Events too old to store, gateway refusals and device-authored ownership or containment relationships are recorded on their first delivery without retries.
+The platform tries up to five deliveries for temporary failures. If you register the device
+or restore the database in time, the event can still be stored. Events too old to store,
+gateway refusals and tracked or containment relationships created by devices go straight to
+`failed-events`. The same applies to mismatched integration aliases, events from a previous
+device generation and decoder failures. The platform counts and discards telemetry from disabled
+devices and decoder failures over the recording limit. Neither leaves a `failed-events` record.
 
 ### Command responses {#rejections-command-responses}
 
-A command response is never answered, on any transport. What happens to it:
+MQTT sends no application reply to a command response. HTTP pull returns `204` when it records your response and an error status if it refuses it. The table covers MQTT.
 
 | Response | Outcome |
 | --- | --- |
-| Matches a command the device owns, with the `dispatchNonce` of its current dispatch | The command is settled `SUCCESSFUL` or `FAILED`. |
+| Matches a command the device owns, with the `dispatchNonce` of its current dispatch | `SUCCESSFUL` on success. On failure, check `reach`. An unknown value or `"UNANSWERED"` gives `TIMEOUT`. Other failures give `FAILED`. |
 | Answers a command that is already finished | Ignored; the command keeps its outcome. |
 | Not decodable: not JSON, or a field of the wrong type, such as a quoted `success` | Not settled; recorded on the `dead-letters` stream with reason `unprocessable`, naming the responding device. The command stays `SENT` until it times out, unless the device answers again correctly. |
 | No `dispatchNonce` | Not settled; recorded on the `dead-letters` stream with reason `unprocessable`. |
 | A `dispatchNonce` from a dispatch the command has moved off | Not settled; dead-lettered with reason `unprocessable`. |
-| A `commandToken` that matches no command (most often the device's own token sent by mistake) | Retried until the fifth delivery, then dead-lettered with reason `exhausted`. |
+| A `commandToken` that matches no command (most often the device's own token sent by mistake) | After five deliveries the response goes to `dead-letters`. The reason is `exhausted` if `dispatchNonce` is 1–16,384 bytes long. If it is missing, empty or too long, the reason is `unprocessable`. |
 | A command that belongs to a different device | Refused: logged and counted, not recorded against the command and not dead-lettered. |
 
-A command nobody answers stays `SENT` until its expiry turns it into `TIMEOUT`. See [Why the nonce is required](../guides/connecting-a-device.md#why-the-nonce-is-required).
+An MQTT command still in `SENT` at expiry becomes `TIMEOUT`. With HTTP pull, acknowledging a `ONEWAY` command marks it `SUCCESSFUL`. See [Why the nonce is required](../guides/connecting-a-device.md#why-the-nonce-is-required).

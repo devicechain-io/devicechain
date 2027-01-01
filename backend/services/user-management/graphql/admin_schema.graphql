@@ -1189,8 +1189,9 @@ input AdminOAuthClientCreateRequest {
     redirectUris: [String!]!
     """
     The scopes the client may request; at least one and at most 16, each at most 64
-    characters. Supported scopes are `read-only` and `location`. A longer list or entry is
-    refused with error code LIMIT_EXCEEDED.
+    characters. Supported scopes include `read-only`, `location` and `intents`. When agent actions
+    are enabled on the instance, clients may also request scopes such as `act:alarms` to propose
+    actions for human approval. A longer list or entry is refused with error code LIMIT_EXCEEDED.
     """
     scopes: [String!]!
     """

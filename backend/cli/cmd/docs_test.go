@@ -171,6 +171,43 @@ func TestCommittedReferenceIsCurrent(t *testing.T) {
 	}
 }
 
+func TestOperatorReferenceHelp(t *testing.T) {
+	body, err := renderReferenceBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(string(body)), " ")
+	for _, want := range []string{
+		"can create a new configuration revision",
+		"dcctl install local --mqtt-gateway", "Omit --mqtt-host with none",
+		"dc_observer, which this command omits", "Only areas with broker logins",
+		"instance-specific subject and stream names", "newest pod's log",
+		"Reserved OTA assignments can still post", "does not check for token reuse",
+		"DISPATCHED or ABORTED config.set", "even with the same value",
+		"The work may have succeeded",
+		"this run created the material file", "caps the base wait at 5 minutes",
+		"Registration uses HTTPS unless you set --insecure-plaintext",
+		"grants from the migration Job", "intent-event cursor key", "NOLOGIN or already be gone",
+		"0, or 1 with --expect-fail", "not-retained migration does not affect", "config-wiring can pass", "Later read failures",
+		"create a database login and store its password", "Only automation can be disabled",
+		"When available, it also shows the device token",
+		"Upgrade and AreaChange (Preview)", "cannot run Bootstrap, even with approval",
+		"0 when the dry run succeeds", "exactly three keys: plan (plan digest)",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("operator help is missing %q", want)
+		}
+	}
+	for _, c := range []*cobra.Command{enableAreaCmd, disableAreaCmd} {
+		usage := c.Flags().Lookup("escrow-file").Usage
+		for _, want := range []string{"recorded path, otherwise", "verify the key inside or create a missing file"} {
+			if !strings.Contains(usage, want) {
+				t.Errorf("%s --escrow-file is missing %q", c.Name(), want)
+			}
+		}
+	}
+}
+
 func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
 	pages, err := renderReferencePages()
 	if err != nil {
@@ -185,6 +222,7 @@ func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
 		"es": {
 			"Si el CRD se creó con almacenamiento `v1`, el punto de control que registra `dcctl install` ya aporta esa prueba.",
 			"Contexto de kubeconfig del clúster que se reescribirá (obligatorio)",
+			"aunque apruebes la versión", "exactamente tres claves",
 			"Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo",
 			"Tipo de cambio: config.set, o facets.set (vista previa) (obligatorio)",
 			"el resultado puede omitir esos eventos incluso si `complete=true`",
@@ -192,6 +230,7 @@ func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
 		"zh-CN": {
 			"如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
 			"要重写的集群的 kubeconfig 上下文（必填）",
+			"即使你批准了发行版本", "必须正好包含三个键",
 			"使用 `--kind facets.set` 时，请提供已声明的设备分面键",
 			"变更类型：config.set，或 facets.set（预览）（必填）",
 			"即使 `complete=true`，结果仍可能遗漏这些事件",

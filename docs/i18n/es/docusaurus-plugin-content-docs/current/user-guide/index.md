@@ -4,9 +4,9 @@ title: Guía del usuario
 
 # Guía del usuario
 
-Esta guía recorre la consola web de DeviceChain, pantalla por pantalla, en el orden en que la
-presenta la propia navegación de la consola. Cada capítulo explica para qué sirve una pantalla,
-cuándo usarla y qué esperar, y se ilustra con capturas de la consola tal como se distribuye.
+Esta guía recorre la consola web de DeviceChain, pantalla por pantalla. Cada capítulo explica
+para qué sirve una pantalla, cuándo usarla y qué esperar, y se ilustra con capturas de la
+consola tal como se distribuye.
 
 Esta es la guía para trabajar **en la consola**. Para las tareas que se hacen mediante la API o
 del lado del dispositivo, como conectar un dispositivo o enviar un comando desde código, consulta

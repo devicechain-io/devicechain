@@ -219,7 +219,7 @@ las guarda el historial de tu shell.
 
 La revisión se abre con **Back** seleccionado, y las teclas pulsadas antes de que se haya
 estabilizado se ignoran. **Approve and install** pregunta entonces una vez más, *Install this plan
-now?* Solo `y` responde que sí, y solo cuando la pregunta lleva un momento en pantalla; `n`, Esc o
+now?* Tanto `y` como `Y` confirman solo cuando la pregunta lleva un momento en pantalla; `n`, `N`, Esc o
 Enter vuelven a la revisión. `y` no es una acción en ninguna pantalla anterior, así que un Enter de más, o una
 tecla pulsada mientras el terminal aún mostraba una pantalla anterior, nunca puede aprobar la
 instalación.
@@ -447,8 +447,8 @@ es una acción en ninguna pantalla anterior.
 `dcctl setup local` es solo guiado. Necesita que stdin, stdout y stderr sean un terminal
 interactivo (no CI, no `TERM=dumb`), y no tiene `--yes`. Sin un terminal no cambia nada y sale con
 2, indicando los dos comandos que se deben ejecutar en su lugar. Sus opciones (`--kube-context`,
-`--cluster`, `--compact`, `--ha`, `--no-splash`) solo fijan dónde empiezan las pantallas; cada una
-se puede cambiar en ellas. `--expose-lan` no aparece en las pantallas: publica los puertos del
+`--cluster`, `--compact`, `--ha`) fijan valores iniciales que puedes cambiar en pantalla.
+`--no-splash` omite el logotipo inicial. `--expose-lan` no aparece en las pantallas: publica los puertos del
 clúster local en todas las interfaces del host en lugar de solo en 127.0.0.1, y como kind fija los
 puertos de un clúster al crearlo, la opción solo se aplica cuando setup crea el clúster.
 
@@ -490,7 +490,7 @@ una consola no le da a dcctl una consola en la que dibujar, así que usa la sali
 **Una tecla que pulsé no hizo nada.** El pie de cada pantalla enumera las teclas que funcionan en
 ella, y `?` o F1 abre su ayuda. Una pantalla que pone algo en marcha, como la revisión, ignora las
 teclas pulsadas antes de haberse estabilizado; espera un momento y vuelve a pulsar la tecla. Las
-aprobaciones solo se confirman con `y`.
+aprobaciones se confirman con `y` o `Y`.
 
 **El terminal se ve mal después de salir dcctl.** dcctl restaura el terminal en cada salida,
 incluidos Ctrl+C y los errores. Si aun así un terminal queda en un estado extraño, por ejemplo

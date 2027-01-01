@@ -72,7 +72,7 @@ export const tankLevelWidget = defineWidget({
 | `constraints` | 可选，跨多个选项的规则，例如 `greater-than`。 |
 | `defaults` | 新添加组件的初始选项。 |
 | `interactions` | 组件请求的宿主回调。 |
-| `freshness` | 可选，设为 `true` 即启用。仅限 `measurement` 通道：框架会显示组件最新样本的时间间隔。若组件还声明了数值选项 `staleAfterSeconds`，超过该时长的数值会变灰并标记为过期。没有该选项时只显示时间间隔，不会标记任何内容为过期。只显示单个数值的组件应通过 `<WidgetFrame sampleTime={sample?.occurredTime ?? null}>` 传入该样本的时间，使时间间隔对应屏幕上的数值，而不是最后到达的测量值。 |
+| `freshness` | 可选，设为 `true` 即启用。仅限 `measurement` 通道：框架会显示组件最新样本距今多久。若组件还声明了数值选项 `staleAfterSeconds`，超过该时长的数值会变灰并标记为过期。没有该选项时只显示距今时长，不会标记任何内容为过期。只显示单个数值的组件应通过 `<WidgetFrame sampleTime={sample?.occurredTime ?? null}>` 传入该样本的时间，使显示的时长对应屏幕上的数值，而不是最后到达的测量值。 |
 | `layout` | 可选的尺寸限制，以网格单元计。参见[尺寸](#size)。 |
 
 ### 通道与绑定策略 {#channels-and-binding-policy}
@@ -145,6 +145,7 @@ options: {
 | `command-vocabulary` | 从所绑定设备的命令中选择一个，并一起写入其键、标签和参数。 |
 | `slot-target` | 从仪表板的槽位中选择一个。 |
 | `device-type` | 从租户目录中选择一个设备类型并保存其令牌。可用于字符串选项或列表项的字符串字段。 |
+| `building-token` | （预览）选择一座建筑并保存其令牌。可用于字符串选项。 |
 | `basemap` | 标记栅格地图瓦片源及其署名。 |
 
 控制台未实现的控件（包括所有带命名空间的控件）使用通用字段。若要为你的选项提供专属的编辑体验，请提供一个编辑器。
@@ -224,7 +225,7 @@ layout: {
 
 `useWidgetTimeRange()` 返回时间范围：`spanSeconds`、`paused`，以及暂停时的 `pausedAt`。组件在看板之外渲染时它为 `undefined`，因此请处理这种情况，而不要假定为一小时。`withinSpan(samples, spanSeconds, end)` 会丢弃早于跨度的样本。看板暂停时，宿主会把除 `control` 以外的所有数据通道保持在屏幕上的快照，因此你的组件无需自行实现暂停逻辑。
 
-看板也可以显示固定的起止窗口。此时组件读到的时间范围看起来像一个被冻结的滚动范围：`paused` 为 `true`，`pausedAt` 是窗口的结束时间，`spanSeconds` 是窗口长度，因此只理解滚动范围的组件会准确绘制该窗口（实时数据流已经关闭），无需任何修改。想要表明“固定窗口”的组件可以读取可选字段 `absolute`（`fromMs` 与 `toMs`，纪元毫秒），它仅在此情形下存在。
+看板也可以显示固定的起止窗口。此时组件读到的时间范围看起来像一个被冻结的滚动范围：`paused` 为 `true`，`pausedAt` 是窗口的结束时间，`spanSeconds` 是窗口长度，因此只理解滚动范围的组件会准确绘制该窗口（已经脱离实时数据的末端），无需任何修改。想要表明“固定窗口”的组件可以读取可选字段 `absolute`（`fromMs` 与 `toMs`，纪元毫秒），它仅在此情形下存在。
 
 不指定精度时，`formatValue(value)` 最多显示 3 位小数；小于 1 的数值保留 4 位有效数字。传入精度可固定小数位数。
 
@@ -251,9 +252,9 @@ layout: {
 
 ## 在小部件实验室中试用 {#widget-lab}
 
-在源码检出中，从 `frontend/` 运行 `npm run widget-lab` 会打开一个本地试验台，它通过与宿主相同的注册路径加载您的小部件：密封的注册表、仪表板解析器和仪表板渲染器。它会以最小、默认和最大尺寸预览小部件（限制来自您的 `layout` 块，自定义尺寸会被限制在其范围内），并排显示深色和浅色主题（各有独立的主题根），还有示例数据、空、加载中、不可用和错误等状态。注册表拒绝的描述符会连同全部问题一并列出，并且不会据此渲染任何内容。
+在源码检出中，从 `frontend/` 运行 `npm run widget-lab` 会打开一个本地试验台，它通过与宿主相同的注册路径加载你的小部件：密封的注册表、仪表板解析器和仪表板渲染器。它会以最小、默认和最大尺寸预览小部件（限制来自你的 `layout` 块，自定义尺寸会被限制在其范围内），并排显示深色和浅色主题（各有独立的主题根），还有示例数据、空、加载中、不可用和错误等状态。注册表拒绝的描述符会连同全部问题一并列出，并且不会据此渲染任何内容。
 
-使用 `WIDGET_LAB_ENTRY=path/to/entry.ts npm run widget-lab` 让实验室加载您的包，其中入口导出 `widgets`，即 `defineWidget` 返回的值。若要检查构建后的包是否按发布形态工作，请运行 `hack/widget-package-proof.sh all`，它会针对打包的 SDK tarball 构建示例。
+使用 `WIDGET_LAB_ENTRY=path/to/entry.ts npm run widget-lab` 让实验室加载你的包，其中入口导出 `widgets`，即 `defineWidget` 返回的值。若要检查构建后的包是否按发布形态工作，请运行 `hack/widget-package-proof.sh all`，它会针对打包的 SDK tarball 构建示例。
 
 ## 下一步 {#next}
 

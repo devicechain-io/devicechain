@@ -29,8 +29,8 @@ Click **New notification policy**. The form asks for:
 - **Name** and **Description**.
 - **Enabled**: a disabled policy sends nothing, and drops any notifications it was holding for
   quiet hours.
-- **Throttle (seconds)**: the minimum time between notifications about the same alarm. Leave it
-  blank for no throttle.
+- **Throttle (seconds)**: the minimum time between notifications about the same alarm. If the alarm's
+  severity increases, this limit does not apply. Leave it blank for no throttle.
 - **Escalate after (seconds)** and **Max escalations**: how long an unacknowledged alarm waits
   before it is notified again, and how many times. See
   [Throttling and escalation](/guides/notification-channels#throttling-and-escalation).

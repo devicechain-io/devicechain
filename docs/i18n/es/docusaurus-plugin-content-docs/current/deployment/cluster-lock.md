@@ -44,13 +44,13 @@ aleatorio: `alice@build-01/48213/…`. Los tres primeros puedes ir a comprobarlo
 evita que una segunda ejecución del mismo usuario en la misma máquina se confunda con la
 primera.
 
-### Qué comandos se niegan y cuáles avisan {#refuse-or-warn}
+### Cómo gestionan el bloqueo los comandos {#refuse-or-warn}
 
 | Comando | Si el clúster está reclamado por otra persona |
 |---|---|
 | `dcctl install` | Se niega, antes de tocar el operador o los requisitos previos del clúster. |
 | `dcctl bootstrap` | Se niega, en su segundo paso, antes de tocar la infraestructura o el chart. |
-| `dcctl destroy` | Avisa y continúa: *«pero si esa ejecución está viva, esto peleará con ella»*. |
+| `dcctl destroy` | Se detiene antes de eliminar nada. |
 | `dcctl upgrade` | Se niega, antes de escribir nada, y nombra la ejecución que tiene el bloqueo. |
 | `dcctl bootstrap --dry-run` | No toma ningún bloqueo, e informa de la reclamación que *se habría* encontrado. |
 
@@ -67,20 +67,21 @@ toma el mismo bloqueo, el operador no puede cambiar bajo una actualización que 
 Consulta [Versiones y actualizaciones](./releases-and-upgrades.md#rolling-upgrades).
 
 Una ejecución que fue terminada deja el bloqueo atrás: tómalo con
-[`dcctl instances reclaim`](#reclaim), que espera la duración de un lease y te pide que escribas
-de vuelta el titular. Una ejecución que sigue viva lo sigue renovando y no se puede reclamar:
-detén antes ese proceso.
+[`dcctl instances reclaim`](#reclaim). Confirma primero que el proceso se haya detenido. Escribe
+la identidad del titular cuando se te pida. El comando espera lo que dura el lease y rechaza la
+recuperación si el titular lo renueva en ese tiempo. Un proceso activo puede perder el bloqueo
+si sus renovaciones dejan de llegar al clúster.
 
-La asimetría es deliberada:
+La comprobación del bloqueo depende del comando.
 
 - **Install, bootstrap y upgrade se niegan.** Un segundo arranque inicial ejecutándose junto al
   primero produce una instancia construida mitad de cada uno. Una actualización reescribe la
   declaración, la configuración y la release de la instancia, y una segunda ejecución que hace
   lo mismo a la vez, o una instalación que mueve el operador por debajo, deja una instancia que
   no coincide con ninguna de las dos.
-- **Destroy avisa.** Un desmontaje es algo que un operador ya ha decidido hacer, a menudo porque
-  algo va mal. No poder preguntarle antes al clúster con educación no debe ser lo que se lo
-  impida, así que lo dice alto y continúa.
+- **Destroy también se niega.** Si otra ejecución tiene el bloqueo, `dcctl destroy` se detiene
+  antes de registrar el desmontaje localmente. Si el clúster está inaccesible, puede registrar
+  el desmontaje localmente, pero se detiene antes de eliminar nada.
 - **Una ejecución en seco no toma bloqueo.** Una ejecución en seco es un plan, y un plan
   que muta el clúster no lo es. No escribe nada, el bloqueo incluido. Aun así informa de
   quién tiene el bloqueo, porque «ya hay otra persona ejecutando» forma parte de la

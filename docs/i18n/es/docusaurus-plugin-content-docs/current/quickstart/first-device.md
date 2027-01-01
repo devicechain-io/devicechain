@@ -33,10 +33,11 @@ segundos y no diez minutos.
 - **OpenTofu 1.10 o posterior.** La comprobación previa verifica que `tofu` (o `terraform`) está
   instalado y rechaza una versión anterior a la 1.10, así que un binario antiguo detiene la
   ejecución antes de que se cree nada. `tofu version` muestra la tuya.
-- **Espacio para el clúster.** Docker necesita al menos 7 CPU para la instalación de tamaño
-  completo; con menos de 4 se rechaza. Con `--compact`, la comprobación previa avisa por debajo de 2.
-  También avisa cuando Docker tiene menos de 8 GiB de memoria, y necesita 40 GiB de disco libre para las imágenes y los volúmenes de
-  base de datos. En Docker Desktop, ajústalo en **Settings → Resources**. El paso 1 instala con
+- **Espacio para el clúster.** La instalación de tamaño completo pide 7 CPU. Con `--compact`, que es
+  la que usa esta página, la comprobación previa avisa con menos de 2. Para un nuevo clúster de kind,
+  asigna a Docker 8 GiB de memoria y 40 GiB de disco libre para imágenes y volúmenes de base de datos.
+  La instalación completa se detiene con menos de 4 CPU o 7,5 GiB de memoria, y la comprobación previa
+  avisa con 4–6 CPU. En ambos tamaños, avisa con menos de 8 GiB. En Docker Desktop, ajusta estos valores en **Settings → Resources**. El paso 1 instala con
   `--compact`, que reduce lo que pide cada pod para que la instancia quepa en un portátil.
 - No necesitas el comando `helm`. `dcctl` lleva el chart dentro y lo instala con la biblioteca Go de
   Helm, y la comprobación previa no busca el binario.
@@ -46,10 +47,9 @@ segundos y no diez minutos.
   `devicechain` (o el nombre indicado con `--cluster`) y se ofrece a crear uno si no lo hay.
   `--kube-context <nombre>` lo apunta a un clúster que ya operas, y ese nunca lo crea ni lo
   borra.
-- Los puertos **80**, **443** y **1883** de tu máquina deben estar libres. El clúster de kind los
-  publica para la consola, HTTPS y MQTT, y crearlo falla si otro programa (a menudo otro clúster
-  local de Kubernetes) ya ocupa alguno. `dcctl preflight local` nombra quién lo ocupa antes de
-  empezar.
+- Antes de crear el clúster de kind, libera los puertos **80**, **443**, **1883**, **1884** y **1885**.
+  El clúster publica los cinco incluso con una sola instancia. `dcctl preflight local` indica
+  los puertos ocupados y muestra el nombre del contenedor de Docker si lo identifica.
 - **En Linux, un límite de inotify más alto.** `dcctl preflight local` exige `fs.inotify.max_user_instances` de al menos 256 para un clúster local de kind, y Ubuntu 24.04 de serie trae 128, por lo que falla e imprime el comando que hay que ejecutar. La primera línea sube el límite (la segunda, `max_user_watches`, es solo un aviso) y `/etc/sysctl.d` lo conserva tras los reinicios:
 
   ```bash
@@ -292,10 +292,10 @@ curl -s -X POST http://localhost/api/device-management/graphql \
                          "enabled":true}}}'
 ```
 
-El `credentialId` es cualquier cadena no adivinable; el comando anterior generó una para ti, así que cada lector obtiene un secreto distinto. En una credencial `ACCESS_TOKEN`, el
-`credentialId` **es** el secreto que presenta el dispositivo, así que trátalo como una contraseña y
-no como un nombre. La plataforma conserva solo un resumen irreversible de él, así que guarda tu propia
-copia: la respuesta a esta solicitud es la última vez que puede leerse.
+Para un `ACCESS_TOKEN` nuevo, usa un `credentialId` difícil de adivinar, de 22 a 256 bytes.
+El comando anterior ya generó uno para ti. Guarda `$DC_CRED_ID` ahora y protégelo como una
+contraseña. Es el secreto que presenta el dispositivo. Esta mutación solo solicita el `token`
+del registro de la credencial. Si luego consultas `credentialId`, recibirás un resumen irreversible.
 
 Actualiza la lista **Dispositivos** de la consola. Ahí está `sensor-001`, todavía sin datos.
 
@@ -336,7 +336,7 @@ curl -i -X POST http://localhost:8081/devicechain/sim-demo/events \
 mundo alguna vez:
 
 - **Todo payload envuelve sus lecturas en `entries`**, incluso una sola.
-- **Todo valor numérico es una cadena JSON:** `"21.5"`, no `21.5`. Un número desnudo se rechaza.
+- **Envía los valores de las mediciones como cadenas JSON.** Usa `"21.5"` para la temperatura. Para el `level` de una alerta, usa un entero sin comillas.
 
 La ruta es `/{instanceId}/{tenant}/events`. `devicechain` es la instancia del paso 1 y `sim-demo` es
 el inquilino del paso 2. Un `404` aquí significa que el **id de instancia** está mal, porque la ruta
@@ -392,7 +392,7 @@ Ya tienes un dispositivo de principio a fin: registrado, con credencial, reporta
 | `400` en el `POST` de ingesta | Un número desnudo en vez de una cadena, lecturas no envueltas en `entries`, o un segmento de inquilino que no es un token válido. |
 | El `POST` de ingesta devuelve `401` | Una consulta autoritativa no reconoce al inquilino o la credencial fue rechazada. Comprueba el inquilino y la credencial del paso 4; ambos casos devuelven el mismo cuerpo de no autorizado. |
 | `202`, pero no aparece nada | El encolado se completó; el procesamiento es asíncrono. Comprueba los diagnósticos de procesamiento y el inquilino y la credencial del paso 4. Las comprobaciones permiten continuar si sus dependencias no pueden determinar la respuesta. |
-| `429` en el `POST` de ingesta | El inquilino supera su techo de ingesta: estás enviando más lecturas por segundo de las que permite su nivel. El evento no se aceptó. La respuesta lleva una cabecera `Retry-After`, así que espera y vuelve a enviarlo. |
+| `429` en el `POST` de ingesta | El inquilino ha superado el límite de mensajes o de lecturas. El evento no se aceptó. La respuesta lleva una cabecera `Retry-After`, así que espera y vuelve a enviarlo. |
 | `503` con cabecera `Retry-After` en el `POST` de ingesta | La plataforma está rechazando eventos nuevos de todos los inquilinos ([contrapresión](../deployment/observability.md#ingest-backpressure)). El evento **no** se almacenó. Espera los segundos que indica `Retry-After` (10) y vuelve a enviarlo. `curl -i` muestra las cabeceras de la respuesta. |
 | `503` sin cabecera `Retry-After` en el `POST` de ingesta | El evento no pudo entregarse al stream, y **puede** que se haya almacenado igualmente. Vuelve a enviarlo, pero el reenvío almacena una segunda copia salvo que el evento lleve `altId` y `occurredTime` (consulta [calidad de servicio](../guides/connecting-a-device.md#quality-of-service)). |
 | No autorizado en una llamada a la API | El token de acceso ha caducado, o estás enviando el `identityToken` de la primera llamada del paso 3 en vez del `accessToken` de la segunda. |
@@ -408,25 +408,25 @@ declarados. Renueva `DC_TOKEN` con el paso 3 si ha caducado.
 
 ### Generar tu primera alarma {#first-alarm}
 
-1. En **Devices → Device Profiles**, crea un perfil con ID `temp-probe-profile`, nombre
-   **Temperature probe profile** y categoría **sensor**. En **Metrics**, añade una métrica con ID
+1. En **Dispositivos → Perfiles de dispositivo**, crea un perfil con ID `temp-probe-profile`, nombre
+   **Temperature probe profile** y categoría **sensor**. En **Métricas**, añade una métrica con ID
    y clave `temperature`, tipo de dato **Double** y unidad `Cel`.
-2. En **Devices → Device Types**, abre `temp-probe`. En **Profile**, adjunta `temp-probe-profile`.
+2. En **Dispositivos → Tipos de dispositivo**, abre `temp-probe`. En **Perfil**, adjunta `temp-probe-profile`.
    Consulta [Tipos de dispositivo y perfiles](../user-guide/device-types-and-profiles.md).
-3. En **Detection Rules** del perfil, elige **New detection rule → Form**. Indica el ID
-   `temperature-high`, nombre **Temperature high**, tipo **Threshold**, severidad **Warning** y
-   **Enabled**. Configura la condición `temperature > 25` y añade una acción **Raise alarm** con
-   clave de alarma `temperature-high`. Guarda la regla y elige **Publish** en **Versions**. Un
+3. En **Reglas de detección** del perfil, elige **Nueva regla de detección → Formulario**. Indica el ID
+   `temperature-high`, nombre **Temperature high**, tipo **Umbral**, severidad **Advertencia** y
+   **Habilitada**. Configura la condición `temperature > 25` y añade una acción **Generar alarma** con
+   clave de alarma `temperature-high`. Guarda la regla y elige **Publicar** en **Versiones**. Un
    borrador guardado no se ejecuta. Consulta [Reglas de detección](../user-guide/detection-rules.md).
 4. Repite la petición HTTP del paso 6 con `"temperature":"30.0"`; la redirección de puerto del
-   paso 5 debe seguir en marcha. En **Monitor → Alarms**, busca
+   paso 5 debe seguir en marcha. En **Supervisión → Alarmas**, busca
    la alarma activa de `sensor-001`. Envía `"temperature":"21.5"` para resolverla. Envía estas lecturas
    nuevas después de publicar; las anteriores no se reproducen automáticamente.
 
 ### Enviar tu primer comando {#first-command}
 
-1. En **Commands** del mismo perfil, añade un comando con ID y clave `identify`, nombre
-   **Identify**, impacto **Normal** y sin esquema de parámetros. Vuelve a **Publish** el perfil.
+1. En **Comandos** del mismo perfil, añade un comando con ID y clave `identify`, nombre
+   **Identify**, impacto **Normal** y sin esquema de parámetros. Pulsa **Publicar** de nuevo en el perfil.
 2. El `curl` HTTP del paso 6 no recibe comandos. Antes de enviar uno, sigue
    [Recibir comandos](../guides/connecting-a-device.md#receiving-commands) para iniciar un suscriptor
    MQTT (instala los clientes Mosquitto y usa la CA de la instancia como indica esa guía).
@@ -446,9 +446,9 @@ curl -s -X POST http://localhost/api/command-delivery/graphql \
    para publicar `success: true` en `devicechain/sim-demo/command-responses/sensor-001`, con las
    mismas credenciales MQTT, otro sufijo de id de cliente y los valores reales de `token` y
    `dispatchNonce` del sobre. Esto confirma la prueba; no actúa ningún dispositivo físico.
-5. En **Commands** de `sensor-001`, comprueba que `first-identify` alcanza **SUCCESSFUL**.
-   Sin respuesta permanece **SENT** hasta agotar el plazo; sin conexión receptora puede permanecer
-   **HELD**. [Enviar un comando](../guides/sending-commands.md) explica rechazos, consultas y
+5. En **Comandos** de `sensor-001`, comprueba que `first-identify` alcanza **Exitoso**.
+   Sin respuesta permanece **Enviado** hasta agotar el plazo; sin conexión receptora puede permanecer
+   **Retenido**. [Enviar un comando](../guides/sending-commands.md) explica rechazos, consultas y
    cancelación. Para repetir la prueba como un comando nuevo, elige otro token de comando.
 
 ## Adónde ir después {#where-to-go-next}
@@ -479,7 +479,7 @@ curl -s -X POST http://localhost/api/command-delivery/graphql \
   reglas de detección, así que no genera alarmas. Para un escenario que sí las genera, crea una
   segunda simulación con `dcctl sim create building --manifest buildingpulse` y ejecútala con
   `dcctl sim run building`: doce termostatos cuya temperatura sube por encima de 30 y vuelve a bajar,
-  lo que genera y resuelve alarmas `bp-over-temp` en **Monitor → Alarms** del inquilino
+  lo que genera y resuelve alarmas `bp-over-temp` en **Supervisión → Alarmas** del inquilino
   `sim-building`. Inicia sesión como `building@sim.devicechain.local`, con el `simPassword` de
   `~/.devicechain/sims/building.json`, para verlas.
 

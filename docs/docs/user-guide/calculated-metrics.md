@@ -312,9 +312,9 @@ charts, history, exports, latest values, rules and alarms can use it by its key.
 
 - **Alarms use a new average at once.** Charts, history and latest values can show it about 10
   seconds later.
-- **It starts with the first reading after you publish.** Until a full length has passed, it averages
-  the readings that have arrived since. Changing the metric's unit, or replacing the device, also
-  starts a new average.
+- **Publishing again can keep earlier readings.** The average can reuse the same window for the same
+  device, input metric, unit and length. Changing the input unit or replacing the device starts a new
+  window. Until it fills, the average uses the readings received so far.
 - **A late reading**, older than the newest one of that metric, gets no average of its own. It counts
   in the averages that follow and never changes a stored average or an alarm. A reading that arrives
   a full length or more after it was taken gives no average, so an upload of old readings raises no

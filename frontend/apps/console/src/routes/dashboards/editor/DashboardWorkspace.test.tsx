@@ -36,7 +36,8 @@ vi.mock('@devicechain/widgets', async (importOriginal) => ({
   DashboardRenderer: (props: { bindings?: Record<string, SlotBinding>; select?: (t: SelectionTarget) => void }) => {
     h.view.push(props.bindings);
     h.select = props.select;
-    return null;
+    // Like WidgetFrame, put a tabbable title before the board controls.
+    return <div tabIndex={0}>Fuel level</div>;
   },
 }));
 
@@ -146,6 +147,23 @@ it('authors and saves a separate state, and removes its widget actions when dele
   fireEvent.click(screen.getByRole('button', { name: 'Delete state' }));
   expect(h.definition?.widgets[0]).not.toHaveProperty('pushState');
   expect(h.definition?.states).toBeUndefined();
+});
+
+it('focuses the full-page dialog before the first widget title and exits on Escape', () => {
+  mount({ ...loaded, canvas: { ...loaded.canvas, fullPage: true } });
+  const dialog = screen.getByRole('dialog', { name: 'Workspace' });
+  const title = screen.getByText('Fuel level');
+  expect(document.activeElement).toBe(dialog);
+  expect(document.activeElement).not.toBe(title);
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('reserves space below the full-page board for the exit button', () => {
+  mount({ ...loaded, canvas: { ...loaded.canvas, fullPage: true } });
+  const dialog = screen.getByRole('dialog', { name: 'Workspace' });
+  // jsdom has no layout. Check the board inset covers the phone button (h-10) plus bottom-2.
+  expect(dialog.querySelector(':scope > .pb-14')?.contains(screen.getByText('Fuel level'))).toBe(true);
 });
 
 it('shows a full-page board in the console and exits to the workspace', () => {

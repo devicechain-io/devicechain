@@ -84,25 +84,36 @@ func TestProviderUpgradeLedger(t *testing.T) {
 		_, err := r.upgradeLedger(target, 0, holds([]string{"a", "b"}, oldGrants))
 		require.ErrorIs(t, err, errProviderDB)
 	})
-}
 
-// What v2.0 left in each database, by its last migration and their number: a migration added
-// since and not recorded would refuse every upgrade from v2.0.
-func TestProviderSchemasFromV20(t *testing.T) {
-	for i, c := range []struct {
-		area  string
-		last  string
-		count int
-	}{{providerdb.Area, "20270406000000", 51}, {"fleet", "20270407000001", 10}} {
-		m := (&providerConnection{area: c.area}).migrationManager(providerSecrets{})
-		var ids []string
-		for _, step := range m.Migrations {
-			if !slices.Contains(providerSchemasFromV20[i].added, step.ID) {
+	// v2.1.0 and v2.2.0 require the same chain, including the provider-only
+	// identity tail. A hole in either ledger must fail before any owner migration.
+	t.Run("v2.1.0", func(t *testing.T) {
+		pair, err := qualifiedProviderPairs.source("v2.1.0", providerImages{operator: fleetImage{Tag: "v2.2.0"}})
+		require.NoError(t, err)
+		for i, c := range []struct {
+			area  string
+			count int
+			tail  []string
+		}{{providerdb.Area, 53, []string{"20270601000151", "20270601000201", "20270406000000"}},
+			{"fleet", 14, []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111"}}} {
+			m := (&providerConnection{area: c.area}).migrationManager(providerSecrets{})
+			var ids []string
+			for _, step := range m.Migrations {
 				ids = append(ids, step.ID)
 			}
+			require.Len(t, ids, c.count, c.area)
+			require.Equal(t, c.tail, ids[len(ids)-len(c.tail):], c.area)
+			r := rollout("v2.1.0", fresh, pair.schemas[i])
+			r.img.operator.Tag = "v2.2.0"
+			ready, err := r.upgradeLedger(m, i, holds(ids, m.RuntimeGrants))
+			require.NoError(t, err)
+			require.True(t, ready)
+			for j, id := range ids {
+				incomplete := slices.Delete(slices.Clone(ids), j, j+1)
+				ready, err := r.upgradeLedger(m, i, holds(incomplete, m.RuntimeGrants))
+				require.ErrorIs(t, err, errProviderDB, "%s missing %s", c.area, id)
+				require.False(t, ready)
+			}
 		}
-		require.Len(t, ids, c.count, c.area)
-		require.Equal(t, c.last, ids[len(ids)-1], c.area)
-		require.Len(t, m.Migrations, c.count+len(providerSchemasFromV20[i].added), c.area)
-	}
+	})
 }

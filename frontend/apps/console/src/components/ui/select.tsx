@@ -30,6 +30,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronsUpDown, ChevronUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useFormFieldId, useFormFieldLabelId } from './form-field-context';
+import { guardCloseAutoFocus } from './popover';
 
 // 🔴 RADIX REFUSES AN ITEM WITH AN EMPTY VALUE — `value=""` is how it spells "nothing
 // selected", so an `<option value="">None</option>` (which the native element handles
@@ -114,13 +115,14 @@ ScrollDownButton.displayName = SelectPrimitive.ScrollDownButton.displayName;
 const Content = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = 'popper', sideOffset = 4, collisionPadding = 8, ...props }, ref) => (
+>(({ className, children, position = 'popper', sideOffset = 4, collisionPadding = 8, onCloseAutoFocus, ...props }, ref) => (
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}
       position={position}
       sideOffset={sideOffset}
       collisionPadding={collisionPadding}
+      onCloseAutoFocus={guardCloseAutoFocus(onCloseAutoFocus)}
       className={cn(
         'relative z-50 max-h-96 min-w-[8rem] max-w-[var(--radix-select-content-available-width)] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md',
         'data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',

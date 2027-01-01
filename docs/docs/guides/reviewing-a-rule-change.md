@@ -181,7 +181,7 @@ Tightening applies immediately. Loosening waits for a second person's approval w
 
 ## Publish with the review {#publish-with-the-review}
 
-Open **Versions**, select the approved review of the current draft in **Approved review**, then publish. The publisher needs `device:write` and need not be an approver.
+Open **Versions**, select the approved review of the current draft in **Approved review**, then publish. You need `device:write` to publish and `command:write` for this rule's `sendCommand` action. You can publish without being an approver.
 
 ```graphql
 mutation PublishReviewedProfile($token: String!, $automationReviewToken: String!) {

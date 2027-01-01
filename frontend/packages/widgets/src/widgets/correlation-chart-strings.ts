@@ -20,8 +20,8 @@ const en = {
 const strings: Record<string, typeof en> = {
   en,
   es: {
-    chooseSource: 'Elija un dispositivo, un ancla, un grupo de dispositivos o un tipo de dispositivo para este widget.',
-    chooseMeasurements: 'Elija una medición para cada eje.',
+    chooseSource: 'Elige un dispositivo, un ancla, un grupo de dispositivos o un tipo de dispositivo para este widget.',
+    chooseMeasurements: 'Elige una medición para cada eje.',
     noPairs: 'No hay lecturas de ambas mediciones en este intervalo de tiempo.',
     unsupported: 'Esta fuente de datos no puede leer lo que necesita este gráfico.',
     buckets: (width) => `Cada punto es un intervalo de ${width}: los promedios de ambas mediciones en él.`,
@@ -29,7 +29,7 @@ const strings: Record<string, typeof en> = {
     latest: 'Cada punto es un dispositivo: su última lectura de cada medición.',
     apart: (span) => `Las dos lecturas de un dispositivo distan hasta ${span}.`,
     devicesLeftOut: (n) => `Dispositivos sin ambas lecturas en este intervalo de tiempo, omitidos: ${n}.`,
-    hint: 'Señale un punto o use las teclas de flecha para leerlo.',
+    hint: 'Señala un punto o usa las teclas de flecha para leerlo.',
     time: 'Hora',
     showTable: 'Mostrar como tabla',
     showChart: 'Mostrar como gráfico',

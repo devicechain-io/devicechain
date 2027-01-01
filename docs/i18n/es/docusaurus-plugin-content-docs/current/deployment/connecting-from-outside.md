@@ -135,7 +135,8 @@ Desde una máquina fuera del clúster, cuando el DNS ya resuelva:
 ```bash
 # 1. Responde el certificado correcto y se verifica contra la CA de la instancia
 openssl s_client -connect mqtt.acme.example.com:8883 \
-  -servername mqtt.acme.example.com -CAfile instance-ca.crt </dev/null \
+  -servername mqtt.acme.example.com -CAfile instance-ca.crt \
+  -verify_hostname mqtt.acme.example.com </dev/null \
   | grep -E 'subject=|Verify return code'
 ```
 

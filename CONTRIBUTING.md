@@ -394,6 +394,12 @@ The pull request cannot know which version ships it, so two rules apply at relea
   runs `hack/previous-release-sdl.sh --check --strict` and refuses a release whose snapshot is not
   of its own baseline.
 
+## Re-running merge queue checks
+
+Wait for the workflow to finish. In `ci.yml`, use "Re-run failed jobs".
+In `upgrade-gate.yml`, use "Re-run all jobs". The builder and the tests must
+run in the same attempt because the artifact name includes the attempt number.
+
 ## Re-running a release whose chart is already published
 
 Use GitHub's "Re-run failed jobs". The release packages each chart once, in the `chart-package` job,

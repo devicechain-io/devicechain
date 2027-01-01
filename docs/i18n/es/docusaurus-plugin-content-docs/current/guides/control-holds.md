@@ -150,7 +150,7 @@ El registro todavía no es un campo de la API de GraphQL. Para ver cuánta evide
 
 ## Registro en modo sombra {#shadow-journal}
 
-Esta sección describe un inquilino en `SHADOW`. Todos los inquilinos están en ese modo salvo que un operador de la plataforma haya [activado la aplicación](./enforcing-control-holds.md) para uno. Una retención de la misma clase registra `WOULD_REFUSE / CONTROL_HOLD` para los efectos masivos de una persona, incluidos sus propios lotes y reintentos de comandos. Las comprobaciones existentes siguen determinando si los comandos se ponen en cola.
+Esta sección describe un inquilino en `SHADOW`. Todos los inquilinos están en ese modo salvo que un operador de la plataforma haya [activado la aplicación](./enforcing-control-holds.md) para uno. Una retención de la misma clase registra `WOULD_REFUSE / CONTROL_HOLD` para los efectos masivos de una persona, incluidos el lote de comandos y el reintento de quien impuso la retención. Las comprobaciones existentes siguen determinando si los comandos se ponen en cola.
 
 Los operadores de la plataforma pueden consultar el modo solicitado, el efectivo y la revisión con `tenantControlAdmissionPolicy` en el endpoint GraphQL de administración. `setTenantControlAdmissionPolicy` acepta `INHERIT` o `SHADOW`, junto con la revisión actual y un motivo. No puede activar la aplicación y se rechaza mientras un inquilino aplica las retenciones: usa en su lugar las [solicitudes de aplicación](./enforcing-control-holds.md#enforce). Los procesos de evidencias actualizan sus copias locales de la política al procesar las observaciones.
 

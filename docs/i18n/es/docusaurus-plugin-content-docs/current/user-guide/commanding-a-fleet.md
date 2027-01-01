@@ -9,8 +9,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 Un **lote de comandos** envía un mismo comando a muchos dispositivos como una única operación
 registrada: fijar una nueva consigna en todos los termostatos de un edificio o reiniciar un grupo de
-pasarelas. El lote guarda un registro de lo que se intentó, de qué dispositivos aceptaron el comando y
-de cuáles se rechazaron y por qué. Puedes seguir sus comandos, cancelarlo y reintentar los
+pasarelas. El lote guarda un registro de lo que se intentó, de qué dispositivos aceptó la plataforma y
+cuáles rechazó y por qué. Puedes seguir sus comandos, cancelarlo y reintentar los
 dispositivos que no tuvieron éxito.
 
 Este capítulo es para los operadores que envían comandos en bloque. Da por hecho que conoces cómo
@@ -31,8 +31,7 @@ Las columnas:
 - **Comando**: la clave de comando que envió.
 - **Destino**: **Lista de dispositivos** si se nombraron los dispositivos, o **Grupo** si se resolvió
   un grupo de dispositivos.
-- **Aceptados / resueltos**: cuántos dispositivos aceptaron el comando, de cuántos resolvió el
-  destino.
+- **Aceptados / resueltos**: cuántos de los dispositivos de destino aceptó la plataforma para este lote.
 - **Rechazados**: cuántos dispositivos se rechazaron.
 - **Cancelado**: una insignia cuando el lote se ha cancelado.
 
@@ -81,7 +80,7 @@ parcial (**Envío parcial permitido**) o no (**Todo o nada**).
 <GuideShot id="batch-detail-completed" alt="La página de detalle del lote identify, batch-identify-rooftop, con las insignias Lista de dispositivos y Todo o nada y los botones Reintentar… y Cancelar lote. El Resumen muestra la hora de lanzamiento, Resueltos 2, Aceptados 2, Rechazados 0, la línea resueltos = aceptados + rechazados — 2 = 2 + 0, que 0 de 2 esperaban una ventana de mantenimiento, y la carga útil. La sección Rechazos indica que todos los dispositivos fueron aceptados. Debajo empieza la sección Comandos." />
 
 El **Resumen** registra el momento en que se lanzó el lote: a cuántos dispositivos resolvió el
-destino, cuántos aceptaron y cuántos se rechazaron. Estas cifras no cambian después y siempre
+destino, cuántos aceptó la plataforma y cuántos rechazó. Estas cifras no cambian después y siempre
 cuadran: resueltos = aceptados + rechazados. El resumen también indica cuántos comandos aceptados
 esperaban una ventana de mantenimiento (consulta
 [Ventanas de mantenimiento](#maintenance-windows) más abajo).
@@ -107,15 +106,14 @@ cada código se explica en [Cuando se rechaza una admisión](../guides/sending-c
 
 ## Cancelar un lote
 
-**Cancelar lote** cancela el lote. Detiene todos los comandos que la plataforma aún retiene para el
-lote. No puede recuperar un comando que ya se entregó a un dispositivo: ese dispositivo lo ejecutará
-igualmente.
+**Cancelar lote** detiene los comandos en cola. No puede recuperar los que ya se enviaron.
+Durante la cancelación, un comando puede volver a la cola. Comprueba si quedan comandos en espera.
 
 <GuideShot id="batch-cancel-confirm" alt="Un diálogo de confirmación titulado ¿Cancelar «identify»?. Indica que la plataforma no retiene ahora ningún comando de este lote, así que puede que no se detenga nada, y que los comandos ya entregados a sus dispositivos no se pueden recuperar. Los botones son Dejarlo en marcha y Cancelar lote." />
 
-Antes de confirmar, el diálogo te dice cuántos comandos del lote retiene todavía la plataforma, para
-que sepas cuánto puede detener la cancelación. Elige **Cancelar lote** para continuar, o **Dejarlo en
-marcha**. Después, la consola informa de lo ocurrido: cuántos comandos se detuvieron, cuántos ya
+El diálogo muestra cuántos comandos retiene la plataforma en ese momento. La cifra puede cambiar
+antes de que confirmes. Elige **Cancelar lote** para continuar o **Dejarlo en marcha**. Después,
+la consola informa de lo ocurrido: cuántos comandos se detuvieron, cuántos ya
 habían llegado a los dispositivos y cuántos ya habían terminado.
 
 Un lote cancelado queda marcado con el momento de la cancelación y el número de comandos que detuvo.

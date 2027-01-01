@@ -439,8 +439,8 @@ tests:
               devicechain_instance: devicechain
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mfaidentitylocked"
-              summary: "An account's password is in use by someone failing its second factor"
-              description: "A second-factor lock armed on an account: twenty wrong authenticator codes were evaluated, each after a CORRECT password. Someone has this account's password and is guessing its code. The authenticator stays locked for at most fifteen minutes at a time (the person can still sign in with a recovery code), and a password holder can renew the lock. Find the account in the audit journal (operation mfa_locked, preceded by mfa_failed rows and mfa_challenged rows) and RESET ITS PASSWORD with setPassword: that rotates the account's session epoch, which also voids every outstanding sign-in challenge. Do not reset the second factor first -- while the password is known to someone else that would give them the account (the reset refuses without a new password for this reason). The source addresses are in the ingress logs."
+              summary: "Repeated failed checks have locked an account's authenticator"
+              description: "Twenty failed authenticator checks trigger a lock. Replayed codes count. Sign-in and step-up in an existing session share this count. Investigate possible password or session misuse. The lock lasts at most fifteen minutes at a time. Recovery codes still work for sign-in, and someone with the password or an active session can renew the lock. Find the account by mfa_locked in the audit journal. Check mfa_failed and any earlier mfa_challenged rows. Check ingress logs for source addresses. RESET THE PASSWORD with setPassword to rotate the session epoch and void outstanding sign-in challenges. Do not reset the second factor first. Anyone with the password could take over the account, so the reset requires a new password."
       - eval_time: 30m
         alertname: MfaIdentityLocked
         exp_alerts: []

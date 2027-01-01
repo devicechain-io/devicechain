@@ -21,7 +21,7 @@ title: 使用证书连接设备
 
 ## 生成测试 CA 和设备证书 {#mint}
 
-设备证书必须带有**客户端认证**扩展密钥用途，且不能是 CA。它的通用名称（CN）会成为设备的外部 ID，所以请使用序列号或你希望设备被识别的其他 ID。
+设备证书必须带有**客户端认证**扩展密钥用途，且不能是 CA。设备在首次连接时注册，证书的通用名称（CN）就会成为设备的外部 ID。请使用序列号或你希望用来标识设备的其他 ID。为已有设备固定证书时，设备保留原来的外部 ID。
 
 ```bash
 # A CA: a P-256 key and a self-signed certificate that may sign certificates.
@@ -100,7 +100,7 @@ mutation {
 
 适用于出厂时已装好证书的设备群。事先不需要存在任何设备。
 
-1. 创建**证书配置**。在控制台中打开**自动注册配置（Provisioning Profiles）**，选择**证书（Certificate）**模式并选择信任锚。通过 GraphQL，创建一个指明信任锚的自动注册配置：
+1. 创建**证书配置**。在控制台中打开**预配配置文件（Provisioning Profiles）**，选择**证书（Certificate）**模式并选择信任锚。通过 GraphQL，创建一个指明信任锚的自动注册配置：
 
    ```graphql
    mutation {
@@ -120,9 +120,9 @@ mutation {
 2. 设置 `maxDevices`。在 `ALLOW_NEW` 下，该信任锚的 CA 签发的、通用名称尚无设备使用过的任何证书都会注册一台新设备，所以上限和较窄的信任锚决定了一次失误的影响范围。
 3. 启动设备群。设备第一次连接时，平台以证书的通用名称作为外部 ID 创建设备，把证书固定到它上面并放行。之后的连接使用这个固定值。
 
-设备令牌由其通用名称派生，这对下面的客户端 ID 很重要。常规首次连接注册会创建新设备。对于预先创建并指定给该配置的设备，或已重置预配置的设备，请使用固定凭据（方案 A）。
+设备令牌由其通用名称派生，这对下面的客户端 ID 很重要。常规首次连接注册会创建新设备。对于预先创建并指定给该配置的设备，请使用固定凭据（方案 A）。
 
-若要让符合条件的证书设备使用原有设备记录重新注册，请按 [`resetDeviceCertificates` 操作步骤](../concepts/device-certificates.md#certificate-reset-and-recovery)重置证书，然后使用同一身份的有效证书重新连接以注册新的固定凭据。已启用续期的预配置文件可按[原地续期](#renewal)流程进行常规续期。
+若要让符合条件的证书设备使用原有设备记录重新注册，请按 [`resetDeviceCertificates` 操作步骤](../concepts/device-certificates.md#certificate-reset-and-recovery)重置证书，然后使用同一身份的有效证书重新连接以注册新的固定凭据。对于已启用续期的配置文件，常规续期请参见[原地续期](#renewal)。
 
 ## 连接 {#connect}
 
@@ -192,7 +192,7 @@ echo "devicechain:acme:pv-$slug-$hash"     # devicechain:acme:pv-SN-000123-06e08
 
 - **带退避地重试。** 因 `jit_rate_limited` 或 `jit_busy` 被拒绝的设备并没有错；MQTT 无法表达“稍后再试”。请使用带完全抖动（full jitter）的指数退避，避免一批出厂设备冲击消息代理。
 - **会话在最早到期时结束。** 证书链中最早的证书到期时，平台会关闭会话。续期宽限期只影响旧凭据能否授权换发。
-- **5 分钟的容差**用于刚刚签发的证书，以及时钟略慢的设备。
+- **5 分钟的容差**用于这种情况：证书刚刚签发，而设备的时钟略慢。
 
 ## 原地续期设备证书 {#renewal}
 
@@ -342,7 +342,7 @@ await session.StartAsync(handler, cancellationToken);
 
 - **吊销列表由你提供；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，[配置获取地址](../concepts/device-certificates.md#crl-fetch)，或按指纹撤销某张证书；每种方式都会从其下一次连接起拒绝它，并结束它所影响的打开的会话。上传列表或撤销后，请查看结果中的 `sessionsEnded`；自动获取的列表不报告这一项。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
 - **带名称约束的 CA 会被拒绝。** 信任锚是身份的边界。
-- **重置后重新采用。** 使用固定证书恢复访问。
+- **常规预配置重置后的设备接管。** 要让符合条件的设备重新注册，请用 `resetDeviceCertificates` 重置证书，再使用同一身份的有效证书重新连接。
 - **HTTPS 上没有注册、续期或命令，LwM2M 上没有证书注册或续期。**
 
 原因见[概念页](../concepts/device-certificates.md#not-supported)。消息代理一侧的内容，包括升级现有实例时会发生什么变化，见[证书认证](../deployment/device-certificates.md)。

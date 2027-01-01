@@ -42,13 +42,13 @@ The holder string names a user, a machine, a process id and a random suffix:
 `alice@build-01/48213/…`. You can go and check the first three. The suffix stops a
 second run by the same user on the same host from being mistaken for the first one.
 
-### Which commands refuse, and which warn {#refuse-or-warn}
+### How commands handle the lock {#refuse-or-warn}
 
 | Command | If the cluster is claimed by someone else |
 |---|---|
 | `dcctl install` | Refuses, before the operator or the cluster's prerequisites are touched. |
 | `dcctl bootstrap` | Refuses, at its second step — before the infrastructure or the chart are touched. |
-| `dcctl destroy` | Warns and continues — *"but if that run is live, this will fight it"*. |
+| `dcctl destroy` | Stops before deleting anything. |
 | `dcctl upgrade` | Refuses, before it writes anything, and names the run that holds the lock. |
 | `dcctl bootstrap --dry-run` | Takes no lock at all, and reports the claim it *would* have met. |
 
@@ -65,19 +65,19 @@ way through. An operator installed by hand is let through with a note instead. B
 it. See [Releases & upgrades](./releases-and-upgrades.md#rolling-upgrades).
 
 A run that was killed leaves the lock behind: take it with
-[`dcctl instances reclaim`](#reclaim), which waits a lease duration and asks you to type the
-holder back. A run that is still alive keeps renewing and cannot be reclaimed: stop that
-process first.
+[`dcctl instances reclaim`](#reclaim). First confirm the process has stopped. Type the holder
+identity when prompted. The command waits one lease duration and refuses if the holder renews
+during that time. A live process can lose its lock if renewals stop reaching the cluster.
 
-The asymmetry is deliberate:
+The lock check depends on the command.
 
 - **Install, bootstrap and upgrade refuse.** A second bootstrap running alongside a first
   produces one instance built half from each. An upgrade rewrites the instance's declaration,
   its configuration and its release, and a second run doing the same at the same time, or an
   install moving the operator underneath it, leaves an instance that matches neither.
-- **Destroy warns.** A teardown is something an operator has already decided to do, often
-  because something is wrong. Being unable to ask the cluster politely first must not be what
-  stops it, so it says so loudly and carries on.
+- **Destroy also refuses.** If another run holds the lock, `dcctl destroy` stops before it
+  records the teardown locally. If the cluster is unreachable, it can record the teardown
+  locally but stops before deleting anything.
 - **A dry run takes no lock.** A dry run is a plan, and a plan that mutates the cluster
   is not one. It writes nothing, including the lock. It still reports who holds the
   lock, because "someone else is already running" is part of the answer to "what would

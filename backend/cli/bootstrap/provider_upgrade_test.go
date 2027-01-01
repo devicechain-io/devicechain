@@ -654,23 +654,49 @@ func TestProviderUpgradePairRules(t *testing.T) {
 	}
 }
 
-// The shipped table itself: every pin is a digest, and each image a live pod is judged by
-// lists what its node may report. A missing repository would refuse a healthy source.
-func TestQualifiedProviderPairsArePinned(t *testing.T) {
-	pair, err := qualifiedProviderPairs.source("v2.0.0", providerImages{operator: fleetImage{Tag: "v2.1.0"}})
+// A target must qualify its own exact pair, even for a patch.
+func TestQualifiedProviderPairs(t *testing.T) {
+	target := func(tag string) providerImages { return providerImages{operator: fleetImage{Tag: tag}} }
+	for _, c := range []struct{ from, to string }{{"v2.0.0", "v2.1.0"}, {"v2.1.0", "v2.2.1"}, {"v2.0.0", "v2.2.0"}} {
+		_, err := qualifiedProviderPairs.source(c.from, target(c.to))
+		require.ErrorIs(t, err, errUpgradePair, "%s to %s", c.from, c.to)
+	}
+	require.Len(t, qualifiedProviderPairs, 1)
+	pair, err := qualifiedProviderPairs.source("v2.1.0", target("v2.2.0"))
 	require.NoError(t, err)
+	require.Zero(t, pair.schemas)
+	// Published v2.1.0 indexes and the linux/amd64 and linux/arm64 images
+	// a node may report. Another repository's digest also looks valid.
 	img := pair.images
 	require.Equal(t, "ghcr.io/devicechain-io", img.operator.Registry)
-	require.Equal(t, providerSchemasFromV20, pair.schemas)
-	for _, digest := range []string{img.operator.Digest, img.provider, img.identity, img.broker, img.ui} {
-		require.Regexp(t, imageDigestRE, digest)
-	}
+	require.Equal(t, "sha256:ca66376a6c0722f53035bfd86bea90b09d5a4f592c084e3822da63d8ce90e293", img.operator.Digest)
 	require.Len(t, pair.running, 4)
-	for _, repository := range []string{"user-management", "fleet-provider", "frontend", "dc-nats-server"} {
-		require.Len(t, pair.running[repository], 2, repository)
-		for _, digest := range pair.running[repository] {
-			require.Regexp(t, imageDigestRE, digest)
-		}
+	for _, c := range []struct {
+		repo, pin, index, amd64, arm64 string
+	}{
+		{"fleet-provider", img.provider,
+			"sha256:f1c771aa3c96dd095fd1c65c2c13010a33e4551eeceb5fb0de26822f97479a6e",
+			"sha256:6d9a5070a2a214841d4839f2b0fdc085abfa37b8f424e1a3433caf9a83457d81",
+			"sha256:2674784b7b559d57be25cc49472fb4d0e52e893d33222d595058ac2879252ecd",
+		},
+		{"user-management", img.identity,
+			"sha256:7114618d3ace0b6e8d61fc43e86b6040e1d4b4a21f4ffd45af3420a36b8e74f8",
+			"sha256:78ebf562ec8cb96872e7fd716f83ef782ad142e95f67b8ea0de5fb95c7062bf8",
+			"sha256:877a3a57cca32da1d0569db5c3f31979b10358afb94b5289f89bc5c6842dfd53",
+		},
+		{"dc-nats-server", img.broker,
+			"sha256:132a7e4c98185c9d35d3f6209294a98657354cf51ac9b7582fa803c6f25c03fe",
+			"sha256:35e7d07b84ec4da03d1f4091dd41005b660cf5de55ae109dd66a877a17774b79",
+			"sha256:3d3b762ab4d20d3e1f3cf3149c676a484e376e66066e23e929383c0bccfd08a6",
+		},
+		{"frontend", img.ui,
+			"sha256:cdcc27318f80a74c87bc02aa8e5686d02382c08449a96696cb2bcf73f190b311",
+			"sha256:78747c7ed1e7017278e4ca49751cf3786def220744ed5fc466d4250f59068ede",
+			"sha256:0dd731cb5589ef4b70bab9de472d7c0b923ded67a1cf3a045ffcb871554ef348",
+		},
+	} {
+		require.Equal(t, c.index, c.pin, c.repo)
+		require.Equal(t, []string{c.amd64, c.arm64}, pair.running[c.repo], c.repo)
 	}
 }
 

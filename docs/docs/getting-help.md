@@ -57,11 +57,10 @@ usually faster than waiting on a reply.
 - **The device token is not registered, or its credential is refused.** Being unassigned is *not*
   the problem: an unassigned device's events are stored and projected, they carry no customer,
   area or asset to be attributed to. A token the platform does not know, or a credential it rejects,
-  is the problem. The transport has already answered by the time the event is resolved, so the
-  refusal never reaches the sender. The event is dead-lettered and logged at warning level in
-  device-management.
-- **The measurement is not on the profile, and its value is not a number.** Measurements are stored
-  as numbers, so:
+  is the problem. MQTT can refuse the connection. HTTP can return `401` immediately.
+  If the check is inconclusive, HTTP can return `202` and device-management can still
+  reject the event later. Check its logs and the `failed-events` stream after retries.
+- **The measurement is not on the profile, and its value is not a number.** The platform treats undeclared measurements as numbers:
   - An undeclared measurement with a numeric value is stored as-is, with no warning at all.
     The exceptions are `NaN`, `Inf` and any value of 1,000,000,000,000 or more in magnitude,
     which the store cannot hold: that entry alone is dropped, with a warning in device-management's logs.
@@ -71,20 +70,22 @@ usually faster than waiting on a reply.
     declared with the boolean data type. The device's other readings in the same message are stored
     and the device is acknowledged as normal, so the drop is not visible to the sender. Every dropped
     entry is counted in `devicechain_devicemanagement_resolve_measurement_dropped_total`, by reason; the warning names the tenant,
-    device and metric, once per device and metric.
+    device, metric and reason. Each process warns once per combination while it stays in the cache.
 
     The same fact is on the device's page in the console: when a device is losing keys, a notice
-    above the tabs says how many, and the Connectivity section lists each key with the reason, the last
-    value the device sent, how many times and when it last did. The same list is `droppedMeasurements`
-    on the device-state GraphQL endpoint. It keeps at most 32 keys per device and is visible to
-    everyone who can read the device's latest readings.
-  - A *declared* measurement whose value does not match its declared type is worse: the whole event
-    is dead-lettered. So is one that is `NaN`, infinite, or 1,000,000,000,000 or more in magnitude.
+    above the tabs says how many. Under Connectivity you can see the key, reason, up to 64 bytes
+    of the last dropped value, the count and the time of the last drop. The same list is
+    `droppedMeasurements` on the device-state GraphQL endpoint. It keeps up to 32 key/reason
+    pairs per device. Anyone who can read the device's latest readings can see the list.
+  - A value that fails a declared metric's type check sends the whole event to dead letters.
+    For numeric metrics this includes `NaN`, infinity and values with an absolute value of
+    1,000,000,000,000 or more. If a `STRING` exceeds 4,096 bytes or contains a NUL byte,
+    the platform drops only that entry.
 
   Declaring the metric on the profile as `BOOLEAN` fixes the boolean. Text such as `"ok"` is
   stored only when the key is declared as a `STRING` metric on the profile; undeclared text is
-  dropped. Declaring does not help a number the store cannot hold: that is refused either way, and declaring it only means the whole
-  event goes with it.
+  dropped. An out-of-range number rejects the whole event if you declare the metric as numeric.
+  A `STRING` metric can store the same digits as text.
 - **You are looking at a different tenant** than the one the device reports into.
 
 ## What to expect

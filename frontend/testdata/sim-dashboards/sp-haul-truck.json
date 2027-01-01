@@ -1,0 +1,104 @@
+{
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "gutter": 8,
+      "minCellSize": 56,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "schemaVersion": 3,
+  "slots": {
+    "truck": {
+      "defaultBinding": {
+        "deviceToken": "sp-hauler-01",
+        "kind": "device"
+      },
+      "label": "Haul truck",
+      "type": "device"
+    }
+  },
+  "timeRange": {
+    "defaultSeconds": 300
+  },
+  "title": "Haul truck",
+  "widgets": [
+    {
+      "datasource": {
+        "kind": "slot",
+        "location": {
+          "series": "latest"
+        },
+        "measurements": [],
+        "slot": "truck"
+      },
+      "id": "sp-trip",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 0,
+          "rows": 6
+        }
+      },
+      "options": {
+        "title": "Route",
+        "tripPlayback": true
+      },
+      "type": "map"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "payload_t"
+        ],
+        "slot": "truck"
+      },
+      "id": "sp-trip-payload",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 0,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "Payload",
+        "unit": "t"
+      },
+      "type": "timeseries-chart"
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "fuel_pct"
+        ],
+        "slot": "truck"
+      },
+      "id": "sp-trip-fuel",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 4,
+          "mode": "grid",
+          "row": 3,
+          "rows": 3
+        }
+      },
+      "options": {
+        "title": "Fuel",
+        "unit": "%"
+      },
+      "type": "timeseries-chart"
+    }
+  ]
+}

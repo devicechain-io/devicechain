@@ -6,6 +6,7 @@ package sim
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 	"testing"
@@ -133,5 +134,110 @@ func TestCampuspulseBoardIsConsistentWithItsManifest(t *testing.T) {
 		if len(problems) != 1 || !strings.Contains(problems[0], planted.want) {
 			t.Errorf("planted %s on %s produced %v", planted.to, planted.board, problems)
 		}
+	}
+}
+
+func checkDemoGrid(t *testing.T, board dashboardDefinition) {
+	t.Helper()
+	for i, w := range board.Widgets {
+		p := w.Layout["base"]
+		if p.Mode != "grid" || p.Col < 0 || p.Row < 0 || p.Cols < 1 || p.Rows < 1 || p.Col+p.Cols > board.Canvas.Grid.Columns {
+			t.Errorf("%s off grid: %+v", w.Id, p)
+		}
+		footprint := image.Rect(p.Col, p.Row, p.Col+p.Cols, p.Row+p.Rows)
+		for _, other := range board.Widgets[:i] {
+			q := other.Layout["base"]
+			if footprint.Overlaps(image.Rect(q.Col, q.Row, q.Col+q.Cols, q.Row+q.Rows)) {
+				t.Errorf("%s overlaps %s", w.Id, other.Id)
+			}
+		}
+	}
+}
+
+func TestCampuspulseWaterWidgets(t *testing.T) {
+	m := NewCampuspulse(1, Load{}).Manifest()
+	var board dashboardDefinition
+	for _, d := range m.Dashboards {
+		if d.Token == CampusWaterBoardToken {
+			if err := json.Unmarshal([]byte(d.Definition), &board); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkDemoGrid(t, board)
+	if !board.Canvas.FullPage || board.Canvas.Grid.Columns != 18 || len(board.States) != 1 ||
+		board.States[0].DeviceSlot != campusSelectedSlot || widgetByID(t, board, "buildings").PushState != board.States[0].Id {
+		t.Fatal("water board lost its full page or building drill-down")
+	}
+	flow := widgetByID(t, board, "water-balance")
+	heat := widgetByID(t, board, "water-heat")
+	for _, w := range []dashboardWidget{flow, heat} {
+		if w.Widget == nil || *w.Widget != (dashboardWidgetRef{"1.0.0", 1, 1}) || w.Layout["base"].Row < 10 {
+			t.Fatalf("%s needs its registered version and space below the original widgets", w.Id)
+		}
+	}
+
+	// Resolve the actual devices and their profile units, including the meters
+	// named in options, which have no datasource for the fixture gate to walk.
+	units := map[string]map[string]string{}
+	slot := board.Slots[campusAreaSlot]
+	if slot.Type != "anchor" || slot.DefaultBinding == nil || slot.DefaultBinding.Kind != "anchor" || slot.DefaultBinding.Anchor == nil {
+		t.Fatal("heat map needs the campus area")
+	}
+	area := slot.DefaultBinding.Anchor
+	members := map[string]bool{}
+	for _, d := range m.Expand(m.Seed) {
+		for _, typ := range m.DeviceTypes {
+			if typ.Token == d.DeviceTypeToken {
+				units[d.Token] = map[string]string{}
+				for _, metric := range profileByToken(t, m, typ.ProfileToken).Metrics {
+					units[d.Token][metric.Key] = metric.Unit
+				}
+			}
+		}
+		for _, a := range d.Assignments {
+			if a.TargetType == "area" && a.TargetToken == campusArea {
+				members[d.Token] = true
+			}
+		}
+	}
+	ds := heat.Datasource
+	if heat.Type != "devicechain/fleet-heatmap" || ds == nil || ds.Kind != "slot" || ds.Slot != campusAreaSlot ||
+		area.Relationship != assignmentRelationshipType || area.TargetType != "area" || area.TargetToken != campusArea || !slices.Equal(ds.Measurements, []string{"water_flow"}) ||
+		heat.Options["measurement"] != "water_flow" || heat.Options["bucketStatistic"] != "avg" || heat.Options["unit"] != "L/h" ||
+		heat.Options["maxRows"] != nil || len(members) != 8 || members[campusWaterMain] {
+		t.Fatalf("heat map needs the eight building flows: %+v, members %v", heat, members)
+	}
+	entries, _ := flow.Options["entries"].([]any)
+	if flow.Type != "devicechain/flow-diagram" || flow.Datasource != nil || flow.Options["unit"] != "L" || len(entries) != 9 {
+		t.Fatalf("flow needs nine meters in litres: %+v", flow)
+	}
+	// Nine entries in two levels fit the diagram's 24 entries and four levels.
+	names := map[string]bool{}
+	for i, raw := range entries {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("meter %d: %v", i, raw)
+		}
+		token, _ := entry["deviceToken"].(string)
+		key, _ := entry["measurement"].(string)
+		name, _ := entry["name"].(string)
+		if token == "" || units[token] == nil {
+			t.Fatalf("undeclared meter %q", token)
+		}
+		if strings.TrimSpace(name) == "" || names[name] || entry["reads"] != "amount" || key != "water_used" || units[token][key] != "L" {
+			t.Fatalf("invalid or duplicate meter %v, profile units %v", entry, units[token])
+		}
+		names[name] = true
+		if i == 0 {
+			if token != campusWaterMain || entry["parent"] != nil || name != "Water main" {
+				t.Fatalf("source must be the main meter: %v", entry)
+			}
+			continue
+		}
+		if entry["parent"] != "Water main" || !members[token] || units[token]["water_flow"] != "L/h" {
+			t.Fatalf("expected a distinct building below the main: %v", entry)
+		}
+		delete(members, token)
 	}
 }

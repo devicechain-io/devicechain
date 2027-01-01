@@ -82,7 +82,7 @@ mutation {
 }
 ```
 
-`rotateIntegrationToken(token)` reemplaza el token y devuelve el nuevo una sola vez. El token anterior deja de funcionar de inmediato, sin solapamiento, así que actualiza el remitente enseguida. `updateIntegration` cambia todo salvo el token y el tipo. `deleteIntegration` elimina la integración; los alias de los dispositivos permanecen.
+`rotateIntegrationToken(token)` reemplaza el token y devuelve el nuevo una sola vez. Actualiza el remitente enseguida. Los eventos que envíes con el token anterior pueden perderse aunque recibas `202`. `updateIntegration` cambia todo salvo el token y el tipo. `deleteIntegration` elimina la integración; los alias de los dispositivos permanecen.
 
 ## Identifica los dispositivos con alias {#aliases}
 
@@ -163,7 +163,7 @@ Usa una integración JSON genérica para cualquier sistema que pueda enviar JSON
 | `idFrom` | Obligatorio. Dónde está el identificador del dispositivo: `pointer:/device/id` (un [puntero JSON](https://datatracker.ietf.org/doc/html/rfc6901) dentro de cada elemento), `header:X-Device-Id` (una cabecera de la petición) o `query:device` (un parámetro de consulta). Un identificador de cabecera o de consulta se aplica a todos los elementos de la petición. |
 | `itemsPointer` | Opcional. Un puntero a un arreglo del cuerpo; cada elemento es un uplink. Sin él, el cuerpo es un uplink, o un arreglo simple de uplinks. |
 | `timePointer` | Opcional. Un puntero a la hora que registró el remitente, como cadena RFC 3339 o como número de época en segundos o milisegundos. Sin él se usa la hora de recepción. |
-| `framePointer`, `frameEncoding` | Opcionales. Dónde está una trama cruda codificada (`HEX` o `BASE64`). Solo se toma una muestra, para ayudarte a ver qué contenía un uplink no decodificado. |
+| `framePointer`, `frameEncoding` | Opcionales. Dónde está una trama cruda codificada (`HEX` o `BASE64`). Un decodificador de perfil puede leerla como `frame`. También se puede tomar una muestra para ver qué contenía un uplink sin decodificar. |
 
 Cada clave de un elemento, salvo el identificador y la hora, es una lectura candidata. Por ejemplo, con `idFrom` en `pointer:/serial`, `itemsPointer` en `/readings` y `timePointer` en `/ts`:
 
@@ -211,7 +211,7 @@ Un servidor de red que no recibe respuesta a tiempo envía el mensaje otra vez, 
 | Remitente | La clave |
 | --- | --- |
 | ChirpStack v4 | El `deduplicationId`. |
-| The Things Stack v3 | El DevEUI del dispositivo (su id de dispositivo, cuando la integración identifica los dispositivos por `DEVICE_ID` y el mensaje no trae DevEUI), el contador de tramas y `received_at`. |
+| The Things Stack v3 | El DevEUI del dispositivo, el contador de tramas y `received_at`. En el modo `DEVICE_ID`, si el DevEUI falta o no es válido, se usa el id del dispositivo. |
 | Genérico, con `timePointer` | Un resumen del dispositivo y del elemento, más la hora del remitente. Un reintento lleva el mismo elemento y la misma hora, así que se guarda una vez. |
 | Genérico, sin `timePointer` | Un resumen del dispositivo y del elemento, más la hora de recepción. Un reintento es una clave nueva, así que **se guarda dos veces**. |
 
@@ -243,7 +243,7 @@ Un servidor de red solo ve el código de estado, y algunos suspenden un webhook 
 | `429` | Demasiados inicios de sesión fallidos para esta integración, demasiadas peticiones desde una misma dirección cuyo token la plataforma no acaba de verificar o, en una réplica, demasiadas peticiones para integraciones que nunca ha verificado. Reintenta pasado el intervalo de `Retry-After`. |
 | `503` | La plataforma no puede comprobar el token ni recibir el mensaje ahora, o está aplicando contrapresión. Reintenta. Una cabecera `Retry-After` significa que la plataforma aplica contrapresión: un uplink suelto no se guardó, pero en un arreglo genérico los elementos anteriores al rechazo pueden haberse guardado, así que da a un remitente genérico un `timePointer` para que el reintento sea seguro. |
 
-Un cambio en una integración es rápido pero no instantáneo en el endpoint, que recuerda lo que averiguó sobre una integración hasta un minuto (hasta 15 minutos mientras device-management no está disponible). Después de rotar un token o desactivar una integración, puede seguir respondiendo `202` hasta un minuto a un remitente que aún use el token anterior, pero nada de lo enviado en ese minuto se guarda. Después de volver a activar una integración, puede seguir respondiendo `403` hasta un minuto.
+El endpoint guarda el resultado de una verificación correcta hasta un minuto (hasta 15 minutos si device-management no está disponible). Tras rotar un token o desactivar una integración, el endpoint aún puede responder `202` al token anterior. La plataforma vuelve a comprobar cada evento antes de guardarlo. Rechaza los que llegan con un token revocado o a través de una integración desactivada. Puedes usar el token nuevo de inmediato. Al reactivar la integración, puedes seguir recibiendo `403` hasta un minuto.
 
 ## Límites {#limits}
 
@@ -258,11 +258,11 @@ Un cambio en una integración es rápido pero no instantáneo en el endpoint, qu
 | Alias en un dispositivo | 8, un valor por esquema |
 | Identificadores no registrados listados por integración | 1.000 |
 
-**La asignación de ingesta del inquilino.** El tráfico de integraciones se mide en una asignación propia, con el techo de ingesta del inquilino, contada en lecturas como en cualquier otro transporte, aparte de las asignaciones que consumen la ingesta MQTT y HTTP. Las asignaciones son independientes, así que un inquilino que envía por varias vías a la vez puede ser admitido por encima de un techo en total, en cada réplica de `event-sources`; consulta [Cuándo la ingesta puede admitir a un inquilino por encima de su techo](../concepts/governance.md#ingest-above-ceiling). Una petición con un arreglo de N uplinks se cobra N veces, así que un arreglo grande no compra una tarifa más barata.
+**La asignación de ingesta del inquilino.** El tráfico de integraciones se mide en una asignación propia, con el techo de ingesta del inquilino, contada en lecturas como en cualquier otro transporte, aparte de las asignaciones que consumen la ingesta MQTT y HTTP. Las asignaciones son independientes, así que un inquilino que envía por varias vías a la vez puede ser admitido por encima de un techo en total, en cada réplica de `event-sources`; consulta [Cuándo la ingesta puede admitir a un inquilino por encima de su techo](../concepts/governance.md#ingest-above-ceiling). Una petición con un arreglo de N uplinks consume N unidades de la cuota, así que agrupar los uplinks no reduce el consumo por uplink.
 
 **Por encima de la asignación, la respuesta es `202`, no `429`.** Un rechazo perdería el mensaje de todos modos, y algunos servidores de red suspenden un webhook al que se rechaza, lo que haría perder tráfico que estaba dentro de la asignación. La consecuencia es que el remitente cree que los datos llegaron y no fue así. La alerta `IntegrationShedAccepted` avisa a un operador cuando esto ocurre; sube el techo del inquilino o reduce lo que envía la integración.
 
-**Límites al tráfico sin autenticar.** Quien conozca la URL de una integración no puede usarla para gastar la asignación del inquilino ni el tráfico bueno de una integración: los tokens incorrectos se limitan por integración (una ráfaga de 30 y luego 1 por segundo), las peticiones cuyo token la plataforma no ha verificado en el último minuto se limitan por dirección de origen (una ráfaga de 60 y luego 5 por segundo) y, para nombres de integración que nunca ha verificado, por réplica (una ráfaga de 100 y luego 20 por segundo). El front end `ingress-nginx` limita además cada dirección a 200 peticiones por segundo y responde `503` por encima; limita por cliente solo cuando el controlador está configurado para confiar en la dirección reenviada del balanceador, y el front end de la Gateway API no tiene ese límite. El tráfico constante de un servidor de red con un token válido le cuesta a su dirección aproximadamente una petición por minuto frente a los límites de la plataforma. La alerta `IntegrationAuthFailuresSustained` salta cuando los fallos se mantienen diez minutos, que es el aspecto de un remitente que sigue usando un token rotado.
+**Límites al tráfico sin autenticar.** Quien conozca la URL de una integración no puede usarla para gastar la asignación del inquilino ni el tráfico bueno de una integración: los tokens incorrectos se limitan por integración (una ráfaga de 30 y luego 1 por segundo), las peticiones cuyo token la plataforma no ha verificado en el último minuto se limitan por dirección de origen (una ráfaga de 60 y luego 5 por segundo) y, para nombres de integración que nunca ha verificado, por réplica (una ráfaga de 100 y luego 20 por segundo). La ruta de Gateway API del chart no añade ningún límite por dirección. El tráfico constante de un servidor de red con un token válido le cuesta a su dirección aproximadamente una petición por minuto frente a los límites de la plataforma. La alerta `IntegrationAuthFailuresSustained` salta cuando los fallos se mantienen diez minutos, que es el aspecto de un remitente que sigue usando un token rotado.
 
 ## Comandos a dispositivos de integración {#commands}
 
@@ -322,7 +322,7 @@ Indica `"confirmed": true` en el comando y el servidor de red pide al dispositiv
 | El dispositivo acusó la trama (`ack`, acusada) | `SUCCEEDED`. El resultado incluye `{"stage":"acknowledged",...}`. |
 | El servidor de red dejó de esperar el acuse (`ack`, no acusada) | `TIMEOUT`, resultado desconocido. El dispositivo pudo oír la trama y perderse su acuse, así que enviarlo de nuevo puede actuar dos veces. |
 | Una pasarela aceptó la trama para transmitirla (`txack`) | Se registra y el comando sigue esperando. Que una pasarela envíe una trama no es que el dispositivo la reciba. |
-| Nada antes del plazo | `TIMEOUT`, resultado desconocido. El plazo es la caducidad del propio comando, o 24 horas si no tiene. |
+| Nada antes del plazo | `TIMEOUT`, resultado desconocido. Por defecto, la espera termina a las 24 horas o antes si caduca el comando. |
 
 ChirpStack solo informa de un acuse si la integración HTTP de la aplicación está configurada para enviar el evento `ack`, y debe ser la misma integración que registraste en DeviceChain (la URL y el token de arriba): el informe se lee con el token de la propia integración, de modo que solo puede cerrar comandos enviados por esa integración, a dispositivos registrados en ella. Activa también el evento `txack` si quieres que se registre la transmisión; es opcional.
 

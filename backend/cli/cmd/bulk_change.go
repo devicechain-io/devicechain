@@ -49,7 +49,7 @@ func addBulkChangeCommands(parent *cobra.Command) {
 		case "plan", "create":
 			c.Use, c.Args = name, cobra.NoArgs
 			c.Short = "" + strings.ToUpper(name[:1]) + name[1:] + " a device bulk change"
-			c.Long = c.Short + ".\n\nUse --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.\nTargets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.\nThe default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.\nPlanning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it."
+			c.Long = c.Short + ".\n\nUse --kind config.set and --key with either --value and --type or --unset. For --kind facets.set, supply a declared device facet key, its type and a nonblank value.\nTargets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.\nThe default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. When you create a bulk change, the server refuses a reused token if the kind, intent, set of devices or safety limits differ. Changing only --name returns the original bulk change.\nPlanning writes nothing and does not check for token reuse. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it."
 			c.Flags().String("kind", "", "Change kind: config.set, or facets.set (Preview) (required)")
 			c.Flags().String("key", "", "Declared SHARED key (required)")
 			c.Flags().String("value", "", "Value as text; use with --type, including for an empty value")
@@ -77,20 +77,20 @@ func addBulkChangeCommands(parent *cobra.Command) {
 			c.Flags().String("devices-file", "", "Original UTF-8 device input file to join by ordinal; erased identifiers stay erased")
 		case "pause", "abort":
 			c.Short = "" + strings.ToUpper(name[:1]) + name[1:] + " a bulk change"
-			c.Long = c.Short + ".\n\nPause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error."
+			c.Long = c.Short + ".\n\nPause stops new reservations until resume. Abort cancels planned lines permanently. Reserved OTA assignments can still post after a pause or abort. Posted lines keep settling. A fence timeout is reported as an error."
 		case "resume":
 			c.Short = "Resume a paused bulk change within its approved contract"
 			c.Long = c.Short + ".\n\nOmitted limits remain unchanged. Without --contract-digest, the client asks the server for a resume preview and uses its digest. A wider contract is refused in this release."
 			addBulkChangeLimits(c)
 			c.Flags().String("contract-digest", "", "Reviewed server contract digest; default: request a server resume preview")
 		case "reverse":
-			c.Short = "Preview or create the reversal of a DISPATCHED or ABORTED bulk change"
-			c.Long = c.Short + ".\n\nA reversal is a new bulk change that puts back, line by line, the value each device held before the original.\nWithout --create nothing is written: the server reports how many lines would be reversed, how many changed after the original was applied, how many were erased, already reversed or never applied, and the digests.\nWith --create the reversal is created in READY; review its contract and start it like any bulk change.\nA line whose value changed after the original is refused with CHANGED_SINCE unless --override-changed (every selected line) or --override-ordinals overrides it. Creating with an override needs a second factor verified within the last five minutes: when the server asks for a fresher one, the command signs in again and asks for a new authenticator code (a recovery code does not count).\nRepeating --create with the same --token and the same request returns the first reversal."
+			c.Short = "Preview or create the reversal of a DISPATCHED or ABORTED config.set bulk change"
+			c.Long = c.Short + ".\n\nThe server must still have the original lines. You cannot reverse a reversal or a snapshot bulk change.\nA reversal is a new bulk change that puts back, line by line, the value each device held before the original.\nWithout --create nothing is written: the server reports how many lines are eligible for reversal, how many of those show later changes to the key, how many were erased, already reversed or never applied, and the digests.\nWith --create the reversal is created in READY; review its contract and start it like any bulk change.\nThe server checks again before posting. It refuses a line with CHANGED_SINCE after any later write to that key, even with the same value. It also refuses the line if a configuration revision added or removed the key or changed its type or value. Use --override-changed for every selected line or --override-ordinals for specific lines to bypass this check. Creating with an override needs a second factor verified within the last five minutes: when the server asks for a fresher one, the command signs in again and asks for a new authenticator code (a recovery code does not count).\nRepeating --create with the same --token and the same request returns the first reversal."
 			c.Flags().String("token", "", "Token of the reversal, unique within the tenant (required)")
 			c.Flags().String("name", "", "Display name; defaults to the reversal token")
 			c.Flags().IntSlice("ordinals", nil, "Positions of the original's lines to reverse, starting at 1; default: every applied line")
-			c.Flags().Bool("override-changed", false, "Apply every selected line even where the value changed after the original; needs a recent second factor")
-			c.Flags().IntSlice("override-ordinals", nil, "Apply these lines even where the value changed after the original; needs a recent second factor")
+			c.Flags().Bool("override-changed", false, "Override CHANGED_SINCE for every selected line. Needs a recent second factor")
+			c.Flags().IntSlice("override-ordinals", nil, "Override CHANGED_SINCE for these lines. Needs a recent second factor")
 			c.Flags().Bool("create", false, "Create the reversal in READY; without it nothing is written")
 			addBulkChangeLimits(c)
 			c.Flags().String("settle-deadline", "24h", "Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h")

@@ -97,12 +97,14 @@ dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fl
   --console-ca /private/console-ca.crt
 ```
 
-升级期间登录会暂停。dcctl 关闭两条路由，分别以数据库所有者的身份先迁移身份库，再迁移 Fleet 库，
-并检查迁移记录和运行时权限。它会等待私有工作负载就绪，逐一验证所有端点，然后先发布签发方，再发布控制台。
+升级期间登录会暂停。dcctl 关闭两条路由，检查身份库和 Fleet 库的迁移记录及运行时权限。
+它会等待私有工作负载就绪，逐一验证所有端点，然后先发布签发方，再发布控制台。
 观察器继续运行，清单更新可能延迟。受管实例保持不变。
 
 可以协调同一版本。升级到后续补丁版本或下一个次版本时，目标版本必须已验证该版本组合。
-v2.1.0 接受从 v2.0.0 升级。v2.0.0 没有符合条件的更早版本。dcctl 会在写入前拒绝未知构建、降级和跳过次版本的升级。
+**v2.2.0 仅接受从 v2.1.0 升级。** 两个数据库的迁移记录和运行时权限都必须与 v2.1.0 完全一致。
+本次升级不新增迁移。如果你使用的是 v2.0.0，请先用 v2.1.0 的 dcctl 升级到 v2.1.0。
+dcctl 会在写入前拒绝未知构建、降级和跳过次版本的升级。
 退出码 0 表示已通过网关 HTTPS 验证并完成操作。若操作中断或退出码为 1，请检查操作记录和路由，
 使用**相同的请求 ID 和输入**重试。若路由 UID 无法确认，请从外部阻止流量，并通过 API 审计日志核实归属。
 切勿强制回滚或删除待处理的 Helm 修订版。
@@ -146,7 +148,7 @@ v2.1.0 接受从 v2.0.0 升级。v2.0.0 没有符合条件的更早版本。dcct
 
 升级后，请仅使用新版 dcctl 管理提供商控制台。
 
-对于由 dcctl 发布的安装，使用对应的 v2.0 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。还需允许列出命名空间中的 BackendTLSPolicy 对象，并读取策略引用的签发方 CA ConfigMap。
+如果你用 dcctl 安装了提供商，请使用与提供商当前安装版本匹配的 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。还需允许列出命名空间中的 BackendTLSPolicy 对象，并读取策略引用的签发方 CA ConfigMap。
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

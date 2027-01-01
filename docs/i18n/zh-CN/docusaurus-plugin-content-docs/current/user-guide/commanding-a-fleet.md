@@ -7,7 +7,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 # 向设备群下发命令
 
-**命令批次**会把一条命令作为一次带记录的操作发送给许多设备：为一栋楼里的每台恒温器设置新的设定点，或重启一组网关。批次会记录尝试了什么、哪些设备接受了命令、哪些被拒绝以及原因。你可以跟踪它的命令、终止它，并对未成功的设备重试。
+**命令批次**会把一条命令作为一次带记录的操作发送给许多设备：为一栋楼里的每台恒温器设置新的设定点，或重启一组网关。批次会记录尝试了什么、平台接受或拒绝了哪些设备以及原因。你可以跟踪它的命令、终止它，并对未成功的设备重试。
 
 本章面向批量向设备下发命令的运维人员。它假定你已了解单条命令的工作方式，参见[发送命令](/guides/sending-commands)。批次背后的完整规则，参见指南中的[向设备群下发命令](/guides/commanding-a-fleet)。
 
@@ -15,14 +15,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中选择 **Operate → Command batches**（运维 → 命令批次）。列表按从新到旧显示所有批次。
 
-<GuideShot id="batches-list" alt="Command Batches 页面，带有 Command 和 Group token 筛选器、Any target 筛选器和 New batch 按钮。列出三个设备列表批次：night-setback，0 of 2 accepted，2 refused，Cancelled；set-setpoint，2 of 2，0 refused，Cancelled；identify，2 of 2，0 refused。" />
+<GuideShot id="batches-list" alt="Command Batches 页面，带有 Command 和 Group ID 筛选器、Any target 筛选器和 New batch 按钮。列出三个设备列表批次：night-setback，0 of 2 accepted，2 refused，Cancelled；set-setpoint，2 of 2，0 refused，Cancelled；identify，2 of 2，0 refused。" />
 
 各列含义：
 
 - **Fired**（发出时间）：批次发送的时间。
 - **Command**（命令）：它发送的命令键。
 - **Target**（目标）：如果指定了设备，则为 **Device list**（设备列表）；如果解析的是设备分组，则为 **Group**（分组）。
-- **Accepted / resolved**（已接受 / 已解析）：目标解析出的设备中，有多少台接受了命令。
+- **Accepted / resolved**（已接受 / 已解析）：目标解析出的设备中，平台接受了多少台。
 - **Refused**（已拒绝）：有多少台设备被拒绝。
 - **Cancelled**（已取消）：批次被终止时显示的徽章。
 
@@ -35,7 +35,7 @@ import GuideShot from '@site/src/components/GuideShot';
 <GuideShot id="batches-new" alt="New batch 抽屉。Target 设为 Device list。下方依次是 Devices 选择器、Paste device IDs 框、显示 0 devices will be targeted 的计数、设为“No device — write the command key and payload by hand”的 Type the command against 选择器、Command key 输入框和 Payload 输入框。" />
 
 1. **Target。** 选择 **Device list** 以指定设备，或选择 **Group** 向某个设备分组发送。
-   - 使用设备列表时，可以在 **Devices**（设备）中按名称选取设备，或在 **Paste device IDs**（粘贴设备 ID）中粘贴 ID，每行一个或用逗号分隔。粘贴是指定大型设备群的方式，一个批次最多允许 10,000 台设备。顺序很重要：如果只能接纳批次的一部分，设备会按你给出的顺序被接纳。同一台设备被指定两次，只会收到一次命令。
+   - 使用设备列表时，可以在 **Devices**（设备）中按名称选取设备，或在 **Paste device IDs**（粘贴设备 ID）中粘贴 ID，每行一个或用逗号分隔。粘贴是指定大型设备群的方式，一个批次最多允许 10,000 台设备。顺序很重要：如果只能接纳批次的一部分，设备会按你给出的顺序被接纳。同一台设备被指定两次，系统也只会向它发送一次命令。
    - 使用分组时，选择分组。对于动态分组，可以固定一个 **Group version**（分组版本），也可以保持在生效的已发布版本上。分组会在批次发出的时刻被解析为其设备。
 2. **Command。** 使用设备列表时，表单跟随你指定的第一台设备，提供其配置文件发布的命令，并带有参数的类型化表单。使用 **Type the command against**（针对哪台设备输入命令）可以选择另一台设备，或清除它使其显示 *No device — write the command key and payload by hand*（不选设备，手动填写命令键和载荷），从而自己填写 **Command key**（命令键）和 **Payload**（载荷）。使用分组目标时，选择器一开始是空的。批次发出时，每台目标设备都会按其自身的配置文件检查，因此使用其他配置文件的设备仍可能被拒绝。
 3. **If some devices cannot receive it**（如果部分设备无法接收）。没有默认值，你必须选择：
@@ -51,7 +51,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="batch-detail-completed" alt="identify 批次 batch-identify-rooftop 的详情页，带有 Device list 和 All or nothing 徽章以及 Retry… 和 Cancel batch 按钮。Summary 显示 Fired、Resolved 2、Accepted 2、Refused 0，一行 resolved = accepted + refused — 2 = 2 + 0，0 of 2 waiting for a maintenance window when this batch fired，以及载荷。Refusals 部分写着：Every device the target resolved to was accepted。Commands 部分从下方开始。" />
 
-**Summary** 记录批次发出那一刻的情况：目标解析出多少台设备、多少台接受、多少台被拒绝。这些数字之后不会变化，并且总是满足：已解析 = 已接受 + 已拒绝。摘要还会说明有多少条已接受的命令在等待维护窗口（参见下方的[维护窗口](#maintenance-windows)）。
+**Summary** 记录批次发出那一刻的情况：目标解析出多少台设备、平台接受了多少台、拒绝了多少台。这些数字之后不会变化，并且总是满足：已解析 = 已接受 + 已拒绝。摘要还会说明有多少条已接受的命令在等待维护窗口（参见下方的[维护窗口](#maintenance-windows)）。
 
 若要了解命令**现在**的位置，请查看 **Commands**。它按设备被接纳的顺序列出每台设备的命令，包括其状态、结果、排队时间和返回结果。可以按状态筛选，并使用 **Export CSV**（导出 CSV）保存符合筛选条件的所有命令，最多 10,000 行。
 
@@ -65,11 +65,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 取消批次 {#cancelling-a-batch}
 
-**Cancel batch**（取消批次）会终止该批次，停止平台仍为该批次暂存的所有命令。它无法召回已经交给设备的命令：设备仍会执行它。
+**Cancel batch**（取消批次）会停止排队中的命令。已发送的命令无法召回。取消期间，命令可能重新排队。请检查批次中是否还有等待中的命令。
 
 <GuideShot id="batch-cancel-confirm" alt="标题为 Call off “identify”? 的确认对话框。内容说明平台目前没有暂存该批次的任何命令，因此这可能不会停止任何内容，并且已经交给设备的命令无法召回。按钮为 Leave it running 和 Cancel batch。" />
 
-确认之前，对话框会告诉你平台仍在暂存该批次的多少条命令，让你知道取消能停止多少。选择 **Cancel batch** 继续，或选择 **Leave it running**（让它继续运行）。之后控制台会报告结果：停止了多少条命令、多少条已到达设备、多少条已经完成。
+对话框会显示平台当前暂存的命令数。你确认前，这个数字可能会变。选择 **Cancel batch** 继续，或选择 **Leave it running**（让它继续运行）。之后控制台会报告结果：停止了多少条命令、多少条已到达设备、多少条已经完成。
 
 被取消的批次会标注取消时间以及因此停止的命令数。
 

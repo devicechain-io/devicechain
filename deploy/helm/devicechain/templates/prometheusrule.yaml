@@ -188,6 +188,10 @@ spec:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#detectaveragepartitionfull"
             summary: "A live average partition has reached its limit"
             description: "A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity."
+            # runbook_summary_es: Una partición de promedios en tiempo real ha alcanzado su límite
+            # runbook_description_es: Una partición de promedios en tiempo real lleva cinco minutos usando todo su cupo de lecturas o ventanas. Es posible que algunos dispositivos no reciban ningún promedio. Revisa la etiqueta resource y desglosa devicechain_eventprocessing_detect_average_missed por reason. Reduce la frecuencia de las lecturas o el número de ventanas de dispositivo activas en esta partición y comprueba que el uso vuelva a estar por debajo del límite.
+            # runbook_summary_zh-CN: 实时平均值分区已达到容量上限
+            # runbook_description_zh-CN: 某个实时平均值分区的读数或窗口配额已连续五分钟用满。部分设备可能收不到平均值。请检查 resource 标签，并按 reason 查看 devicechain_eventprocessing_detect_average_missed。降低该分区的读数上报速率或减少活跃的设备窗口数，然后确认用量已降至容量上限以下。
         - alert: DetectRuleStatWriteFailing
           expr: sum(rate(devicechain_eventprocessing_detect_rule_stat_write_failures_total{namespace="{{ $ns }}"}[15m])) > 0
           for: 15m

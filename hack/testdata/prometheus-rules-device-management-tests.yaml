@@ -421,8 +421,8 @@ tests:
               devicechain_instance: devicechain
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicex509chainfailuressustained"
-              summary: "Devices with registered certificates are being refused because their certificate chain does not verify, steadily"
-              description: "For 15m device-management has refused more than one certificate connect a second (2/s now) because a registered certificate's chain does not build to its trust anchor, or has expired. Only certificates that are pinned to a credential count: certificates nothing pins and malformed presentations are separate results, so a client outside the tenant cannot raise this alert. Either the devices stopped sending the intermediate certificates that link them to the anchor, the chain or the anchor has expired, or a CA was replaced without the devices being re-registered. The answer on the wire is the same for every cause: check what the device presents with openssl s_client against the broker, and the expiry of the certificate, its intermediates and the trust anchor."
+              summary: "Device certificate chains keep failing verification"
+              description: "For 15m device-management has refused more than one certificate connection per second (2/s now) with chain_invalid. This includes expired credentials, pinned certificates with invalid chains and first-connect registrations where no profile trust anchor validates the chain. Even an outside client can trigger this. Malformed presentations and unknown_pin count separately. Check for missing intermediates, expired chains or anchors, and CA changes without device re-registration. The refusal on the wire is the same for every cause. Use openssl s_client against the broker to check what the device presents and check the expiry of the certificate, its intermediates and the trust anchor."
 
   # Half a failure a second is under the line, and a flood of the OTHER refusals (an unregistered
   # device, a revocation, no certificate) and of granted connects does not count: none of those is
@@ -481,8 +481,8 @@ tests:
               result: jit_busy
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicex509jitrefusedsustained"
-              summary: "Devices are being refused registration on first connect because registration is over its limit"
-              description: "For 15m device-management has refused certificate registrations at 1/s, from the jit_busy limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. Retries with a replacement certificate use the same allowance. Every registration attempt that passes chain verification is charged to the tenant, including attempts refused afterward."
+              summary: "Certificate registration on first connect keeps hitting limits or lock contention"
+              description: "For 15m device-management has refused certificate registrations at 1/s (jit_busy). For jit_rate_limited check the tenant's per-second registration ceiling and, if callout.jitSourceTrusted is enabled, the source limit. For jit_busy check each replica's callout.jitMaxInFlight slots and database locks. Registrations in a factory run on one provisioning profile take turns under its lock. Devices back off and retry. Spread the run out or raise the tenant's provisioning ceiling if reached. Retries with replacement certificates use the same allowance. Source and slot checks come first. Attempts that pass the tenant check consume quota even if registration then fails."
 
   # Registrations that succeed, and an idle service, do not fire it.
   - interval: 1m
@@ -1115,8 +1115,8 @@ tests:
               devicechain_instance: devicechain
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionstoreunavailable"
-              summary: "Devices connecting with a new client id are refused because their session bound cannot be kept"
-              description: "For 10m device-management has refused device connects that use a client id the device had not used before (50 in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error."
+              summary: "Devices using suffixed client ids are refused because the session bound cannot be kept"
+              description: "For 10m device-management has refused connections with suffixed client ids (50 in the last 10m). To enforce the session bound it must read the key-value bucket even for recorded ids, write new ids or claim pending slots, and evict the least recently used session from the broker at capacity. Any step can fail or time out. Plain ids bypass the bucket. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket. The device-management log names the error."
   - interval: 1m
     input_series:
       - series: 'devicechain_devicemanagement_callout_session_limited_total{namespace="dci-devicechain", pod="dc-device-management-aaaaa", reason="session_evict_failed"}'
@@ -1130,8 +1130,8 @@ tests:
               devicechain_instance: devicechain
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionstoreunavailable"
-              summary: "Devices connecting with a new client id are refused because their session bound cannot be kept"
-              description: "For 10m device-management has refused device connects that use a client id the device had not used before (50 in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error."
+              summary: "Devices using suffixed client ids are refused because the session bound cannot be kept"
+              description: "For 10m device-management has refused connections with suffixed client ids (50 in the last 10m). To enforce the session bound it must read the key-value bucket even for recorded ids, write new ids or claim pending slots, and evict the least recently used session from the broker at capacity. Any step can fail or time out. Plain ids bypass the bucket. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket. The device-management log names the error."
   - interval: 1m
     input_series:
       - series: 'devicechain_devicemanagement_callout_session_limited_total{namespace="dci-devicechain", pod="dc-device-management-aaaaa", reason="session_store_unavailable"}'
@@ -1168,7 +1168,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionindexnearfull"
               summary: "The bucket recording devices' MQTT client ids is near its ceiling"
-              description: "The dc_mqtt_session_discriminators bucket is 85% full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store."
+              description: "The dc_mqtt_session_discriminators bucket is 85% full. Each device using a suffixed client id has one entry that expires ten years after its last write. When full, the bucket rejects writes for new suffixed ids across all tenants. Plain ids bypass it. Recorded suffixes still work after a successful read unless a pending slot needs a write. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store."
   - interval: 1m
     input_series:
       - series: 'devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'

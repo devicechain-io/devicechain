@@ -58,14 +58,10 @@ healthy instance and still fire on the first failure:
 The certificate alerts watch devices that connect with a client certificate (MQTT username
 {tenant}:@x509). Every result of callout_x509_total is created at zero when the service starts:
 
-  - DeviceX509ChainFailuresSustained is certificates that are registered but whose chain no
-    longer builds to their trust anchor (an intermediate the device stopped sending, a chain
-    past its notAfter, a CA replaced without re-pinning). Devices are right to be refused; the
-    fleet or the PKI is what changed. Unknown or revoked certificates are different results and
-    are deliberately not in this alert: they are what an unregistered device and a revocation
-    look like, and neither is a fault.
-  - DeviceX509JitRefusedSustained is registration on first connect saying no to its own devices,
-    because the tenant's registration allowance is spent or the registration slots are busy.
+  - DeviceX509ChainFailuresSustained covers pinned certificates and first-connect registrations
+    whose chains fail verification. Revocations and unknown_pin have separate results.
+  - DeviceX509JitRefusedSustained covers source and tenant limits, busy registration slots on a
+    replica and database contention.
   - DeviceX509JitMisconfigured is an operator's problem alone, like ProvisioningMisconfigured: a
     certificate profile that cannot register anything (its device type was deleted, or it mints a
     credential type this build does not support), or two profiles at one trust anchor, which a
@@ -98,10 +94,8 @@ reason of callout_session_limited_total is created at zero when the service star
   - DeviceMqttConnectRateLimited is devices being refused, steadily, for connecting faster than
     the per-device rate: firmware reconnecting with no backoff, or one credential shared by
     several clients that keep taking each other's session.
-  - DeviceMqttSessionStoreUnavailable is connects with a new client id refused because the
-    bound could not be kept: the bucket that records each device's ids could not be read or
-    written, or the session to evict could not be removed. Plain client ids and ids already
-    recorded are not affected.
+  - DeviceMqttSessionStoreUnavailable covers failed reads, writes or evictions for suffixed
+    client ids. Plain ids bypass the bucket.
 
 */}}
 {{- if and .Values.metrics.enabled .Values.metrics.alerts }}
@@ -227,8 +221,12 @@ spec:
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicex509chainfailuressustained"
-            summary: "Devices with registered certificates are being refused because their certificate chain does not verify, steadily"
-            description: "For 15m device-management has refused more than one certificate connect a second ({{ "{{ $value | humanize }}" }}/s now) because a registered certificate's chain does not build to its trust anchor, or has expired. Only certificates that are pinned to a credential count: certificates nothing pins and malformed presentations are separate results, so a client outside the tenant cannot raise this alert. Either the devices stopped sending the intermediate certificates that link them to the anchor, the chain or the anchor has expired, or a CA was replaced without the devices being re-registered. The answer on the wire is the same for every cause: check what the device presents with openssl s_client against the broker, and the expiry of the certificate, its intermediates and the trust anchor."
+            summary: "Device certificate chains keep failing verification"
+            description: "For 15m device-management has refused more than one certificate connection per second ({{ "{{ $value | humanize }}" }}/s now) with chain_invalid. This includes expired credentials, pinned certificates with invalid chains and first-connect registrations where no profile trust anchor validates the chain. Even an outside client can trigger this. Malformed presentations and unknown_pin count separately. Check for missing intermediates, expired chains or anchors, and CA changes without device re-registration. The refusal on the wire is the same for every cause. Use openssl s_client against the broker to check what the device presents and check the expiry of the certificate, its intermediates and the trust anchor."
+            # runbook_summary_es: La verificación de las cadenas de certificados de dispositivos sigue fallando
+            # runbook_description_es: Desde hace 15 minutos, device-management rechaza más de una conexión por segundo con chain_invalid (ahora ‹value›/s). Cuenta las credenciales caducadas, las cadenas registradas que no se verifican y las altas en la primera conexión cuya cadena no valida con ningún ancla de confianza de los perfiles. Incluso un cliente externo puede activar la alerta. Los certificados malformados y unknown_pin se cuentan aparte. Busca certificados intermedios ausentes, cadenas o anclas caducadas y cambios de CA sin volver a registrar los dispositivos. La respuesta es idéntica en todos los casos. Usa openssl s_client contra el broker para ver qué presenta el dispositivo y comprueba la caducidad del certificado, los intermedios y el ancla de confianza.
+            # runbook_summary_zh-CN: 设备证书链持续验证失败
+            # runbook_description_zh-CN: 连续 15 分钟，device-management 每秒因 chain_invalid 拒绝超过一次证书连接（当前每秒 ‹value› 次）。计数包括凭据过期、已注册证书链验证失败，以及首次连接注册时证书链无法通过任何配置文件的信任锚验证。租户外的客户端也可能触发告警。格式错误的证书和 unknown_pin 单独计数。请你检查设备是否漏发中间证书、证书链或信任锚是否过期，以及更换 CA 后设备是否重新注册。各种原因的拒绝响应相同。请用 openssl s_client 连接消息代理，检查设备提交的证书以及证书、中间证书和信任锚的到期时间。
         - alert: DeviceX509JitRefusedSustained
           expr: sum by (result) (rate(devicechain_devicemanagement_callout_x509_total{result=~"jit_rate_limited|jit_busy",namespace="{{ $ns }}"}[5m])) > 0.1
           for: 15m
@@ -237,8 +235,12 @@ spec:
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicex509jitrefusedsustained"
-            summary: "Devices are being refused registration on first connect because registration is over its limit"
-            description: "For 15m device-management has refused certificate registrations at {{ "{{ $value | humanize }}" }}/s, from the {{ "{{ $labels.result }}" }} limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. Retries with a replacement certificate use the same allowance. Every registration attempt that passes chain verification is charged to the tenant, including attempts refused afterward."
+            summary: "Certificate registration on first connect keeps hitting limits or lock contention"
+            description: "For 15m device-management has refused certificate registrations at {{ "{{ $value | humanize }}" }}/s ({{ "{{ $labels.result }}" }}). For jit_rate_limited check the tenant's per-second registration ceiling and, if callout.jitSourceTrusted is enabled, the source limit. For jit_busy check each replica's callout.jitMaxInFlight slots and database locks. Registrations in a factory run on one provisioning profile take turns under its lock. Devices back off and retry. Spread the run out or raise the tenant's provisioning ceiling if reached. Retries with replacement certificates use the same allowance. Source and slot checks come first. Attempts that pass the tenant check consume quota even if registration then fails."
+            # runbook_summary_es: El registro con certificado en la primera conexión alcanza límites o encuentra bloqueos
+            # runbook_description_es: Desde hace 15 minutos, device-management rechaza registros con certificado a un ritmo de ‹value›/s (‹result›). Para jit_rate_limited, revisa el límite de registros por segundo del inquilino y, si activaste callout.jitSourceTrusted, el límite por origen. Para jit_busy, revisa las plazas de callout.jitMaxInFlight de cada réplica y los bloqueos de la base de datos. En una serie de fábrica con un solo perfil de aprovisionamiento, los registros pueden procesarse de uno en uno. Los dispositivos esperan y reintentan automáticamente. Espacia los registros o sube el límite de aprovisionamiento del inquilino si se ha alcanzado. Los certificados de sustitución comparten el cupo. Primero se comprueban el origen y las plazas. Los intentos que superan la comprobación de cuota del inquilino consumen cupo aunque el registro falle después.
+            # runbook_summary_zh-CN: 首次连接时的证书注册持续受限或遇到锁争用
+            # runbook_description_zh-CN: 连续 15 分钟，device-management 每秒拒绝 ‹value› 次证书注册（‹result›）。对于 jit_rate_limited，请你检查租户每秒注册上限。若启用了 callout.jitSourceTrusted，还要检查来源限额。对于 jit_busy，请检查各副本的 callout.jitMaxInFlight 并发名额和数据库锁。工厂批量使用同一预配配置时，注册可能需要排队逐个处理。设备会自行退避重试。请分批错开注册时间，或在租户达到预配上限时调高上限。换证重试共用同一额度。服务先检查来源限额和并发名额。通过租户限流检查后，即使后续注册失败也会扣除额度。
         - alert: DeviceMqttConnectRateLimited
           expr: sum(rate(devicechain_devicemanagement_callout_session_limited_total{reason="connect_rate",namespace="{{ $ns }}"}[5m])) > 0.05
           for: 15m
@@ -257,13 +259,15 @@ spec:
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionstoreunavailable"
-            summary: "Devices connecting with a new client id are refused because their session bound cannot be kept"
-            description: "For 10m device-management has refused device connects that use a client id the device had not used before ({{ "{{ $value | humanize }}" }} in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error."
-        # The bucket recording each device's suffixed MQTT client ids is filling. It refuses a write
-        # rather than evicting one, and it does not age out, so once full every device of every
-        # tenant connecting with a client id it has not used before is refused
-        # (DeviceMqttSessionStoreUnavailable), while ids already recorded keep connecting. This is
-        # the warning ahead of that. `max`: every replica samples the same bucket. A replica that
+            summary: "Devices using suffixed client ids are refused because the session bound cannot be kept"
+            description: "For 10m device-management has refused connections with suffixed client ids ({{ "{{ $value | humanize }}" }} in the last 10m). To enforce the session bound it must read the key-value bucket even for recorded ids, write new ids or claim pending slots, and evict the least recently used session from the broker at capacity. Any step can fail or time out. Plain ids bypass the bucket. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket. The device-management log names the error."
+            # runbook_summary_es: Se rechazan conexiones con identificadores de cliente con sufijo porque no se puede mantener el límite de sesiones
+            # runbook_description_es: Desde hace 10 minutos, device-management rechaza conexiones con identificadores de cliente con sufijo (‹value› en los últimos 10 minutos). Para mantener el límite de sesiones debe leer incluso los identificadores registrados, guardar los nuevos, confirmar las reservas pendientes y, al alcanzar el límite, expulsar del broker la sesión menos reciente. Cualquiera de estos pasos puede fallar o agotar el plazo. Los identificadores simples omiten el bucket. Comprueba el estado de JetStream del broker y la ocupación del bucket dc_mqtt_session_discriminators. El registro de device-management indica el error.
+            # runbook_summary_zh-CN: 会话数限制无法落实，使用带后缀客户端 ID 的设备连接被拒
+            # runbook_description_zh-CN: 过去 10 分钟内，device-management 持续拒绝使用带后缀客户端 ID 的连接（共 ‹value› 次）。为限制会话数，服务必须读取已记录的 ID、写入新 ID、确认待认领的名额，并在达到上限时从消息代理中清退最久未使用的会话。任一步骤都可能失败或超时。普通 ID 会跳过该存储桶。请你检查消息代理的 JetStream 运行状况和 dc_mqtt_session_discriminators 存储桶的使用率。详见 device-management 日志中的错误。
+        # A full bucket can refuse writes across tenants (DeviceMqttSessionStoreUnavailable).
+        # Entries expire ten years after the last write.
+        # `max`: every replica samples the same bucket. A replica that
         # cannot read the bucket keeps its last value and counts the failure, so a sampler that
         # stopped reading does not clear this alert by reporting an empty bucket.
         - alert: DeviceMqttSessionIndexNearFull
@@ -275,7 +279,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionindexnearfull"
             summary: "The bucket recording devices' MQTT client ids is near its ceiling"
-            description: "The dc_mqtt_session_discriminators bucket is {{ "{{ $value | humanizePercentage }}" }} full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store."
+            description: "The dc_mqtt_session_discriminators bucket is {{ "{{ $value | humanizePercentage }}" }} full. Each device using a suffixed client id has one entry that expires ten years after its last write. When full, the bucket rejects writes for new suffixed ids across all tenants. Plain ids bypass it. Recorded suffixes still work after a successful read unless a pending slot needs a write. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store."
+            # runbook_summary_es: El bucket de identificadores de cliente MQTT está cerca de su límite
+            # runbook_description_es: El bucket dc_mqtt_session_discriminators está al ‹value› de capacidad. Cada dispositivo que usa un identificador de cliente con sufijo tiene una entrada que caduca diez años después de la última escritura. Si se llena, rechaza las escrituras de identificadores con sufijo nuevos para todos los inquilinos. Los identificadores simples lo omiten. Los sufijos registrados siguen funcionando si la lectura tiene éxito y, para reservas pendientes, también la escritura. Una entrada ocupa unos 200 bytes con un sufijo y unos 1,7 KB con el máximo predeterminado de 16. El límite predeterminado de 128 MiB admite unos 75 000 dispositivos que usan los 16. Aumenta instance.config.infrastructure.nats.kvStateMaxBytes, que dimensiona todos los buckets de estado y se aplica a este en el próximo despliegue sin recrearlo. Reserva espacio en el almacenamiento de archivos del broker.
+            # runbook_summary_zh-CN: 记录设备 MQTT 客户端 ID 的存储桶接近容量上限
+            # runbook_description_zh-CN: dc_mqtt_session_discriminators 存储桶已用 ‹value›。每台使用带后缀客户端 ID 的设备占一条记录，最后一次写入十年后过期。桶满时，所有租户写入新后缀 ID 的请求都会被拒。普通 ID 会跳过该桶。已记录的后缀在读取成功后仍可使用，待认领的名额还需成功写入。一个后缀的记录约占 200 字节，用满默认的 16 个后缀时约占 1.7 KB，因此默认上限 128 MiB 约能容纳 7.5 万台用满 16 个后缀的设备。请你调高 instance.config.infrastructure.nats.kvStateMaxBytes，它决定所有状态桶的容量，下次滚动部署时会原地更新此桶。请为消息代理的文件存储预留空间。
         - alert: DeviceX509JitMisconfigured
           expr: sum by (result) (increase(devicechain_devicemanagement_callout_x509_total{result=~"jit_provisioning_misconfigured|jit_credential_type_unsupported|jit_ambiguous",namespace="{{ $ns }}"}[10m])) > 0
           labels:

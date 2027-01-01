@@ -72,8 +72,10 @@ con `tour tour-a: all checks passed`. Las dos mitades pueden ejecutarse por sepa
 ./tour.sh sites/site-a.env verify   # wait for the loop, then check the operator's and the customer's views
 ```
 
-Los scripts pueden ejecutarse de nuevo sin riesgo. Lo que ya existe se deja como está, y un panel
-cuya definición cambió se actualiza y se publica como una versión nueva.
+Puedes volver a ejecutar los scripts. Al hacerlo, se vuelven a crear los contenedores del simulador,
+se sustituye la lista de acceso al panel del cliente y se vuelve a emitir su invitación si sigue
+pendiente. Además, si cambió la definición de un panel, los scripts lo actualizan y publican una
+versión nueva.
 
 Las contraseñas que generan los scripts (la del administrador del sitio, la del usuario cliente y las
 de los dispositivos) se escriben en `.state/<tenant>/`, que git ignora y que solo tú puedes leer. Nunca
@@ -90,7 +92,7 @@ identidad para el administrador del propio sitio, `operator@coldchain-a.example`
 
 Todo lo que sigue se ejecuta como ese administrador, que es con quien inicias sesión: la consola del
 superusuario es la consola de **Admin** de la instancia, sin páginas de tenant. En la consola, el mismo
-trabajo es **Tenants → New tenant** e **Identities** en la consola de Admin.
+trabajo es **Inquilinos → Nuevo inquilino** e **Identidades** en la consola de Admin.
 
 Para iniciar sesión en la consola del tenant, abre `DC_URL`, escribe `operator@coldchain-a.example` y
 usa la contraseña de `.state/tour-a/operator-password`.
@@ -112,8 +114,8 @@ las reglas solo llegan a las lecturas en vivo cuando el perfil está publicado, 
 la regla en ese momento, de modo que una regla que no puede compilar se rechaza ahí y no falla en
 silencio más tarde. Un perfil que declara comandos acepta únicamente esos comandos.
 
-En la consola: **Devices → Device profiles** (reglas, métricas y comandos) y **Devices → Device
-Types**. Consulta [Tipos y perfiles de dispositivo](/user-guide/device-types-and-profiles) y
+En la consola: **Dispositivos → Perfiles de dispositivo** (reglas, métricas y comandos) y **Dispositivos → Tipos de
+dispositivo**. Consulta [Tipos y perfiles de dispositivo](/user-guide/device-types-and-profiles) y
 [Reglas de detección](/user-guide/detection-rules).
 
 ## 3. Dispositivos {#3-devices}
@@ -122,7 +124,7 @@ El script crea dos dispositivos del tipo, `coldroom-a1` y `coldroom-a2`, y da a 
 credencial `MQTT_BASIC`. Un dispositivo presenta el nombre de usuario `<tenant>:<credentialId>` y su
 contraseña; la plataforma guarda solo un resumen (digest) de la contraseña.
 
-En la consola: **Devices → Devices** y después la sección **Credentials** de un dispositivo. Consulta
+En la consola: **Dispositivos → Dispositivos** y después la sección **Credenciales** de un dispositivo. Consulta
 [Dispositivos](/user-guide/devices) y [Credenciales de dispositivo](../guides/device-credentials.md).
 
 ## 4. Un cliente y cuál es su dispositivo {#4-a-customer}
@@ -132,7 +134,7 @@ de tipo `assigned` del dispositivo al cliente. `coldroom-a2` se deja sin asignar
 mismo tenant. Eso permite que el último paso muestre al cliente viendo un dispositivo mientras el
 operador ve ambos.
 
-En la consola: **Organization → Customers** y la sección **Assignment** del dispositivo. Consulta
+En la consola: **Organización → Clientes** y la sección **Asignación** del dispositivo. Consulta
 [Activos, clientes y áreas](/user-guide/assets-customers-areas) y
 [Gestión de asignaciones](../guides/managing-assignments.md).
 
@@ -164,19 +166,19 @@ muestra las dos llamadas que lo obtienen.
 Un panel es una definición JSON de widgets enlazados a un **slot**, como «el dispositivo que se está
 viendo». Hay dos maneras de crear el primero, y el recorrido usa las dos.
 
-**En la consola, desde el tipo de dispositivo.** Abre **Devices → Device types → Cold room**, elige
-la pestaña **Profile** y elige **Create dashboard**. El panel lateral lee lo que declara el perfil y
+**En la consola, desde el tipo de dispositivo.** Abre **Dispositivos → Tipos de dispositivo → Cold room**, elige
+la pestaña **Perfil** y elige **Crear panel**. El panel lateral lee lo que declara el perfil y
 muestra una vista previa del tablero: un selector de dispositivo, una tarjeta por medición, un
 gráfico, una tabla de alarmas y un botón por cada comando que es seguro enviar desde un tablero. Dale
-un token, elige **Create draft and open editor** y el tablero se abre con datos en vivo. Es un
-**borrador**: los espectadores no ven nada hasta que lo publicas desde el panel **History** del
+un token, elige **Crear borrador y abrir el editor** y el tablero se abre con datos en vivo. Es un
+**borrador**: los espectadores no ven nada hasta que lo publicas desde el panel **Historial** del
 editor. Consulta [Crear un panel desde un tipo de dispositivo](/user-guide/dashboards#from-a-device-type).
 
 **Desde un script.** `03-dashboards.sh` construye el mismo tipo de tablero a partir de
 [`dashboard.jq`](https://github.com/devicechain-io/devicechain/blob/main/examples/feature-tour/dashboard.jq)
 y lo crea con `createDashboard`, lo publica con `publishDashboard`, y lo hace dos veces:
 
-- `tour-a-ops`, para el operador, con un botón **Send Boost cooling**; y
+- `tour-a-ops`, para el operador, con un botón **Enviar Boost cooling**; y
 - `tour-a-customer`, sin el botón, que **comparte** con el cliente `acme`
   (`shareDashboard`). Un miembro limitado a un cliente ve un panel solo cuando está compartido con
   ese cliente y publicado.
@@ -187,8 +189,8 @@ razón de generarlos a partir de una sola definición.
 ## 7. Verificar la alarma en la consola {#7-the-rule-raises-an-alarm}
 
 Espera medio minuto. Cuando una cámara pasa el límite, la regla se dispara: aparece una alarma en
-**Monitor → Alarms** (y en la tabla y el contador de alarmas del tablero), y **se borra sola** cuando
-la lectura baja de nuevo. Nada redacta el borrado: una regla se activa por flanco y su alarma dura
+**Supervisión → Alarmas** (y en la tabla y el contador de alarmas del tablero), y **se resuelve sola** cuando
+la lectura baja de nuevo. No hace falta programar la resolución: una regla se activa por flanco y su alarma dura
 mientras se cumple su condición. La lista de alarmas conserva una fila por cada clave de alarma en
 cada dispositivo, con su última activación.
 
@@ -228,7 +230,7 @@ query {
 ```
 
 Comprueba `rejection` además de los errores: un comando rechazado es una respuesta correcta que lleva
-un `rejection`. En la consola, la pestaña **Commands** de la página del dispositivo lista el
+un `rejection`. En la consola, la pestaña **Comandos** de la página del dispositivo lista el
 historial, y el botón del tablero envía uno. Consulta [Envío de un comando](../guides/sending-commands.md) y
 [Comandos](../concepts/commands.md#command-lifecycle).
 
@@ -236,20 +238,21 @@ historial, y el botón del tablero envía uno. Consulta [Envío de un comando](.
 
 `04-customer-user.sh` invita a `ops@acme.example` como miembro del tenant con el rol integrado de solo
 lectura `viewer` y un ámbito de acceso de **un cliente**, `acme`, y después acepta la invitación con
-una contraseña generada. En la consola esto se hace en **Access → Members → Invite member**, que
+una contraseña generada. En la consola esto se hace en **Acceso → Miembros → Invitar miembro**, que
 muestra un enlace de invitación de un solo uso que entregas tú mismo. El script lo acepta para que el
 recorrido pueda ejecutarse sin supervisión.
 
 Inicia sesión como `ops@acme.example` (la contraseña está en `.state/tour-a/customer-password`). El
 usuario ve:
 
-- una barra lateral con **Home**, **Dashboards**, **Alarms** y **Devices**, y nada más;
+- una barra lateral con **Inicio**, **Paneles**, **Alarmas**, **Historial de eventos**, **Dispositivos** y **Mantenimiento de alarmas**;
 - un dispositivo, `coldroom-a1`;
 - un panel, `tour-a-customer`, con lecturas en vivo y la alarma de su propia cámara;
 - ninguna señal de `coldroom-a2`, de sus lecturas, de sus alarmas ni del tablero del operador.
 
 El indicador del tenant, arriba a la derecha, dice `Acme Foods · viewer`. `05-verify.sh` comprueba
-cada uno de estos puntos como el usuario cliente, y también que enviar un comando se rechaza. Consulta
+a qué dispositivos, alarmas, lecturas y paneles puede acceder el cliente a través de la API.
+También verifica que el cliente no pueda enviar comandos. Consulta
 [Miembros, roles y usuarios cliente](/user-guide/members-roles-and-customer-users).
 
 ## Qué imprimen las comprobaciones {#what-the-checks-print}
@@ -296,9 +299,9 @@ defecto** indica si una instalación estándar ya ejecuta la función o si prime
 
 | Capítulo | Qué añade | Requisitos previos | ¿Activado por defecto? | Empieza aquí |
 | --- | --- | --- | --- | --- |
-| Alta y autorregistro | Los dispositivos se presentan con una clave de aprovisionamiento compartida y crean su propia credencial, en lugar de crearse antes. | Un perfil de aprovisionamiento (**Connect → Provisioning profiles**). Los dispositivos se registran por HTTPS a través del ingress de API de la instancia, así que necesitan una ruta hasta él. | La capacidad forma parte de la instalación estándar. Nada se registra hasta que creas un perfil de aprovisionamiento. | [Autorregistro de dispositivos](../guides/device-self-registration.md) |
-| Certificados de cliente X.509 | Los dispositivos se autentican ante el broker con un certificado, fijado a un dispositivo o confiado mediante una CA que registra dispositivos en su primera conexión. | `openssl` y una CA de confianza (la guía crea una desechable). Solo MQTT; las listas de revocación se suben; una comprobación OCSP opcional por ancla está desactivada por defecto. `examples/x509-device` del repositorio recorre todo el camino. | Nada que activar. La confianza existe solo cuando añades un ancla de confianza o fijas un certificado. | [Conexión con un certificado](../guides/device-x509.md) |
-| Autenticación de dos factores | Un código de una app de autenticación en los inicios de sesión con contraseña, para una cuenta o exigido a un tenant. | La app de autenticación de cada persona; relojes correctos en todos los nodos. | Integrada y **no exigida**: cada persona la activa en **Account security**, y un administrador del tenant puede exigirla. | [Autenticación de dos factores](../guides/two-factor-authentication.md) |
+| Alta y autorregistro | Los dispositivos se presentan con una clave de aprovisionamiento compartida y crean su propia credencial, en lugar de crearse antes. | Un perfil de aprovisionamiento (**Conectar → Perfiles de aprovisionamiento**). Los dispositivos se registran por HTTPS a través del ingress de API de la instancia, así que necesitan una ruta hasta él. | La capacidad forma parte de la instalación estándar. Nada se registra hasta que creas un perfil de aprovisionamiento. | [Autorregistro de dispositivos](../guides/device-self-registration.md) |
+| Certificados de cliente X.509 | Los dispositivos se autentican ante el broker con un certificado, fijado a un dispositivo o confiado mediante una CA que registra dispositivos en su primera conexión. | `openssl` y una CA de confianza (la guía crea una desechable). MQTT admite el registro en la primera conexión. La ingesta de eventos por HTTPS y LwM2M también aceptan certificados registrados (vista previa). Puedes subir listas de revocación o programar su descarga. Una comprobación OCSP opcional por ancla está desactivada por defecto. `examples/x509-device` del repositorio recorre todo el camino. | MQTT viene integrado. Activa por separado el uso de certificados para HTTPS y LwM2M. La confianza existe solo cuando añades un ancla de confianza o fijas un certificado. | [Conexión con un certificado](../guides/device-x509.md) |
+| Autenticación de dos factores | Un código de una app de autenticación en los inicios de sesión con contraseña, para una cuenta o exigido a un tenant. | La app de autenticación de cada persona; relojes correctos en todos los nodos. | Integrada y **no exigida**: cada persona la activa en **Seguridad de la cuenta**, y un administrador del tenant puede exigirla. | [Autenticación de dos factores](../guides/two-factor-authentication.md) |
 | Configuración del dispositivo | Una configuración deseada, construida a partir de los atributos compartidos que declara el perfil, entregada al dispositivo con revisiones y un informe de aplicada o rechazada. | Declara las claves en el perfil y publícalo. El dispositivo debe usar MQTT; los dispositivos que solo hablan HTTP no reciben este canal. | Disponible en toda instalación. Un dispositivo no recibe nada hasta que el perfil declara claves. | [Conexión de un dispositivo](../guides/connecting-a-device.md#reserved-device-topics) |
 | Actualizaciones remotas firmadas | Un catálogo de artefactos, firmantes, asignaciones firmadas y despliegues, con cada intento seguido hasta que el dispositivo demuestra la versión nueva. | Un almacén de objetos para el contenido de los artefactos (un volumen compartido o S3), un firmante registrado y un dispositivo MQTT que siga el protocolo de actualización. El dispositivo de referencia es `examples/ota-device`. | En el perfil `default`. Los perfiles `telemetry` e `ingest-only` lo omiten, y una instancia sin almacén de objetos rechaza los artefactos con `OBJECT_STORE_NOT_CONFIGURED`. | [Actualizaciones remotas](../concepts/over-the-air-updates.md) y [Firma de actualizaciones](../guides/signing-updates.md) |
 | SQL y BI | SQL de solo lectura sobre la telemetría de tu propio tenant para Metabase, Grafana, Power BI o `psql`, mediante el esquema `analytics`. | Un lector que tú declaras. Las credenciales de base de datos de la propia plataforma nunca se entregan a una herramienta de BI. | El esquema `analytics` existe en toda instalación y no tiene lectores hasta que declaras uno. | [Acceso SQL y BI](../guides/sql-and-bi-access.md) |

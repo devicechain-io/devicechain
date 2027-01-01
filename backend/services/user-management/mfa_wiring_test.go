@@ -219,6 +219,10 @@ func TestTheMfaCountersAreExportedAtZeroFromStartup(t *testing.T) {
 	got := map[string]int{}
 	for _, f := range families {
 		got[f.GetName()] = len(f.GetMetric())
+		if f.GetName() == "devicechain_usermanagement_mfa_identity_locks_total" {
+			require.Contains(t, f.GetHelp(), "sign-in")
+			require.Contains(t, f.GetHelp(), "session step-up")
+		}
 	}
 	require.Equal(t, len(mfaMethods)*len(mfaResults), got["devicechain_usermanagement_mfa_verifications_total"])
 	require.Equal(t, len(mfaEnrollments), got["devicechain_usermanagement_mfa_enrollments_total"])

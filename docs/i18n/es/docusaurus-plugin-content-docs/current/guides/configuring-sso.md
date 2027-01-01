@@ -14,20 +14,20 @@ Las recetas para Microsoft Entra ID, Okta y Google Workspace que siguen están e
 ## Antes de empezar {#before}
 
 - **La instancia necesita una dirección pública.** El inicio de sesión único necesita `auth.issuerUrl` ([más abajo](#deployment)). Si está vacío, crear una conexión falla con "sso requires a public issuer URL".
-- **Necesitas iniciar sesión como superusuario** en la consola (**Admin → Identity providers**) o en la API de administración. Una identidad cuyo rol de sistema tenga `user:write` también puede usar la API de administración, pero no las páginas de administración de la consola, que solo se abren para un superusuario. Una identidad que use la API de administración solo puede asignar roles o actuar sobre otras identidades dentro de los permisos que conceden sus roles de sistema actuales.
+- **Necesitas iniciar sesión como superusuario** en la consola (**Admin → Proveedores de identidad**) o en la API de administración. Una identidad cuyo rol de sistema tenga `user:write` también puede usar la API de administración, pero no las páginas de administración de la consola, que solo se abren para un superusuario. Una identidad que use la API de administración solo puede asignar roles o actuar sobre otras identidades dentro de los permisos que conceden sus roles de sistema actuales.
 - **En el proveedor** necesitas registrar DeviceChain como aplicación (un cliente "web" o "confidential" que use el flujo de código de autorización) y anotar su id de cliente y su secreto de cliente.
 - **Decide el inquilino y el dominio.** Una conexión de inquilino sirve a los inquilinos que nombres y representa los dominios de correo que afirmes.
 
 ## Crear una conexión {#create}
 
-1. En la consola, abre **Admin → Identity providers** y elige **New connection**. Dale un token (letras, dígitos y guiones), un nombre, el tipo (`tenant`), el **issuer** del proveedor, y el id y el secreto de cliente. El emisor y el tipo no se pueden cambiar después; un emisor distinto es una conexión distinta. Si el certificado del proveedor fue firmado por una autoridad de certificación privada, aporta aquí también su certificado ([detalles](#private-ca)).
-2. DeviceChain obtiene el documento de descubrimiento del proveedor y lo retiene para su aprobación. La conexión empieza deshabilitada. La página muestra su callback URL, con la etiqueta **Callback address**: `<issuerUrl>/sso/callback/<token>`. Registra exactamente esa como URI de redirección en el proveedor.
-3. Revisa los endpoints y elige **Approve endpoints**.
+1. En la consola, abre **Admin → Proveedores de identidad** y elige **Nueva conexión**. Dale un token (letras, dígitos y guiones), un nombre, el tipo (`tenant`), el **Emisor** del proveedor, y el id y el secreto de cliente. El emisor y el tipo no se pueden cambiar después; un emisor distinto es una conexión distinta. Si el certificado del proveedor fue firmado por una autoridad de certificación privada, aporta aquí también su certificado ([detalles](#private-ca)).
+2. DeviceChain obtiene el documento de descubrimiento del proveedor y lo retiene para su aprobación. La conexión empieza deshabilitada. La página muestra su callback URL, con la etiqueta **Dirección de callback**: `<issuerUrl>/sso/callback/<token>`. Registra exactamente esa como URI de redirección en el proveedor.
+3. Revisa los endpoints y elige **Aprobar endpoints**.
 4. Añade los dominios de correo que representa el proveedor (por ejemplo `example.com`).
 5. Elige los inquilinos a los que sirve.
 6. Si las personas deben crearse en el primer inicio de sesión, activa el aprovisionamiento y elige los roles por defecto (`setIdpJit`). Añade asignaciones de grupo a rol si el proveedor envía grupos (`setIdpRoleMappings`). La consola aún no tiene controles para esto, así que usa la API de administración. No añadas nunca la autoridad total (`*`) a un rol que se concede por grupos: la recibirían todas las personas de esos grupos.
-7. Elige **Enable**.
-8. Opcionalmente, define el límite de sesión (12 horas por defecto; `setIdpSessionMaxAge` en la API de administración, ya que la consola aún no tiene un control para ello) y, cuando todos tengan una forma de entrar, activa **Require SSO** en el inquilino (**Admin → Tenants → el inquilino → Seguridad**). La consola pide confirmación antes, porque termina las sesiones con contraseña del inquilino.
+7. Elige **Habilitar**.
+8. Opcionalmente, define el límite de sesión (12 horas por defecto; `setIdpSessionMaxAge` en la API de administración, ya que la consola aún no tiene un control para ello) y, cuando todos tengan una forma de entrar, activa **Exigir SSO** en el inquilino (**Admin → Inquilinos → el inquilino → Seguridad**). La consola pide confirmación antes, porque termina las sesiones con contraseña del inquilino.
 
 Los mismos pasos están disponibles en la API GraphQL de administración: `createIdpConnection`, `approveIdpDiscovery`, `addIdpDomain`, `setIdpConnectionTenants`, `setIdpJit`, `setIdpRoleMappings`, `updateIdpConnection` (`enabled: true`), `setIdpSessionMaxAge` y `setTenantSsoEnforced`. Un superusuario también puede usar `setIdpRequiredClaims` para cambiar las afirmaciones que exige una conexión.
 
@@ -35,15 +35,15 @@ Una conexión de instancia (para tus propios operadores) se crea del mismo modo 
 
 ## Autenticación en dos pasos {#two-factor}
 
-La [exigencia de dos pasos](./two-factor-authentication.md#require) de un inquilino obliga solo a los inicios de sesión **con contraseña**. Una persona que inicia sesión mediante el inicio de sesión único no la encuentra, y el ajuste del inquilino no se le aplica. Lo que rige un inicio de sesión SSO es la conexión: exige un método de autenticación en ella (`requiredAmr`, por ejemplo `["mfa"]`) para que el proveedor de identidad tenga que haber aplicado su propio segundo factor. Un inquilino que activa **Require SSO** ya no tiene inicios de sesión de miembros con contraseña a los que aplicar la exigencia (el inicio de sesión con contraseña de un superusuario sigue admitiéndose y se registra como `sso_enforcement_bypassed`).
+La [exigencia de dos pasos](./two-factor-authentication.md#require) de un inquilino obliga solo a los inicios de sesión **con contraseña**. Una persona que inicia sesión mediante el inicio de sesión único no la encuentra, y el ajuste del inquilino no se le aplica. Lo que rige un inicio de sesión SSO es la conexión: exige un método de autenticación en ella (`requiredAmr`, por ejemplo `["mfa"]`) para que el proveedor de identidad tenga que haber aplicado su propio segundo factor. Un inquilino que activa **Exigir SSO** ya no tiene inicios de sesión de miembros con contraseña a los que aplicar la exigencia (el inicio de sesión con contraseña de un superusuario sigue admitiéndose y se registra como `sso_enforcement_bypassed`).
 
 ## Cerrar sesión en el proveedor {#provider-sign-out}
 
-Por defecto, cerrar sesión en la consola o en la aplicación de paneles termina solo la sesión de DeviceChain. La persona sigue con la sesión iniciada en el proveedor de identidad, así que su siguiente **Sign in with SSO** puede pasar directamente sin pedir contraseña. Una conexión también puede enviar a las personas a la página de cierre de sesión del propio proveedor cuando cierran sesión (cierre de sesión iniciado por el RP de OpenID Connect). Está **desactivado por defecto**, porque cerrar sesión en el proveedor suele terminar la sesión de la persona allí para todas las aplicaciones a las que sirve el proveedor.
+Por defecto, cerrar sesión en la consola o en la aplicación de paneles termina solo la sesión de DeviceChain. La persona sigue con la sesión iniciada en el proveedor de identidad, así que su siguiente **Iniciar sesión con SSO** puede pasar directamente sin pedir contraseña. Una conexión también puede enviar a las personas a la página de cierre de sesión del propio proveedor cuando cierran sesión (cierre de sesión iniciado por el RP de OpenID Connect). Está **desactivado por defecto**, porque cerrar sesión en el proveedor suele terminar la sesión de la persona allí para todas las aplicaciones a las que sirve el proveedor.
 
-1. Comprueba que el documento de descubrimiento aprobado muestra un **Sign-out endpoint**. Un proveedor que no publica ninguno no permite cerrar sesión de esta forma: el ajuste no tiene efecto, y cerrar sesión sigue terminando la sesión de DeviceChain.
-2. En la pestaña **Settings** de la conexión, en **Sign out at the provider**, copia las dos **Post-logout redirect addresses** y regístralas en el proveedor como URI de redirección tras el cierre de sesión (post-logout). Son `<origen>/login` para la consola y `<origen>/dash/` para la aplicación de paneles, donde `<origen>` es el esquema y el host de la [dirección pública](#issuer-url) de la instancia.
-3. Marca **Also sign people out at the provider**. En la API de administración es `updateIdpConnection` con `providerSignOut: true`.
+1. Comprueba que el documento de descubrimiento aprobado muestra un **Endpoint de cierre de sesión**. Un proveedor que no publica ninguno no permite cerrar sesión de esta forma: el ajuste no tiene efecto, y cerrar sesión sigue terminando la sesión de DeviceChain.
+2. En la pestaña **Configuración** de la conexión, en **Cerrar sesión en el proveedor**, copia las dos **Direcciones de redirección tras el cierre de sesión** y regístralas en el proveedor como URI de redirección tras el cierre de sesión (post-logout). Son `<origen>/login` para la consola y `<origen>/dash/` para la aplicación de paneles, donde `<origen>` es el esquema y el host de la [dirección pública](#issuer-url) de la instancia.
+3. Marca **Cerrar también la sesión de las personas en el proveedor**. En la API de administración es `updateIdpConnection` con `providerSignOut: true`.
 
 Qué ocurre cuando alguien cierra sesión:
 
@@ -104,8 +104,8 @@ Toda solicitud a un proveedor pasa por la protección de salida, que rechaza des
 Un proveedor local suele servir un certificado TLS firmado por la autoridad de certificación de tu propia organización, que las raíces del sistema no incluyen. Sin más, crear la conexión falla con «certificate signed by unknown authority». Aporta a la conexión el certificado de esa CA en lugar de debilitar nada en toda la instancia:
 
 1. Obtén el certificado de la CA (y los intermedios, si los hay) como texto PEM: uno o más bloques `-----BEGIN CERTIFICATE-----`, hasta 64 KiB. Nunca una clave privada; una clave privada en el texto se rechaza y no se devuelve.
-2. Al crear la conexión, pégalo en **Private CA certificates** o elige el archivo. En una conexión existente, usa **Settings → Private CA** y luego **Verify and save bundle**. En la API de administración es `caBundle` en `createIdpConnection`, o `setIdpCaBundle`.
-3. Revisa los certificados listados: cada uno muestra su sujeto, su caducidad y su huella SHA-256. Compara la huella con la que publica tu CA. Un certificado que no indica ser una autoridad de certificación se acepta exactamente como ese certificado y aparece marcado **Not a CA**.
+2. Al crear la conexión, pégalo en **Certificados de CA privada** o elige el archivo. En una conexión existente, usa **Configuración → CA privada** y luego **Verificar y guardar el paquete**. En la API de administración es `caBundle` en `createIdpConnection`, o `setIdpCaBundle`.
+3. Revisa los certificados listados: cada uno muestra su sujeto, su caducidad y su huella SHA-256. Compara la huella con la que publica tu CA. Un certificado que no indica ser una autoridad de certificación se acepta exactamente como ese certificado y aparece marcado **No es una CA**.
 
 Qué hace y qué no:
 
@@ -113,7 +113,7 @@ Qué hace y qué no:
 - No cambia la protección de salida. La dirección del proveedor debe seguir siendo accesible según [la lista de permitidos](#egress); un certificado nunca hace accesible una dirección prohibida.
 - El paquete se pega o se sube, nunca se descarga de una dirección, porque una raíz de confianza descargada la elige quien responda a la descarga.
 - Al guardar un paquete nuevo, primero se accede con él a la dirección de descubrimiento del proveedor, y se rechaza (sin guardar nada) si el certificado no encadena con él. Si el proveedor indica entonces endpoints distintos de los que aprobaste, se retira la aprobación y debes revisarlos de nuevo; si indica los mismos, la aprobación se mantiene, de modo que rotar la CA no deja a nadie fuera.
-- El certificado del proveedor debe seguir incluyendo su dirección (un nombre DNS o una IP que coincida con el emisor) en los nombres alternativos del sujeto, y estar dentro de su periodo de validez. Sustituye el paquete antes de que caduque un certificado de CA. **Remove bundle** (`setIdpCaBundle` con una cadena vacía) devuelve la conexión solo a las raíces del sistema.
+- El certificado del proveedor debe seguir incluyendo su dirección (un nombre DNS o una IP que coincida con el emisor) en los nombres alternativos del sujeto, y estar dentro de su periodo de validez. Sustituye el paquete antes de que caduque un certificado de CA. **Quitar el paquete** (`setIdpCaBundle` con una cadena vacía) devuelve la conexión solo a las raíces del sistema.
 - El paquete es un certificado público, así que se guarda con la conexión y no como secreto, y se incluye en una copia de seguridad de la base de datos.
 
 ### Detrás de un balanceador de carga {#load-balancer}
@@ -122,13 +122,13 @@ Conserva la dirección del cliente (`externalTrafficPolicy: Local` o protocolo p
 
 ### Conexiones SAML (Preview) {#saml-preview}
 
-Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran en la consola de administración, en **Identities → Identity providers**, o mediante la API de administración, y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a `functionalAreas.user-management.samlPreview` (véase [Ajustar una instancia](../deployment/tuning-an-instance.md)).
+Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran en la consola de administración, en **Identidades → Proveedores de identidad**, o mediante la API de administración, y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a `functionalAreas.user-management.samlPreview` (véase [Ajustar una instancia](../deployment/tuning-an-instance.md)).
 
 :::caution Termina antes la actualización
 Activa las conexiones SAML solo cuando **todos** los pods de user-management ejecuten una versión que las incluya. Un pod de una versión anterior no puede iniciar la sesión de nadie a través de una conexión SAML, pero la muestra como una conexión OpenID Connect deshabilitada y permite que un administrador la cambie o la elimine. Cambiar allí sus inquilinos elimina sus certificados confirmados.
 :::
 
-En la consola de administración elige **New SAML connection** y recorre las pestañas de la conexión: **Provider setup**, **Trust**, **Authentication**, **Domains** y **Accounts**. Habilítala cuando no falte nada. Los mismos pasos en la API de administración:
+En la consola de administración elige **Nueva conexión SAML** y recorre las pestañas de la conexión: **Configuración en el proveedor**, **Confianza**, **Autenticación**, **Dominios** y **Cuentas**. Habilítala cuando no falte nada. Los mismos pasos en la API de administración:
 
 1. `createSamlConnection` con el inquilino y los metadatos del proveedor. Los metadatos son solo una propuesta: todavía no se confía en nada de lo que contienen. El inquilino y el identificador de entidad del proveedor no se pueden cambiar después.
 2. `samlServiceProvider` devuelve lo que hay que introducir en el proveedor. El proveedor debe enviar un identificador persistente como sujeto y firmar la aserción.
@@ -151,7 +151,7 @@ Qué debes saber al usar una:
 
 Con SCIM, un proveedor mantiene al día en DeviceChain las personas y los grupos de un inquilino. Es una Preview y está desactivada de forma predeterminada. Como todo inicio de sesión único, necesita la dirección pública de la instancia, y se activa al asignar `true` a `functionalAreas.user-management.scimPreview`. Hazlo solo cuando **todos** los pods de user-management ejecuten una versión que la incluya.
 
-Un directorio pertenece a una conexión, OpenID Connect o SAML, y a su único inquilino. Se gestiona en la pestaña **Directory (SCIM)** de la conexión en la consola de administración, que también tiene los roles de los grupos, o mediante la API de administración:
+Un directorio pertenece a una conexión, OpenID Connect o SAML, y a su único inquilino. Se gestiona en la pestaña **Directorio (SCIM)** de la conexión en la consola de administración, que también tiene los roles de los grupos, o mediante la API de administración:
 
 1. `createScimDirectory` devuelve la dirección que hay que introducir en el proveedor.
 2. `issueScimToken` devuelve un token para el proveedor, válido de 1 a 365 días. Su valor se muestra una sola vez. Dos tokens pueden funcionar a la vez, así que emite el siguiente antes de que caduque el anterior, cámbialo en el proveedor y después revoca el antiguo.
@@ -186,13 +186,13 @@ Las métricas detrás de ellas son `devicechain_usermanagement_sso_logins_total{
 
 | Síntoma | Causa probable |
 | --- | --- |
-| La consola pide una contraseña para una dirección que debería usar el inicio de sesión único, o **Iniciar sesión con SSO** dice "Single sign-on is not set up for that email address" | Ninguna conexión utilizable habla por el dominio: no está afirmado en ninguna conexión, o su conexión está deshabilitada o su descubrimiento no está aprobado. Un inicio de sesión por dirección responde igual en todos estos casos (la conexión aparece con el resultado `refused_connection_unavailable`), y la consola también pide una contraseña cuando la instancia no tiene inicio de sesión único, así que revisa **Admin → Identity providers**. |
-| "Single sign-on is not available right now" | La instancia no está configurada para el inicio de sesión único (véase [Despliegue](#deployment)), o se iniciaron demasiados inicios de sesión desde la misma dirección: espera un momento y vuelve a intentarlo. |
-| "Your account exists but is not linked" | La dirección ya tiene una identidad: aprueba su solicitud de vínculo. |
+| La consola pide una contraseña para una dirección que debería usar el inicio de sesión único, o **Iniciar sesión con SSO** dice "El inicio de sesión único no está configurado para ese correo electrónico" | Ninguna conexión utilizable habla por el dominio: no está afirmado en ninguna conexión, o su conexión está deshabilitada o su descubrimiento no está aprobado. Un inicio de sesión por dirección responde igual en todos estos casos (la conexión aparece con el resultado `refused_connection_unavailable`), y la consola también pide una contraseña cuando la instancia no tiene inicio de sesión único, así que revisa **Admin → Proveedores de identidad**. |
+| "El inicio de sesión único no está disponible en este momento" | La instancia no está configurada para el inicio de sesión único (véase [Despliegue](#deployment)), o se iniciaron demasiados inicios de sesión desde la misma dirección: espera un momento y vuelve a intentarlo. |
+| "Tu cuenta existe pero aún no está vinculada a este proveedor de identidad" | La dirección ya tiene una identidad: aprueba su solicitud de vínculo. |
 | Todos los inicios de sesión se rechazan como no verificados | El proveedor no envía un correo verificado (para Entra, añade `xms_edov`). |
-| Rechazo tras un cambio del proveedor | El proveedor movió un endpoint: **Refresh from provider** y aprueba de nuevo. |
-| "no enabled identity provider connection serves this tenant" | Conecta y habilita un proveedor antes de activar **Require SSO**. (código de error `SSO_ENFORCE_NO_CONNECTION`.) |
-| "this is the last enabled identity provider connection" | Desactiva primero **Require SSO** en el inquilino, o habilita otra conexión que lo sirva, y luego deshabilita o elimina la conexión. (código de error `SSO_ENFORCED_TENANT_STRANDED`; la consola lo explica.) |
+| Rechazo tras un cambio del proveedor | El proveedor movió un endpoint: **Actualizar desde el proveedor** y aprueba de nuevo. |
+| "no enabled identity provider connection serves this tenant" | Conecta y habilita un proveedor antes de activar **Exigir SSO**. (código de error `SSO_ENFORCE_NO_CONNECTION`.) |
+| "this is the last enabled identity provider connection" | Elige primero **Dejar de exigir SSO** en el inquilino, o habilita otra conexión que lo sirva, y luego deshabilita o elimina la conexión. (código de error `SSO_ENFORCED_TENANT_STRANDED`; la consola lo explica.) |
 | Al vincular una cuenta: "El inicio de sesión único no está configurado para el dominio de tu correo electrónico" | Ninguna conexión de inquilino habilitada y aprobada tiene el dominio del correo de la persona. Añade el dominio a la conexión, o habilítala o apruébala. (`SSO_LINK_NO_CONNECTION`.) |
 | Al vincular una cuenta: "vuelve a iniciar sesión" | El inicio de sesión con contraseña tiene más de 15 minutos, terminó o se hizo mediante inicio de sesión único. Inicia sesión con la contraseña y vuelve a vincular. (`SSO_LINK_SESSION_REQUIRED`, `SSO_LINK_PASSWORD_REQUIRED`, o `link_session_ended` al volver.) |
 | Al vincular una cuenta: "un correo electrónico distinto" | La persona inició sesión en el proveedor como otra persona, o el proveedor informa otra dirección. (`link_email_mismatch` al volver.) |

@@ -29,11 +29,10 @@ breakdown deliberately, because the connection label is bounded by what a superu
 
 TWO-FACTOR SIGN-IN (the Mfa* rules at the very end) watches the counters user-management exports
 for an account's second factor (devicechain_usermanagement_mfa_identity_locks_total and
-devicechain_usermanagement_mfa_verifications_total{method,result}). A guess at the second factor
-is only ever made by someone who ALREADY holds the account's password, so a lock is not noise:
-MfaIdentityLocked is REQUIRED, fires on any single occurrence, and its remedy is to reset the
-password -- not the factor. Resetting the factor while the password is compromised would hand the
-account to whoever is using it.
+devicechain_usermanagement_mfa_verifications_total{method,result}). Sign-in and step-up share
+the lock. MfaIdentityLocked is REQUIRED and fires on one lock. Reset the password first.
+Resetting the factor while the password is compromised would hand the account to whoever is
+using it.
 */}}
 {{- if and .Values.metrics.enabled .Values.metrics.alerts }}
 {{- $ns := include "devicechain.instanceNamespace" . }}
@@ -140,20 +139,20 @@ spec:
             description: "The single sign-on state store is full, so user-management is refusing to begin any sign-in through any identity provider (it fails closed rather than drop the protection that makes a replayed callback useless). Password sign-in still works. The store fills when an enormous number of sign-ins are begun inside ten minutes, which almost always means someone is calling beginSso in a loop: the call is public and is limited per source address and globally, but a distributed sender can still fill it. Find the traffic in the ingress logs and block it upstream; the store drains on its own ten minutes after the flood stops. If the volume is legitimate, raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket."
 
         - alert: MfaIdentityLocked
-          # REQUIRED, and no `for`: one occurrence is the signal. The identity-wide lock arms only
-          # after twenty wrong authenticator codes, and every one of those was made by someone who
-          # had already passed the PASSWORD step (a code is never evaluated for a challenge that
-          # was not earned), so a lock is evidence that an account's password is in use by someone
-          # who fails its second factor. increase() sees the first lock only because the counter is
-          # exported at 0 from startup.
+          # REQUIRED, and no `for`. One occurrence is the signal. The counter starts at
+          # zero so increase() sees the first lock, including one armed during step-up.
           expr: sum(increase(devicechain_usermanagement_mfa_identity_locks_total{namespace="{{ $ns }}"}[5m])) > 0
           labels:
             severity: critical
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mfaidentitylocked"
-            summary: "An account's password is in use by someone failing its second factor"
-            description: "A second-factor lock armed on an account: twenty wrong authenticator codes were evaluated, each after a CORRECT password. Someone has this account's password and is guessing its code. The authenticator stays locked for at most fifteen minutes at a time (the person can still sign in with a recovery code), and a password holder can renew the lock. Find the account in the audit journal (operation mfa_locked, preceded by mfa_failed rows and mfa_challenged rows) and RESET ITS PASSWORD with setPassword: that rotates the account's session epoch, which also voids every outstanding sign-in challenge. Do not reset the second factor first -- while the password is known to someone else that would give them the account (the reset refuses without a new password for this reason). The source addresses are in the ingress logs."
+            summary: "Repeated failed checks have locked an account's authenticator"
+            description: "Twenty failed authenticator checks trigger a lock. Replayed codes count. Sign-in and step-up in an existing session share this count. Investigate possible password or session misuse. The lock lasts at most fifteen minutes at a time. Recovery codes still work for sign-in, and someone with the password or an active session can renew the lock. Find the account by mfa_locked in the audit journal. Check mfa_failed and any earlier mfa_challenged rows. Check ingress logs for source addresses. RESET THE PASSWORD with setPassword to rotate the session epoch and void outstanding sign-in challenges. Do not reset the second factor first. Anyone with the password could take over the account, so the reset requires a new password."
+            # runbook_summary_es: Los fallos repetidos de verificación han bloqueado el autenticador de una cuenta
+            # runbook_description_es: El autenticador se bloquea tras veinte verificaciones fallidas, incluidos los códigos reutilizados. El inicio de sesión y la verificación adicional en una sesión abierta comparten el contador. Investiga el posible uso indebido de la contraseña o la sesión. El bloqueo dura como máximo quince minutos cada vez. Se puede iniciar sesión con un código de recuperación y quien tenga la contraseña o la sesión puede renovar el bloqueo. Localiza la cuenta por mfa_locked en el registro de auditoría y revisa mfa_failed y las posibles entradas anteriores de mfa_challenged. Consulta las direcciones de origen en los registros de ingreso. RESTABLECE LA CONTRASEÑA con setPassword para cambiar la época de sesión y anular todos los desafíos de inicio de sesión pendientes. No restablezcas primero el segundo factor. Quien tenga la contraseña podría tomar el control de la cuenta, por eso el restablecimiento exige una contraseña nueva.
+            # runbook_summary_zh-CN: 多次验证失败导致账号的身份验证器被锁定
+            # runbook_description_zh-CN: 账号达到 20 次身份验证器验证失败的锁定阈值，其中可能包括重复使用的验证码。登录和已有会话中的二次验证共用该计数。请你排查密码或会话是否被盗用。每次最多锁定 15 分钟，用户仍可使用恢复码登录，持有密码或会话的人可以再次触发锁定。请在审计日志中通过 mfa_locked 找到账号，检查 mfa_failed 和此前可能出现的 mfa_challenged 记录。在入口日志中查找源地址。请用 setPassword 重置密码，更新会话纪元并使所有待处理的登录挑战失效。切勿先重置第二因素，否则掌握密码的人就能接管账号，因此重置时必须提供新密码。
 
         - alert: MfaVerificationFailuresSustained
           # The instance-wide shape of the same thing at lower volume: wrong, replayed or

@@ -32,10 +32,11 @@ tools is missing. A gap costs you the first ten seconds rather than ten minutes.
 - **OpenTofu 1.10 or later.** The preflight checks that `tofu` (or `terraform`) is there and
   refuses a version older than 1.10, so an old binary stops the run before anything is created.
   `tofu version` prints yours.
-- **Room for the cluster.** Docker needs at least 7 CPUs for the full-size install; fewer than 4
-  is refused. With `--compact` the preflight warns below 2. It also warns when Docker has less than
-  8 GiB of memory, and needs 40 GiB of free disk for images and database volumes. On Docker
-  Desktop, set these under **Settings → Resources**. Step 1 installs with `--compact`, which
+- **Room for the cluster.** A full-size install asks for 7 CPUs. With `--compact`, which this page
+  uses, preflight warns below 2. For a new kind cluster, give Docker 8 GiB of memory and 40 GiB of
+  free disk for images and database volumes. A full-size install stops below 4 CPUs or 7.5 GiB of
+  memory, and preflight warns at 4–6 CPUs. With either size, it warns below 8 GiB.
+  On Docker Desktop, set these under **Settings → Resources**. Step 1 installs with `--compact`, which
   lowers what every pod asks for so that the instance fits a laptop.
 - You do not need the `helm` command. `dcctl` carries the chart inside itself and installs it
   through Helm's Go library, and the preflight does not check for the binary.
@@ -45,9 +46,9 @@ tools is missing. A gap costs you the first ten seconds rather than ten minutes.
   `devicechain` (or the name given with `--cluster`) and offers to create one if there is none.
   `--kube-context <name>` points it at a cluster you already run, which it will never create or
   delete.
-- Ports **80**, **443** and **1883** on your machine must be free. The kind cluster publishes them
-  for the console, HTTPS and MQTT, and creating it fails if another program (often another local
-  Kubernetes cluster) already holds one. `dcctl preflight local` names the holder before you start.
+- Free ports **80**, **443**, **1883**, **1884** and **1885** before creating the kind cluster.
+  It publishes all five even for one instance. `dcctl preflight local` reports busy ports
+  and names the Docker container when it finds a match.
 - **On Linux, a raised inotify limit.** `dcctl preflight local` requires `fs.inotify.max_user_instances` of at least 256 for a local kind cluster, and a stock Ubuntu 24.04 ships 128, so it fails
   on it and prints the command to run. The first line raises
   the limit (the second, `max_user_watches`, is only a warning) and `/etc/sysctl.d` keeps it
@@ -297,10 +298,10 @@ curl -s -X POST http://localhost/api/device-management/graphql \
                          "enabled":true}}}'
 ```
 
-The `credentialId` is any unguessable string; the command above generated one for you, so every reader gets a different secret. For an `ACCESS_TOKEN` credential, the
-`credentialId` **is** the secret the device presents, so treat it like a password rather than a
-name. The platform stores only a one-way digest of it, so keep your own copy: the response to this
-request is the last time it can be read.
+For a new `ACCESS_TOKEN`, use an unguessable `credentialId` of 22–256 bytes. The command above
+generated one for you. Save `$DC_CRED_ID` now and protect it like a password. The device presents
+it as its secret. This mutation asks only for the credential record's `token`. Later reads of
+`credentialId` return a one-way digest.
 
 Refresh the console's **Devices** list. `sensor-001` is there, with no data yet.
 
@@ -340,7 +341,7 @@ curl -i -X POST http://localhost:8081/devicechain/sim-demo/events \
 `202 Accepted` means the event was queued. Two rules in that body catch nearly everyone once:
 
 - **Every payload wraps its readings in `entries`**, even a single one.
-- **Every numeric value is a JSON string:** `"21.5"`, not `21.5`. A bare number is rejected.
+- **Send measurement values as JSON strings.** Use `"21.5"` for temperature. An alert's `level` takes an unquoted integer.
 
 The path is `/{instanceId}/{tenant}/events`. `devicechain` is the instance from step 1 and
 `sim-demo` is the tenant from step 2. A `404` here means the **instance id** is wrong, because the
@@ -396,7 +397,7 @@ You now have a device end to end: registered, credentialed, reporting and querya
 | `400` from the ingest `POST` | A bare number instead of a string, readings not wrapped in `entries`, or a tenant segment that is not a valid token. |
 | Ingest `POST` returns `401` | The tenant is authoritatively unknown or the credential was rejected. Check the tenant and the credential from step 4; both cases return the same unauthorized body. |
 | `202`, but nothing appears | Queueing succeeded; processing is asynchronous. Check processing diagnostics and the tenant and credential from step 4. Validation checks fail open when their dependencies cannot determine the answer. |
-| `429` from the ingest `POST` | The tenant is over its ingest ceiling: you are sending more readings per second than its tier allows. The event was not accepted. The response carries a `Retry-After` header, so back off and send it again. |
+| `429` from the ingest `POST` | The tenant has exceeded its message or reading limit. The event was not accepted. The response carries a `Retry-After` header, so back off and send it again. |
 | `503` with a `Retry-After` header from the ingest `POST` | The platform is refusing new events for every tenant ([backpressure](../deployment/observability.md#ingest-backpressure)). The event was **not** stored. Wait the number of seconds in `Retry-After` (10) and send it again. `curl -i` prints the response headers. |
 | `503` without a `Retry-After` header from the ingest `POST` | The event could not be handed to the stream, and it **may** have been stored anyway. Send it again, but a resend stores a second copy unless the event carries an `altId` and an `occurredTime` (see [quality of service](../guides/connecting-a-device.md#quality-of-service)). |
 | Unauthorized on an API call | The access token has expired, or you are sending the `identityToken` from the first call in step 3 instead of the `accessToken` from the second. |
