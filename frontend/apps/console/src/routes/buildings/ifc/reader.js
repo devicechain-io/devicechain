@@ -19,17 +19,23 @@ const MOST_SPACES = 10_000;
 const MOST_RELATIONS = 20_000;
 const MOST_PLACEMENTS = 64; // one within another
 const MOST_CHARACTERS = 128; // of a name
+const MOST_CORNERS = 64; // of one room
+const MOST_POINTS = 64_000; // of all outlines
 const LONGEST_ANSWER = 4_194_304;
 // web-ifc hands the FILE_SCHEMA line it takes, the first in the file, to JavaScript whole, outside the
 // cap above. That line has to end within this many bytes.
 const HEADER_BYTES = 65_536;
 
-// An entity the reader looks into is handed to JavaScript whole as well, so it may be this long at most.
+// An entity the reader looks into is handed to JavaScript whole as well, so it may be this long at most;
+// a line or a list of points, which is long in real drawings, somewhat longer.
 const LONGEST_READ = 131_072;
+const LONGEST_LINE = 1_048_576;
+const LINES = ['IFCPOLYLINE', 'IFCINDEXEDPOLYCURVE', 'IFCCARTESIANPOINTLIST2D'];
 const READ = ['IFCPROJECT', 'IFCUNITASSIGNMENT', 'IFCSIUNIT', 'IFCCONVERSIONBASEDUNIT',
   'IFCCONVERSIONBASEDUNITWITHOFFSET', 'IFCCONTEXTDEPENDENTUNIT', 'IFCMEASUREWITHUNIT',
   'IFCBUILDINGSTOREY', 'IFCSPACE', 'IFCRELAGGREGATES', 'IFCLOCALPLACEMENT', 'IFCAXIS2PLACEMENT3D',
-  'IFCAXIS2PLACEMENT2D', 'IFCCARTESIANPOINT', 'IFCDIRECTION', 'IFCBUILDING'];
+  'IFCAXIS2PLACEMENT2D', 'IFCCARTESIANPOINT', 'IFCDIRECTION', 'IFCBUILDING', 'IFCPRODUCTDEFINITIONSHAPE',
+  'IFCSHAPEREPRESENTATION', 'IFCEXTRUDEDAREASOLID', 'IFCARBITRARYCLOSEDPROFILEDEF', 'IFCRECTANGLEPROFILEDEF'];
 
 /** web-ifc knows an entity by the CRC-32 of its name. */
 function code(name) {
@@ -41,7 +47,7 @@ function code(name) {
   return ~crc >>> 0;
 }
 // A name that codes to 0 leaves the entity to the next one.
-const BOUNDS = new Map([[0, LONGEST_READ], ...READ.map((name) => [code(name), LONGEST_READ])]);
+const BOUNDS = new Map([[0, LONGEST_READ], ...READ.map((name) => [code(name), LONGEST_READ]), ...LINES.map((name) => [code(name), LONGEST_LINE])]);
 
 /**
  * Whether the file is all there, with its schema named near the start and nothing read from it too long.
@@ -112,6 +118,9 @@ function complete(bytes) {
 }
 
 // One building file's storeys and rooms, in metres, in the file's own frame: x, y and up.
+
+/** Why a room has no outline. The reader does not fill a hole or guess at a line. */
+class Unread extends Error {}
 
 const PREFIXES = new Map([[null, 1], ['DECI', 0.1], ['CENTI', 0.01], ['MILLI', 0.001]]);
 
@@ -215,6 +224,126 @@ function extract(api, model) {
     }
   }
 
+  const types = (names) => names.map((name) => WebIFC[name]);
+  // Profiles and lines that are round by their nature.
+  const ROUND = types(['IFCCIRCLEPROFILEDEF', 'IFCCIRCLEHOLLOWPROFILEDEF', 'IFCELLIPSEPROFILEDEF', 'IFCCOMPOSITECURVE', 'IFCCIRCLE',
+    'IFCELLIPSE', 'IFCTRIMMEDCURVE', 'IFCBSPLINECURVEWITHKNOTS']);
+  const must = (ok, why) => {
+    if (!ok) throw new Unread(why);
+  };
+  const many = (points) => must(points.length <= MOST_CORNERS + 1, 'corners');
+  const pair = (values) => numbers(values, 2).slice(0, 2);
+
+  /** The points of a line made of straight pieces, in the profile's own x and y. */
+  function along(ref) {
+    if (is(ref, WebIFC.IFCPOLYLINE)) {
+      const { Points } = line(ref, WebIFC.IFCPOLYLINE);
+      many(Points);
+      return Points.map((point) => pair(line(point, WebIFC.IFCCARTESIANPOINT).Coordinates));
+    }
+    must(is(ref, WebIFC.IFCINDEXEDPOLYCURVE), ROUND.some((type) => is(ref, type)) ? 'curves' : 'shape');
+    const curve = line(ref, WebIFC.IFCINDEXEDPOLYCURVE);
+    const { CoordList } = line(curve.Points, WebIFC.IFCCARTESIANPOINTLIST2D);
+    if (!curve.Segments) {
+      many(CoordList);
+      return CoordList.map(pair);
+    }
+    must(curve.Segments.every((segment) => segment.constructor.name === 'IfcLineIndex'), 'curves');
+    const passed = [];
+    for (const segment of curve.Segments) {
+      const piece = segment.value.map((at) => Number(at?.value ?? at));
+      must(passed.length === 0 || piece[0] === passed.at(-1), 'shape'); // no wall across a gap
+      for (const number of piece) {
+        if (number !== passed.at(-1)) passed.push(number);
+        many(passed);
+      }
+    }
+    return passed.map((number) => {
+      must(CoordList[number - 1], 'shape');
+      return pair(CoordList[number - 1]);
+    });
+  }
+  function profile(ref) {
+    if (is(ref, WebIFC.IFCRECTANGLEPROFILEDEF)) {
+      const rectangle = line(ref, WebIFC.IFCRECTANGLEPROFILEDEF);
+      const width = rectangle.XDim?.value / 2;
+      const depth = rectangle.YDim?.value / 2;
+      must(width > 0 && depth > 0, 'shape');
+      const { x, y, at } = rectangle.Position ? axes(rectangle.Position) : { x: [1, 0], y: [0, 1], at: [0, 0] };
+      return [[-width, -depth], [width, -depth], [width, depth], [-width, depth], [-width, -depth]]
+        .map(([a, b]) => [at[0] + x[0] * a + y[0] * b, at[1] + x[1] * a + y[1] * b]);
+    }
+    must(!is(ref, WebIFC.IFCARBITRARYPROFILEDEFWITHVOIDS), 'holes');
+    must(is(ref, WebIFC.IFCARBITRARYCLOSEDPROFILEDEF), ROUND.some((type) => is(ref, type)) ? 'curves' : 'shape');
+    return along(line(ref, WebIFC.IFCARBITRARYCLOSEDPROFILEDEF).OuterCurve);
+  }
+  // Rooms may share a shape, and a shape may list one representation any number of times: each is looked at
+  // once, and only what is needed of it is kept.
+  const bodies = new Map();
+  const solids = new Map();
+  /** The first item of a representation that is a body, and how many it has; else null. */
+  function bodyOf(ref) {
+    if (!is(ref, WebIFC.IFCSHAPEREPRESENTATION)) return null;
+    const shape = api.GetLine(model, ref.value);
+    if (shape.RepresentationIdentifier?.value !== 'Body') return null;
+    return { count: shape.Items?.length ?? 0, first: shape.Items?.[0] };
+  }
+  function theSolid(representation) {
+    let body = null;
+    for (const ref of line(representation, WebIFC.IFCPRODUCTDEFINITIONSHAPE).Representations) {
+      if (!bodies.has(ref.value)) bodies.set(ref.value, bodyOf(ref));
+      const found = bodies.get(ref.value);
+      if (!found) continue;
+      must(!body, 'parts');
+      body = found;
+    }
+    must(body?.count, 'missing');
+    must(body.count === 1, 'parts');
+    must(is(body.first, WebIFC.IFCEXTRUDEDAREASOLID), 'shape');
+    return body.first;
+  }
+  /** The one solid of a room's body: what stands upright on its outline. */
+  function solidOf(representation) {
+    must(representation, 'missing');
+    let found = solids.get(representation.value);
+    if (found === undefined) {
+      try {
+        found = theSolid(representation);
+      } catch (error) {
+        found = error;
+      }
+      solids.set(representation.value, found);
+    }
+    if (found instanceof Error) throw found;
+    return line(found, WebIFC.IFCEXTRUDEDAREASOLID);
+  }
+  let points = 0;
+  /** A room's outline and height in metres, or why it has none. */
+  function footprint(space) {
+    try {
+      must(where(space.ObjectPlacement), 'place');
+      const solid = solidOf(space.Representation);
+      let frame = placed(space.ObjectPlacement);
+      if (solid.Position) frame = within(frame, axes(solid.Position));
+      const up = turned(frame, unit(direction(solid.ExtrudedDirection, 3, [0, 0, 0])));
+      const level = (v) => Math.hypot(v[0], v[1]) <= 1e-6;
+      must(level(up) && level(frame.z), 'tilted');
+      const height = solid.Depth?.value * scale;
+      must(height > 0 && Number.isFinite(height), 'shape');
+      const outline = profile(solid.SweptArea).map(([a, b]) => [0, 1].map((i) => (frame.at[i] + frame.x[i] * a + frame.y[i] * b) * scale));
+      must(outline.every((point) => point.every(Number.isFinite)), 'shape');
+      // A closed line says its first corner twice.
+      const [first, last] = [outline[0], outline.at(-1)];
+      must(outline.length > 1 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6, 'shape');
+      outline.pop();
+      must(outline.length >= 3 && outline.length <= MOST_CORNERS, 'corners');
+      points += outline.length;
+      return { outline, height, problem: null };
+    } catch (error) {
+      return { outline: null, height: null, problem: error instanceof Unread ? error.message : 'shape' };
+    }
+  }
+
   const text = (value) => (typeof value?.value === 'string' ? [...value.value.slice(0, 2 * MOST_CHARACTERS)].slice(0, MOST_CHARACTERS).join('') : null);
   // 22 digits of 6 bits for 128 bits: the first is 3 at most.
   const global = (value) => (/^[0-3][0-9A-Za-z_$]{21}$/.test(value?.value) ? value.value : null);
@@ -278,8 +407,10 @@ function extract(api, model) {
       name: text(space.LongName),
       storey: another === undefined ? storey : null,
       place: where(space.ObjectPlacement),
+      ...footprint(space),
     };
   });
+  if (points > MOST_POINTS) throw new Error('too much');
   return { storeys, spaces };
 }
 

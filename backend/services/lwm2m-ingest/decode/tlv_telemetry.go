@@ -37,6 +37,20 @@ var telemetryResources = map[resourceKey]resourceSpec{
 	{3303, 5700}: {kind: tlvFloat, multiple: false},
 }
 
+// SupportsTLV reports whether an instance has any reviewed telemetry resource.
+func SupportsTLV(path string) bool {
+	object, canonical, ok := objectInstancePath(path)
+	if !ok || canonical != path {
+		return false
+	}
+	for key := range telemetryResources {
+		if key.object == object {
+			return true
+		}
+	}
+	return false
+}
+
 func (kind tlvType) number(b []byte) (float64, error) {
 	switch kind {
 	case tlvFloat:

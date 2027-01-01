@@ -40,6 +40,7 @@ import (
 	dtlsserver "github.com/plgd-dev/go-coap/v3/dtls/server"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
 	"github.com/plgd-dev/go-coap/v3/net/monitor/inactivity"
@@ -84,6 +85,9 @@ type Metrics struct {
 // Connection ID. MaxSessions is the live-session ceiling (must be >= 1). IdleTimeout
 // of 0 disables idle-session reaping.
 type Config struct {
+	// BodyLimit selects the representation bound before blockwise processing.
+	BodyLimit func(mux.Conn) session.BodyLimit
+
 	Addr        string
 	Credentials map[string][]byte
 	// Certificates maps a client certificate's SHA-256 to its identity, and ServerCertificate is
@@ -165,6 +169,10 @@ func newServer(cfg Config, metrics Metrics, fenceCommands bool, limit session.Bo
 	}
 	if limit > 0 {
 		opts = append(opts, options.WithRequestMonitor(limit.Monitor))
+	} else if cfg.BodyLimit != nil {
+		opts = append(opts, options.WithRequestMonitor(func(c *udpclient.Conn, m *pool.Message) (bool, error) {
+			return cfg.BodyLimit(c).Monitor(c, m)
+		}))
 	}
 	if fenceCommands {
 		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))
