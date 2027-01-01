@@ -31,7 +31,7 @@ title: 入站集成
 3. 查找以该标识符作为[别名](#aliases)的设备。设备超出集成范围，或根本没有这样的设备，则消息不会被存储。
 4. 把解码出的值转换为读数，存储为该设备的测量。
 
-租户可以拥有多少个集成由[层级](../concepts/tenant-tiers.md)设置 **Integrations per tenant**（每租户集成数）决定。平台默认值为 5，层级最多可设为 100，0 表示不允许。超过上限的创建请求会被拒绝。
+租户可以拥有多少个集成由[层级](../concepts/tenant-tiers.md)设置 **Integrations per tenant**（每个租户的集成数）决定。平台默认值为 5，层级最多可设为 100，0 表示不允许。超过上限的创建请求会被拒绝。
 
 ## URL {#url}
 
@@ -218,7 +218,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 
 ## 未注册设备 {#unregistered}
 
-当消息中的标识符不属于集成范围内的任何设备时，平台不会存储它，而是把该标识符记录在集成上，让你看到有哪些尚未添加的设备在向你发送数据。在控制台打开集成，查看 **Unregistered devices seen**（已见的未注册设备）：每行显示方案、标识符、出现次数和时间。**Create a device with this alias**（用此别名创建设备）会打开设备表单，并已填好别名；只有当集成的范围恰好是一个设备类型时，才会同时填好类型。通过 GraphQL，该列表是 `unregisteredIntegrationDevices(criteria)`。
+当消息中的标识符不属于集成范围内的任何设备时，平台不会存储它，而是把该标识符记录在集成上，让你看到有哪些尚未添加的设备在向你发送数据。在控制台打开集成，查看 **Unregistered devices seen**（已发现的未注册设备）：每行显示方案、标识符、出现次数和时间。**Create a device with this alias**（使用此别名创建设备）会打开设备表单，并已填好别名；只有当集成的范围恰好是一个设备类型时，才会同时填好类型。通过 GraphQL，该列表是 `unregisteredIntegrationDevices(criteria)`。
 
 - 每个集成的列表最多保存 1,000 个标识符。超出后，新的标识符只计数，不再列出。
 - 每个标识符在每个 `event-sources` 副本上最多每分钟记录一次，因此计数反映的是活跃程度，而不是精确的消息数量。
@@ -546,7 +546,7 @@ NaN、无穷大、超出范围、JSON 类型错误或缺少编码器参数，都
 | 发送方报告 `415` | ChirpStack 的载荷编码为 Protobuf。请改为 JSON。 |
 | 发送方报告 `400` | 查看应答正文，其中会指明字段。常见原因：DevEUI 不是 16 位十六进制数字、`deduplicationId` 不是 UUID，以及时间早于 366 天前。 |
 | 发送方报告 `202`，但没有存储任何内容 | 设备没有匹配的别名，或其类型超出集成范围：请查看 **Unregistered devices seen**。或者该上行没有可存储的内容：请查看未解码计数。或者租户超出了额度：参见 `IntegrationShedAccepted`。 |
-| **Uplinks with nothing to read**（无内容可读的上行）持续增加 | 网络服务器中的设备配置文件没有编解码器或载荷格式化器，或其输出只有字符串。 |
+| **Uplinks with nothing to read**（无可读内容的上行）持续增加 | 网络服务器中的设备配置文件没有编解码器或载荷格式化器，或其输出只有字符串。 |
 | 值存储后没有单位 | 设备配置文件中没有为该键声明[指标](../user-guide/device-types-and-profiles.md#metrics)。键是用点连接的路径（`battery.voltage`）。 |
 | 托管的网络服务器无法连接 | 实例使用的是自签名证书。请使用公共 CA 签发的证书。 |
 | 所有发送方共用同一个速率限制 | `event-sources` 前面的代理不受信任。参见[客户端地址与受信任代理](../deployment/bootstrap.md#trusted-proxies)。 |

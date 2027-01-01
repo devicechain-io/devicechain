@@ -100,7 +100,7 @@ mutation {
 
 适用于出厂时已装好证书的设备群。事先不需要存在任何设备。
 
-1. 创建**证书配置**。在控制台中打开**自动注册配置（Provisioning Profiles）**，选择**证书（Certificate）**模式并选择信任锚。通过 GraphQL，创建一个指明信任锚的自动注册配置：
+1. 创建**证书配置**。在控制台中打开**预配配置文件（Provisioning Profiles）**，选择**证书（Certificate）**模式并选择信任锚。通过 GraphQL，创建一个指明信任锚的自动注册配置：
 
    ```graphql
    mutation {

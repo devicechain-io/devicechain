@@ -64,7 +64,7 @@ webhook 投递通过以下方式加固：
 
 - **类型**（`mqtt`、`kafka`、`aws_sns`、`aws_sqs`）；
 - 对应类型的**目标配置**：消息代理地址、主题、队列或 ARN，以及 QoS、TLS 等选项；
-- 可选**凭据**，通过句柄引用。值写入密钥存储，**绝不返回明文**，与通知渠道密钥完全相同。
+- 可选**凭据**，通过句柄引用。值写入密钥存储，**绝不返回明文**，与通知渠道密钥完全相同。如果连接器持有已存储凭据，更改类型或凭据目标时必须在同一请求中发送 `secret`；省略时将返回 `SECRET_RESUPPLY_REQUIRED`。请重新提供凭据，或使用 `secret: null` 删除凭据。使用 `dcctl product apply` 更改目标前，请设置清单中的凭据句柄。仅修改主题、QoS 或身份字段时会保留凭据。
 
 由于连接器属于租户，一个租户绝不会看到或使用另一个租户的连接器发送。
 
@@ -118,5 +118,3 @@ outbound-connectors 服务在**独立进程**中运行，与 event-processing �
 - **[事件处理与告警](./event-processing.md)**：规则和动作的编写位置。
 - **[架构](./architecture.md)**：outbound-connectors 在服务体系中的位置。
 - 凭据保存在[密钥处理](./architecture.md#secret-handling)介绍的加密**密钥存储**中。
-
-如果连接器持有已存储凭据，更改类型或凭据目标时必须在同一请求中发送 `secret`；省略时将返回 `SECRET_RESUPPLY_REQUIRED`。请重新提供凭据，或使用 `secret: null` 删除凭据。使用 `dcctl product apply` 更改目标前，请设置清单中的凭据句柄。主题、QoS 和身份字段的编辑会保留凭据。

@@ -251,9 +251,9 @@ layout: {
 
 ## 在小部件实验室中试用 {#widget-lab}
 
-在源码检出中，从 `frontend/` 运行 `npm run widget-lab` 会打开一个本地试验台，它通过与宿主相同的注册路径加载您的小部件：密封的注册表、仪表板解析器和仪表板渲染器。它会以最小、默认和最大尺寸预览小部件（限制来自您的 `layout` 块，自定义尺寸会被限制在其范围内），并排显示深色和浅色主题（各有独立的主题根），还有示例数据、空、加载中、不可用和错误等状态。注册表拒绝的描述符会连同全部问题一并列出，并且不会据此渲染任何内容。
+在源码检出中，从 `frontend/` 运行 `npm run widget-lab` 会打开一个本地试验台，它通过与宿主相同的注册路径加载你的小部件：密封的注册表、仪表板解析器和仪表板渲染器。它会以最小、默认和最大尺寸预览小部件（限制来自你的 `layout` 块，自定义尺寸会被限制在其范围内），并排显示深色和浅色主题（各有独立的主题根），还有示例数据、空、加载中、不可用和错误等状态。注册表拒绝的描述符会连同全部问题一并列出，并且不会据此渲染任何内容。
 
-使用 `WIDGET_LAB_ENTRY=path/to/entry.ts npm run widget-lab` 让实验室加载您的包，其中入口导出 `widgets`，即 `defineWidget` 返回的值。若要检查构建后的包是否按发布形态工作，请运行 `hack/widget-package-proof.sh all`，它会针对打包的 SDK tarball 构建示例。
+使用 `WIDGET_LAB_ENTRY=path/to/entry.ts npm run widget-lab` 让实验室加载你的包，其中入口导出 `widgets`，即 `defineWidget` 返回的值。若要检查构建后的包是否按发布形态工作，请运行 `hack/widget-package-proof.sh all`，它会针对打包的 SDK tarball 构建示例。
 
 ## 下一步 {#next}
 

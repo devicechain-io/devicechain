@@ -36,7 +36,7 @@ mutation {
 
 读取需要 `alarm:read`。小范围窗口仅使用 `DEVICE` 目标、类型为 `ONE_SHOT` 且不超过 24 小时，创建或编辑需要 `alarm:write`。更大范围的窗口还需要 `notification:write`。编辑必须同时满足现有窗口和修改后窗口的权限要求。
 
-`endAlarmSuppressionWindow` 只需要 `alarm:write` 且窗口对您可见。重复结束会保留首次结束时间。`deleteAlarmSuppressionWindow` 需要创建该窗口时所需的权限。受范围限制的成员只能查看和管理完全位于其范围内的窗口，不能修改目标。设备归属变化会刷新窗口可见性；受限成员创建的窗口仍受创建者原始范围约束。
+`endAlarmSuppressionWindow` 只需要 `alarm:write` 且窗口对你可见。重复结束会保留首次结束时间。`deleteAlarmSuppressionWindow` 需要创建该窗口时所需的权限。受范围限制的成员只能查看和管理完全位于其范围内的窗口，不能修改目标。设备归属变化会刷新窗口可见性；受限成员创建的窗口仍受创建者原始范围约束。
 
 ## 观察通知释放 {#follow-the-release}
 

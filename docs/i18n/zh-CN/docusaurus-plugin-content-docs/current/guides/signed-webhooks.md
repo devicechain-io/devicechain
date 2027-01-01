@@ -279,4 +279,5 @@ def verify(headers, raw_body, secrets, tolerance=300, now=None):
 | 已启用签名且密钥存在 | 投递携带三个请求头。 |
 | 已启用签名，但没有存储密钥，或存储的值不是有效密钥 | 投递被拒绝且**不重试**，不会发送任何内容。渠道将其计为 `reason="signing"`；`httpCall` 作为无效项进入死信。 |
 | 密钥存储暂时不可用 | 与任何瞬时故障一样，投递会重试。 |
+| 你配置的某个请求头名为 `webhook-id`、`webhook-timestamp` 或 `webhook-signature` | 在带签名的投递中，平台的值会替换它。 |
 | 已签名通道的 `authHeader` 为 `webhook-id`、`webhook-timestamp` 或 `webhook-signature` | 保存时通道会被拒绝，投递也会被拒绝且不重试，因为签名会覆盖你的凭据。请为凭据使用其他请求头名称。 |

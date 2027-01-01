@@ -69,7 +69,7 @@ mutation { publishDeviceProfile(token: "room-sensor", label: "metrics") { versio
 - **Sender type**（发送方类型）：**The Things Stack v3**。创建后不能更改。
 - **ID**：集成在 URL 中的名称，例如 `ttn-eu1`。创建后不能更改。
 - **Device types**（设备类型）：`Room sensor`。
-- **Device identifier**（设备标识符）：**DevEUI**，或选择 **Device id**（设备 id）改为按 The Things Stack 中的终端设备 id 匹配。对注册时没有 DevEUI 的设备，请选择 **Device id**：在 **DevEUI** 模式下，不带 DevEUI 的消息会以 `400` 被拒绝。
+- **Device identifier**（设备标识符）：**DevEUI**，或选择 **Device id**（设备 ID）改为按 The Things Stack 中的终端设备 id 匹配。对注册时没有 DevEUI 的设备，请选择 **Device id**：在 **DevEUI** 模式下，不带 DevEUI 的消息会以 `400` 被拒绝。
 - **Store link metrics**（存储链路指标）：如果希望在每条上行的读数旁存储信号强度、信噪比和网关数量（`lorawan.rssi`、`lorawan.snr` 和 `lorawan.gateways`），请开启。
 
 选择 **Create integration**（创建集成）。**Integration created** 对话框只显示一次 **bearer 令牌**。请立即复制：它只以摘要形式存储，无法再次显示。如果丢失，**Rotate token**（轮换令牌）会签发新令牌，旧令牌立即失效。
@@ -139,7 +139,7 @@ mutation {
 }
 ```
 
-也可以让传感器自己“报到”。如果上行的标识符不属于集成设备类型中的任何设备，它不会被存储，而是列在集成页面的 **Unregistered devices seen**（已见的未注册设备）中。**Create a device with this alias**（用此别名创建设备）会打开已填好别名的设备表单。参见[未注册设备](./inbound-integrations.md#unregistered)。
+也可以让传感器自己“报到”。如果上行的标识符不属于集成设备类型中的任何设备，它不会被存储，而是列在集成页面的 **Unregistered devices seen**（已发现的未注册设备）中。**Create a device with this alias**（使用此别名创建设备）会打开已填好别名的设备表单。参见[未注册设备](./inbound-integrations.md#unregistered)。
 
 ## 5. 选择在哪里解码帧 {#5-decoding}
 
@@ -224,9 +224,9 @@ DeviceChain 一侧无需再做任何事：让设备配置文件保持**没有**�
 
 第二个分区接受其他任何端口的上行，但不存储任何内容；没有它，这些上行会以 `no_section` 解码失败。向量是保存下来的测试：发布时会运行它，如果解码器产生的读数与之不完全一致，发布会被拒绝。
 
-发布前先试一试解码器。在 **Test**（测试）面板中选择 **Frame**（帧），粘贴 `00D75A0CE401` 并把 `fPort` 设为 2；或者选择 **Webhook body**（Webhook 正文），选中该集成，粘贴一条 The Things Stack 发布的完整消息，并把消息类型设为 `uplink-message`。然后**发布**配置文件。新发布的解码器大约需要一分钟才会生效。
+发布前先试一试解码器。在 **Test**（测试）面板中选择 **Frame**（帧），粘贴 `00D75A0CE401` 并把 `fPort` 设为 2；或者选择 **Webhook body**（Webhook 请求体），选中该集成，粘贴一条 The Things Stack 发布的完整消息，并把消息类型设为 `uplink-message`。然后**发布**配置文件。新发布的解码器大约需要一分钟才会生效。
 
-设备类型有了解码器之后，存储什么由解码器决定。即使也运行了载荷格式化器，其 `decoded_payload` 也不会被存储，只会以 `decoded` 的形式提供给解码器。解码失败时，该上行的任何内容都不会存储，并会记录为原因为 `DECODE_FAILED` 的失败事件；配置文件的 **Decoder** 选项卡会在 **Health**（健康状况）和 **Recent failures**（最近失败）中显示。原因列表见[解码器拒绝原因](./payload-decoders.md#refusal-reasons)。
+设备类型有了解码器之后，存储什么由解码器决定。即使也运行了载荷格式化器，其 `decoded_payload` 也不会被存储，只会以 `decoded` 的形式提供给解码器。解码失败时，该上行的任何内容都不会存储，并会记录为原因为 `DECODE_FAILED` 的失败事件；配置文件的 **Decoder** 选项卡会在 **Health**（健康状况）和 **Recent failures**（最近的失败）中显示。原因列表见[解码器拒绝原因](./payload-decoders.md#refusal-reasons)。
 
 DeviceChain 解码器不是 JavaScript，而是一组没有循环的类型化表达式，因此 JavaScript 格式化器不能直接粘贴进来，需要把其中的字节读取改写为解码器行。语言说明见[载荷解码器](./payload-decoders.md)和[函数参考](../reference/decoder-functions.md)。
 

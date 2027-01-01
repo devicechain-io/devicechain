@@ -307,13 +307,13 @@ QoS 1 完全受支持。如果设备链路中丢失传输中的发布比存储�
 - 路径中的租户不存在，或正文中的凭据无法通过认证（未知、已过期、密钥错误、属于所指名设备之外的另一台设备，或在实例要求凭据时缺失）时，返回 **401 Unauthorized**。响应体始终是 `{"error":"unauthorized"}`，对所有原因都相同，因此无法借此端点查明哪些租户或凭据 id 存在；运营者可通过 `total_http_ingest_refused` 计数器得知具体原因。未存储任何内容，重新发送同一请求会得到相同的响应。参见[为什么看不到我的数据](./why-isnt-my-data-showing-up.md)。
 - 租户超过 HTTP 摄取上限时返回 **429 Too Many Requests**。上限按读数计数，因此包含多个读数的消息比单个读数消息成本更高。MQTT 路径会丢弃超限消息，而不返回响应。
 - 正文无法读取或不是 JSON，或路径中的租户不是有效令牌时，返回 **400 Bad Request**。重新发送相同请求仍会得到相同结果。
-- 正文是 JSON 但内容被平台拒绝时返回 **400 Bad Request**：未知的 `eventType`、没有条目的载荷、空条目、不是 RFC 3339 的时间戳、超过 256 个读数。响应体会指出有问题的值，便于您修正该字段：
+- 正文是 JSON 但内容被平台拒绝时返回 **400 Bad Request**：未知的 `eventType`、没有条目的载荷、空条目、不是 RFC 3339 的时间戳、超过 256 个读数。响应体会指出有问题的值，便于你修正该字段：
 
   ```json
   {"error":"unprocessable_event","message":"unable to decode event: ...","eventId":"9f2c…","errors":[{"pointer":"/payload/entries/1/measurements","detail":"measurement entry 1 carries no measurements"}]}
   ```
 
-  `pointer` 是指向您所发送正文的 [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) JSON Pointer，空字符串表示整个文档。未存储任何内容，重新发送同一请求会得到相同的响应。
+  `pointer` 是指向你所发送正文的 [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) JSON Pointer，空字符串表示整个文档。未存储任何内容，重新发送同一请求会得到相同的响应。
 - 事件在入队之前被丢弃时返回 **500 Internal Server Error**，原因是无法构建其消息（它携带的凭据无法密封，或事件无法编码）。事件未被存储，重新发送同一请求会得到相同的响应，因此不要重试；原因记录在 `event-sources` 日志中，`total_msg_build_dropped` 按原因对其计数。
 - 事件未被接受时返回 **503 Service Unavailable**。带 `Retry-After` 响应头时，平台正在拒绝新事件（[背压](../deployment/observability.md#ingest-backpressure)），事件未被存储：等待指定秒数后重新发送。不带该响应头时，发布失败，但事件仍可能已经存储，因此除非带 `altId` 和 `occurredTime`，重发就可能存储两次（参见[服务质量](#quality-of-service)）。两种情况都应重试。租户自身上限先被检查，因此超出租户上限会返回 `429`，而不是这里的 `503`。[传输矩阵](../reference/transport-matrix.md#http)列出完整结果。
 
@@ -586,15 +586,15 @@ openssl pkeyutl -sign -rawin -inkey k.pem -in digest | base64 | tr -d '\n'
 带有[维护窗口](../concepts/over-the-air-updates.md#rollout-windows)的更新，其 `update.assignment` 会多出两个字段，且总是同时出现：`{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`。它们只限制何时**开始安装**：
 
 1. 将这两个时间与更新一起保存。下载和校验可随时进行，随后报告 `VERIFIED`。
-2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且只依据您在该窗口内所提问题的答复。镜像校验完成且窗口已打开时，发送一个带有未曾用过的 `syncId` 的 `sync`：`{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}`（最多 128 个字母、数字、`-` 和 `_`，以字母或数字开头）。重复您**最近一次** `syncId` 的分配即允许安装。`update.cancel` 表示更新在此期间已被取消。
-   - 其他任何分配只告知时间，不允许安装，即使它在窗口打开期间到达：没有 `syncId` 的、带有较早 `syncId` 的，或对您在 `opensAt` 之前所发 `sync` 的答复。它可能在更新被取消之前就已在途中。
+2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且只依据你在该窗口内所提问题的答复。镜像校验完成且窗口已打开时，发送一个带有未曾用过的 `syncId` 的 `sync`：`{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}`（最多 128 个字母、数字、`-` 和 `_`，以字母或数字开头）。只有带回你**最近一次** `syncId` 的那条分配才允许安装。`update.cancel` 表示更新在此期间已被取消。
+   - 其他任何分配只告知时间，不允许安装，即使它在窗口打开期间到达：没有 `syncId` 的、带有较早 `syncId` 的，或对你在 `opensAt` 之前所发 `sync` 的答复。它可能在更新被取消之前就已在途中。
    - 每隔几分钟重复提问，每次使用新的 `syncId`，直到得到答复。离线期间请继续等待。
    - 如果重新连接时镜像已校验且窗口已打开，请把 `syncId` 放在连接时发送的 `sync` 中：平台会忽略五秒内的第二个 `sync`。
    - 同一分配可能到达多次。只要 `assignmentId` 相同，就是同一次更新。
 3. 在第一个无法撤销的步骤之前，再次检查时钟。
 4. `closesAt` 过后，对 `sync` 的答复会带有下一个窗口的时间。
 
-没有这两个字段的分配没有窗口，但不会移除您已为同一更新保存的窗口。已经开始的安装无论何时都要完成。
+没有这两个字段的分配没有窗口，但不会移除你已为同一更新保存的窗口。已经开始的安装无论何时都要完成。
 
 ## 接下来会发生什么 {#what-happens-next}
 
