@@ -1700,6 +1700,19 @@ it('after a conflict the file is compared with the plan of the other person', as
   expect(screen.queryByRole('checkbox', { name: /^Take the name/ })).toBeNull();
 });
 
+it('a room half drawn on the own plan is gone with it when the plan of the other person is loaded', async () => {
+  await rename('Freezer');
+  someoneElse('Their store');
+  click('Draw a room');
+  fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'Enter' });
+  click('Save');
+  await screen.findByText('Someone else changed this plan');
+  click('Load their plan');
+  await inDialog('Load their plan');
+  expect(await screen.findByRole('button', { name: /^Their store/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Draw a room' })).toBeTruthy();
+});
+
 it('ticked storeys become floors in one step, with the landmarks of the ground floor or their own, and are saved together', async () => {
   severalFloors = true;
   await chooseFile();
