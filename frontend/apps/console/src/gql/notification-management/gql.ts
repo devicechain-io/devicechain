@@ -28,6 +28,8 @@ type Documents = {
     "\n  mutation CreateNotificationChannel($request: NotificationChannelCreateRequest!) {\n    createNotificationChannel(request: $request) {\n      token\n    }\n  }\n": typeof types.CreateNotificationChannelDocument,
     "\n  mutation UpdateNotificationChannel($token: String!, $request: NotificationChannelUpdateRequest!) {\n    updateNotificationChannel(token: $token, request: $request) {\n      token\n    }\n  }\n": typeof types.UpdateNotificationChannelDocument,
     "\n  mutation DeleteNotificationChannel($token: String!) {\n    deleteNotificationChannel(token: $token)\n  }\n": typeof types.DeleteNotificationChannelDocument,
+    "\n  query SmsPreview {\n    smsPreview {\n      available\n      dailyLimit\n      usedToday\n    }\n  }\n": typeof types.SmsPreviewDocument,
+    "\n  query SmsAttempts($criteria: NotificationAttemptSearchCriteria!) {\n    notificationAttempts(criteria: $criteria) {\n      results {\n        id\n        attemptedAt\n        channelType\n        status\n        errorCode\n      }\n    }\n  }\n": typeof types.SmsAttemptsDocument,
 };
 const documents: Documents = {
     "\n  query NotificationPolicies($criteria: NotificationPolicySearchCriteria!) {\n    notificationPolicies(criteria: $criteria) {\n      results {\n        token\n        name\n        enabled\n        rules {\n          severity\n          recipients\n          channel {\n            token\n            enabled\n            channelType\n          }\n        }\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n": types.NotificationPoliciesDocument,
@@ -43,6 +45,8 @@ const documents: Documents = {
     "\n  mutation CreateNotificationChannel($request: NotificationChannelCreateRequest!) {\n    createNotificationChannel(request: $request) {\n      token\n    }\n  }\n": types.CreateNotificationChannelDocument,
     "\n  mutation UpdateNotificationChannel($token: String!, $request: NotificationChannelUpdateRequest!) {\n    updateNotificationChannel(token: $token, request: $request) {\n      token\n    }\n  }\n": types.UpdateNotificationChannelDocument,
     "\n  mutation DeleteNotificationChannel($token: String!) {\n    deleteNotificationChannel(token: $token)\n  }\n": types.DeleteNotificationChannelDocument,
+    "\n  query SmsPreview {\n    smsPreview {\n      available\n      dailyLimit\n      usedToday\n    }\n  }\n": types.SmsPreviewDocument,
+    "\n  query SmsAttempts($criteria: NotificationAttemptSearchCriteria!) {\n    notificationAttempts(criteria: $criteria) {\n      results {\n        id\n        attemptedAt\n        channelType\n        status\n        errorCode\n      }\n    }\n  }\n": types.SmsAttemptsDocument,
 };
 
 /**
@@ -97,6 +101,14 @@ export function graphql(source: "\n  mutation UpdateNotificationChannel($token: 
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation DeleteNotificationChannel($token: String!) {\n    deleteNotificationChannel(token: $token)\n  }\n"): typeof import('./graphql').DeleteNotificationChannelDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query SmsPreview {\n    smsPreview {\n      available\n      dailyLimit\n      usedToday\n    }\n  }\n"): typeof import('./graphql').SmsPreviewDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query SmsAttempts($criteria: NotificationAttemptSearchCriteria!) {\n    notificationAttempts(criteria: $criteria) {\n      results {\n        id\n        attemptedAt\n        channelType\n        status\n        errorCode\n      }\n    }\n  }\n"): typeof import('./graphql').SmsAttemptsDocument;
 
 
 export function graphql(source: string) {

@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/notification-management/graphql.ts#SmsPreview": {
+		Probe:  "frontend/apps/console/src/lib/api/sms.ts",
+		Symbol: "readSmsPreview",
+		Why:    "A read with no arguments. When an older pod refuses smsPreview the channel page hides the option and usage.",
+	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
 		Symbol: "packagesOffered",
