@@ -9,10 +9,11 @@ export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' |
  * notificationChannelTypes and the config must be valid for it.
  */
 export type NotificationChannelCreateRequest = {
-  /** The channel type: smtp, webhook, slack, teams or pagerduty, as listed by notificationChannelTypes. */
+  /** Preview: may change in a minor release. The channel type: smtp, webhook, slack, teams, pagerduty or sms, as listed by notificationChannelTypes. */
   channelType: string;
   /**
-   * The non-secret connection settings as a JSON object serialized to a string. For smtp:
+   * Preview: may change in a minor release. SMS accepts only locale (en, es, de or zh-CN).
+   * The non-secret connection settings are a JSON object serialized to a string. For smtp:
    * host, port, from, username (optional; requires a secret) and security (starttls, the
    * default; tls; or none for cleartext). For webhook: url (http or https, required),
    * method (POST only), headers (an object of extra request headers) and auth (required:
@@ -34,7 +35,9 @@ export type NotificationChannelCreateRequest = {
   /** Human-readable name shown in channel lists. */
   name?: string | null | undefined;
   /**
-   * The delivery credential: the SMTP password, the webhook bearer or header value, the
+   * Preview: may change in a minor release. For sms, supply a JSON string with accountId,
+   * authToken, from, to and consent set to true. Use international numbers starting with +.
+   * The delivery credential for other channels is the SMTP password, the webhook bearer or header value, the
    * Slack or Teams webhook URL (https), or the PagerDuty Events API v2 routing key. A slack,
    * teams or pagerduty channel requires one.
    * Write-only; stored encrypted and never returned. Omit it, or send an empty string, for
@@ -50,7 +53,7 @@ export type NotificationChannelCreateRequest = {
 
 /** Filters and paging for the notificationChannels query. */
 export type NotificationChannelSearchCriteria = {
-  /** Return only channels of this type (smtp, webhook, slack, teams or pagerduty). Omit it to return every type. */
+  /** Preview: may change in a minor release. Return only channels of this type (smtp, webhook, slack, teams, pagerduty or sms). Omit it to return every type. */
   channelType?: string | null | undefined;
   /** Return only enabled (true) or only disabled (false) channels. Omit it to return both. */
   enabled?: boolean | null | undefined;
@@ -68,7 +71,7 @@ export type NotificationChannelSearchCriteria = {
  */
 export type NotificationChannelUpdateRequest = {
   /**
-   * New channel type (smtp, webhook, slack, teams or pagerduty). Omit it to keep the stored type; an explicit null is refused.
+   * Preview: may change in a minor release. New channel type (smtp, webhook, slack, teams, pagerduty or sms). Omit it to keep the stored type; an explicit null is refused.
    * Changing the type or credential destination while a credential is stored requires secret
    * in the same request: supply it again or clear it with null (SECRET_RESUPPLY_REQUIRED).
    */
@@ -91,7 +94,9 @@ export type NotificationChannelUpdateRequest = {
   /** New name, or null to clear it. */
   name?: string | null | undefined;
   /**
-   * The write-only delivery credential. Omit it to keep the stored secret, send a value to
+   * Preview: may change in a minor release. Clearing an sms credential disables the channel
+   * and ends consent. A new recipient requires a new channel.
+   * Omit the write-only credential to keep the stored secret, send a value to
    * replace it, or send null or an empty string to delete it. A webhook channel whose auth
    * is bearer or header cannot be left without a secret, and one whose auth is none cannot
    * have one.
@@ -216,8 +221,9 @@ export type NotificationRuleCreateRequest = {
   /** Token of the channel to send through. */
   channelToken: string;
   /**
-   * The recipients as a JSON array of strings serialized to a string. For an smtp channel
-   * these are email addresses; a webhook rule needs none.
+   * Preview: may change in a minor release. Omit recipients for sms. For an smtp channel
+   * supply email addresses as a JSON array of strings serialized to a string. A webhook
+   * rule needs none.
    */
   recipients?: string | null | undefined;
   /**

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,12 +145,40 @@ func TestSMSConfigHoldsOnlyTheLanguage(t *testing.T) {
 	}
 }
 
-// Until the channel API, its checks and its Console exist, no channel of this type can be saved.
-func TestSMSIsNotOffered(t *testing.T) {
-	require.False(t, IsKnownChannelType(ChannelTypeSMS))
+// Check the committed row independently of the mutation's return value.
+func TestSMSConsentUnderChannelLock(t *testing.T) {
+	api := newTestApi(t)
+	ctx := auth.WithClaims(tenantCtx("A"), &auth.Claims{Username: "ana"})
+	allowSMS(ctx, api, 3)
+	req := &NotificationChannelCreateRequest{Token: "phone", ChannelType: ChannelTypeSMS,
+		Enabled: true, Secret: strPtr(smsTestInput)}
+	_, err := api.CreateNotificationChannel(ctx, req)
+	require.NoError(t, err)
+	edit := func(req NotificationChannelUpdateRequest) error {
+		_, err := api.UpdateNotificationChannel(ctx, "phone", &req)
+		return err
+	}
+	on := NotificationChannelUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)}
+	change := NotificationChannelUpdateRequest{Secret: dcgraphql.OptionalStringOf(strings.Replace(smsTestInput, smsTestTo, smsTestFrom, 1))}
+	require.ErrorContains(t, edit(change), "recipient")
+	api.SMS.Tenants["A"] = SMSTenant{Origin: "https://another.example.com", DailyLimit: 1}
+	require.ErrorIs(t, edit(on), ErrSMSNotAllowed)
+	delete(api.SMS.Tenants, "A")
+	req.Token = "other"
+	_, err = api.CreateNotificationChannel(ctx, req)
+	require.ErrorIs(t, err, ErrSMSNotAllowed)
+	require.NoError(t, edit(NotificationChannelUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)}))
+	allowSMS(ctx, api, 3)
+	require.NoError(t, edit(on))
+	require.NoError(t, edit(NotificationChannelUpdateRequest{Secret: dcgraphql.ClearedString()}))
+	require.False(t, channelRow(t, api, ctx, "phone").Enabled)
+	require.ErrorIs(t, edit(on), ErrSMSNotAllowed)
+	require.ErrorContains(t, edit(change), "recipient")
+}
+
+func TestSMSIsNotOfferedByDefault(t *testing.T) {
 	api, ctx := newTestApi(t), tenantCtx("A")
 	_, err := api.CreateNotificationChannel(ctx, &NotificationChannelCreateRequest{
 		Token: "phone", ChannelType: ChannelTypeSMS, Secret: strPtr(smsTestInput)})
-	require.ErrorContains(t, err, "unknown channel type")
-	createChannel(t, api, ctx, "hook", ChannelTypeWebhook, strPtr(bearerHookConfig), strPtr("x"))
+	require.ErrorIs(t, err, ErrSMSNotAllowed)
 }
