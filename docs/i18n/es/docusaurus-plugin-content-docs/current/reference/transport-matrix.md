@@ -68,7 +68,7 @@ Cómo llegan los dispositivos a la plataforma, y cómo llega la plataforma de vu
 | [LwM2M](../concepts/lwm2m.md) | ◐ | ◐ | ◐ |
 | [Integraciones de entrada](../guides/inbound-integrations.md) (servidor de red LoRaWAN, webhook) | ○ | ◐ | ◐ |
 
-El listener MQTT 5 QoS 0 es código en Preview y no se despliega en esta versión. Los dispositivos siguen usando el endpoint del broker de la plataforma que figura en la tabla. Deja el valor del chart `brokerAdmin.mqtt5Preview` en su valor predeterminado, `false`; solo configura la topología del job de administración del broker y no despliega ningún listener.
+El listener MQTT 5 QoS 0 es código en vista previa y no se despliega en esta versión. Los dispositivos siguen usando el endpoint del broker de la plataforma que figura en la tabla. Deja el valor del chart `brokerAdmin.mqtt5Preview` en su valor predeterminado, `false`; solo configura la topología del job de administración del broker y no despliega ningún listener.
 
 ### MQTT — el bróker de la plataforma {#mqtt--the-platform-broker}
 
@@ -126,7 +126,7 @@ operador lo ha activado; consulta [Conectar dispositivos desde fuera del clúste
   mensaje por encima del techo del inquilino se sigue descartando después de su PUBACK. `dcctl bootstrap` y
   `dcctl upgrade` lo activan con `--mqtt-fail-closed`. Consulta
   [calidad de servicio](../guides/connecting-a-device.md#quality-of-service) y
-  [MQTT a prueba de fallos](../deployment/observability.md#mqtt-fail-closed). Está desactivado por defecto en 1.0, y con él activado el techo es más bajo. Un almacén lleno rechaza publicaciones, y la presión sobre el almacén frena las nuevas conexiones de dispositivos al alcanzar el 80 % de ocupación hasta que baja del 60 %. Esto no elimina el límite independiente de memoria del bróker ni el riesgo de quedarse sin memoria; el techo medido y las cotas de pérdida con él desactivado están en [calidad de servicio](../guides/connecting-a-device.md#quality-of-service).
+  [MQTT con cierre ante fallo](../deployment/observability.md#mqtt-fail-closed). Está desactivado por defecto en 1.0, y con él activado el techo es más bajo. Un almacén lleno rechaza publicaciones, y la presión sobre el almacén frena las nuevas conexiones de dispositivos al alcanzar el 80 % de ocupación hasta que baja del 60 %. Esto no elimina el límite independiente de memoria del bróker ni el riesgo de quedarse sin memoria; el techo medido y las cotas de pérdida con él desactivado están en [calidad de servicio](../guides/connecting-a-device.md#quality-of-service).
 - **Escritura ◐**: los comandos se entregan, pero la entrega es **solo en vivo y sin
   confirmación**. Una publicación alcanza a un dispositivo que esté conectado y suscrito en ese
   instante. El bróker no la retiene para uno que no lo esté, y nada informa a la plataforma de si
@@ -160,8 +160,8 @@ Un endpoint `POST` para el mismo cuerpo de evento JSON, más consulta opcional d
   - **`503` sin `Retry-After` cuando el evento no pudo entregarse al stream.**
 
   Reintenta ante un `503`: es la plataforma diciéndote, en el único transporte que puede hacerlo,
-  que tus datos quizá no llegaron. Un `503` con `Retry-After` significa que el evento no se
-  almacenó con toda seguridad, así que espera ese tiempo y vuelve a enviarlo. Un `503` sin él
+  que tus datos quizá no llegaron. Un `503` con `Retry-After` indica con certeza que el evento no se
+  almacenó, así que espera ese tiempo y vuelve a enviarlo. Un `503` sin él
   significa que la publicación falló, y si falló después de que el stream almacenara el evento, un
   reintento lo almacena dos veces, salvo que el evento lleve `altId` y `occurredTime` (consulta
   [calidad de servicio](../guides/connecting-a-device.md#quality-of-service)). Un `429` también significa que el evento no se aceptó; lleva una
@@ -297,7 +297,7 @@ Para flotas ya existentes que hablan Sparkplug con su propio bróker.
   - **Exige que la compuerta de presencia esté configurada.** La compuerta de presencia es la
     comprobación que retiene o marca como fallido un comando según lo que el transporte del
     dispositivo informa sobre él. Necesita el secreto entre servicios y un endpoint de
-    `device-state`. Sin cualquiera de los dos está apagada (lo registra al arrancar), y el comando
+    `device-state`. Si falta alguno de los dos, la compuerta queda desactivada (lo registra al arrancar), y el comando
     se despacha como cualquier otro y acaba en `TIMEOUT`.
 - **Lectura ○**: por la misma razón.
 
@@ -421,7 +421,7 @@ del inquilino. El dispositivo nunca se conecta a DeviceChain.
 
 A dónde envía datos la plataforma cuando dispara una regla. Un conector es un sumidero de un solo
 sentido sin direcciones de dispositivo, así que **Lectura** y **Suscripción** son `—` y no
-`None`.
+`Ninguno`.
 
 | Conector | Lectura | Escritura | Suscripción | Notas |
 | --- | :---: | :---: | :---: | --- |
@@ -448,7 +448,7 @@ dirección privada o de metadatos de nube se rechaza salvo que un operador haya 
 explícitamente esa dirección; consulta
 [a dónde puede enviar un conector](../concepts/outbound-connectors.md#destinations).
 
-:::warning Un conector de Google Pub/Sub se rechaza en lugar de aceptarse y nunca envía nada
+:::warning La plataforma rechaza los conectores de Google Pub/Sub en vez de aceptarlos y dejar los mensajes sin enviar
 `gcp_pubsub` es un tipo de conector reconocido, pero **no tiene implementación de entrega** en esta
 versión. Crear un conector de ese tipo, actualizar uno a ese tipo o publicarlo se rechaza con el
 código de error `UNSUPPORTED`. Un conector de ese tipo guardado por una versión anterior sigue

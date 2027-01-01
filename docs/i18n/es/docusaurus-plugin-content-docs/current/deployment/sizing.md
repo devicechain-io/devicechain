@@ -12,7 +12,7 @@ y de exportaciones `TF_VAR_`.
 
 Un tamaño es un **preajuste, no un dial**. Combina ajustes que ya existen, nunca cambia qué
 servicios se ejecutan (eso sigue en el [perfil](./bootstrap.md)) y nunca activa un comportamiento:
-los sobres de eventos y la confirmación MQTT a prueba de fallos quedan como los hayas puesto. Es
+los sobres de eventos y la confirmación MQTT con cierre ante fallo quedan como los hayas puesto. Es
 independiente de `--ha`, que decide cuántas copias se ejecutan, mientras que el tamaño decide lo
 grande que es cada copia.
 
@@ -133,7 +133,7 @@ El broker, los volúmenes y las asignaciones del registro de escritura anticipad
 | `postgres_max_wal_size_mib` | `8192` |
 <!-- /size-table:perf-16k:infra -->
 
-La tasa de diseño de los flujos es 16000 y el volumen de JetStream 36Gi: la reserva para una interrupción de 15 minutos a esa tasa (unos 17,5 GiB, y 30 GiB con la confirmación a prueba de fallos activada) tiene que caber en él. El broker solicita 6 CPU porque usó 4,25 núcleos a 16 000 eventos por segundo y 5,2 a 20 000, más de los 4 que solicita `perf-12k`. Su límite de memoria es 10Gi (conjunto de trabajo de 3,6 GiB a 16 000 y 4,4 GiB a 20 000). La asignación del almacén de eventos está dimensionada para que los checkpoints sigan el reloj a 20 000 eventos por segundo. Como arriba, la última fila es del almacén relacional del clúster: indícala al instalar, con `TF_VAR_postgres_storage=32Gi` a su lado.
+La tasa de diseño de los flujos es 16000 y el volumen de JetStream 36Gi: la reserva para una interrupción de 15 minutos a esa tasa (unos 17,5 GiB, y 30 GiB con la confirmación con cierre ante fallo activada) tiene que caber en él. El broker solicita 6 CPU porque usó 4,25 núcleos a 16 000 eventos por segundo y 5,2 a 20 000, más de los 4 que solicita `perf-12k`. Su límite de memoria es 10Gi (conjunto de trabajo de 3,6 GiB a 16 000 y 4,4 GiB a 20 000). La asignación del almacén de eventos está dimensionada para que los checkpoints sigan el reloj a 20 000 eventos por segundo. Como arriba, la última fila es del almacén relacional del clúster: indícala al instalar, con `TF_VAR_postgres_storage=32Gi` a su lado.
 
 ### Medido y derivado {#perf-16k-derived}
 
@@ -240,13 +240,13 @@ discos `pd-standard` (por ejemplo C3, C4 y N4) necesitan
 para las copias (`160Gi`); configura JetStream con `40Gi` y el almacén de eventos
 con `260Gi`.
 
-Use `backup_object_store_storage_class` en las variables OpenTofu del clúster para
+Cambia el valor de `backup_object_store_storage_class` en las variables OpenTofu del clúster para
 elegir otra clase para un volumen **nuevo**. Los demás proveedores conservan la
 clase predeterminada del clúster. `dcctl install` reconoce GKE por el aprovisionador
 CSI de discos persistentes en las StorageClasses del clúster y establece
-`backup_object_store_gke_standard_disk`; si aplica la raíz del clúster usted mismo,
-establezca esa variable en GKE. Una clase explícita tiene prioridad. Los PVC existentes conservan su tamaño y clase al
-repetir `dcctl install` y durante las actualizaciones, aunque cambie esta variable.
+`backup_object_store_gke_standard_disk`; si aplicas la raíz del clúster tú mismo,
+establece esa variable en GKE. Una clase explícita tiene prioridad. Los PVC existentes conservan su tamaño y clase al
+repetir `dcctl install` y durante las actualizaciones, aunque cambies esta variable.
 No se migran automáticamente las copias existentes en SSD; trasladarlas requiere
-una migración de datos planificada por separado. Amplíe un volumen existente con
+una migración de datos planificada por separado. Amplía un volumen existente con
 `kubectl patch` si su clase admite expansión.
