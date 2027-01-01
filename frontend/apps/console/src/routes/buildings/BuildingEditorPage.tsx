@@ -26,8 +26,9 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { quotedRecord, recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings } from './BuildingsPage';
-import { FloorFields } from './FloorFields';
-import { groundOf } from './floor-selection';
+import { FloorButtons, FloorFields } from './FloorFields';
+import { FloorPicker } from './FloorPicker';
+import { byElevation, groundOf } from './floor-selection';
 import { PictureImport } from './PictureImport';
 import { PlaceDevices } from './PlaceDevices';
 import { PlanVersions } from './PlanVersions';
@@ -35,8 +36,8 @@ import { isBlank } from './rings';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
-  floorBeside, floorProblem, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed,
-  withBegun, withFloor, withPicture, wrongRoom, type Begun, type Floor, type PlanDocument, type PlanWork,
+  MAX_FLOORS, floorBeside, floorProblem, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed,
+  withBegun, withFloor, withNewFloor, withPicture, withoutFloor, wrongRoom, type Begun, type Floor, type PlanDocument, type PlanWork,
 } from './plan-document';
 import type { Backdrop } from './transform';
 import { useFloorPicture } from './useFloorPicture';
@@ -97,6 +98,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   }, []);
   const [work, setWork] = useState(start);
   const [tab, setTab] = useState(hasPicture(groundOf(start.plan.floors)) ? 'rooms' : 'picture');
+  const [onFloor, setOnFloor] = useState('');
   const [busy, setBusy] = useState(false);
   /** The whole draft is about to be replaced: nothing can be typed that would be lost with it. */
   const [replacing, setReplacing] = useState(false);
@@ -114,7 +116,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const { building, plan } = work;
   const { token } = building;
   const several = plan.floors.length > 1;
-  const floor = groundOf(plan.floors);
+  /** The server takes no plan like this one now. Its devices can still be placed: that does not write the plan. */
+  const locked = plan.schemaVersion === 2 && !work.severalFloors ? 'floorsOff' : null;
+  // A floor that was removed, here or by the plan that was loaded, gives way to the ground floor.
+  const floor = plan.floors.find(({ key }) => key === onFloor) ?? groundOf(plan.floors);
   const { picture: newPicture, outline, scale } = work.begun?.[floor.key] ?? {};
   const dirty = !deleted && isDirty(work);
   const change = (next: Partial<Floor>) => setWork((now) => ({ ...now, plan: withFloor(now.plan, floor.key, next) }));
@@ -139,14 +144,31 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const wrongFloor = floorProblem(plan.floors);
   const bare = plan.floors.find((of) => !hasPicture(of));
   const roomName = (room: string, of: Floor) => (several ? `${room}, ${of.name}` : room);
-  const notSavable = wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
+  const notSavable = locked ? t(locked) : wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
     : !wrongFloor ? null
       : wrongFloor.over ? t('floorOverlaps', { name: wrongFloor.floor.name, below: wrongFloor.over.name })
         : several || !wrongFloor.floor.short.trim() ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
-  const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (
+  const notPublishable = !mayLook && !locked ? t('publishNoRight') : notSavable ?? (
     bare ? (several ? t('publishFloorNoPicture', { name: bare.name }) : t('publishNoPicture'))
       : plan.floors.every(({ rooms }) => rooms.length === 0) ? t('publishNoRooms')
         : isDrawing(work) ? t('publishOutline') : dirty ? t('publishUnsaved') : null);
+
+  function showFloor(next: Floor) {
+    setOnFloor(next.key);
+    // Rooms are drawn on a picture.
+    if (tab === 'rooms' && !hasPicture(next)) setTab('picture');
+  }
+  function addFloor(above: boolean) {
+    const { plan: next, added } = withNewFloor(plan, above, (order) => (order > 0 ? t('floorNumber', { number: order }) : t('basementNumber', { number: -order })));
+    setWork((now) => ({ ...now, plan: next }));
+    setOnFloor(added.key);
+    setNote(t('floorAdded', { name: added.name }));
+  }
+  async function removeFloor() {
+    if (!await ask({ title: t('removeFloorTitle'), description: t('removeFloorText', { name: floor.name, count: floor.rooms.length }), confirmLabel: t('removeFloor') })) return;
+    setWork((now) => ({ ...now, plan: withoutFloor(now.plan, floor.key) }));
+    setNote(t('floorRemoved', { name: floor.name }));
+  }
 
   /** Runs one change. Its answer is dropped when the session is over. */
   async function run<T>(act: () => Promise<T>): Promise<T | undefined> {
@@ -164,6 +186,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const of = plan.floors.find(({ rooms }) => rooms.some((r) => r.key === problem.room));
     const room = of?.rooms.find((r) => r.key === problem.room);
     if (!of || !room) return setFailed(t('write_refused'));
+    setOnFloor(of.key);
     setRefused({ room, problem: ROOM_REASONS[problem.reason] ?? 'refused' });
     setFailed(t('blockedRoom', { name: roomName(room.name, of) }));
     setTab('rooms');
@@ -313,6 +336,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setNote(t('mineKept'));
   };
 
+  const picker = several && <FloorPicker floors={byElevation(plan.floors)} value={floor.key} onChange={(key) => showFloor(plan.floors.find((of) => of.key === key)!)} />;
   if (deleted) return <Navigate to="/buildings" replace />;
   if (newer) return <PageShell title={building.name}><EmptyState description={t('newerPlan')} /></PageShell>;
   return (
@@ -340,20 +364,23 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
             </div>
           }>{t(conflict.unpublished ? 'conflictPublish' : 'conflictText')}</Notice>
         )}
-        {notPublishable && !failed && !conflict && <p className="text-sm text-muted-foreground">{notPublishable}</p>}
+        {locked && <Notice>{t(locked)}</Notice>}
+        {notPublishable && !locked && !failed && !conflict && <p className="text-sm text-muted-foreground">{notPublishable}</p>}
         {!mayLook && <Notice>{t('pictureHidden')}</Notice>}
         {shown === 'failed' && stored && <Notice role="status">{t('pictureFailed')}</Notice>}
       </div>
-      <Tabs value={tab} onValueChange={setTab}>
+      <Tabs value={locked && tab !== 'versions' ? 'devices' : tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
-          <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
-          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing || !!locked}>{t('tabPicture')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !!locked || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
         <TabsContent value="picture" className="space-y-4">
           <SectionPanel title={t('floor')}>
+            {picker}
             <FloorFields key={floor.key} floor={floor} several={several} onChange={change} />
+            {work.severalFloors && <FloorButtons full={plan.floors.length >= MAX_FLOORS} removable={floor.order !== 0} onAdd={addFloor} onRemove={() => void removeFloor()} />}
           </SectionPanel>
           <SectionPanel title={t('picture')}>
             <PictureImport key={floor.key} building={token} session={session} replaces={stored !== null} onStored={takePicture} />
@@ -365,6 +392,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           )}
         </TabsContent>
         <TabsContent value="rooms">
+          {picker}
           {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
           <RoomTracer key={floor.key} {...paper} under={under} rooms={floor.rooms} refused={refused} outline={outline} onOutline={(outline) => begin({ outline })} onChange={(rooms) => change({ rooms })} />
         </TabsContent>
