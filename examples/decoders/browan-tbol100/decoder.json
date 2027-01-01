@@ -1,0 +1,48 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "status",
+      "when": "fPort in [136, -1] && size(frame) == 11",
+      "outputs": [
+        {"key": "button_pressed", "expr": "bit(frame, 0, 0)"},
+        {"key": "gnss_fix", "expr": "bit(frame, 0, 3) == 0"},
+        {"key": "battery", "expr": "double(25 + bits(frame, 1, 0, 4)) / 10.0"},
+        {"key": "battery_level", "expr": "math.round(double(bits(frame, 1, 4, 4)) * 1000.0 / 15.0) / 10.0"},
+        {"key": "temperature", "expr": "bits(frame, 2, 0, 7) - 32"},
+        {"key": "latitude", "expr": "double(sbits(frame, 3, 0, 28)) / 1000000.0", "when": "bit(frame, 0, 3) == 0"},
+        {"key": "longitude", "expr": "double(sbits(frame, 7, 0, 29)) / 1000000.0", "when": "bit(frame, 0, 3) == 0"},
+        {"key": "position_accuracy", "expr": "int(math.pow(2, bits(frame, 10, 5, 3) + 2))", "when": "bit(frame, 0, 3) == 0 && bits(frame, 10, 5, 3) != 7"}
+      ]
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 136",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "fix in Zurich",
+      "input": {"frameHex": "01FB37F8E9D202FE558240", "fPort": 136},
+      "expect": {"button_pressed": 1, "gnss_fix": 1, "battery": 3.6, "battery_level": 100, "temperature": 23, "latitude": 47.376888, "longitude": 8.541694, "position_accuracy": 16}
+    },
+    {
+      "name": "fix south and west, freezing",
+      "input": {"frameHex": "008A16C1A1010EF49AC9FB", "fPort": 136},
+      "expect": {"button_pressed": 0, "gnss_fix": 1, "battery": 3.5, "battery_level": 53.3, "temperature": -10, "latitude": -33.447487, "longitude": -70.673676}
+    },
+    {
+      "name": "no fix",
+      "input": {"frameHex": "080A360000000000000000", "fPort": 136},
+      "expect": {"button_pressed": 0, "gnss_fix": 0, "battery": 3.5, "battery_level": 0, "temperature": 22}
+    },
+    {
+      "name": "another port",
+      "input": {"frameHex": "00", "fPort": 8},
+      "expect": {}
+    }
+  ]
+}

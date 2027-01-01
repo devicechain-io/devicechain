@@ -1,0 +1,60 @@
+{
+  "vendor": "Browan",
+  "model": "TBOL100",
+  "kind": "GPS tracker",
+  "fPort": 136,
+  "metrics": [
+    {
+      "key": "button_pressed",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "gnss_fix",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "battery_level",
+      "type": "DOUBLE",
+      "unit": "%"
+    },
+    {
+      "key": "temperature",
+      "type": "INT",
+      "unit": "Cel"
+    },
+    {
+      "key": "latitude",
+      "type": "DOUBLE",
+      "unit": "deg"
+    },
+    {
+      "key": "longitude",
+      "type": "DOUBLE",
+      "unit": "deg"
+    },
+    {
+      "key": "position_accuracy",
+      "type": "INT",
+      "unit": "m"
+    }
+  ],
+  "datasheet": {
+    "title": "Browan Object Locator Reference Manual, section 4 Messages",
+    "url": "https://iot-shop.de/en/shop/gem-gps-tabs-tbol100-object-locator-gps-tracker-4354/document/4179"
+  },
+  "notes": [
+    "Without a GNSS fix the sensor repeats its last position (or zero), so no position is stored.",
+    "position_accuracy is the manual's upper bound, 2 to the power (a + 2) metres; a = 7 means worse than 256 m and stores nothing."
+  ],
+  "vectors": {
+    "fix in Zurich": "built",
+    "fix south and west, freezing": "built",
+    "no fix": "built",
+    "another port": "built"
+  }
+}

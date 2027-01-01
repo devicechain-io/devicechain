@@ -1,0 +1,58 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "with E3 probe",
+      "when": "fPort in [2, -1] && size(frame) == 11 && u8(frame, 6) == 1",
+      "outputs": [
+        {"key": "battery", "expr": "double(u16be(frame, 0) % 16384) / 1000.0"},
+        {"key": "temperature", "expr": "double(i16be(frame, 2)) / 100.0"},
+        {"key": "humidity", "expr": "double(u16be(frame, 4)) / 10.0"},
+        {"key": "probe_temperature", "expr": "double(i16be(frame, 7)) / 100.0", "when": "i16be(frame, 7) != 32767"}
+      ]
+    },
+    {
+      "name": "built-in sensor",
+      "when": "fPort in [2, -1] && size(frame) >= 7 && u8(frame, 6) in [0, 2, 4, 6, 8, 17]",
+      "outputs": [
+        {"key": "battery", "expr": "double(u16be(frame, 0) % 16384) / 1000.0"},
+        {"key": "temperature", "expr": "double(i16be(frame, 2)) / 100.0"},
+        {"key": "humidity", "expr": "double(u16be(frame, 4)) / 10.0"}
+      ]
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 2",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "room with probe",
+      "input": {"frameHex": "CBA40ABB025C010ADD7FFF", "fPort": 2},
+      "expect": {"battery": 2.98, "temperature": 27.47, "humidity": 60.4, "probe_temperature": 27.81}
+    },
+    {
+      "name": "below zero",
+      "input": {"frameHex": "CBA4F5C6025C01F54F7FFF", "fPort": 2},
+      "expect": {"battery": 2.98, "temperature": -26.18, "humidity": 60.4, "probe_temperature": -27.37}
+    },
+    {
+      "name": "probe not connected",
+      "input": {"frameHex": "CBA40ABB025C017FFF7FFF", "fPort": 2},
+      "expect": {"battery": 2.98, "temperature": 27.47, "humidity": 60.4}
+    },
+    {
+      "name": "no external sensor",
+      "input": {"frameHex": "CBA40ABB025C00", "fPort": 2},
+      "expect": {"battery": 2.98, "temperature": 27.47, "humidity": 60.4}
+    },
+    {
+      "name": "another port",
+      "input": {"frameHex": "00", "fPort": 5},
+      "expect": {}
+    }
+  ]
+}

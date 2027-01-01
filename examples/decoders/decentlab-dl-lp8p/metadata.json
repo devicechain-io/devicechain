@@ -1,0 +1,57 @@
+{
+  "vendor": "Decentlab",
+  "model": "DL-LP8P",
+  "kind": "CO2, temperature, humidity and air pressure",
+  "fPort": null,
+  "metrics": [
+    {
+      "key": "temperature",
+      "type": "DOUBLE",
+      "unit": "Cel"
+    },
+    {
+      "key": "humidity",
+      "type": "DOUBLE",
+      "unit": "%"
+    },
+    {
+      "key": "barometer_temperature",
+      "type": "DOUBLE",
+      "unit": "Cel"
+    },
+    {
+      "key": "air_pressure",
+      "type": "INT",
+      "unit": "Pa"
+    },
+    {
+      "key": "co2",
+      "type": "INT",
+      "unit": "[ppm]"
+    },
+    {
+      "key": "co2_filtered",
+      "type": "INT",
+      "unit": "[ppm]"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    }
+  ],
+  "datasheet": {
+    "title": "DL-LP8P Datasheet, Sensor data message format",
+    "url": "https://cdn.decentlab.com/download/datasheets/Decentlab-DL-LP8P-datasheet.pdf"
+  },
+  "notes": [
+    "Protocol version 2. The datasheet does not name an fPort.",
+    "The CO2 sensor's internal values (its temperature, capacitor voltages, status and raw IR readings) are not stored."
+  ],
+  "vectors": {
+    "all sensors": "datasheet",
+    "without CO2": "datasheet",
+    "battery only": "datasheet",
+    "barometer below zero": "built"
+  }
+}

@@ -200,6 +200,7 @@ const sidebars: SidebarsConfig = {
             'guides/chirpstack-uplinks',
             'guides/the-things-stack-uplinks',
             'guides/payload-decoders',
+            'guides/common-sensor-decoders',
             'guides/lorawan-uplink-to-alarm',
             'guides/why-isnt-my-data-showing-up',
             'guides/managing-assignments',

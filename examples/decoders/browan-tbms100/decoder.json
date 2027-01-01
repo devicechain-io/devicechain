@@ -1,0 +1,40 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "status",
+      "when": "fPort in [102, -1] && size(frame) == 8",
+      "outputs": [
+        {"key": "occupied", "expr": "bit(frame, 0, 0)"},
+        {"key": "battery", "expr": "double(25 + bits(frame, 1, 0, 4)) / 10.0"},
+        {"key": "temperature", "expr": "bits(frame, 2, 0, 7) - 32"},
+        {"key": "minutes_since_event", "expr": "u16le(frame, 3)"},
+        {"key": "event_count", "expr": "u24le(frame, 5)"}
+      ]
+    },
+    {
+      "name": "other ports",
+      "when": "fPort >= 0 && fPort != 102",
+      "ignore": true
+    }
+  ],
+  "vectors": [
+    {
+      "name": "occupied",
+      "input": {"frameHex": "010B370500030201", "fPort": 102},
+      "expect": {"occupied": 1, "battery": 3.6, "temperature": 23, "minutes_since_event": 5, "event_count": 66051}
+    },
+    {
+      "name": "free and freezing",
+      "input": {"frameHex": "000A162C01100000", "fPort": 102},
+      "expect": {"occupied": 0, "battery": 3.5, "temperature": -10, "minutes_since_event": 300, "event_count": 16}
+    },
+    {
+      "name": "another port",
+      "input": {"frameHex": "00", "fPort": 204},
+      "expect": {}
+    }
+  ]
+}
