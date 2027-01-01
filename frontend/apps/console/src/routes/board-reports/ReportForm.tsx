@@ -18,6 +18,7 @@ import { optionOf } from '@/lib/api/pickers';
 import { errMessage } from '@/routes/common';
 import { timeZoneChoices } from '@/routes/maintenance-windows/slots';
 import { Button } from '@/components/ui/button';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { TimeField } from '@/components/ui/date-time-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -44,7 +45,16 @@ const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 const withCurrent = (options: ComboboxOption[], current: string): ComboboxOption[] =>
   !current || options.some(({ value }) => value === current) ? options : [{ value: current }, ...options];
 
-export function ReportForm({ report, onDone }: { report?: BoardReport; onDone: (name: string) => void }) {
+export function ReportForm({
+  report,
+  csvOffered,
+  onDone,
+}: {
+  report?: BoardReport;
+  /** False while an older service may answer, which does not know CSV files. */
+  csvOffered: boolean;
+  onDone: (name: string) => void;
+}) {
   const { t, i18n } = useTranslation(['boardReports', 'common']);
   const { claims } = useAuth();
   const me = claims?.username ?? '';
@@ -61,6 +71,7 @@ export function ReportForm({ report, onDone }: { report?: BoardReport; onDone: (
     () => report?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
   );
   const [windowDays, setWindowDays] = useState(report?.windowDays ?? 7);
+  const [attachCsv, setAttachCsv] = useState(report?.attachCsv ?? false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -101,6 +112,8 @@ export function ReportForm({ report, onDone }: { report?: BoardReport; onDone: (
         cron,
         timeZone,
         windowDays,
+        // Every save renews consent or ends it, so a ticked box is sent each time; never false.
+        ...(attachCsv ? { attachCsv: true } : {}),
       });
       onDone(name.trim());
     } catch (err) {
@@ -222,6 +235,11 @@ export function ReportForm({ report, onDone }: { report?: BoardReport; onDone: (
           <MultiSelect id="br-recipients" value={recipients} onChange={setRecipients} options={recipientOptions} />
         </FormField>
       </div>
+      {csvOffered ? (
+        <CheckboxField id="br-csv" label={t('attachCsv')} hint={t('attachCsvHint')} checked={attachCsv} onChange={setAttachCsv} />
+      ) : (
+        report && <HintText size="md">{t('csvUpgradingHint')}</HintText>
+      )}
       <HintText size="md">{t('rightsHint')}</HintText>
       <Button onClick={submit} loading={busy} disabled={busy || !ready}>
         {t(report ? 'common:saveChanges' : 'create')}

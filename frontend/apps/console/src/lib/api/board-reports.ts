@@ -4,15 +4,52 @@
 // Scheduled board reports (notification-management, Preview): a published dashboard sent by email.
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/board-reports';
-import { refusedAsUnserved, unservedField } from '@/lib/api/rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedField, unservedInputField } from '@/lib/api/rolling-upgrade';
 import type { BoardReportRunsQuery, BoardReportSaveRequest, BoardReportsQuery } from '@/gql/board-reports/graphql';
 
-export type BoardReport = BoardReportsQuery['boardReports']['results'][number];
+/** attachCsv is absent when an older service, which cannot say, answered. */
+export type BoardReport = Omit<BoardReportsQuery['boardReports']['results'][number], 'attachCsv'> & { attachCsv?: boolean };
 export type BoardReportRun = BoardReportRunsQuery['boardReportRuns']['results'][number];
 export type { BoardReportSaveRequest };
 
 const BOARD_REPORTS = graphql(`
   query BoardReports($criteria: BoardReportSearchCriteria!) {
+    boardReports(criteria: $criteria) {
+      enabled
+      results {
+        token
+        name
+        updatedAt
+        dashboardToken
+        channelToken
+        owner
+        permissionExpiresAt
+        recipients {
+          email
+          stopped
+        }
+        cron
+        timeZone
+        windowDays
+        nextSendAt
+        pausedAt
+        pauseReason
+        canManage
+        attachCsv
+      }
+      pagination {
+        pageStart
+        pageEnd
+        totalRecords
+      }
+    }
+  }
+`);
+
+// A service from before CSV files refuses the whole document over attachCsv, so the list is then
+// asked for without it. Remove once every supported upgrade starts at a release that serves it.
+const BOARD_REPORTS_BEFORE_CSV = graphql(`
+  query BoardReportsBeforeCsv($criteria: BoardReportSearchCriteria!) {
     boardReports(criteria: $criteria) {
       enabled
       results {
@@ -44,15 +81,31 @@ const BOARD_REPORTS = graphql(`
   }
 `);
 
+/** The list, and whether the service that answered can attach CSV files. */
+export type BoardReportList = Omit<BoardReportsQuery['boardReports'], 'results'> & {
+  results: BoardReport[];
+  csvOffered: boolean;
+};
+
+const UNSERVED_LIST = unservedField('Query', 'boardReports');
+const UNSERVED_CSV = unservedField('BoardReport', 'attachCsv');
+
 /** Null while the service that answered is an older one that does not serve board reports yet. */
 export async function listBoardReports(criteria: {
   pageNumber: number;
   pageSize: number;
-}): Promise<BoardReportsQuery['boardReports'] | null> {
+}): Promise<BoardReportList | null> {
   try {
-    return (await gql('notification-management', BOARD_REPORTS, { criteria })).boardReports;
+    try {
+      const { boardReports } = await gql('notification-management', BOARD_REPORTS, { criteria });
+      return { ...boardReports, csvOffered: true };
+    } catch (err) {
+      if (!refusedAsUnserved(err, [UNSERVED_CSV])) throw err;
+      const { boardReports } = await gql('notification-management', BOARD_REPORTS_BEFORE_CSV, { criteria });
+      return { ...boardReports, csvOffered: false };
+    }
   } catch (err) {
-    if (!refusedAsUnserved(err, [unservedField('Query', 'boardReports')])) throw err;
+    if (!refusedAsUnserved(err, [UNSERVED_LIST])) throw err;
     return null;
   }
 }
@@ -97,8 +150,12 @@ const SAVE_BOARD_REPORT = graphql(`
   }
 `);
 
+// An older service refuses attachCsv even when false, so the form sends it only when ticked.
+const CSV_SAVE_REFUSAL = unservedInputField('BoardReportSaveRequest', 'attachCsv');
+
+/** A ticked save that reaches an older service changes nothing and says to try after the upgrade. */
 export async function saveBoardReport(request: BoardReportSaveRequest): Promise<void> {
-  await gql('notification-management', SAVE_BOARD_REPORT, { request });
+  await servedAfterUpgrade(CSV_SAVE_REFUSAL, () => gql('notification-management', SAVE_BOARD_REPORT, { request }));
 }
 
 const PAUSE_BOARD_REPORT = graphql(`
