@@ -48,8 +48,8 @@ type Configuration struct {
 	// ChildConfiguration enables the independent child configuration bridge.
 	ChildConfiguration bool `json:"childConfiguration,omitempty"`
 
-	// IndustrialReads opts into gateway configuration for industrial reads (Preview).
-	IndustrialReads bool `json:"industrialReads,omitempty"`
+	// IndustrialReads lets the agent read equipment on the site's network (Preview, off by default).
+	IndustrialReads IndustrialReadsConfiguration `json:"industrialReads"`
 
 	// Status configures the agent's report about itself: its version, its backlog and that it is
 	// there. The platform must be on v2.1 or later to read it.
@@ -410,6 +410,9 @@ func (c *Configuration) Validate() error {
 	}
 	if s := c.Status.IntervalSeconds; s < ota.MinEdgeStatusSeconds || s > ota.MaxEdgeStatusSeconds {
 		return fmt.Errorf("status.intervalSeconds %d out of range %d..%d", s, ota.MinEdgeStatusSeconds, ota.MaxEdgeStatusSeconds)
+	}
+	if err := c.IndustrialReads.validate(c.Uplink.GatewayToken); err != nil {
+		return fmt.Errorf("industrialReads.%w", err)
 	}
 	if err := c.Update.validate(); err != nil {
 		return err

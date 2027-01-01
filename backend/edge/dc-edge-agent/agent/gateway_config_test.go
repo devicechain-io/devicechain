@@ -42,7 +42,7 @@ func TestGatewayReconnect(t *testing.T) {
 			r := &configRig{T: t, cloud: mqttConnect(t, addr, "platform"), reports: make(chan mqtt.Message, 32)}
 			cfg := cmdConfigNoListener(addr, dctest.JetStreamStoreDir(t))
 			cfg.Commands.Enabled, cfg.Status.Disabled = false, true
-			require.NoError(t, json.Unmarshal([]byte(`{"industrialReads":true}`), &cfg))
+			require.NoError(t, json.Unmarshal([]byte(`{"industrialReads":{"enabled":true}}`), &cfg))
 			if upgrade {
 				pub, _, err := ed25519.GenerateKey(nil)
 				require.NoError(t, err)
