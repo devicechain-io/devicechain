@@ -72,8 +72,10 @@ con `tour tour-a: all checks passed`. Las dos mitades pueden ejecutarse por sepa
 ./tour.sh sites/site-a.env verify   # wait for the loop, then check the operator's and the customer's views
 ```
 
-Los scripts pueden ejecutarse de nuevo sin riesgo. Lo que ya existe se deja como está, y un panel
-cuya definición cambió se actualiza y se publica como una versión nueva.
+Puedes volver a ejecutar los scripts. Al hacerlo, se vuelven a crear los contenedores del simulador,
+se sustituye la lista de acceso al panel del cliente y se vuelve a emitir su invitación si sigue
+pendiente. Además, si cambió la definición de un panel, los scripts lo actualizan y publican una
+versión nueva.
 
 Las contraseñas que generan los scripts (la del administrador del sitio, la del usuario cliente y las
 de los dispositivos) se escriben en `.state/<tenant>/`, que git ignora y que solo tú puedes leer. Nunca
@@ -243,13 +245,14 @@ recorrido pueda ejecutarse sin supervisión.
 Inicia sesión como `ops@acme.example` (la contraseña está en `.state/tour-a/customer-password`). El
 usuario ve:
 
-- una barra lateral con **Inicio**, **Paneles**, **Alarmas** y **Dispositivos**, y nada más;
+- una barra lateral con **Inicio**, **Paneles**, **Alarmas**, **Historial de eventos**, **Dispositivos** y **Mantenimiento de alarmas**;
 - un dispositivo, `coldroom-a1`;
 - un panel, `tour-a-customer`, con lecturas en vivo y la alarma de su propia cámara;
 - ninguna señal de `coldroom-a2`, de sus lecturas, de sus alarmas ni del tablero del operador.
 
 El indicador del tenant, arriba a la derecha, dice `Acme Foods · viewer`. `05-verify.sh` comprueba
-cada uno de estos puntos como el usuario cliente, y también que enviar un comando se rechaza. Consulta
+a qué dispositivos, alarmas, lecturas y paneles puede acceder el cliente a través de la API.
+También verifica que el cliente no pueda enviar comandos. Consulta
 [Miembros, roles y usuarios cliente](/user-guide/members-roles-and-customer-users).
 
 ## Qué imprimen las comprobaciones {#what-the-checks-print}
@@ -297,7 +300,7 @@ defecto** indica si una instalación estándar ya ejecuta la función o si prime
 | Capítulo | Qué añade | Requisitos previos | ¿Activado por defecto? | Empieza aquí |
 | --- | --- | --- | --- | --- |
 | Alta y autorregistro | Los dispositivos se presentan con una clave de aprovisionamiento compartida y crean su propia credencial, en lugar de crearse antes. | Un perfil de aprovisionamiento (**Conectar → Perfiles de aprovisionamiento**). Los dispositivos se registran por HTTPS a través del ingress de API de la instancia, así que necesitan una ruta hasta él. | La capacidad forma parte de la instalación estándar. Nada se registra hasta que creas un perfil de aprovisionamiento. | [Autorregistro de dispositivos](../guides/device-self-registration.md) |
-| Certificados de cliente X.509 | Los dispositivos se autentican ante el broker con un certificado, fijado a un dispositivo o confiado mediante una CA que registra dispositivos en su primera conexión. | `openssl` y una CA de confianza (la guía crea una desechable). Solo MQTT; las listas de revocación se suben; una comprobación OCSP opcional por ancla está desactivada por defecto. `examples/x509-device` del repositorio recorre todo el camino. | Nada que activar. La confianza existe solo cuando añades un ancla de confianza o fijas un certificado. | [Conexión con un certificado](../guides/device-x509.md) |
+| Certificados de cliente X.509 | Los dispositivos se autentican ante el broker con un certificado, fijado a un dispositivo o confiado mediante una CA que registra dispositivos en su primera conexión. | `openssl` y una CA de confianza (la guía crea una desechable). MQTT admite el registro en la primera conexión. La ingesta de eventos por HTTPS y LwM2M también aceptan certificados registrados (vista previa). Puedes subir listas de revocación o programar su descarga. Una comprobación OCSP opcional por ancla está desactivada por defecto. `examples/x509-device` del repositorio recorre todo el camino. | MQTT viene integrado. Activa por separado el uso de certificados para HTTPS y LwM2M. La confianza existe solo cuando añades un ancla de confianza o fijas un certificado. | [Conexión con un certificado](../guides/device-x509.md) |
 | Autenticación de dos factores | Un código de una app de autenticación en los inicios de sesión con contraseña, para una cuenta o exigido a un tenant. | La app de autenticación de cada persona; relojes correctos en todos los nodos. | Integrada y **no exigida**: cada persona la activa en **Seguridad de la cuenta**, y un administrador del tenant puede exigirla. | [Autenticación de dos factores](../guides/two-factor-authentication.md) |
 | Configuración del dispositivo | Una configuración deseada, construida a partir de los atributos compartidos que declara el perfil, entregada al dispositivo con revisiones y un informe de aplicada o rechazada. | Declara las claves en el perfil y publícalo. El dispositivo debe usar MQTT; los dispositivos que solo hablan HTTP no reciben este canal. | Disponible en toda instalación. Un dispositivo no recibe nada hasta que el perfil declara claves. | [Conexión de un dispositivo](../guides/connecting-a-device.md#reserved-device-topics) |
 | Actualizaciones remotas firmadas | Un catálogo de artefactos, firmantes, asignaciones firmadas y despliegues, con cada intento seguido hasta que el dispositivo demuestra la versión nueva. | Un almacén de objetos para el contenido de los artefactos (un volumen compartido o S3), un firmante registrado y un dispositivo MQTT que siga el protocolo de actualización. El dispositivo de referencia es `examples/ota-device`. | En el perfil `default`. Los perfiles `telemetry` e `ingest-only` lo omiten, y una instancia sin almacén de objetos rechaza los artefactos con `OBJECT_STORE_NOT_CONFIGURED`. | [Actualizaciones remotas](../concepts/over-the-air-updates.md) y [Firma de actualizaciones](../guides/signing-updates.md) |

@@ -82,7 +82,7 @@ The second column lists every field a payload of that kind can carry. A field th
 - **Log lines inform; they never decide.** They are bounded, and under heavy output the oldest may be dropped before a slow reader takes them.
 - **Progress is coalesced.** When a stage reports progress faster than the stream is written or read, a newer value of the same metric replaces one not yet written, so intermediate values can be skipped. The last value a stage reported before it ended always arrives, ahead of its `step.finished` or `step.failed`.
 - **Events of every other kind are never dropped.**
-- **A command refused before its run could start** (conflicting flags, for example) writes one line: a `run.summary` with `outcome` `failed`, `failed_step` `install.inputs` and `partial_state` `none_observed`.
+- **Input errors after the JSON stream opens** produce a single `run.summary` with `outcome` `failed`, `failed_step` `install.inputs` and `partial_state` `none_observed`. Combining `--output json` with `--ui tui` fails before the stream opens and emits no events.
 - **Read it leniently.** Later releases may add event kinds and fields within `dcctl.install.events/v1`; skip what you do not recognise. A change that would break a reader gets a new schema name.
 
 ## Secrets {#secrets}
