@@ -24,8 +24,8 @@ The pictures on this page were taken on a single-node local instance carrying a 
 
 [Open Grafana](./observability.md#reaching-grafana) and look for the folder
 `devicechain-<instance>`. Each instance has its own folder and its own copy of every board,
-titled `DeviceChain — <name> [<instance>]`. A board only ever reads its own instance's data:
-there is no instance picker, and one instance's boards cannot show another's.
+titled `DeviceChain — <name> [<instance>]`. There is no instance picker. The Persistence and state
+board shows the cluster's shared relational database alongside this instance's event store.
 
 Every board has a **DeviceChain boards** menu at the top that lists this instance's boards, and
 the overview ends with a row of links to the stage boards. The one thing you pick is the
@@ -320,8 +320,8 @@ not run one, its group stays on the board and shows *No data*.
 All four backlog panels use the [broker fallback](#backlog-panels).
 
 Alerts behind it: `ConnectorDispatchRateLimited`, `ReactConnectorEgressShedding` and
-`ReactShedLettersOverBudget`. The notification group has no alert of its own; read it on this
-board. The software-update group has four: `UpdateDownloadsNotConfigured`,
+`ReactShedLettersOverBudget`. When the notification alert `NotificationClearPickupFailing`
+fires, look for it on Overview. The software-update group has four: `UpdateDownloadsNotConfigured`,
 `UpdateReportsMostlyRefused`, `UpdateRolloutStepsFailing` and `UpdateAttemptsGoingUnknown`.
 
 ## Platform {#platform-board}
@@ -342,7 +342,7 @@ node under it.** It is the one board that is about the processes, not the messag
 | Tenant deletion | The same deletion view as on Persistence, from the platform side. |
 | Limits and safety gates | Safety gates switched off, tenants metered at the platform default, shared allowance in use, outbound actions shed, and the ceilings hit by device traffic and by outbound calls. |
 | AI inference | Inference calls by outcome and model tokens used. |
-| Database pools (unreleased v1.12) | Connections in use against each pool's limit, pool saturation, how often and how long callers wait for a connection, and connections closed at their maximum lifetime, per service and pool. |
+| Database pools | Connections in use against each pool's limit, pool saturation, how often and how long callers wait for a connection, and connections closed at their maximum lifetime, per service and pool. |
 
 Alerts behind it: [`InstanceContainerRestarted`](./observability.md#container-restarts),
 the `Sso*` and credential-store alerts, `TenantPurge*`,
