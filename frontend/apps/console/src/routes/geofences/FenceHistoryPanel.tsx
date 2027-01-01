@@ -35,6 +35,7 @@ import { HeightRangeText } from './HeightRangeField';
 import { zoneOf } from './zones/zone';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { RouteSuspense } from '@/components/RouteSuspense';
+import '@/i18n/lazy/entities';
 
 const ZoneView = lazy(() => import('./zones/ZoneView'));
 

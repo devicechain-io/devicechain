@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { NumberField } from '@/components/ui/number-field';
 import { MAX_HEIGHT_METERS, type HeightRange } from './geometry';
+import '@/i18n/lazy/entities';
 
 const ANY_STEP = 'any';
 

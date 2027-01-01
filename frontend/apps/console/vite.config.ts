@@ -55,6 +55,20 @@ export default defineConfig(({ mode }) => {
       // same name makes nginx answer a refresh or shared link with the immutable-cache 404 block.
       // Keep this in step with the `location /_app/` block in deploy/nginx.conf.
       assetsDir: '_app',
+      // The shared components the pages use. Left to itself the bundler writes each one the first
+      // download does not hold as a file of its own, and each compresses alone: about 20 kB of the
+      // total budget. `start` claims the first download's modules first, so `parts` cannot pull a
+      // lazy one into it.
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'start', tags: ['$initial'], priority: 2 },
+              { name: 'parts', test: /src[\\/]components[\\/]/, minShareCount: 3, priority: 1 },
+            ],
+          },
+        },
+      },
     },
     // The console is a browser app, so its unit tests default to a DOM
     // environment: anything touching window/localStorage (the i18n config and

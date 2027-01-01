@@ -32,6 +32,7 @@ import {
   clearAssetParent,
 } from '@/lib/api/assets';
 import { RecordCell } from '@/components/ui/record-cell';
+import '@/i18n/lazy/entities';
 
 // AssetHierarchyPanel is the asset side of the parent/child tree: where this asset
 // sits (a breadcrumb up to the root), what sits directly under it, and the controls

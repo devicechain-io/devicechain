@@ -14,6 +14,7 @@ import {
 import { AREA } from '@/lib/capabilities';
 import { StatusBadge } from '@/routes/common';
 import { NotificationPolicyForm } from './NotificationPolicyForm';
+import '@/i18n/lazy/entities';
 
 // The notification-policy registry, described once for the generic list/detail/new pages.
 export const notificationPolicyResource: RegistryResource<NotificationPolicyRecord> = {

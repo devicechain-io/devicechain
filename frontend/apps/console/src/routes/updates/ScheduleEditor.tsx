@@ -18,6 +18,7 @@ import { SlotEditor } from '@/routes/maintenance-windows/SlotEditor';
 import { timeZoneChoices } from '@/routes/maintenance-windows/slots';
 import { holidayText, MAX_HOLIDAYS, type ScheduleDraft } from './rolloutPlan';
 import '@/i18n/lazy/updates';
+import '@/i18n/lazy/entities';
 
 export function ScheduleEditor({
   schedule,

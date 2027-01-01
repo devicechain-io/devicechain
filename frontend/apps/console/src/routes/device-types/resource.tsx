@@ -13,6 +13,7 @@ import {
   deleteDeviceType,
   type DeviceType,
 } from '@/lib/api/device-management';
+import '@/i18n/lazy/entities';
 
 // The device-type registry, described once for the generic list/detail/new pages.
 export const deviceTypeResource: RegistryResource<DeviceType> = {

@@ -20,6 +20,7 @@ import { CrossingsPanel } from './CrossingsPanel';
 import { FenceHistoryPanel } from './FenceHistoryPanel';
 import { fromGeometryDocument, heightRangeOf } from './geometry';
 import { HeightRangeText } from './HeightRangeField';
+import '@/i18n/lazy/entities';
 
 const RoomFenceView = lazy(() => withTexts('buildings', () => import('./zones/RoomFenceView')));
 const HeatPanel = lazy(() => import('./zones/HeatPanel'));

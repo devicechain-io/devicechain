@@ -28,6 +28,7 @@ import {
   type Day,
   type SlotDraft,
 } from './slots';
+import '@/i18n/lazy/entities';
 
 export function SlotEditor({
   slots,

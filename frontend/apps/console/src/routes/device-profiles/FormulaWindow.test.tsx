@@ -23,6 +23,7 @@ vi.mock('@/auth/AuthProvider', async (importOriginal) => ({
 
 import { FormulaEditor } from './FormulaEditor';
 import { deviceProfileResource } from './resource';
+import '@/i18n/lazy/entities';
 
 afterEach(cleanup);
 beforeEach(() => {

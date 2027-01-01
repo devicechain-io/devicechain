@@ -60,6 +60,7 @@ import {
 } from '@/lib/api/device-management';
 import '@/i18n/lazy/deviceProfiles';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 // The change-review panel and its catalog load only when the tab is opened, so the profile page's
 // first download does not carry a Preview feature most visits never open.
