@@ -138,7 +138,7 @@ operador lo ha activado; consulta [Conectar dispositivos desde fuera del clúste
   expresar una lectura como un comando cuya respuesta lleve el valor, pero eso es un vocabulario
   que tú defines en el perfil del dispositivo, no algo que aporte el transporte.
 
-- **Certificados de cliente.** En lugar de un token o una contraseña, un dispositivo puede autenticarse con un certificado de cliente X.509 presentado en el handshake TLS, con el usuario MQTT `{tenant}:@x509` y sin contraseña. El certificado debe encadenar con un [ancla de confianza](../concepts/device-certificates.md) que el tenant añadió, ya sea fijado a la credencial de un dispositivo o aceptado por un perfil de certificado que registra el dispositivo en su primera conexión. Los límites se dicen sin rodeos: una CA con restricciones de nombre se rechaza, no hay descarga de CRL, y la comprobación OCSP opcional por ancla está desactivada por defecto y todavía no termina las sesiones abiertas (sube la lista de revocación de una CA o revoca un certificado por huella, lo que también termina las sesiones abiertas que afecta, deshabilita la credencial o el ancla para terminar sesiones sin revocar un certificado, y usa certificados de corta duración). En la consola, los perfiles de aprovisionamiento por certificado pueden habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal). La renovación requiere MQTT y un ancla con OCSP desactivado. El periodo de gracia permite renovar tras la caducidad y nunca amplía la validez para autenticarse. El SDK de C# y el paquete de Unity pueden presentar un certificado de cliente. Consulta [Conectar con un certificado](../guides/device-x509.md).
+- **Certificados de cliente.** En lugar de un token o una contraseña, un dispositivo puede autenticarse con un certificado de cliente X.509 presentado en el handshake TLS, con el usuario MQTT `{tenant}:@x509` y normalmente sin contraseña. Para cambiar de clave al renovar, habilita el cambio en el perfil y envía como contraseña la prueba firmada con la clave actual. El certificado debe encadenar con un [ancla de confianza](../concepts/device-certificates.md) que el tenant añadió, ya sea fijado a la credencial de un dispositivo o aceptado por un perfil de certificado que registra el dispositivo en su primera conexión. Los límites se dicen sin rodeos: una CA con restricciones de nombre se rechaza, puedes programar la descarga de CRL desde las URL que configures, y la comprobación OCSP opcional por ancla está desactivada por defecto y todavía no termina las sesiones abiertas (sube la lista de revocación de una CA o revoca un certificado por huella, lo que también termina las sesiones abiertas que afecta, deshabilita la credencial o el ancla para terminar sesiones sin revocar un certificado, y usa certificados de corta duración). En la consola, los perfiles de aprovisionamiento por certificado pueden habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal). La renovación requiere MQTT y un ancla con OCSP desactivado. El periodo de gracia permite renovar tras la caducidad y nunca amplía la validez para autenticarse. El SDK de C# y el paquete de Unity pueden presentar un certificado de cliente. Consulta [Conectar con un certificado](../guides/device-x509.md).
 - **Pasarelas.** Un dispositivo puede representar a otros. El [agente de borde](../deployment/edge-services.md#gateway-identity) inicia sesión como dispositivo pasarela y publica los eventos de cada dispositivo en el [espacio de nombres de pasarela](./device-protocol.md#gateway-namespace). La plataforma acepta un evento solo para un dispositivo asignado a esa pasarela, y rechaza cualquier otro de forma visible (el motivo `NotGatewayChild`, un contador y un aviso a la pasarela) en lugar de dejar que el broker lo confirme y lo descarte. Los [comandos a dispositivos tras el agente de borde](../deployment/edge-services.md#agent-commands) están en vista previa y desactivados de forma predeterminada: actívalos con `commands.enabled` en la configuración del agente. Las reclamaciones de control no los cubren, así que un inquilino que las hace cumplir no puede enviar comandos por esta vía.
 
 ### HTTP
@@ -147,10 +147,10 @@ Un endpoint `POST` para el mismo cuerpo de evento JSON, más consulta opcional d
 
 - **Suscripción ●**: `POST /{instanceId}/{tenant}/events` devuelve:
   - `202` una vez almacenado el evento en el stream de entrada de la plataforma, con una cabecera de recibo `X-DC-Event-Id`;
-  - `401` cuando el inquilino de la ruta no existe o la credencial del cuerpo no se autentica (una sola respuesta para ambos);
+  - `401` si la comprobación confirma que el tenant no existe o rechaza la credencial. Si no es concluyente, puedes recibir `202` y aun así el evento puede rechazarse después;
   - `400` ante un cuerpo que no es JSON o es un JSON que la plataforma rechaza (en ese caso con un JSON Pointer al valor ofensivo en un cuerpo JSON), o un inquilino sintácticamente inválido;
   - `404` cuando el id de instancia de la ruta es incorrecto;
-  - `429` cuando el inquilino supera su techo de ingesta, contado en lecturas. Se comprueba antes
+  - `429` cuando el inquilino supera el límite de mensajes o de lecturas. Se comprueba antes
     de la contrapresión, así que un inquilino por encima de su propio techo recibe `429`, nunca el
     `503` de contrapresión;
   - **`503` con una cabecera `Retry-After` cuando la plataforma aplica contrapresión**: rechaza
@@ -182,7 +182,7 @@ Un endpoint `POST` para el mismo cuerpo de evento JSON, más consulta opcional d
 
 ### Autorregistro {#self-registration}
 
-No es un transporte para lecturas, sino la forma en que un dispositivo que aún no tiene credencial obtiene una. Con un secreto, es solo HTTPS.
+Usa HTTPS para registrar un dispositivo con un secreto de aprovisionamiento. Solo para pruebas locales, `dcctl device register --insecure-plaintext` permite usar HTTP y deja el secreto a la vista de cualquiera que pueda observar el tráfico.
 
 | Puerta | ¿Registra un dispositivo? |
 | --- | :---: |
@@ -231,7 +231,8 @@ La plataforma también puede actuar como cliente en un bróker que ya operes, pa
   el bróker vuelva a conceder la suscripción.
 
   **Un solo pod lee cada fuente, con un identificador de cliente propio.** La plataforma se
-  conecta a tu bróker como `devicechain:<instance>:<source>:<pod>`, así que dos instancias, dos
+  conecta a tu bróker como `devicechain:<instance>:<source>:<pod>`. La plataforma puede sustituir caracteres especiales en `<source>`
+  y añadir un sufijo corto para distinguir los identificadores. Así, dos instancias, dos
   fuentes o dos pods de `event-sources` nunca comparten una sesión. Un bróker mantiene una sesión
   por identificador de cliente y corta la conexión más antigua cuando llega una segunda, y el
   identificador único compartido que usaban las versiones anteriores perdía mensajes por esa vía.
@@ -272,8 +273,8 @@ Para flotas ya existentes que hablan Sparkplug con su propio bróker.
 - **Suscripción ◐**: se decodifican NBIRTH/NDATA/DBIRTH/DDATA, incluidas las tablas de alias y el
   seguimiento de secuencia, y BIRTH/DEATH dirigen una presencia autoritativa en lugar de una
   presencia inferida por temporizador. Lo que impide que sea `●`: **solo las métricas numéricas se
-  convierten en mediciones**. Una métrica booleana, de cadena, de bytes, DataSet o Template se omite
-  al decodificar el payload, sin registrar nada y sin decir nada. Si las señales interesantes de tu
+  convierten en mediciones**. Las métricas booleanas, de cadena, de bytes, DataSet o Template no generan
+  lecturas. Puedes consultar el recuento en `samples_skipped_total` con `reason="non_numeric"`. Si las señales interesantes de tu
   flota son booleanas (un indicador de marcha, un bit de fallo), verás un dispositivo
   autoritativamente en línea que no reporta nada.
 
@@ -386,8 +387,8 @@ registrada midió la implementación anterior, limitada a text/plain, y sus limi
 La implementación actual también decodifica TLV, pero no se ha medido en una nueva ejecución;
 los resultados y las comprobaciones de límites no se han cambiado. Observe sigue sin decodificar TLV.
 
-La autenticación de dispositivo es por dispositivo, en el handshake DTLS, con claves precompartidas.
-Las credenciales X.509 y de clave pública en bruto están planeadas.
+En el handshake DTLS, cada dispositivo usa una clave precompartida o, si habilitas esta opción,
+un certificado de cliente X.509 registrado (vista previa). Las claves públicas en bruto están previstas.
 
 ### Integraciones de entrada {#inbound-integrations}
 

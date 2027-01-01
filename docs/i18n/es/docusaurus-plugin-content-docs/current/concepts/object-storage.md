@@ -18,7 +18,7 @@ El almacén de objetos es el hermano del [almacén de secretos encriptado](./arc
 
 Toda funcionalidad que guarda un activo binario pasa por la misma interfaz. Ninguna funcionalidad habla directamente con un SDK de almacenamiento.
 
-- **Filesystem** (el predeterminado): los objetos viven en un volumen montado (un PVC en Kubernetes), sin ninguna dependencia de la nube. Funciona en un clúster kind local o en un despliegue autoalojado una vez que estableces `blob.directory` y habilitas `blobStorage.persistence` en el chart (un PVC montado en esa ruta). El chart lo deja sin configurar por defecto. Las lecturas se sirven a través de un **proxy de API que autoriza**; no hay ninguna ruta pública directa a los archivos.
+- **Filesystem** (el predeterminado): los objetos viven en un volumen montado (un PVC en Kubernetes), sin ninguna dependencia de la nube. Para montar el volumen, sigue los pasos de despliegue que se indican más abajo. El chart lo deja sin configurar por defecto. Las lecturas se sirven a través de un **proxy de API que autoriza**; no hay ninguna ruta pública directa a los archivos.
 - **S3 / compatible con S3**: AWS S3 o un **MinIO** autoalojado, con una sola API para ambos. Seleccionarlo es un cambio de configuración, no de código. Los backends en la nube también pueden emitir **URLs prefirmadas y con caducidad** para las lecturas. Las credenciales provienen de la cadena de credenciales estándar de la nube (entorno, identidad de carga de trabajo), nunca de un valor de configuración en texto plano.
 
 Cada handle almacenado queda ligado al backend que lo escribió. Una instancia que ya guarda objetos en un backend debe migrarlos (o volver a subirlos) cuando cambia de backend.
@@ -46,7 +46,7 @@ El sistema de registro relacional sigue siendo único y no pluggable por diseño
 
 ## Despliegue
 
-El filesystem predeterminado solo necesita un **volumen persistente**. Establece `blob.directory` y habilita `blobStorage.persistence`, y el chart de Helm crea el PVC y lo monta en los servicios que guardan activos. No hay infraestructura adicional que instalar ni operar.
+Para usar un **volumen persistente**, configura `instance.config.infrastructure.blob.directory` y `blobStorage.persistence.enabled: true`. Si varios pods montan un PVC creado por el chart, usa `blobStorage.persistence.accessModes: [ReadWriteMany]` con almacenamiento compatible o configura `blobStorage.persistence.colocate: true` para ejecutar esos pods en un solo nodo. Si ya tienes un PVC compartido, indica su nombre en `blobStorage.persistence.existingClaim`.
 
 Seleccionar el backend S3 es un cambio de configuración en la instancia. El endpoint y el bucket son configuración no secreta. La credencial de acceso se resuelve desde la cadena de credenciales del despliegue: por ejemplo, variables de entorno a partir del Secret de Kubernetes de la instancia, o la identidad de carga de trabajo en un clúster en la nube. La credencial necesita `s3:GetObject`, `s3:PutObject` y `s3:DeleteObject` sobre los objetos del bucket y `s3:ListBucket` sobre el bucket: este último permite que el borrado de un inquilino eliminado encuentre y quite todos los objetos bajo su prefijo.
 
