@@ -24,7 +24,7 @@ the order an operator uses them, and adds the usage record and its export.
 | Bring a tenant on board | **Tenants → List**, then **Identities → List** | [Creating a tenant](../user-guide/administering-the-instance.md#creating-a-tenant) |
 | Change its service | The tenant's page | [A tenant's settings](../user-guide/administering-the-instance.md#a-tenants-settings) |
 | Report what it used | `dcctl usage export` | [Exporting usage](#exporting-usage) below |
-| End its service | The tenant's page, then **Tenants → Deletions** | [Tenant deletion](./tenant-deletion.md) |
+| End its service | The tenant's page, then **Tenants → Tenant deletions** | [Tenant deletion](./tenant-deletion.md) |
 
 Sign in as a superuser to reach these screens. You land in the admin console without choosing a
 tenant.
@@ -250,7 +250,7 @@ retired. With the default settings, deletion completes after at least 12 hours.
 
 ### Following a deletion
 
-The tenant's **Deletion** tab, and **Tenants → Deletions**, show what the deletion is waiting for
+The tenant's **Deletion** tab, and **Tenants → Tenant deletions**, show what the deletion is waiting for
 and the state of each storage system; see
 [Deleting a tenant](../user-guide/administering-the-instance.md#deleting-a-tenant). Two milestones
 matter when you close a customer's account:
@@ -258,7 +258,7 @@ matter when you close a customer's account:
 - **Erased**: every storage system has reported clean and stayed clean for the settle window, five
   minutes by default. The token is still held.
 - **Complete**: the deletion has finished and the token is permanently retired. The record stays under
-  **Tenants → Deletions**, where **Completed** filters it.
+  **Tenants → Tenant deletions**, where **Completed** filters it.
 
 The same check runs from the command line, and exits non-zero unless the target is reached:
 

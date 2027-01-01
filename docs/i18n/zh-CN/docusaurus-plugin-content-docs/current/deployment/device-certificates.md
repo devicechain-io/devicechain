@@ -26,11 +26,11 @@ NATS 服务器无法按 DeviceChain 需要的方式在其 MQTT 监听器上请�
 | `dc_broker_mqtt_tls` | MQTT 监听器正在提供 TLS 时为 `1` |
 | `dc_broker_info{library_version,build}` | 正在运行的是哪个二进制 |
 
-当某个 TLS 监听器不再请求证书，或某个消息代理 Pod 没有导出 `dc_broker_info`（上游镜像就是这样）时，`BrokerMqttClientAuthLost` 触发。它在[告警手册](./observability.md)中。告警触发期间，使用证书认证的设备会被拒绝（`no_cert`）；令牌和密码设备不会。
+如果 MQTT 监听器启用了 TLS 却不再请求证书，或某个消息代理 Pod 导出 `nats_varz_connections` 却未导出 `dc_broker_info`，持续 10 分钟后就会触发 `BrokerMqttClientAuthLost`。参见[告警手册](./observability.md)。请先检查监听器。仅凭指标缺失无法判断证书认证是否失败。监听器停止请求证书时，使用证书认证的设备会被拒绝（`no_cert`）。使用令牌和密码的设备仍可连接。
 
 ### 回退到上游消息代理 {#rollback}
 
-设置基础设施变量 `server_image_repository = "nats"` 和 `server_image_tag = "2.15.3-alpine"`。此后所有证书设备都会被拒绝，因为上游消息代理从不请求证书，`BrokerMqttClientAuthLost` 会说明原因。其他一切不受影响。
+在实例的 OpenTofu 配置中设置 `nats_server_image_repository = "nats"`、`nats_server_image_tag = "2.15.3-alpine"` 和 `nats_server_image_digest = ""`，清除固定的镜像摘要。上游消息代理从不请求证书，因此证书认证会失败。
 
 ## 设置 {#settings}
 
@@ -53,12 +53,12 @@ functionalAreas:
 | --- | --- |
 | `callout.jitMaxInFlight` | 一个副本同时处理多少个首次连接时的注册。再来的一个会被拒绝（`jit_busy`），设备退避后重试。这些名额取自回调自身的并发上限，所以一波首次连接绝不会占用重新连接的设备所需的名额，已固定的证书、令牌或密码也无需等待它们。 |
 | `callout.jitSourceTrusted` | 增加按客户端地址的限制，其大小由 `provisioning.sourceBurst` 和 `provisioning.sourceEvery` 决定。**仅当** MQTT Service 保留客户端地址（`externalTrafficPolicy: Local` 或 kind 的 NodePort）时才启用。在源地址 NAT 之后，所有设备共用一个地址和一份额度，一台设备的重试就会拒绝整个设备群。关闭时，持续的拒绝会触发告警，而不是按地址限流。 |
-| `callout.issuerPinDisabled` | 关闭[签发方固定](#issuer-pin)。默认开启。 |
+| `callout.issuerPinDisabled` | 默认值为 `false`，[签发方固定](#issuer-pin)默认开启。设为 `true` 可关闭。 |
 | `callout.issuerPinRefresh` | device-management 多久重新获取一次代理的在线服务器。超过此值的三倍未刷新的列表不再被信任。 |
-| `callout.issuerPinMinRefresh` | 两次服务器探测之间的最短间隔，无论有多少请求指向固定机制不认识的服务器。这也是设备因上次刷新之后才加入的代理服务器而被拒绝的最长时间。 |
-| `callout.issuerPinGatherWindow` | 一次探测等待服务器应答的时间。所有服务器都应答后会提前结束。 |
+| `callout.issuerPinMinRefresh` | 请求触发的两次探测之间的最短间隔。如果探测失败或没有收到新服务器的应答，识别它可能需要更长时间。 |
+| `callout.issuerPinGatherWindow` | 一次探测等待应答的最长时间。只有当各方报告的集群规模一致且大于一台，并且应答的服务器数达到该规模时，探测才会提前结束。 |
 
-每租户的限制不在这里设置：它是租户的注册上限，与[自注册](../guides/device-self-registration.md)计入的是同一个，与租户的其他治理限制一起管理。对同一配置的注册在该配置上轮流进行，所有副本合计约每个配置每秒 100 到 200 个，所以一万台设备的首次连接高峰，会在设备一两分钟的重试内完成注册。每租户额度对每次证书链验证通过的尝试都计费，包括之后被拒绝的那次，所以用轮换后的证书反复重试的设备会消耗它。
+每租户的限制不在这里设置：它是租户的注册上限，与[自注册](../guides/device-self-registration.md)计入的是同一个，与租户的其他治理限制一起管理。对同一配置的注册在该配置上轮流进行，所有副本合计约每个配置每秒 100 到 200 个，所以一万台设备的首次连接高峰，会在设备一两分钟的重试内完成注册。证书链验证通过后，先检查来源限制和并发限制。任一检查拒绝的尝试都不消耗租户额度。通过租户限流检查后，即使注册随后失败，这次尝试也会消耗额度。
 
 `callout` 下出现未知的键，或值超出范围，服务会在启动时停止。
 

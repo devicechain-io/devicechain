@@ -77,7 +77,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 
 ## 可以设置什么 {#tunable}
 
-覆盖层只能设置下表中的值，其他一律被拒绝。
+下表列出了常用的覆盖设置。`dcctl` 还接受另外一些设置，例如 `claimReadinessCensus.enabled`、`buildingsPreview.enabled` 和 `usageReports`。凡是它不接受的设置，都会被拒绝。
 
 | 值 | 控制内容 |
 | --- | --- |
@@ -105,7 +105,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `delegatedAlarmAckPreview.enabled` | 是否允许客户的成员提出[告警确认](../reference/graphql-api.md)并由另一人批准（预览），默认关闭。请在所有 user-management 和 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
 | `outcomeIntentsPreview.enabled` | 结果意图（预览版）默认关闭。所有 automation 和 device-management Pod 都升级到 v2.2 或更高版本，且已启用可执行操作的意图后，才能开启。它们需要[自动化区域](./automation-area.md#enable)，并且每个租户还必须[允许审核](../guides/intents.md#intent-promotion-review)。关闭后，有效许可会在大约五分钟内终止。请至少等待这段时间后再重新开启，否则已启动的结果意图可能会继续执行，而无需重新审核和启动。已发送的更改仍可能生效。 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
-| `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
+| `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。如果在这里设置 `unscopedClientCredentials`，只能用 `observe`。`externalResources` 列出平台外的资源服务器。chart 会派生 `areaBaseUrl` 和 `mcpResources`。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `automationPackagesPreview.enabled` | 是否允许将已发布配置文件的告警规则导出为文件，并将该文件应用到另一个配置文件（预览），默认关闭。请在所有 Pod 都运行包含该功能的版本后启用 |
 | `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration`。启用后会新增 `gateway-desired` 流，它在每台持有副本的代理服务器上预留 128 MiB 的 JetStream 存储（使用 `--compact` 时为 16 MiB）：[容量表](./observability.md)中每秒 10,000 个事件的一行此时需要 23Gi。再次关闭后，该流及其预留会保留 |
@@ -182,7 +182,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
   检查点。要让事件库的检查点保持按时钟触发，请把 `max_wal_size` 设为至少 1.9 ×
   `checkpoint_timeout`（默认 900 秒）× 日志速率（字节每秒）。请在你自己的事件库上测量该速率
   （用 `pg_stat_wal` 的 `wal_bytes` 在测量窗口内的增量除以窗口时长，单位为秒），它取决于行宽和索引。GKE 基准测试中的实例：
-  在默认的 13 GiB 上限下，事件库在每秒 8,000 个 MQTT 事件（日志 9.4 MB/s）时按时钟做检查点，但在
+  在测试所用的 13 GiB 上限下，事件库在每秒 8,000 个 MQTT 事件（日志 9.4 MB/s）时按时钟做检查点，但在
   每秒 12,000 个（15.3 MB/s）时会提前请求检查点，而不是等待计时器，因为 15 MB/s 不到八分钟就会写出
   约 7 GB。这里的 MB/s 指每秒 10^6 字节。按 15.3 MB/s，该规则给出 1.9 × 900 × 15.3 MB/s = 26.2 GB，即
   24.4 GiB，因此在每秒 12,000 个时设为约 25 GiB。把实测速率按比例放大到每秒 20,000 个（约
