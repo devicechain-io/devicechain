@@ -355,7 +355,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /In Store/ },
   { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
   { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
-  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); }, says: /Out of date after/ },
+  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); await page.getByLabel(/^Sample value/).fill('10'); await expect(page.getByRole('group', { name: 'Sample state' })).toContainText('Critical'); }, says: /Out of date after/ },
   { name: 'equipment-metric', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); await page.getByRole('button', { name: 'Metric Choose a metric' }).click(); }, says: /Last reading 1,450 rpm/ },
   { name: 'equipment-device-gone', over: { BuildingDraft: linked, ...motors, DevicesByTokenRows: () => ({ devicesByToken: [] }) }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); }, says: /The linked device tank-1 was deleted/ },
   { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
@@ -408,6 +408,16 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 }
 
 // The other languages where they are longest.
+for (const width of [1440, 390]) test(`a sample value in de, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'dark', width, 'de', { BuildingDraft: linked, ...motors });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: 'Anlagen' }).click();
+  await page.getByRole('button', { name: /^Buffer tank/ }).click();
+  await page.getByLabel(/^Testwert/).fill('10');
+  await expect(page.getByRole('group', { name: 'Zustand beim Testwert' }).locator('[data-symbol=tank]')).toHaveAttribute('data-state', 'fault');
+  await fullPageShot(page, shots, `equipment-sample-de-${width}-dark`);
+  expect(await faults(page)).toEqual([]);
+});
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`withheld in ${language}, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', width, language, { PublishedBuilding: () => tower(true) });
   await page.goto(PLAN);

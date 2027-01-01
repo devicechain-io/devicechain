@@ -67,11 +67,19 @@ const CLOCKS_MS = 60_000;
 /** Up to when a reading speaks for now. */
 const expires = ({ staleAfterSeconds }: Binding, { occurredTime }: Reading) => Date.parse(occurredTime) + staleAfterSeconds * 1000;
 
+/** The part of a live piece that a draft can show without a place, a route or alarms. */
+export interface SymbolState extends Omit<Live, 'alarms'> {
+  kind: LivePiece['kind'];
+  flow: FlowDirection;
+  fill?: number;
+  level?: Threshold['level'];
+}
+
 interface Now { readings: Reading[] | 'failed' | undefined; allowed: boolean; now: number; alarms?: readonly Alarm[] }
 
 /** What the linked metric says now, by the rules for this kind, or why it says nothing. */
-function readBinding(kind: LivePiece['kind'], binding: Binding, { readings, allowed, now }: Now): Omit<Live, 'alarms'> & { flow: FlowDirection } {
-  const unknown = (gap: Gap, reading?: Reading) => ({ state: 'unknown' as const, flow: 'none' as const, gap, reading });
+function readBinding(kind: LivePiece['kind'], binding: Binding, { readings, allowed, now }: Now): SymbolState {
+  const unknown = (gap: Gap, reading?: Reading) => ({ kind, state: 'unknown' as const, flow: 'none' as const, gap, reading });
   if (!binding.device) return unknown('noDevice');
   if (!allowed) return unknown('withheld');
   if (!readings) return unknown('notRead');
@@ -81,20 +89,25 @@ function readBinding(kind: LivePiece['kind'], binding: Binding, { readings, allo
   if (!reading || reading.value === null) return unknown('noNumber', reading);
   if (Date.parse(reading.occurredTime) > now + CLOCKS_MS) return unknown('future', reading);
   if (!(now < expires(binding, reading))) return unknown('stale', reading);
-  const { state, flow } = readScadaSymbol(kind, reading.value, { onAt: binding.onAt, thresholds: binding.thresholds });
-  return { state, flow, gap: null, reading };
+  return { ...readValue(kind, binding, reading.value), reading };
+}
+
+/** A sample has a value but no device time. Both it and a current reading drive the same symbol. */
+export function readValue(kind: LivePiece['kind'], binding: Binding, value: number): SymbolState {
+  const { onAt, thresholds, min, max } = binding;
+  const { state, flow, band } = readScadaSymbol(kind, value, { onAt, thresholds });
+  const symbol = { kind, state, flow, level: band?.level, gap: null };
+  if (kind !== 'tank') return symbol;
+  if (min === undefined || max === undefined || !(min < max)) return { ...symbol, gap: 'noScale' };
+  return { ...symbol, fill: Math.min(1, Math.max(0, (value - min) / (max - min))) };
 }
 
 export function readEquipment(body: PublishedEquipment, at: Now): LiveEquipment {
-  const { kind, binding: { min, max } } = body;
-  const { flow: _, ...said } = readBinding(kind, body.binding, at);
-  const live = { ...body, ...said, alarms: at.alarms ?? [] };
-  if (kind !== 'tank' || said.gap) return live;
-  if (min === undefined || max === undefined || !(min < max)) return { ...live, gap: 'noScale' };
-  return { ...live, fill: Math.min(1, Math.max(0, (said.reading!.value! - min) / (max - min))) };
+  const { state, gap, reading, fill } = readBinding(body.kind, body.binding, at);
+  return { ...body, state, gap, reading, fill, alarms: at.alarms ?? [] };
 }
 
-export const readPipe = (pipe: PublishedPipe, at: Now): LivePipe => ({ ...pipe, kind: 'pipe', ...readBinding('pipe', pipe.binding, at), alarms: at.alarms ?? [] });
+export const readPipe = (pipe: PublishedPipe, at: Now): LivePipe => ({ ...pipe, ...readBinding('pipe', pipe.binding, at), kind: 'pipe', alarms: at.alarms ?? [] });
 
 /** Only a complete route can be drawn or picked on the plan. */
 export function hasRoute<P extends PublishedPipe>(pipe: P): pipe is P & Route {
@@ -108,21 +121,40 @@ export function pipePath(pipe: PublishedPipe, equipment: readonly PublishedEquip
   return way.length === pipe.bends.length + 2 ? way : null;
 }
 
-/** Reads all of it, and again at the moment the next reading becomes too old: the server is asked only once a minute. */
-function useLive<P extends { binding: Binding }, L extends P & Live>(pieces: readonly P[], read: (piece: P, at: Now) => L, readings: Readings, allowed: boolean, alarms: ReadonlyMap<string, Alarm[]> | undefined): L[] {
+function useReadingClock(readings: Readings | Now['readings']) {
   const [now, tick] = useState(() => Date.now());
   const [seen, see] = useState(readings);
   if (seen !== readings) { see(readings); tick(Date.now()); }
+  return [now, tick] as const;
+}
+
+const expiryOf = (binding: Binding, { gap, reading }: Pick<Live, 'gap' | 'reading'>) =>
+  reading && (gap === null || gap === 'noScale') ? expires(binding, reading) : Infinity;
+
+function useExpiry(next: number, tick: (now: number) => void) {
+  useEffect(() => {
+    if (next === Infinity) return;
+    const timer = window.setTimeout(() => tick(Date.now()), Math.max(0, next - Date.now()) + 1);
+    return () => window.clearTimeout(timer);
+  }, [next, tick]);
+}
+
+/** The editor takes one snapshot. It can still go stale while the settings are being edited. */
+export function useBindingReading(kind: LivePiece['kind'], binding: Binding, readings: Now['readings'], allowed: boolean) {
+  const [now, tick] = useReadingClock(readings);
+  const piece = readBinding(kind, binding, { readings, allowed, now });
+  useExpiry(expiryOf(binding, piece), tick);
+  return piece;
+}
+
+/** Reads all of it, and again at the moment the next reading becomes too old: the server is asked only once a minute. */
+function useLive<P extends { binding: Binding }, L extends P & Live>(pieces: readonly P[], read: (piece: P, at: Now) => L, readings: Readings, allowed: boolean, alarms: ReadonlyMap<string, Alarm[]> | undefined): L[] {
+  const [now, tick] = useReadingClock(readings);
   const live = useMemo(() => pieces.map((piece) => {
     const token = piece.binding.device?.token ?? '';
     return read(piece, { readings: readings.get(token), allowed, now, alarms: alarms?.get(token) });
   }), [pieces, read, readings, allowed, now, alarms]);
-  useEffect(() => {
-    const next = Math.min(...live.flatMap(({ gap, binding, reading }) => (reading && (gap === null || gap === 'noScale') ? [expires(binding, reading)] : [])));
-    if (next === Infinity) return;
-    const timer = window.setTimeout(() => tick(Date.now()), Math.max(0, next - Date.now()) + 1);
-    return () => window.clearTimeout(timer);
-  }, [live]);
+  useExpiry(Math.min(...live.map((piece) => expiryOf(piece.binding, piece))), tick);
   return live;
 }
 
@@ -136,7 +168,7 @@ export const lookOf = ({ state, gap }: Pick<LiveEquipment, 'state' | 'gap'>): Sc
 export const levelText = (fill: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { style: 'percent' }).format(fill);
 
 /** What it does in words, or why that is not known. */
-export function equipmentText(piece: LivePiece, t: TFunction<'buildings'>): string {
+export function equipmentText(piece: LivePiece | SymbolState, t: TFunction<'buildings'>): string {
   const { kind, state, gap, reading } = piece;
   const fault = state === 'fault' ? t('does_fault') : null;
   if (gap === 'stale') return t('gap_stale', { time: formatDateTime(reading!.occurredTime) });
