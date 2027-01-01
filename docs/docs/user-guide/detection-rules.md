@@ -91,6 +91,10 @@ editable. For the two presets that watch a metric, the form asks you to check th
 you create the rule. The [preset table](/concepts/event-processing#start-from-a-preset) lists the exact
 values each one fills in.
 
+Where your operator has turned on averages over a time window, the row also offers **Unlike its own
+past (Preview)**, which raises an alarm when a reading is far from this device's own recent average.
+It saves a calculated metric and then a rule: see [Unlike its own past](calculated-metrics.md#unlike-its-own-past).
+
 ### Will anyone be notified?
 
 When the rule raises an alarm with a severity, the **Notifications** panel checks whether an enabled

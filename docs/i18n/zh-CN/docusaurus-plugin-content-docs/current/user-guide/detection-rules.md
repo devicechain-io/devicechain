@@ -55,6 +55,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择预设会填充表单。在你创建规则之前不会保存任何内容，每个字段仍可编辑。对于监视某个指标的两个预设，表单会在你创建规则前要求你确认该指标。每个预设所填的确切值，见[预设表](/concepts/event-processing#start-from-a-preset)。
 
+当运维人员已启用时间窗口平均值时，该行还提供**偏离自身近期水平（预览）**：当读数远离该设备自身的近期均值时触发告警。它会依次保存一个计算指标和一条规则，参见[偏离自身近期水平](calculated-metrics.md#unlike-its-own-past)。
+
 ### 会有人收到通知吗？ {#will-anyone-be-notified}
 
 当规则触发带严重程度的告警时，**Notifications** 面板会检查是否有已启用的通知策略，通过可用的渠道发送该严重程度的告警，并回答 *Covered*（已覆盖）或 *Not covered*（未覆盖）。

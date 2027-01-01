@@ -351,6 +351,56 @@ leave it out, and `dcctl product apply` [refuses to publish it](../guides/produc
 
 <GuideShot id="profile-formula-average" alt="The New metric panel with the formula window.avg(temperature, &quot;15m&quot;). It reads that the formula compiles, with a Preview note about averages over a time window. Under Try it on recent history, a run over the last 24 hours of device bp-therm-001 lists each stored temperature and the average it gives." />
 
+### Unlike its own past (Preview) {#unlike-its-own-past}
+
+You can raise an alarm when a reading is far from this device's own recent average, above it or
+below it, without writing a formula. It is offered only where your operator has turned on
+[averages over a time window](#time-window-averages).
+
+In a profile's **Detection rules** tab, start a new rule and pick the preset **Unlike its own past
+(Preview)**. Choose a measured number, the length of the average and how far from it counts as
+unusual, in the metric's own units. The Console then takes you through two ordinary forms, and saves
+nothing until you do:
+
+1. A calculated metric that holds the distance. Check it and select **Create metric**.
+2. A threshold rule on that metric with an alarm action. Check it and select **Create detection
+   rule**.
+
+If the rule is not saved, the metric stays in the profile's draft. Pick the preset again and choose
+**Use a saved one**. Publish the profile for both to take effect.
+
+For a temperature `temp`, a window of 15 minutes and a distance of 5, the metric is
+
+```
+math.abs(double(m["temp"]) - window.avg(m["temp"], "15m"))
+```
+
+and the rule raises the alarm when it is greater than 5. With one reading a minute:
+
+| Reading | Average | Distance | Alarm |
+| --- | --- | --- | --- |
+| 20 | 20 | 0 | no |
+| 20 | 20 | 0 | no |
+| 32 | 24 | 8 | raised |
+| 20 | 23 | 3 | resolved |
+
+A distance of exactly 5 does not raise the alarm. In the formula editor, **Distance from average…**
+writes the same formula into an empty Double formula.
+
+What to expect:
+
+- **The average includes the reading itself**, which makes a spike look smaller than it is.
+- **A window with one reading has a distance of zero**, such as the first reading after a quiet
+  period. With two readings the rule can already fire.
+- **A change that lasts becomes the new normal**, and a slow drift is followed, not reported.
+- **A silent device keeps its open alarm** until a usable reading arrives. For silence itself, use
+  the **Device silent** preset.
+- It does not learn daily patterns, so a routine rise and fall can raise false alarms, and it cannot
+  tell that a sensor has always read wrong.
+
+Before you publish, try the metric on stored readings and use **Preview against history** on the
+rule, over both a spike and an ordinary day.
+
 ### Types
 
 A formula is checked against the metric's data type, and the checks are strict:
