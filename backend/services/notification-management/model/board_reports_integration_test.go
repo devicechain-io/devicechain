@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-notification-management/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -49,6 +50,45 @@ func (p *lockedReportPeers) Revoke(ctx context.Context, tenant, id string) error
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.fakeReportPeers.Revoke(ctx, tenant, id)
+}
+
+func TestBoardReportCSVUpgradeOnPostgres(t *testing.T) {
+	api, peers, base, tenant := reportsPostgres(t)
+	peers.live["legacy-save"] = "ana@x.io"
+	ana := person(base, tenant, "ana@x.io")
+	req := aReport("weekly", "ana@x.io")
+	req.AttachCSV = new(true)
+	made, err := api.SaveBoardReport(ana, req)
+	require.NoError(t, err)
+	db := api.RDB.DB(base)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return planRun(tx, made, *made.NextFireAt, time.Now(), true)
+	}))
+	// A pre-upgrade planner omits the column, even for a newly saved report.
+	old := &BoardReportRun{ReportID: made.ID, ScheduledFor: made.NextFireAt.Add(time.Hour), Status: ReportPending}
+	require.NoError(t, db.Omit("CSVPermission").Create(old).Error)
+	for range 2 {
+		require.NoError(t, schema.NewBoardReportCSVSchema().Migrate(db))
+	}
+	var runs []BoardReportRun
+	require.NoError(t, db.Where("report_id = ?", made.ID).Order("id").Find(&runs).Error)
+	require.Len(t, runs, 2)
+	require.Equal(t, &made.Permission, runs[0].CSVPermission)
+	require.Nil(t, runs[1].CSVPermission)
+
+	// The old save replaces the permission and leaves the unknown column alone.
+	require.NoError(t, rdb.UpdateIfUnmoved(db, &BoardReport{ID: made.ID}, made.UpdatedAt,
+		map[string]any{"permission": "legacy-save"}, ErrBoardReportMoved))
+	current, err := api.BoardReport(ana, "weekly")
+	require.NoError(t, err)
+	require.Equal(t, &made.Permission, current.CSVPermission)
+	require.False(t, current.AttachCSV())
+	_, err = api.TestBoardReport(ana, "weekly")
+	require.NoError(t, err)
+	require.False(t, peers.was.AttachCSV)
+	req.ExpectedUpdatedAt = dcgraphql.FormatTime(made.UpdatedAt)
+	_, err = api.SaveBoardReport(ana, req)
+	require.ErrorIs(t, err, ErrBoardReportMoved, "a stale opt-in must lose to the old writer")
 }
 
 // The whole life of a report on the schema the migration builds, which SQLite's is not.

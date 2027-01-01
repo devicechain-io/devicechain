@@ -220,7 +220,8 @@ CREATE TABLE "notification-management".board_report_runs (
  reason character varying(32),
  attempts smallint DEFAULT 0 NOT NULL,
  next_attempt_at timestamp with time zone,
- finished_at timestamp with time zone
+ finished_at timestamp with time zone,
+ csv_permission character varying(36)
 );
 CREATE TABLE "notification-management".board_reports (
  id bigint NOT NULL,
@@ -243,7 +244,8 @@ CREATE TABLE "notification-management".board_reports (
  pause_reason character varying(32),
  test_window timestamp with time zone,
  test_count smallint DEFAULT 0 NOT NULL,
- next_fire_at timestamp with time zone
+ next_fire_at timestamp with time zone,
+ csv_permission character varying(36)
 );
 CREATE TABLE "notification-management".notification_attempts (
  id bigint NOT NULL,
