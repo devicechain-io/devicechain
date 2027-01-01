@@ -91,6 +91,11 @@ type limit struct {
 	value string
 }
 
+// maxBase64TextBytes is the longest text base64.decode accepts: the library refuses a text whose
+// whole four-character groups could decode to more than a raw frame plus padding. The test holds
+// it to the number the function's own description gives.
+const maxBase64TextBytes = (payloaddecode.MaxFrameBytes+3)/3*4 + 3
+
 // limits are the numbers a decoder is held to, read from the library's constants.
 func limits() []limit {
 	n := func(v int) string { return commas(v) }
@@ -105,6 +110,7 @@ func limits() []limit {
 		{"readings", n(payloaddecode.MaxDecoderReadings)},
 		{"vectors", n(payloaddecode.MaxVectors)},
 		{"text", n(payloaddecode.MaxTextBytes)},
+		{"base64text", n(maxBase64TextBytes)},
 		{"inlist", n(payloaddecode.MaxInKeys)},
 		{"name", n(payloaddecode.MaxNameBytes)},
 		{"key", n(payloaddecode.MaxKeyBytes)},

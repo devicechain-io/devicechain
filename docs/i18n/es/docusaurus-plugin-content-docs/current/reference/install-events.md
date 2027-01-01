@@ -82,7 +82,7 @@ La segunda columna enumera todos los campos que puede llevar una carga útil de 
 - **Las líneas de registro informan; nunca deciden.** Están acotadas y, con mucha salida, las más antiguas pueden descartarse antes de que un lector lento las tome.
 - **El progreso se agrupa.** Cuando una etapa informa del progreso más rápido de lo que el flujo se escribe o se lee, un valor más reciente de la misma métrica sustituye a uno aún no escrito, así que pueden omitirse valores intermedios. El último valor que una etapa informó antes de terminar siempre llega, antes de su `step.finished` o `step.failed`.
 - **Los eventos de cualquier otro tipo nunca se descartan.**
-- **Una orden rechazada antes de que su ejecución pudiera empezar** (indicadores en conflicto, por ejemplo) escribe una línea: un `run.summary` con `outcome` `failed`, `failed_step` `install.inputs` y `partial_state` `none_observed`.
+- **Un error de entrada después de abrir el flujo JSON** genera un único `run.summary` con `outcome` `failed`, `failed_step` `install.inputs` y `partial_state` `none_observed`. Si combinas `--output json` con `--ui tui`, el comando falla antes de abrir el flujo y no emite eventos.
 - **Léelo con tolerancia.** Versiones posteriores pueden añadir tipos de evento y campos dentro de `dcctl.install.events/v1`; omite lo que no reconozcas. Un cambio que rompería a un lector recibe un nombre de esquema nuevo.
 
 ## Secretos {#secrets}

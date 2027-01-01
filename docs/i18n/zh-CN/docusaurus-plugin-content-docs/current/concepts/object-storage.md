@@ -18,7 +18,7 @@ title: 对象存储
 
 任何存储二进制资源的功能都通过同一接口操作。没有功能直接调用存储 SDK。
 
-- **文件系统**（默认）：对象保存在挂载卷上（Kubernetes 中为 PVC），无需云依赖。设置 `blob.directory` 并启用 Chart 的 `blobStorage.persistence`（在该路径挂载 PVC）后，它可以运行于本地 kind 集群或自行托管部署。Chart 默认不配置它。读取通过**执行授权的 API 代理**提供，没有直接访问文件的公开路径。
+- **文件系统**（默认）：对象保存在挂载卷上（Kubernetes 中为 PVC），无需云依赖。请按下方部署步骤挂载卷。Chart 默认不配置它。读取通过**执行授权的 API 代理**提供，没有直接访问文件的公开路径。
 - **S3 / S3 兼容**：AWS S3 或自行托管的 **MinIO**，通过一个 API 覆盖两者。选择它只需修改配置，不需要修改代码。云后端还可以生成用于读取的**预签名、有有效期的 URL**。凭据来自标准云凭据链（环境变量、工作负载身份），绝不来自明文配置值。
 
 每个已保存句柄都绑定到写入它的后端。已经在某个后端保存对象的实例，切换时必须迁移或重新上传这些对象。
@@ -46,7 +46,7 @@ title: 对象存储
 
 ## 部署 {#deployment}
 
-默认文件系统后端只需要**持久卷**。设置 `blob.directory` 并启用 `blobStorage.persistence`，Helm Chart 就会创建 PVC，并挂载到存储资源的服务中。无需安装或维护额外基础设施。
+要使用**持久卷**，请设置 `instance.config.infrastructure.blob.directory` 和 `blobStorage.persistence.enabled: true`。如果多个 Pod 挂载 Chart 创建的 PVC，请使用支持 `ReadWriteMany` 的存储并设置 `blobStorage.persistence.accessModes: [ReadWriteMany]`，或设置 `blobStorage.persistence.colocate: true` 让这些 Pod 在同一节点上运行。如果你已有共享 PVC，请将 `blobStorage.persistence.existingClaim` 设为其名称。
 
 选择 S3 后端只需修改实例配置。端点和存储桶属于非密钥配置。访问凭据从部署的凭据链解析，例如来自实例 Kubernetes Secret 的环境变量，或云集群中的工作负载身份。该凭据需要对存储桶中的对象拥有 `s3:GetObject`、`s3:PutObject` 和 `s3:DeleteObject` 权限，并对存储桶拥有 `s3:ListBucket` 权限：后者让已删除租户的清除流程能够找到并移除其前缀下的所有对象。
 

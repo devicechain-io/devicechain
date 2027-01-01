@@ -48,7 +48,7 @@ Importa solo las rutas expuestas en el mapa `exports` de cada paquete:
 | --- | --- |
 | `@devicechain/client`, `@devicechain/dashboards` | API raíz y `/package.json` |
 | `@devicechain/widget-sdk` | API raíz, `/echarts`, `/empty-state`, `/strict-csp`, `/thresholds` (vista previa), `/package.json` |
-| `@devicechain/widgets` | API raíz, `/host-context`, `/vite`, `/scada` (vista previa), `/package.json` |
+| `@devicechain/widgets` | API raíz, `/host-context`, `/distribution`, `/vite`, `/scada` (vista previa), `/package.json` |
 | `@devicechain/brand` | `/tokens.json`, `/tokens`, `/css/brand.css`, `/css/shadcn.css`, `/css/infima.css`; sin API raíz |
 
 La raíz del SDK de widgets no incluye gráficos. Su punto de entrada `/echarts` exporta `EChart`,

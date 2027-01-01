@@ -13,7 +13,7 @@ Examples use the local kind install (tenant `acme`, instance `devicechain`). Rep
 | --- | --- | --- | --- |
 | [MQTT](#mqtt) | telemetry in, commands out | credential id and secret, per connection | [Connecting a device](../guides/connecting-a-device.md#mqtt) |
 | [HTTP](#http) | telemetry in, opt-in command pull | body credential for events; bearer access token for command pull | [Connecting a device](../guides/connecting-a-device.md#http) |
-| [LwM2M](#lwm2m) | telemetry in, writes out | DTLS pre-shared key | [LwM2M](../concepts/lwm2m.md) |
+| [LwM2M](#lwm2m) | telemetry in, writes out | DTLS pre-shared key or X.509 client certificate (Preview) | [LwM2M](../concepts/lwm2m.md) |
 | [Sparkplug B](#sparkplug) | telemetry in, commands out | the source's broker credential | [Sparkplug B](../concepts/sparkplug.md) |
 | [X.509 certificate](#x509) | as MQTT | client certificate | [Certificate devices](../guides/device-x509.md) |
 | [Self-registration](#self-registration) | obtain a device and credential | provision key and secret | [Self-registration](../guides/device-self-registration.md) |
@@ -51,7 +51,7 @@ For [HTTP command pull](../concepts/commands.md#http-command-pull), set the devi
 
 ## LwM2M {#lwm2m}
 
-An LwM2M client registers over CoAP on DTLS, **UDP 5684**, presenting a pre-shared-key identity that the platform resolves to a tenant and a device. Use any LwM2M client that supports PSK; with the Leshan demo client, for instance:
+An LwM2M client registers over CoAP on DTLS, **UDP 5684**, presenting a pre-shared-key identity that the platform resolves to a tenant and a device. If the server supports certificates, you can also use a registered X.509 client certificate (Preview). For PSK, use any LwM2M client that supports PSK; with the Leshan demo client, for instance:
 
 ```bash
 ./leshan-client-demo -u coaps://<lwm2m-host>:5684 -n sensor-001 -i <pskIdentity> -p <pskKeyHex>
@@ -71,7 +71,7 @@ Each `{group}/{node}` becomes the external id of a device in the source's tenant
 
 ## X.509 certificate {#x509}
 
-A device holding a certificate issued by a trusted CA connects with the username `{tenant}:@x509` and no password.
+A device holding a certificate issued by a trusted CA connects with the username `{tenant}:@x509` and normally no password. To change keys at renewal, enable key changes on the profile and send the proof signed with the current key as the MQTT password.
 
 ```bash
 mosquitto_pub --cafile instance-ca.crt --cert device.crt --key device.key \
