@@ -43,7 +43,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'event-management': {
-    path: 'published-sdl/event-management.graphql?v=ce1c64f776da',
+    path: 'published-sdl/event-management.graphql?v=bb4e20e1c4ba',
     plane: 'tenant',
   },
   'event-management/admin': {

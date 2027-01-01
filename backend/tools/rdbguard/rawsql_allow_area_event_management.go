@@ -6,6 +6,25 @@ package rdbguard
 var rawAllowEventManagement = rawAreaAllowList{
 	sql: []siteEntry{
 		{
+			Path: "backend/services/event-management/processor/parquet/metrics.go", Func: "Metrics.sample", Count: 4,
+			Why: "read-only instance totals under system context for delivery, settlement, backlog and marker storage. " +
+				"Membership joins include tenant_id. Only aggregates by fixed delivery state leave the sampler.",
+		},
+		{
+			Path: "backend/services/event-management/model/parquet_capture.go", Func: "requireParquetCapture", Count: 1,
+			Why: "reads the trigger catalog of the measurements table; touches no rows of it",
+		},
+		{
+			Path: "backend/services/event-management/model/parquet_capture.go", Func: "reconcileParquetCapture", Count: 1,
+			Why: "DDL installing the three export capture triggers from constants in the same file; touches no rows. " +
+				"The trigger bodies match each row by its own tenant_id",
+		},
+		{
+			Path: "backend/services/event-management/model/parquet_read.go", Func: "Api.MeasurementChunks", Count: 1,
+			Why: "reads the time ranges of the measurement chunks from the TimescaleDB catalog, which are the same for " +
+				"every tenant; touches no rows",
+		},
+		{
 			Path: "backend/services/event-management/model/analytics.go", Func: "ReconcileAnalyticsSurface", Count: 2,
 			Why: "role catalog lookup and the grant/revoke statements that reconcile the analytics surface; " +
 				"the analytics views enforce their own tenant filter in SQL, and these statements read no rows",
@@ -52,6 +71,11 @@ var rawAllowEventManagement = rawAreaAllowList{
 				"constant text with only the hour, day, floor and clock bound, and the hour statement skips any " +
 				"tenant whose erasure fence stands. No count can mix two tenants; the two-tenant integration test " +
 				"(usage_integration_test.go) reuses one device token across tenants to prove it",
+		},
+		{
+			Path: "backend/services/event-management/model/parquet.go", Func: "Api.changeParquetPage", Count: 1,
+			Why: "a fixed LOCK TABLE statement that reads and writes no rows. A first enrollment has no row to lock yet, " +
+				"so the table lock makes the erasure sweep wait. The epoch read and the insert after it stay tenant scoped.",
 		},
 		{
 			Path: "backend/services/event-management/model/usage.go", Func: "initUsageState", Count: 1,

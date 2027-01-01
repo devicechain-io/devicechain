@@ -21,7 +21,6 @@ backend/core/credbinding
 backend/core/credential/credentialtest
 backend/core/deadletter
 backend/core/devicealias
-backend/core/egress
 backend/core/entityevent
 backend/core/eventenvelope
 backend/core/eventidentity

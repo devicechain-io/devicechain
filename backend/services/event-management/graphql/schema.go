@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 
+	"github.com/devicechain-io/dc-event-management/internal/parquetstore"
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -19,7 +20,10 @@ import (
 var SchemaContent string
 
 type SchemaResolver struct {
-	Replay *processor.FailedReplay
+	Pressure     func() bool
+	Destinations model.ParquetDestinations
+	Probe        func(context.Context, model.ParquetDestinations, model.ParquetDestination) (parquetstore.ProbeResult, error)
+	Replay       *processor.FailedReplay
 }
 
 // NewSchemaResolver exposes replay only when the effective runtime switch is enabled.

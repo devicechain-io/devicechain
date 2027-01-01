@@ -73,6 +73,7 @@ import {
 } from '@/components/ui/sidebar';
 import { getAgentApprovalAccess } from '@/lib/api/agent-policy';
 import { readsWithoutStanding } from '@/lib/proposal-areas';
+import { canExportEvents } from '@/lib/parquetAccess';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { useCurrentTenant } from '@/auth/TenantProvider';
@@ -321,6 +322,7 @@ export const NAV: NavNode[] = [
       { labelKey: 'map', href: '/basemap', icon: Map, requires: 'basemap:write' },
       // The tenant's DEFAULT language — a separate grant for the same reason the others are.
       { labelKey: 'language', href: '/locale', icon: Languages, requires: 'locale:write' },
+      { labelKey: 'parquet', href: '/parquet-export', icon: FileArchive },
     ],
   },
   // Inference providers for NL→rule authoring (ADR-056) are NOT here: they are
@@ -342,8 +344,9 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
 const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
 const Favourites = lazyRetry(() => import('@/routes/favourites/Favourites'));
 
-function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, hidden?: string, buildingsVisible?: boolean): boolean {
+function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, hidden?: string, buildingsVisible?: boolean, parquet = false): boolean {
   if (leaf.href === hidden) return false;
+  if (leaf.href === '/parquet-export') return parquet && canExportEvents(claims);
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
   if (leaf.href === '/outcome-intents') return outcomeAccess(claims).page;
   if (isScoped(claims) && !leaf.scoped) return false;
@@ -356,12 +359,12 @@ function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boo
 // Drop nav the user can't use: leaves they lack the authority for, then any sub-group and any
 // section left with nothing visible. Pages stay fail-closed server-side regardless; this just
 // avoids advertising what would only return "forbidden".
-export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, hidden?: string, buildingsVisible = false): NavNode[] {
+export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, hidden?: string, buildingsVisible = false, parquet = false): NavNode[] {
   return NAV.flatMap<NavNode>((node) => {
-    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, hidden, buildingsVisible) ? [node] : [];
+    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, hidden, buildingsVisible, parquet) ? [node] : [];
     const items = node.items.flatMap<NavItem>((item) => {
-      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, hidden, buildingsVisible) ? [item] : [];
-      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, hidden, buildingsVisible));
+      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, hidden, buildingsVisible, parquet) ? [item] : [];
+      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, hidden, buildingsVisible, parquet));
       return children.length > 0 ? [{ ...item, children }] : [];
     });
     return items.length > 0 ? [{ ...node, items }] : [];
@@ -399,6 +402,9 @@ export function useVisibleNav() {
   const askApprovalAccess = !isScoped(claims) && !hasAuthority(claims, 'agent:admin') && (hasAuthority(claims, 'alarm:write') || readsWithoutStanding(claims));
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
+  const mayExport = canExportEvents(claims);
+  const parquet = useQuery(async () => mayExport && (await import('@/lib/api/parquet')).parquetAvailable(),
+    [mayExport, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
   const buildings = useBuildingsHere();
   // Agent proposals wait on the instance and the policy; everything else in the inbox only on what this person may decide.
@@ -406,7 +412,7 @@ export function useVisibleNav() {
     .some(source => !['alarms', 'commands', 'intentProposals'].includes(source));
   // Offered unless the instance is known to run no automation. Its address works either way, for Stop.
   const automation = useAreaStatus(AREA.automation);
-  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), automation === 'absent' ? '/outcome-intents' : undefined, buildings === 'on');
+  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), automation === 'absent' ? '/outcome-intents' : undefined, buildings === 'on', parquet.current === true);
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {
@@ -571,7 +577,7 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
-        {(leaf.labelKey === 'solutionSetup' || leaf.labelKey === 'outcomeIntents') && preview}
+        {['solutionSetup', 'outcomeIntents', 'parquet'].includes(leaf.labelKey) && preview}
       </Link>
     </SidebarMenuSubButton>
   );

@@ -353,6 +353,8 @@ READERS = [
     # graphql: the console picker documents (console_picker_documents_test.go:27); its other
     # escaping file only names "../x" as a refused-key fixture.
     ("backend/services/device-management", "graphql", ["frontend/apps/console/src/lib/api/**"], [], "graphql/console_picker_documents_test.go:27"),
+    # config/parquet_test.go:68 holds the chart's Parquet settings schema to the Go configuration.
+    ("backend/services/event-management", "config", ["deploy/helm/devicechain/values.schema.json"], [], "config/parquet_test.go:68"),
     ("backend/services/event-management", "model", ["docs/**/releases-and-upgrades.md"], [], "model/upgrade_notes_bounds_test.go:34"),
     ("backend/services/event-management", "processor/backfill", ["backend/services/device-management/graphql/**"], [], "processor/backfill/*_test.go"),
     ("backend/services/event-processing", "graphql", ["backend/testdata/authored-rules/**"], [], "graphql/authored_sim_rules_test.go:39"),
@@ -497,6 +499,7 @@ IN_MODULE = {
     ("backend/core", "ruletest"): "\"../x\" is a refused-input fixture",
     ("backend/edge/dc-edge-agent", "agent"): "reads ../dashboards inside its own module",
     ("backend/edge/dc-edge-agent", "."): "reads its own dashboards dir",
+    ("backend/services/event-management", "internal/parquetmanifest"): "\"../\" is a refused object-key fixture; it reads no files",
     ("backend/services/event-management", "processor"): "\"../../model\" is inside its own module",
     ("backend/services/event-processing", "internal/nldraft"): "reads inside its own module",
     ("backend/services/event-processing", "internal/nightshift"): "runtime.Caller root is its own module",

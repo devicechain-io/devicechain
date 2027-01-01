@@ -20,6 +20,8 @@ import (
 type Api struct {
 	RDB *rdb.RdbManager
 
+	ParquetExportEnabled bool
+
 	UsageInventory usagefeed.Reader
 	UsageCommands  usagefeed.Reader
 
