@@ -43,7 +43,7 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 			}
 			// The declaration already names the new release, as it does after a rollout that stopped.
 			st := &State{Instance: "i", FromImageVersion: now, ImageVersion: now, ValuesOverlay: liveAveragesOverlay(tc.on)}
-			err := precheckLiveAverages(t.Context(), typed, st)
+			err := precheckSwitchReleases(t.Context(), typed, st)
 			if tc.refusal == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -62,16 +62,83 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 	}
 }
 
+func TestSwitchReleases(t *testing.T) {
+	const nested = "functionalAreas.user-management.samlPreview"
+	original := switchReleases
+	t.Cleanup(func() { switchReleases = original })
+	switchReleases = append(slices.Clone(original), switchRelease{nested, "v2.3.0"})
+
+	for _, tc := range []struct {
+		name     string
+		averages bool
+		preview  bool
+		running  string
+		want     []string
+	}{
+		{"both refused", true, true, "v2.1.3", []string{liveAveragesValue, "v2.2.0", nested, "v2.3.0"}},
+		{"only later switch refused", true, true, "v2.2.0", []string{nested, "v2.3.0"}},
+		{"nested switch alone", false, true, "v2.2.0", []string{nested, "v2.3.0"}},
+		{"both supported", true, true, "v2.3.0", nil},
+		{"unreadable", true, true, "", []string{liveAveragesValue, nested, "could not be read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typed := fake.NewSimpleClientset()
+			if tc.running != "" {
+				pod := skipAreaPod("area", "area", "area:"+tc.running, corev1.PodRunning)
+				if err := typed.Tracker().Add(pod); err != nil {
+					t.Fatal(err)
+				}
+			}
+			values := liveAveragesOverlay(tc.averages)
+			values["functionalAreas"] = map[string]any{"user-management": map[string]any{"samlPreview": tc.preview}}
+			err := precheckSwitchReleases(t.Context(), typed, &State{Instance: "i", ValuesOverlay: values})
+			if actions := typed.Actions(); len(actions) != 1 || actions[0].GetVerb() != "list" {
+				t.Fatalf("want one pod list, got %v", actions)
+			}
+			if tc.want == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected upgrade refusal")
+			}
+			for _, part := range tc.want {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("missing %q in %v", part, err)
+				}
+			}
+			if tc.running == "v2.2.0" && strings.Contains(err.Error(), liveAveragesValue) {
+				t.Errorf("refused supported switch: %v", err)
+			}
+		})
+	}
+}
+
+func TestSwitchReleasesOffSkipCluster(t *testing.T) {
+	for _, value := range []any{nil, false, "true", 1} {
+		typed := fake.NewSimpleClientset()
+		values := map[string]any{"liveAveragesPreview": map[string]any{"enabled": value}}
+		if err := precheckSwitchReleases(t.Context(), typed, &State{ValuesOverlay: values}); err != nil {
+			t.Fatal(err)
+		}
+		if actions := typed.Actions(); len(actions) != 0 {
+			t.Errorf("enabled=%#v made cluster requests: %v", value, actions)
+		}
+	}
+}
+
 // Upgrade needs a cluster, so the place of the call is pinned: before the declaration is written.
 func TestLiveAveragesAreCheckedBeforeTheDeclarationIsWritten(t *testing.T) {
 	raw, err := os.ReadFile("upgrade.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := strings.Index(string(raw), "precheckLiveAverages(ctx, typed, st)")
+	check := strings.Index(string(raw), "precheckSwitchReleases(ctx, typed, st)")
 	write := strings.Index(string(raw), "recordUpgradedVersion(ctx, dyn, opts.Instance, st)")
 	if check < 0 || write < 0 || check > write {
-		t.Fatalf("precheckLiveAverages at %d, recordUpgradedVersion at %d", check, write)
+		t.Fatalf("precheckSwitchReleases at %d, recordUpgradedVersion at %d", check, write)
 	}
 }
 
