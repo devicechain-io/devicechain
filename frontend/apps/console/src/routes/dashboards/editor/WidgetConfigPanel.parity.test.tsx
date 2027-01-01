@@ -112,6 +112,8 @@ const LEGACY_LABEL: Record<string, string> = {
   sparkline: 'widgetLabelSparkline',
   show: 'widgetLabelFleetShow',
   deviceType: 'widgetLabelAlarmSeverityType',
+  // Appended with the building widget.
+  buildingToken: 'widgetLabelBuilding',
   // Appended with the timeseries chart's event markers.
   markAlarms: 'widgetLabelMarkAlarms',
   markAlarmsScope: 'widgetLabelMarkAlarmsScope',
@@ -349,6 +351,7 @@ const HINT_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'scada-symbol': { onAt: 'widgetHintScadaOnAt' },
   // A fleet total's statistic is a total over devices, not a figure of a time span.
   'fleet-total': { stat: 'widgetHintFleetStat' },
+  building: { buildingToken: 'widgetHintBuilding' },
 };
 const ENUM_VALUE_OVERRIDES: Partial<Record<WidgetType, Record<string, string>>> = {
   'alarm-table': { 'groupBy:none': 'widgetAlarmGroupByNone', 'groupBy:deviceType': 'widgetAlarmGroupByDeviceType' },

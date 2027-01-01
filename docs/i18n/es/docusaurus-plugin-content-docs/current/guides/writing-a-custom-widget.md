@@ -210,6 +210,7 @@ La consola implementa los controles enumerados en `HOST_OPTION_CONTROLS`, export
 | `command-vocabulary` | Elige uno de los comandos del dispositivo enlazado y escribe juntos su clave, su etiqueta y sus parámetros. |
 | `slot-target` | Elige uno de los slots del panel. |
 | `device-type` | Elige un tipo de dispositivo del catálogo del inquilino y guarda su token. En una opción de texto o en un campo de texto de un elemento de lista. |
+| `building-token` | (Vista previa) Elige un edificio y guarda su token. En una opción de texto. |
 | `basemap` | Marca la fuente de teselas ráster del mapa y su atribución. |
 
 Un control que la consola no implementa, incluido cualquier control con espacio de nombres, recibe

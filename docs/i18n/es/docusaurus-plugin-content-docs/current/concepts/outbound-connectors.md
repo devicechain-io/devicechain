@@ -64,7 +64,7 @@ Un conector es un **recurso con alcance de inquilino** con el mismo ciclo de vid
 
 - un **tipo** (`mqtt`, `kafka`, `aws_sns`, `aws_sqs`)
 - la **configuración de destino** para ese tipo: direcciones de broker, topic, cola o ARN, y opciones como QoS o TLS
-- una **credencial** opcional, referenciada por manejador. El valor se escribe en el almacén de secretos y **nunca se devuelve en texto claro**, exactamente igual que el secreto de un canal de notificación.
+- una **credencial** opcional, referenciada por manejador. El valor se escribe en el almacén de secretos y **nunca se devuelve en texto claro**, exactamente igual que el secreto de un canal de notificación. Cambiar el tipo o destino de una credencial almacenada requiere `secret` en la misma solicitud; omitirlo devuelve `SECRET_RESUPPLY_REQUIRED`. Vuelve a enviar la credencial o bórrala con `secret: null`. Con `dcctl product apply`, establece el identificador de credencial del manifiesto antes de cambiar su destino. Los cambios de tema, QoS e identidad conservan la credencial.
 
 Como los conectores son de nivel de inquilino, un inquilino nunca ve ni envía a través de los conectores de otro.
 
@@ -101,7 +101,7 @@ Toda acción de salida está sujeta a **gobernanza por inquilino**, porque una l
 - **Tasa limitada por inquilino en ambos extremos del salto.** El motor de detección descarta (sheds) las emisiones que exceden el presupuesto antes de despacharlas, y el servicio de conectores admite tráfico de destino dentro de un presupuesto acotado.
 - **Nunca ilimitado.** Un inquilino sin límite configurado recae en un valor predeterminado de plataforma que nunca es ilimitado.
 - **Medido según el momento de llegada.** El motor de detección y el servicio de conectores miden ambos las acciones de salida de un inquilino según el momento en que la telemetría que las desencadenó llegó a la plataforma. Por eso, un atraso de detecciones que se procesa tras un reinicio o una conmutación por error ni se confunde con una inundación ni se frena al techo del inquilino.
-- **Descartado, no reintentado.** Una acción que sigue por encima del presupuesto se registra como un dead letter con motivo `shed`: se registra, no se reintenta. Por encima de un presupuesto por inquilino de aproximadamente una carta por segundo, las acciones descartadas se cuentan y se resumen en una carta por inquilino y minuto.
+- **Descartado, no reintentado.** Una acción que sigue por encima del presupuesto se registra como un dead letter con motivo `shed`: se registra, no se reintenta. Por encima de un presupuesto por inquilino de aproximadamente un dead letter por segundo, las acciones descartadas se cuentan y se resumen en un dead letter por inquilino y minuto.
 
 Ambos extremos aplican el techo por réplica de su servicio; consulta [Los techos son por réplica](./governance.md#per-replica).
 
@@ -118,5 +118,3 @@ El servicio outbound-connectors se ejecuta en su **propio proceso**, separado de
 - **[Procesamiento de Eventos y Alarmas](./event-processing.md)**: donde se crean las reglas y sus acciones.
 - **[Arquitectura](./architecture.md)**: dónde se ubica outbound-connectors entre los servicios.
 - Las credenciales se guardan en el **almacén de secretos** cifrado descrito en [Manejo de secretos](./architecture.md#secret-handling).
-
-Cambiar el tipo o destino de una credencial almacenada requiere `secret` en la misma solicitud; omitirlo devuelve `SECRET_RESUPPLY_REQUIRED`. Vuelve a enviar la credencial o bórrala con `secret: null`. Con `dcctl product apply`, establece el identificador de credencial del manifiesto antes de cambiar su destino. Los cambios de tema, QoS e identidad conservan la credencial.

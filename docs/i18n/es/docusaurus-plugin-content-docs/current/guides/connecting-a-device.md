@@ -293,7 +293,7 @@ Si usas QoS 1, **establece `altId` y `occurredTime` en tus eventos**. QoS 1 es *
 
 Un evento reenviado que lleva un `altId` y un `occurredTime` ya vistos se detecta y se omite. Sin `altId`, se inserta de nuevo. Un sobre con `altId` pero sin `occurredTime` propio se fecha al llegar, así que una copia que el dispositivo vuelve a enviar recibe una hora distinta, no coincide con la primera y también se almacena de nuevo. Esto se aplica a cualquier ruta de al menos una vez, no solo a MQTT QoS 1; es lo único que hace que un reintento sea seguro.
 
-**QoS 2 se rechaza por defecto.** No aporta nada aquí que `altId` no te dé de forma más económica, y cuesta más: el broker retiene cada publicación QoS 2 hasta que llega su PUBREL, así que un dispositivo que inicia el handshake y nunca lo termina acumula estado en el servidor que nada recupera. En lugar de dejar eso abierto, el broker rechaza directamente las publicaciones QoS 2.
+**QoS 2 se rechaza por defecto.** No aporta nada aquí que `altId` no te dé de forma más económica, y cuesta más: el broker retiene cada publicación QoS 2 hasta que llega su PUBREL, así que un dispositivo que inicia el handshake y nunca lo termina acumula en el servidor información de estado que nunca se elimina. En lugar de dejar eso abierto, el broker rechaza directamente las publicaciones QoS 2.
 
 El rechazo no es sutil. El broker cierra la **conexión** en lugar de rechazar el mensaje individual, así que un firmware que publica con QoS 2 en bucle se reconectará en bucle. Un Will con QoS 2 se rechaza antes, en el CONNECT. Si un dispositivo se reconecta sin motivo aparente, revisa primero con qué QoS publica.
 

@@ -38,7 +38,7 @@ La página de inicio de sesión no puede usar la cascada. No se conoce ningún i
 La consola se tematiza enteramente mediante tokens de diseño, así que la paleta es un único punto de escritura y no necesita CSS personalizado:
 
 - El **primario** y el **acento** cambian el estilo de los tokens de diseño de la aplicación (botones, anillos de foco, acentos).
-- El **fondo** y el **primer plano** recolorean únicamente el cromo de la barra lateral con marca. La base de la página conserva su tema claro/oscuro.
+- El **fondo** y el **primer plano** recolorean únicamente los elementos de la interfaz de la barra lateral con la marca. La base de la página conserva su tema claro/oscuro.
 
 La inyección de CSS arbitrario no se ofrece de forma deliberada. Sería un riesgo de XSS y de mantenimiento con poca ganancia frente a una paleta adecuada.
 

@@ -117,7 +117,7 @@ El token se envía solo en la cabecera. No lo pongas en la URL, donde quedaría 
 
 ## 4. Registra los dispositivos por DevEUI {#4-devices}
 
-DeviceChain encuentra el dispositivo al que se refiere un uplink mediante un **alias** de dispositivo que contiene su DevEUI. Crea un dispositivo del tipo del paso 1 para cada sensor, con el alias `lorawan.deveui`. En la consola, usa el campo **Alias** del formulario del dispositivo: **Añadir alias**, **DevEUI LoRaWAN** y los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. Con GraphQL:
+DeviceChain encuentra el dispositivo al que se refiere un uplink mediante un **alias** de dispositivo que contiene su DevEUI. Crea un dispositivo del tipo del paso 1 para cada sensor, con el alias `lorawan.deveui`. En la consola, usa el campo **Alias** del formulario del dispositivo: **Añadir alias**, **DevEUI de LoRaWAN** y los 16 dígitos hexadecimales. Da igual mayúsculas o minúsculas. Con GraphQL:
 
 ```graphql
 mutation {

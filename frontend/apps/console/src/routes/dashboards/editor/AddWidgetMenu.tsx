@@ -24,7 +24,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 
+import { useBuildingsHere } from '@/lib/buildings-here';
 import { resolveText, useMessageLookup } from './optionWording';
+import { BUILDING_CONTROL } from './widgetOptionFields';
 import type { EditorWidgetRegistry } from './widgetRegistry';
 import '@/i18n/lazy/dashboards';
 
@@ -34,6 +36,10 @@ const UNCATEGORIZED = '';
 
 // The span addWidget gives the widget: its declared default, else the fallback.
 const footprintOf = (descriptor: WidgetDescriptor) => descriptor.layout?.defaultSpan ?? FALLBACK_DEFAULT_SPAN;
+
+// A widget that shows a building is offered only where there are buildings. One already on a board stays.
+const showsBuilding = ({ options }: WidgetDescriptor) =>
+  Object.values(options).some((spec) => spec.kind === 'string' && spec.control === BUILDING_CONTROL);
 
 export function AddWidgetMenu({
   registry,
@@ -46,9 +52,11 @@ export function AddWidgetMenu({
 }) {
   const { t } = useTranslation('dashboards');
   const lookup = useMessageLookup();
+  const buildings = useBuildingsHere();
 
   const groups = new Map<string, WidgetDescriptor[]>();
   for (const { descriptor } of registry.list()) {
+    if (buildings !== 'on' && showsBuilding(descriptor)) continue;
     const category = resolveText(lookup, descriptor.display.categoryId, descriptor.display.category) ?? UNCATEGORIZED;
     groups.set(category, [...(groups.get(category) ?? []), descriptor]);
   }

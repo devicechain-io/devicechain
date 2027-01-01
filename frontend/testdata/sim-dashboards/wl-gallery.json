@@ -1900,6 +1900,23 @@
         "title": "Sensor temperatures, summed"
       },
       "type": "fleet-total"
+    },
+    {
+      "id": "wl-building",
+      "layout": {
+        "base": {
+          "col": 3,
+          "cols": 6,
+          "mode": "grid",
+          "row": 76,
+          "rows": 3
+        }
+      },
+      "options": {
+        "buildingToken": "wl-building",
+        "title": "Building"
+      },
+      "type": "building"
     }
   ]
 }

@@ -9,10 +9,10 @@ Un dispositivo envía eventos y no aparece nada. Antes de leer el log de un pod,
 La página de la consola para estos registros se describe en [Fallos de ingesta](../user-guide/ingest-failures.md).
 
 :::note Estado
-Disponible. Abre **Fallos de ingesta** en la sección **Monitor** de la consola, o consulta `failedEvents` y `failedEventSummary` en la API GraphQL de event-management. Ambas requieren `device:write`, la autorización de los miembros que gestionan dispositivos y por tanto pueden actuar ante un rechazo, y no la base de solo lectura que tiene todo miembro. Tampoco se ofrecen a los miembros cuyo acceso se limita a algunos clientes: un rechazo suele nombrar un dispositivo que no existe, por lo que no pertenece a ningún cliente.
+Disponible. Abre **Fallos de ingesta** en la sección **Supervisión** de la consola, o consulta `failedEvents` y `failedEventSummary` en la API GraphQL de event-management. Ambas requieren `device:write`, la autorización de los miembros que gestionan dispositivos y por tanto pueden actuar ante un rechazo, y no la base de solo lectura que tiene todo miembro. Tampoco se ofrecen a los miembros cuyo acceso se limita a algunos clientes: un rechazo suele nombrar un dispositivo que no existe, por lo que no pertenece a ningún cliente.
 :::
 
-## Qué está viendo {#what}
+## Qué estás viendo {#what}
 
 Cada fila es un evento rechazado, del más reciente al más antiguo:
 
@@ -30,7 +30,7 @@ Las filas son un informe. **No son una cola**: no se reenvía nada, y los evento
 
 | Motivo | Qué ocurrió | Qué revisar |
 | --- | --- | --- |
-| **Dispositivo desconocido** (`DEVICE_NOT_FOUND`) | Ningún dispositivo tiene el token que indicó el remitente. | Registra el dispositivo o corrige el token que envías. Un token no es el nombre del dispositivo ni su credencial; ve [los tres identificadores](./connecting-a-device.md#three-identifiers). |
+| **Dispositivo desconocido** (`DEVICE_NOT_FOUND`) | Ningún dispositivo tiene el token que indicó el remitente. | Registra el dispositivo o corrige el token que envía el remitente. Un token no es el nombre del dispositivo ni su credencial; ve [los tres identificadores](./connecting-a-device.md#three-identifiers). |
 | **Credencial rechazada** (`UNAUTHENTICATED`) | La credencial que presentó el dispositivo faltaba o era incorrecta. | La [credencial](./device-credentials.md) del dispositivo: ¿se rotó, venció o nunca se configuró en el dispositivo? |
 | **No es dispositivo de esta pasarela** (`NOT_GATEWAY_CHILD`) | Una pasarela publicó para un dispositivo que no le está asignado o que no existe. | La [asignación a la pasarela](./connecting-a-device.md) del dispositivo. |
 | **Mensaje inválido** (`INVALID`) | El mensaje no se pudo leer o se rechazó uno de sus valores (no es un número, está fuera del rango de la métrica, tiene más de 366 días o lo rechazó el decodificador). El texto del error del registro indica la causa. | El formato de la carga, la definición de la métrica, la antigüedad del evento y el decodificador que indica el error. |
@@ -59,7 +59,7 @@ dcctl events failed --tenant acme --email ops@acme.example --password "$PASSWORD
   --device sensor-17 --reason device-not-found --since 6h --output json
 ```
 
-`--since` y `--until` aceptan una hora RFC 3339 o hace cuánto tiempo (`6h`). La plataforma lee como máximo 31 días atrás. Un listado se detiene en `--limit` registros (100 por defecto) e indica cuándo coincidieron más. `--summary` solo acepta `--since` (24 horas por defecto). Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-events-failed). El comando no devuelve el evento original.
+`--since` y `--until` aceptan una hora RFC 3339 o hace cuánto tiempo (`6h`). La plataforma lee como máximo 31 días atrás. Un listado se detiene en `--limit` registros (100 por defecto) e indica si hay más coincidencias. `--summary` solo acepta `--since` (24 horas por defecto). Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-events-failed). El comando no devuelve el evento original.
 
 Usa `dcctl events failed --provenance` para ver el tipo de identidad y el dispositivo de destino cuando se hayan registrado. Los fallos registrados antes o durante una actualización gradual pueden carecer de procedencia. Esos registros muestran `unknown` (desconocido) y nunca cumplen los requisitos para la reproducción.
 

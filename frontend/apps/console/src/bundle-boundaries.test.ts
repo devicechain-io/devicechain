@@ -202,6 +202,23 @@ describe('the MapLibre lazy boundary', () => {
   });
 });
 
+describe('what only a building needs loads with the first building', () => {
+  const importers = (module: string, files = IMPORT_FILES) => files.filter(([, source]) => staticValueImport(module).test(source)).map(([path]) => path);
+
+  it('the reader of the dashboards package is imported by nothing at the start, in the Console and in /dash', () => {
+    expect(IMPORT_FILES.map(([path]) => path)).toContain('../../../packages/dashboards/src/building.ts');
+    expect(importers('./building')).toEqual([]);
+    expect(SHARED_SOURCES['../../../packages/dashboards/src/hub.ts']).toMatch(/\bimport\('\.\/building'\)/);
+  });
+
+  it('the building API is imported by the building pages alone', () => {
+    const users = [...importers('@/lib/api/buildings'), ...importers('./buildings')];
+    expect(users.length).toBeGreaterThan(5);
+    expect(users.filter((path) => !path.startsWith('./routes/buildings/') && path !== './lib/api/room-fences.ts')).toEqual([]);
+    expect(importers('@/lib/api/room-fences').filter((path) => !path.startsWith('./routes/buildings/'))).toEqual([]);
+  });
+});
+
 // ---- The console as a HOST of @devicechain/widgets ---------------------------
 //
 // 🔴 A SECOND MAPLIBRE OBLIGATION, and it is not the one above. The tests above are about
