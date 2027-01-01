@@ -72,7 +72,7 @@ import GuideShot from '@site/src/components/GuideShot';
 要接手、转交活动告警或取消指派，你需要同时拥有 `alarm:read` 和 `alarm:write` 权限。
 
 - 如果告警无人负责，点击 **Take**（接手） 就能成为负责人。
-- 点击 **Assign to...**（指派给...），就能把告警交给同一租户中符合条件的其他成员。
+- 点击 **Assign to…**（指派给…），就能把告警交给同一租户中符合条件的其他成员。
   对方也需要在整个租户内拥有 `alarm:read` 和 `alarm:write` 权限。
   要选择其他成员或在列表和历史记录中查看姓名，你需要 `member:read` 权限。
 - 点击 **Release**（取消指派） 后，告警就无人负责了。

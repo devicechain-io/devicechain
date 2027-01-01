@@ -92,7 +92,7 @@ También incluye los cambios de activaciones anteriores mientras se conserve su 
 Para hacerte cargo de una alarma activa, asignarla o liberarla necesitas `alarm:read` y `alarm:write`.
 
 - **Hacerme cargo** te asigna la alarma si está sin responsable.
-- **Asignar a...** te permite pasar la alarma a otra persona del mismo inquilino que cumpla los requisitos.
+- **Asignar a…** te permite pasar la alarma a otra persona del mismo inquilino que cumpla los requisitos.
   Esa persona también necesita `alarm:read` y `alarm:write` en todo el inquilino.
   Necesitas `member:read` para elegir a otra persona o ver los nombres en la lista y en el historial.
 - **Liberar** deja la alarma sin responsable.

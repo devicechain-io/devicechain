@@ -88,7 +88,7 @@ You can also review changes from earlier cycles while the system retains them.
 To take, hand over or release an active alarm, you need both `alarm:read` and `alarm:write`.
 
 - **Take** makes you the owner if the alarm has no owner.
-- **Assign to...** hands the alarm to another eligible member of your tenant.
+- **Assign to…** hands the alarm to another eligible member of your tenant.
   The recipient also needs tenant-wide `alarm:read` and `alarm:write`.
   You need `member:read` to choose another member or see names in the list and history.
 - **Release** leaves the alarm without an owner.

@@ -76,7 +76,7 @@ it.each(['stale', 'lost', 'partial'] as const)('refreshes once without replay af
   show();
   await click('Take');
   expect(await screen.findByText('Ana')).toBeTruthy();
-  expect(h.toast).toHaveBeenCalledWith('Changed. Refreshed.', 'error');
+  expect(h.toast).toHaveBeenCalledWith('The owner was not changed as you asked, or the result is unknown. The list now shows the current owner.', 'error');
   expect(reads()).toHaveLength(2);
   expect(writes()).toHaveLength(1);
   expect(writes()[0][2]).toEqual({ token: 'a', cycleId: 'cycle-a', expectedRevision: vacant.revision, target: { self: true } });
