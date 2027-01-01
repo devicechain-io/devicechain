@@ -101,7 +101,8 @@ Un decodificador que supera un límite se rechaza al guardarlo o publicarlo. Una
 | Secciones | 8 |
 | Lecturas que puede emitir una sección (filas escalares más el `maxKeys` de las filas de mapa) | 64 |
 | Vectores guardados | 20 |
-| Texto que recibe `hex.decode` o `base64.decode`, en bytes | 8,192 |
+| Texto que recibe `hex.decode`, en bytes | 8,192 |
+| Texto que recibe `base64.decode`, en bytes incluidos los saltos de línea | 5,467 |
 | Literales en una lista `in` | 16 |
 | Nombre de un `let`, sección o vector, en bytes | 64 |
 | Una clave de salida o un prefijo, en bytes | 128 |
