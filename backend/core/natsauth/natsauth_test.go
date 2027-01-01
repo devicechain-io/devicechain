@@ -221,8 +221,8 @@ func TestSignDeviceUserJWT(t *testing.T) {
 		t.Errorf("sub allow = %v, missing this device's own command subject",
 			[]string(uc.Permissions.Sub.Allow))
 	}
-	if got := []string(uc.AllowedConnectionTypes); len(got) != 1 || got[0] != jwt.ConnectionTypeMqtt {
-		t.Errorf("allowed connection types = %v, want [MQTT] (device creds must be MQTT-only)", got)
+	if got := []string(uc.AllowedConnectionTypes); !slices.Equal(got, []string{jwt.ConnectionTypeMqtt, jwt.ConnectionTypeMqttWS}) {
+		t.Errorf("allowed connection types = %v, want only MQTT and MQTT_WS", got)
 	}
 	if uc.Expires != now.Add(DefaultUserJWTTTL).Unix() {
 		t.Errorf("expiry = %d, want %d", uc.Expires, now.Add(DefaultUserJWTTTL).Unix())
