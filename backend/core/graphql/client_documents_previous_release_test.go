@@ -245,7 +245,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
 	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomOwner": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Probe:  "frontend/apps/console/src/routes/geofences/resource.tsx",
 		Symbol: "roomOwnerOf",
 		Why:    "A read beside the geofence's own. Any refusal, an older pod's too, leaves the geofence on its page as an ordinary one, and the server still refuses a change of it.",
 	},

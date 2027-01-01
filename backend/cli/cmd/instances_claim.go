@@ -95,7 +95,7 @@ dcctl-infra-custody ConfigMap. --force cannot override these checks.`,
 
 func init() {
 	instancesReclaimCmd.Flags().StringVar(&reclaimKubeContext, "kube-context", "",
-		"kube context of the cluster whose lock to take (required off the machine that bootstrapped it)")
+		"kube context of the cluster whose lock to take (default: current context)")
 	instancesReleaseCmd.Flags().StringVar(&releaseKubeContext, "kube-context", "",
 		"kube context of the cluster holding the declaration")
 	instancesReleaseCmd.Flags().BoolVar(&releaseAssumeYes, "yes", false,

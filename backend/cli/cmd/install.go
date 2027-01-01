@@ -93,12 +93,15 @@ them onto nodes tainted to keep other workloads off.
 The ingress controller is Traefik, which serves Gateway API routes. ingress-nginx is
 retired upstream and is never installed: a cluster that already runs it keeps it, serving, and
 gains Traefik beside it; a cluster that does not gets Traefik alone. --remove-legacy-ingress
-(DEPRECATED, kept so a finished cutover can remove it) removes ingress-nginx, and refuses while
-any Ingress object in the cluster still names its class: move each instance first with
-'dcctl upgrade --drop-legacy-ingress' (also DEPRECATED).
+(DEPRECATED, kept so a finished cutover can remove it) removes only the ingress-nginx
+that DeviceChain installed. Move each instance first with 'dcctl upgrade --drop-legacy-ingress'
+(also DEPRECATED). Removal requires usable Gateway certificates where TLS is configured.
+Ingress objects served by ingress-nginx block removal except for ACME challenge solvers
+and cluster-managed Grafana.
 
 Running it again converges. Changing its settings is refused while any instance runs on
-the cluster, with one exception: the connection budget may be raised.`,
+the cluster, with two exceptions. You can raise the connection budget and change
+--relational-store-max-wal-mib.`,
 	Example: `  # a local kind cluster named "devicechain"
   dcctl install local
   # a small-footprint cluster, for a laptop
@@ -251,7 +254,7 @@ func init() {
 		"developer path: ko-build the operator image from this source checkout and push it to a "+
 			"local registry, instead of pulling a published one. Builds ONLY the operator; the "+
 			"service images are an instance's and are built by dcctl bootstrap --build")
-	installCmd.Flags().BoolVar(&installRemoveLegacy, "remove-legacy-ingress", false, "remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply")
+	installCmd.Flags().BoolVar(&installRemoveLegacy, "remove-legacy-ingress", false, "remove only DeviceChain's own ingress-nginx. An install otherwise leaves it serving and installs Traefik beside it. Move each instance first with 'dcctl upgrade --drop-legacy-ingress'. Other Ingress objects it serves block removal except ACME solvers and cluster-managed Grafana. Required Gateway certificates must be usable. On a local cluster Traefik takes the node's ports 80 and 443 in the same apply")
 	markDeprecatedVisible(installCmd, "remove-legacy-ingress", deprecatedCutoverFlag)
 	installCmd.Flags().StringVar(&installAWSNLB, "aws-nlb", "", "EKS: which ingress controllers' LoadBalancer Services get an AWS Network Load Balancer (service.beta.kubernetes.io/aws-load-balancer-type: nlb) instead of the Classic one a plain Service gets: traefik, nginx, all, or none (turns it off); the values nginx and all are DEPRECATED, kept for a cluster still running ingress-nginx, and removable in a later major. Only a Network Load Balancer passes the client's address through, which the per-source rate limits and the trusted-proxy rule depend on. Left off, each controller's Service keeps what it has. A value that CHANGES an existing Service replaces its load balancer and so changes the hostname clients resolve: repoint DNS afterwards (the install says so). traefik alone leaves ingress-nginx's Service as it is, for a cluster mid-cutover")
 	installCmd.Flags().StringVarP(&installOutput, "output", "o", installOutputText, installOutputUsage)
