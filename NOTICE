@@ -149,10 +149,11 @@ The console reads building files with a vendored, modified copy of web-ifc:
   Modified by the DeviceChain Authors. Under src/cpp/web-ifc/geometry/operations/
   these are replaced by our own, under the Mozilla Public License 2.0:
     boolean-utils/math.h               signOneZero, PlanePlaneIsect,
-                                       DistancePointToLineSegment2D, ToBary
+                                       DistancePointToLineSegment2D
     boolean-utils/aabb.h               AABB::Intersect
     bim-geometry/aabb.cpp              AABB::Intersect
     boolean-utils/intersect-ray-tri.h  the whole file
+  and this is removed: ToBary (boolean-utils/math.h), which nothing calls.
   Nothing else is changed. The source of the change, and the script that builds
   these files from it, are in hack/web-ifc/ of this repository.
 

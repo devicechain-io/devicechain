@@ -3,9 +3,10 @@ web-ifc is licensed under the Mozilla Public License 2.0 (text below).
 
 The changes: under src/cpp/web-ifc/geometry/operations/, these are replaced by the DeviceChain
 Authors' own, under the Mozilla Public License 2.0:
-  boolean-utils/math.h: signOneZero, PlanePlaneIsect, DistancePointToLineSegment2D and ToBary
+  boolean-utils/math.h: signOneZero, PlanePlaneIsect and DistancePointToLineSegment2D
   boolean-utils/aabb.h and bim-geometry/aabb.cpp: AABB::Intersect
   boolean-utils/intersect-ray-tri.h: the whole file
+Removed: ToBary (boolean-utils/math.h), which nothing calls.
 Nothing else in web-ifc is changed.
 
 Source code of the version it was built from:

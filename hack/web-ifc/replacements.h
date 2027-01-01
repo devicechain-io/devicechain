@@ -60,26 +60,6 @@
 		return glm::distance(p, v + t * along);
 	}
 
-//@@ geometry/operations/boolean-utils/math.h ToBary
-	// DeviceChain's replacement, MPL 2.0 (https://mozilla.org/MPL/2.0/).
-	// The barycentric coordinates (u, v, w) of pt in the triangle a, b, c: the weights, adding up to
-	// one, whose weighted sum of the corners is pt projected onto the triangle's plane.
-	// With the edges ab = b - a and ca = a - c, n = ab x ca is normal to the plane, and r = pt - a.
-	// The gradient of v over the plane is (ca x n) / |n|^2 and that of w is (ab x n) / |n|^2, so
-	// v = ca . (n x r) / |n|^2 and w = -ab . (r x n) / |n|^2. A triangle without area has n = 0 and
-	// gives NaN. Where v is zero, its sign may differ from upstream's function; nothing calls this.
-	static glm::dvec3 ToBary(const glm::dvec3& a, const glm::dvec3& b, const glm::dvec3& c, const glm::dvec3& pt)
-	{
-		const glm::dvec3 ab = b - a;
-		const glm::dvec3 ca = a - c;
-		const glm::dvec3 n = glm::cross(ab, ca);
-		const glm::dvec3 r = pt - a;
-		const double scale = 1.0 / glm::dot(n, n);
-		const double v = glm::dot(ca, glm::cross(n, r)) * scale;
-		const double w = -glm::dot(ab, glm::cross(r, n)) * scale;
-		return glm::dvec3(1.0 - v - w, v, w);
-	}
-
 //@@ geometry/operations/boolean-utils/aabb.h Intersect
 		// DeviceChain's replacement, MPL 2.0 (https://mozilla.org/MPL/2.0/).
 		// Whether the ray from origin along dir meets the box, by slabs: each pair of faces bounds

@@ -6,7 +6,9 @@
 Usage: apply.py WEB_IFC_DIR [--strip]
 WEB_IFC_DIR is src/cpp/web-ifc of upstream's tree. Each function in FUNCTIONS is found by its
 signature and matching braces, removed with the comment that credits its source, and replaced by
-its section of replacements.h. Each file in WHOLE_FILES is replaced by the file of that name beside
+its section of replacements.h. Each function in REMOVED is cut the same way and replaced by nothing.
+A function of FUNCTIONS without a section, or a section for any other function, stops the script
+before anything is written. Each file in WHOLE_FILES is replaced by the file of that name beside
 this script. Nothing of the removed text is printed. With --strip the code is only removed."""
 import re
 import sys
@@ -17,9 +19,12 @@ FUNCTIONS = {
     (MATH_H, "signOneZero"): "static double signOneZero(double x)",
     (MATH_H, "PlanePlaneIsect"): "inline PlanePlaneIsectResult PlanePlaneIsect(const glm::dvec3& norm1, double d1, const glm::dvec3& norm2, double d2)",
     (MATH_H, "DistancePointToLineSegment2D"): "static double DistancePointToLineSegment2D(const glm::dvec2& v, const glm::dvec2& w, const glm::dvec2& p)",
-    (MATH_H, "ToBary"): "static glm::dvec3 ToBary(const glm::dvec3& a, const glm::dvec3& b, const glm::dvec3& c, const glm::dvec3& pt)",
     ("geometry/operations/boolean-utils/aabb.h", "Intersect"): "bool Intersect(const Vec& origin, const Vec& dir) const",
     ("geometry/operations/bim-geometry/aabb.cpp", "AABB::Intersect"): "bool AABB::Intersect(const Vec& origin, const Vec& dir) const",
+}
+# Cut without a replacement: nothing in web-ifc calls them.
+REMOVED = {
+    (MATH_H, "ToBary"): "static glm::dvec3 ToBary(const glm::dvec3& a, const glm::dvec3& b, const glm::dvec3& c, const glm::dvec3& pt)",
 }
 WHOLE_FILES = ["geometry/operations/boolean-utils/intersect-ray-tri.h"]
 CREDIT = re.compile(r"stack\s*overflow|stack\s*exchange|wikipedia", re.I)
@@ -93,9 +98,10 @@ def main():
         parts = {(path, name): body for path, name, body in zip(pieces[1::3], pieces[2::3], pieces[3::3])}
         if set(parts) != set(FUNCTIONS):
             sys.exit("the sections of replacements.h do not match the functions to replace")
-    for path in dict.fromkeys(path for path, _ in FUNCTIONS):
+    cuts = {**FUNCTIONS, **REMOVED}
+    for path in dict.fromkeys(path for path, _ in cuts):
         text = read(root / path)
-        for (of, name), signature in FUNCTIONS.items():
+        for (of, name), signature in cuts.items():
             if of == path:
                 text = replace_function(text, name, signature, parts.get((of, name), ""))
         write(root / path, text)
