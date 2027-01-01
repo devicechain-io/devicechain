@@ -85,7 +85,7 @@ func withholdPositionDerived(db *gorm.DB) {
 		return
 	}
 	typ := db.Statement.Schema.ModelType
-	if typ != alarmModelType && typ != alarmDispositionModelType && typ != alarmCycleSuppressionModelType {
+	if typ != alarmModelType && typ != alarmDispositionModelType && typ != alarmCycleSuppressionModelType && typ != assignmentCycleType {
 		return
 	}
 	if !callerWithoutLocation(db) {
@@ -97,7 +97,7 @@ func withholdPositionDerived(db *gorm.DB) {
 			auth.ErrForbidden))
 		return
 	}
-	if typ == alarmModelType {
+	if typ == alarmModelType || typ == assignmentCycleType {
 		// Only an alarm classified NOT position-derived is read. NULL is "not classified yet"
 		// (position_classify.go) and is withheld like true: fail closed.
 		db.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{

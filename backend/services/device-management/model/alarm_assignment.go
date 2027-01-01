@@ -31,6 +31,9 @@ type alarmAssignmentChange struct {
 	ChangedAt            time.Time
 }
 
+// AlarmAssignmentChange records a handoff or release in one retained cycle.
+type AlarmAssignmentChange = alarmAssignmentChange
+
 // AlarmAssignment is the latest change on a visible active alarm. An empty
 // CycleID means pending backfill. Release retains its nonzero revision.
 type AlarmAssignment struct {
@@ -50,16 +53,20 @@ func (api *Api) AlarmAssignmentsFor(ctx context.Context, ids []uint) (map[uint]A
 	return alarmAssignmentsFor(api.RDB.DB(ctx).Where("alarms.state = ?", AlarmStateActive), ids)
 }
 
-func alarmAssignmentsFor(db *gorm.DB, ids []uint) (map[uint]AlarmAssignment, error) {
+func withAlarmAssignment(db *gorm.DB) *gorm.DB {
 	owners := clause.Table{Name: db.NamingStrategy.TableName("AlarmCycleOwner")}
 	changes := clause.Table{Name: db.NamingStrategy.TableName("AlarmAssignmentChange")}
-	q := db.Model(&Alarm{}).
-		Select("alarms.id AS alarm_id, o.current_cycle_id AS cycle_id, COALESCE(c.revision, 0) AS revision, c.new_membership_id AS membership_id").
+	return db.
 		Joins("LEFT JOIN ? AS o ON o.tenant_id = alarms.tenant_id AND o.live_alarm_id = alarms.id AND o.alarm_id = alarms.id", owners).
 		Joins(`LEFT JOIN ? AS c ON c.tenant_id = o.tenant_id AND c.cycle_id = o.current_cycle_id
 			AND c.revision = (SELECT latest.revision FROM ? AS latest
 				WHERE latest.tenant_id = o.tenant_id AND latest.cycle_id = o.current_cycle_id
 				ORDER BY latest.revision DESC LIMIT 1)`, changes, changes)
+}
+
+func alarmAssignmentsFor(db *gorm.DB, ids []uint) (map[uint]AlarmAssignment, error) {
+	q := withAlarmAssignment(db.Model(&Alarm{})).
+		Select("alarms.id AS alarm_id, o.current_cycle_id AS cycle_id, COALESCE(c.revision, 0) AS revision, c.new_membership_id AS membership_id")
 	var rows []AlarmAssignment
 	if err := rdb.FindByKeys(q, &rows, "id", ids); err != nil {
 		return nil, err
