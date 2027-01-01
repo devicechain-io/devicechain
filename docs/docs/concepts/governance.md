@@ -19,9 +19,9 @@ Every enforcement point resolves limits through one shared governance library in
 
 This is the safety property the rest of governance depends on:
 
-> A missing or zero limit resolves to the **platform default** — never to unlimited.
+> If a rate or burst is missing or zero, the **platform default** applies. Traffic is still limited.
 
-No configuration state and no failure mode leaves a tenant ungoverned. A tenant with no explicit limit gets the platform-default ceiling, and a limit set to zero means the same thing, not "no limit". The design forbids governance that fails open, where a typo or an absent row quietly removes a ceiling. The [tenant data scope](./multi-tenancy.md#isolation) takes the same stance on the correctness side: it refuses a query when the tenant is missing.
+Count limits have their own rules. A tier can set inbound integrations per tenant, calculated metrics per device profile or active detection rules per tenant to zero. Zero means none are allowed. It is a deliberate setting, not "no limit". The [tenant data scope](./multi-tenancy.md#isolation) refuses a query when the tenant is missing.
 
 ### Before a tenant's ceiling is known {#unresolved-ceilings}
 
@@ -33,13 +33,13 @@ Each enforcing service counts the traffic it admitted this way on `devicechain_<
 - `unknown-tenant`: it answered that no such tenant exists;
 - `pending`: no answer yet.
 
-The `TenantsMeteredAtPlatformDefault` alert fires only when `unreachable` keeps rising for 15 minutes.
+The `TenantsMeteredAtPlatformDefault` alert fires when the increase in `unreachable` over the preceding 10 minutes stays above zero for 15 minutes. Intermittent increases can trigger it.
 
 ### Tenant names that cannot be confirmed {#unconfirmed-tenants}
 
-The HTTP ingest endpoint takes the tenant from the request path, before any device credential is checked. So HTTP ingest has an allowance of its own for each tenant, separate from the one the tenant's MQTT, NATS and broker presence traffic spends. HTTP requests naming a tenant cannot use up that tenant's device traffic.
+On the ordinary HTTP endpoint (`/events`), the service counts readings against the tenant's allowance before checking the device credential in the body. The optional `/devices/{token}/uplink` route checks the credential in the headers before counting readings. HTTP ingest has an allowance of its own for each tenant, separate from the one the tenant's MQTT, NATS and broker presence traffic spends. HTTP requests naming a tenant cannot use up that tenant's device traffic.
 
-Anyone who can reach the HTTP port and knows a tenant's name can still use up that tenant's HTTP allowance, because the device credential is checked only after the request is admitted. The allowance is counted in readings, and a request's readings are charged before its credential is checked, so this takes few requests: at the platform default, about four requests a second of 256 readings each are enough. Within the HTTP allowance, a tenant name gets an allowance of its own only if the control plane has confirmed it, or from a fixed set of 1024. Past that set, all such names share one allowance at the platform default, and the `RateLimiterOverflowInUse` alert fires.
+Anyone who can reach the ordinary HTTP endpoint (`/events`) and knows a tenant's name can still use up that tenant's HTTP allowance, because the device credential is checked only after the request is admitted. The allowance is counted in readings, and a request's readings are charged before its credential is checked, so this takes few requests: at the platform default, about four requests a second of 256 readings each are enough. Within the HTTP allowance, a tenant name gets an allowance of its own only if the control plane has confirmed it, or from a fixed set of 1024. Past that set, all such names share one allowance at the platform default, and the `RateLimiterOverflowInUse` alert fires.
 
 Unconfirmed HTTP tenant names can use up to 1,024 individual buckets plus one shared overflow bucket. Each bucket has the platform-default allowance.
 
@@ -66,17 +66,18 @@ Per-tenant overrides are audited exceptions, not the main mechanism. The tier ca
 
 The same cascade governs AI model entitlement: a per-tenant model assignment, then the model the tenant's tier marks as its default. So "which tier is this tenant on?" answers one consistent question across governance and AI. Tenant branding cascades too, but with no tier level: a tenant's override, then the operator's `branding.default` system setting, then the shipped default.
 
-## Ceilings are per replica {#per-replica}
+## Which ceilings apply per replica? {#per-replica}
 
-Each running copy of a service enforces every rate ceiling on this page on its own, with no coordination between copies. If you run two replicas of `event-sources`, `outbound-connectors` or `ai-inference` and they share a tenant's traffic, that tenant can be admitted at up to twice its ceiling, and N replicas allow up to N times. The default install runs one replica of each, so there each ceiling applies once, except briefly during a rolling update, while the old and new pods both run.
+Each replica of `event-sources` and `outbound-connectors` meters traffic independently. Two replicas sharing a tenant's traffic can admit up to twice its ceiling, even during a rolling update. The default profile runs one `event-sources` replica and omits `outbound-connectors` and `ai-inference`.
 
-Three limits are not multiplied:
+Adding replicas does not raise these limits:
 
+- all `ai-inference` replicas share one rate limit per tenant;
 - the undelivered-command ceiling is a count kept in the database;
 - the inbound-integration count is also taken from the database, under a per-tenant lock, so it holds across every replica;
 - the detection engine's outbound ceiling is charged only on the replica that detects.
 
-If you scale a service out, set tier ceilings for the number of replicas you run.
+For limits enforced per replica, set tier ceilings for the number of replicas you run.
 
 ### When ingest can admit a tenant above its ceiling {#ingest-above-ceiling}
 

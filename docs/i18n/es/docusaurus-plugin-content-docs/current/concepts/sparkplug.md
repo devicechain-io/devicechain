@@ -79,12 +79,12 @@ Si el dispositivo aún no ha nacido en la sesión (el nodo está fuera de línea
 | Estado | Significado |
 | --- | --- |
 | `SENT` | Publicado; esperando a que el nodo informe del valor. Dura hasta la ventana de confirmación |
-| `SUCCESSFUL`, informado | El nodo informó de la métrica con el valor solicitado después de publicar el comando. El resultado registra la métrica, el valor, cuándo se informó y en qué mensaje |
+| `SUCCESSFUL`, informado | El nodo informó de la métrica con el valor solicitado. El resultado registra la métrica, el valor, cuándo se informó y en qué mensaje |
 | `SUCCESSFUL`, ya en el valor | El nodo ya había informado de ese valor y no informó de nada distinto dentro de la ventana. La plataforma no vio que el nodo actuara por este comando |
 | `TIMEOUT` | Nada lo confirmó dentro de la ventana (2 minutos por defecto). **No es un fallo**: el nodo pudo ignorar o rechazar el comando, el bróker pudo descartarlo, o el nodo obedeció y aún no ha informado |
 | `FAILED`, no entregado | Rechazado antes de enviar nada: comandos no habilitados para esa fuente, un valor no válido, una métrica no permitida, un comando caducado o el cortacircuitos de abajo. La respuesta almacenada lleva un [código de motivo](#command-refusals) que dice cuál |
 
-De ahí se desprenden dos precauciones. *Confirmado* significa que la métrica **alcanzó** el valor, no que esta solicitud lo causara: Sparkplug no autentica quién publica, así que cualquiera que pueda publicar en el topic del nodo en tu bróker puede hacer que una métrica lea cualquier valor, y las ACL de publicación del bróker son lo que respalda la evidencia. Y una métrica que un nodo informa solo al cambiar puede dejar un comando en `TIMEOUT` aunque funcionara. Un informe anterior al comando y uno marcado como histórico nunca cuentan como confirmación.
+De ahí se desprenden dos precauciones. *Confirmado* significa que la métrica **alcanzó** el valor, no que esta solicitud lo causara: Sparkplug no autentica quién publica, así que cualquiera que pueda publicar en el topic del nodo en tu bróker puede hacer que una métrica lea cualquier valor, y las ACL de publicación del bróker son lo que respalda la evidencia. Y una métrica que un nodo informa solo al cambiar puede dejar un comando en `TIMEOUT` aunque funcionara. Los informes marcados como históricos nunca cuentan. Para compensar el desfase de reloj, la marca de tiempo de la métrica coincidente puede preceder a la publicación hasta en 30 segundos por defecto (`clockSkewSeconds`). Un informe anterior a ese margen no cuenta.
 
 Una escritura más reciente a la misma métrica del mismo dispositivo cierra la anterior que sigue esperando, como `TIMEOUT` con el motivo *superseded*. Un rebirth se confirma con el siguiente nacimiento del nodo, y un reinicio con un nacimiento con un nuevo número de secuencia de nacimiento, dentro de su propia ventana, más larga.
 

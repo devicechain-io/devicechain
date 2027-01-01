@@ -380,7 +380,7 @@ curl -sS -i -X POST "$DC_URL/api/integrations/sim-lora/chirpstack?event=up" \
 HTTP/1.1 202 Accepted
 ```
 
-网络服务器得到的是 `202`，因为集成接受了这条消息。拒绝是你这一侧的一条记录。用 `dcctl events failed` 读取它，带上租户、身份及其密码。如果实例不在 `localhost` 的 80 端口上，请加上带有你的主机和端口的 `--server`（例如 `localhost:8080`）；这个命令没有 `--instance`：
+网络服务器得到的是 `202`，因为集成接受了这条消息。拒绝是你这一侧的一条记录。用 `dcctl events failed` 读取它，带上租户、身份及其密码。用 `--server` 指定主机和端口（例如 `localhost:8080`），或用 `--instance devicechain` 从集群读取主机和 TLS 设置。默认使用 `localhost` 的 80 端口，通过 HTTP 连接：
 
 ```bash
 dcctl events failed -t sim-lora --email lora@sim.devicechain.local --password "$PW"
@@ -438,7 +438,7 @@ gql notification-management "$DC_TOKEN" 'mutation($r:NotificationPolicyCreateReq
 }
 ```
 
-四条上行之后告警恢复，此处不会发送任何内容：这条策略在告警产生时发出通知，如果告警一直未被确认且策略会升级，则再次通知。服务还会为每条告警保存一份它所做之事的记录。用告警的令牌查询它，该令牌在消息里是 `alarmToken`，在[第 8 步](#8-see-the-result)的告警上是 `token`：
+四条上行之后告警恢复，此处不会发送任何内容：这条策略在告警产生时发出通知，如果告警一直未被确认且策略会升级，则再次通知。服务还会为每条告警保存一份它所做之事的记录。请把下例中的令牌替换为你收到的消息中的 `alarmToken`。你也可以在[第 8 步](#8-see-the-result)的查询中把 `token` 加入 `results` 的字段列表，获取告警令牌：
 
 ```bash
 gql notification-management "$DC_TOKEN" 'query($t:[String!]!){notificationStatesByAlarmToken(alarmTokens:$t){alarmToken firstNotifiedAt notifyCount}}' \

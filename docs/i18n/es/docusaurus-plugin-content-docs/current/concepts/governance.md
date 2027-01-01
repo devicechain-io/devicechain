@@ -19,9 +19,9 @@ Todos los puntos de aplicación resuelven los límites a través de una única b
 
 Esta es la propiedad de seguridad de la que depende el resto de la gobernanza:
 
-> Un límite ausente o en cero se resuelve al **valor por defecto de la plataforma**, nunca a ilimitado.
+> Si falta la tasa o la ráfaga, o si vale cero, se aplica el **valor predeterminado de la plataforma**. Nunca significa que no haya límite.
 
-Ningún estado de configuración ni modo de fallo deja a un inquilino sin gobernanza. Un inquilino sin límite explícito recibe el techo por defecto de la plataforma, y un límite fijado en cero significa lo mismo, no "sin límite". El diseño prohíbe una gobernanza que falle en abierto, donde un error tipográfico o una fila ausente elimina silenciosamente un techo. El [alcance de datos del inquilino](./multi-tenancy.md#isolation) adopta la misma postura en el lado de la corrección: rechaza una consulta cuando falta el inquilino.
+Los límites de cantidad tienen sus propias reglas. Un nivel puede fijar en cero las integraciones de entrada por inquilino, las métricas calculadas por perfil de dispositivo o las reglas de detección activas por inquilino. Cero significa que no se permite ninguna. Es un ajuste deliberado, no «sin límite». El [alcance de datos del inquilino](./multi-tenancy.md#isolation) rechaza las consultas cuando falta el inquilino.
 
 ### Antes de conocer el techo de un inquilino {#unresolved-ceilings}
 
@@ -33,13 +33,13 @@ Cada servicio que aplica límites cuenta el tráfico que admitió de esta forma 
 - `unknown-tenant`: respondió que no existe tal inquilino;
 - `pending`: todavía no hay respuesta.
 
-La alerta `TenantsMeteredAtPlatformDefault` se dispara solo cuando `unreachable` sigue subiendo durante 15 minutos.
+La alerta `TenantsMeteredAtPlatformDefault` se dispara si durante 15 minutos el aumento de `unreachable` en los 10 minutos anteriores se mantiene por encima de cero. Los aumentos intermitentes pueden activarla.
 
 ### Nombres de inquilino que no se pueden confirmar {#unconfirmed-tenants}
 
-El endpoint de ingesta HTTP toma el inquilino de la ruta de la petición, antes de comprobar cualquier credencial de dispositivo. Por eso la ingesta HTTP tiene una asignación propia para cada inquilino, separada de la que consume el tráfico MQTT, NATS y de presencia del broker de ese inquilino. Las peticiones HTTP que nombran a un inquilino no pueden agotar el tráfico de sus dispositivos.
+En el endpoint HTTP habitual (`/events`), el servicio descuenta las lecturas de la cuota del inquilino indicado en la ruta antes de comprobar la credencial del cuerpo. La ruta opcional `/devices/{token}/uplink` comprueba la credencial de las cabeceras antes de descontar las lecturas. La ingesta HTTP tiene una asignación propia para cada inquilino, separada de la que consume el tráfico MQTT, NATS y de presencia del broker de ese inquilino. Las peticiones HTTP que nombran a un inquilino no pueden agotar el tráfico de sus dispositivos.
 
-Aun así, cualquiera que pueda llegar al puerto HTTP y conozca el nombre de un inquilino puede agotar la asignación HTTP de ese inquilino, porque la credencial del dispositivo solo se comprueba después de admitir la petición. La asignación se cuenta en lecturas, y las lecturas de una petición se contabilizan antes de comprobar su credencial, así que bastan pocas peticiones: con el valor por defecto de la plataforma, unas cuatro peticiones por segundo de 256 lecturas cada una son suficientes. Dentro de la asignación HTTP, un nombre de inquilino obtiene una asignación propia solo si el plano de control lo ha confirmado, o de un conjunto fijo de 1024. Pasado ese conjunto, todos esos nombres comparten una única asignación con el valor por defecto de la plataforma, y se dispara la alerta `RateLimiterOverflowInUse`.
+Aun así, cualquiera que pueda acceder al endpoint HTTP habitual (`/events`) y conozca el nombre de un inquilino puede agotar la asignación HTTP de ese inquilino, porque la credencial del dispositivo solo se comprueba después de admitir la petición. La asignación se cuenta en lecturas, y las lecturas de una petición se contabilizan antes de comprobar su credencial, así que bastan pocas peticiones: con el valor por defecto de la plataforma, unas cuatro peticiones por segundo de 256 lecturas cada una son suficientes. Dentro de la asignación HTTP, un nombre de inquilino obtiene una asignación propia solo si el plano de control lo ha confirmado, o de un conjunto fijo de 1024. Pasado ese conjunto, todos esos nombres comparten una única asignación con el valor por defecto de la plataforma, y se dispara la alerta `RateLimiterOverflowInUse`.
 
 Los nombres de inquilino sin confirmar en HTTP pueden usar hasta 1024 depósitos individuales más uno compartido para los nombres que excedan ese límite. Cada depósito tiene la cuota predeterminada de la plataforma.
 
@@ -66,17 +66,18 @@ Las anulaciones por inquilino son excepciones auditadas, no el mecanismo princip
 
 La misma cascada gobierna el derecho de uso de modelos de IA: una asignación de modelo por inquilino y, después, el modelo que el nivel del inquilino marca como su valor por defecto. Así, "¿en qué nivel está este inquilino?" responde una misma pregunta coherente en gobernanza y en IA. El branding del inquilino también sigue una cascada, pero sin escalón de nivel: la anulación del inquilino, luego la configuración de sistema `branding.default` del operador y, por último, el valor por defecto de fábrica.
 
-## Los techos son por réplica {#per-replica}
+## ¿Qué techos se aplican por réplica? {#per-replica}
 
-Cada copia en ejecución de un servicio aplica por su cuenta todos los techos de tasa de esta página, sin coordinación entre copias. Si ejecutas dos réplicas de `event-sources`, `outbound-connectors` o `ai-inference` y se reparten el tráfico de un inquilino, ese inquilino puede ser admitido hasta al doble de su techo, y N réplicas permiten hasta N veces. La instalación por defecto ejecuta una réplica de cada uno, así que ahí cada techo se aplica una vez, salvo brevemente durante una actualización progresiva, mientras corren a la vez el pod antiguo y el nuevo.
+Cada réplica de `event-sources` y de `outbound-connectors` mide el tráfico por separado. Dos réplicas que se reparten el tráfico de un inquilino pueden admitir hasta el doble de su techo, incluso durante una actualización progresiva. El perfil predeterminado ejecuta una réplica de `event-sources` y omite `outbound-connectors` y `ai-inference`.
 
-Hay tres límites que no se multiplican:
+Añadir réplicas no aumenta estos límites:
 
+- todas las réplicas de `ai-inference` comparten un único límite de tasa por inquilino;
 - el techo de comandos no entregados es un recuento que se lleva en la base de datos;
 - el recuento de integraciones de entrada también sale de la base de datos, bajo un bloqueo por inquilino, de modo que se respeta en todas las réplicas;
 - solo la réplica que detecta descuenta la acción de la cuota de salida del motor de detección.
 
-Si escalas un servicio horizontalmente, fija los techos del nivel según el número de réplicas que ejecutas.
+Al fijar los techos que se aplican por réplica, ten en cuenta cuántas réplicas ejecutas.
 
 ### Cuándo la ingesta puede admitir a un inquilino por encima de su techo {#ingest-above-ceiling}
 

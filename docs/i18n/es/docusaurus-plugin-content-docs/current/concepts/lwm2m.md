@@ -119,7 +119,7 @@ Las mediciones decodificadas y los cambios de presencia fluyen por la ruta norma
 
 ## Pertenencia a inquilino (tenancy) e identidad
 
-Cada dispositivo se vincula a su inquilino mediante su **identidad PSK DTLS autenticada**, mapeada a un `(tenant, externalId)` en el momento de la conexión. Como la identidad se verifica durante el handshake, un dispositivo nunca puede presentar tráfico para otro inquilino. La identidad que viaja por la red es un identificador opaco en lugar de una cadena legible del tipo `tenant:device`.
+DeviceChain asigna cada **identidad DTLS autenticada** a un par `(tenant, externalId)` configurado. El dispositivo se autentica con una identidad PSK opaca o un certificado de cliente (vista previa). La negociación lo vincula a su inquilino e impide que envíe tráfico en nombre de otro.
 
 ## Alta disponibilidad
 

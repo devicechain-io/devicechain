@@ -88,8 +88,9 @@ This list is here so that you find these things out before you adopt DeviceChain
   [transport capability matrix](./reference/transport-matrix.md#not-available).
 - **Certificate renewal.** You can enable [in-place renewal](./guides/device-x509.md#renewal) on
   a certificate provisioning profile in the Console. Renewal is in Preview and requires a
-  replacement certificate from your issuer and a device connection over MQTT. Changing the device
-  key or trust anchor, or using an anchor with OCSP enabled, requires a manual pin.
+  replacement certificate from your issuer and a device connection over MQTT. To change keys at renewal,
+  enable that option on the profile. The device must sign the proof with its current key.
+  Changing the trust anchor or using one with OCSP enabled requires a manual pin.
 - **Commands to devices behind a network server.**
   [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) must be enabled, and the
   inbound integration needs a working downlink connector. A generic sender can use a
