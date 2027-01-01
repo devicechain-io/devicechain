@@ -181,7 +181,7 @@ Endurecer se aplica al instante. Relajar espera a la aprobación de una segunda 
 
 ## Publica con la revisión {#publish-with-the-review}
 
-Abre **Versiones**, selecciona la revisión aprobada del borrador actual en **Revisión aprobada** y publica. Quien publica necesita `device:write` y no tiene que ser aprobador.
+Abre **Versiones**, selecciona la revisión aprobada del borrador actual en **Revisión aprobada** y publica. Necesitas `device:write` para publicar y `command:write` para la acción `sendCommand` de esta regla. Puedes publicar sin ser aprobador.
 
 ```graphql
 mutation PublishReviewedProfile($token: String!, $automationReviewToken: String!) {

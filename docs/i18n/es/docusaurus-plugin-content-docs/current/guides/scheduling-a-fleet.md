@@ -61,10 +61,10 @@ nombre de comando con los que se rechaza un comando individual.
 | Campo | Significado |
 | --- | --- |
 | `token` | Único dentro del tenant. |
-| `name` | Opcional, como máximo 128 caracteres. |
+| `name` | Opcional, como máximo 128 bytes en UTF-8. |
 | `trigger` | Un documento JSON, descrito más abajo. |
 | `steps` | De uno a diez pasos. Un paso es `COMMAND` con un `name`, una `payload` JSON opcional y `delaySeconds` de 0 a 86400 tras el disparador. |
-| `groupToken` | El grupo de entidades objetivo, como máximo 128 caracteres. Un grupo dinámico puede seleccionar los dispositivos de un área. |
+| `groupToken` | El grupo de entidades objetivo, como máximo 128 bytes en UTF-8 tras quitar los espacios al principio y al final. Un grupo dinámico puede seleccionar los dispositivos de un área. |
 | `maxLatenessSeconds` | Cuánto puede retrasarse todavía el envío de un comando planificado, de 1 a 86400. Por defecto 900. |
 | `expiresInSeconds` | El tiempo de vida de cada comando, de 1 a 604800, contado desde que se crea. Por defecto 3600. Es cuánto puede esperar un comando a un dispositivo inalcanzable o a una ventana de mantenimiento, así que puede durar más que `maxLatenessSeconds`, que limita cuándo envía el planificador, no cuándo recibe un dispositivo. Defínelo corto si una entrega tardía es peor que ninguna. |
 | `enabled` | Si empieza activa. Por defecto true. |
@@ -193,9 +193,9 @@ mismo dispositivo (una campaña horaria con un límite de retraso largo, tras un
 la más reciente y las anteriores se registran como `SKIPPED` con el motivo `SUPERSEDED`. Un
 dispositivo recibe un comando, no uno por cada hora perdida.
 
-Desactivar una campaña detiene la planificación y el envío. Volver a activarla empieza desde ese
-momento: lo que venció mientras estaba desactivada se registra como `SKIPPED` con el motivo
-`DISABLED`, no se envía. Eliminarla cancela todo lo planificado y aún no enviado, como `SKIPPED` con
+Desactivar una campaña detiene la planificación y el envío. Al reactivarla, los elementos pendientes
+que vencieron mientras estaba desactivada se marcan como `SKIPPED`. Si ya pasó el límite de retraso,
+el motivo es `MISSED`. En los demás casos es `DISABLED`. Eliminarla cancela todo lo planificado y aún no enviado, como `SKIPPED` con
 el motivo `CANCELLED`; los comandos ya creados no se tocan, y un elemento cuyo comando se estaba
 enviando cuando se eliminó la campaña se registra a partir de ese comando, no como cancelado.
 

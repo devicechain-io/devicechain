@@ -171,8 +171,8 @@ o una obligatoria ausente se rechazan.
 
 Dos cosas que conviene saber:
 
-- Dejar el campo vacío **retira** el contrato. No es lo mismo que una lista vacía `[]`, que declara
-  que los activos de este tipo no llevan nada.
+- Dejar el campo vacío **borra el contrato del borrador**. No puedes publicar el campo en blanco.
+  Para indicar que los activos de este tipo no tienen propiedades, guarda y publica `[]`.
 - Guardar solo cambia el borrador. Los activos se validan contra la versión **publicada** hasta que
   vuelvas a publicar.
 

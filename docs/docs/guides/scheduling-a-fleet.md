@@ -59,10 +59,10 @@ codes a single command is refused with.
 | Field | Meaning |
 | --- | --- |
 | `token` | Unique within the tenant. |
-| `name` | Optional, at most 128 characters. |
+| `name` | Optional, at most 128 UTF-8 bytes. |
 | `trigger` | A JSON document, described below. |
 | `steps` | One to ten steps. A step is `COMMAND` with a `name`, an optional JSON `payload`, and `delaySeconds` from 0 to 86400 after the trigger. |
-| `groupToken` | The entity group to target, at most 128 characters. A dynamic group can select the devices of an area. |
+| `groupToken` | The entity group to target, at most 128 UTF-8 bytes after trimming leading and trailing whitespace. A dynamic group can select the devices of an area. |
 | `maxLatenessSeconds` | How late a planned command may still be sent, 1 to 86400. Default 900. |
 | `expiresInSeconds` | The time-to-live of each command, 1 to 604800, counted from when it is created. Default 3600. It is how long a command may wait for an unreachable device or a maintenance window, so it can outlast `maxLatenessSeconds`, which bounds when the scheduler sends, not when a device receives. Set it short if a late delivery is worse than none. |
 | `enabled` | Whether it starts on. Default true. |
@@ -185,8 +185,9 @@ once (an hourly campaign with a long lateness bound, after an outage), only the 
 the older ones are recorded as `SKIPPED` with the reason `SUPERSEDED`. A device gets one command,
 not one per missed hour.
 
-Switching a campaign off stops planning and sending. Switching it back on starts from that moment:
-whatever fell due while it was off is recorded as `SKIPPED` with the reason `DISABLED`, not sent.
+Switching a campaign off stops planning and sending. When you switch it back on, pending elements
+that fell due while it was off are marked `SKIPPED`. The reason is `MISSED` if the lateness limit
+has passed and `DISABLED` otherwise.
 Deleting a campaign cancels everything planned and not yet sent, as `SKIPPED` with the reason
 `CANCELLED`; commands already created are untouched, and an element whose command was being sent
 as the campaign was deleted is recorded from that command, not as cancelled.

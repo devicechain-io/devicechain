@@ -92,7 +92,7 @@ query { webhookSigningSecret(handle: "hooks/prod") { handle rotating } }
 
 ## 轮换密钥 {#rotating-a-secret}
 
-轮换不会丢失任何投递，因为在一段时间内两个密钥同时签名。
+在发送方开始用两个密钥签名之前，请让接收方继续接受旧密钥。
 
 1. **轮换。** 生成新密钥，只返回一次，并保留旧密钥。
 
@@ -106,11 +106,11 @@ query { webhookSigningSecret(handle: "hooks/prod") { handle rotating } }
    mutation { rotateWebhookSigningSecret(handle: "hooks/prod") { secret rotating } }
    ```
 
-   此后每次投递的 `webhook-signature` 中有**两个**条目，一个由新密钥签名，一个由旧密钥签名。持有任一密钥的接收方都会接受。
+   发送方获取两个密钥后，每次投递的 `webhook-signature` 中都有**两个**条目。接收方验证其中任意一个即可。
 
-2. **按自己的节奏将接收方迁移**到新密钥。能同时持有两个密钥的验证器会让这一步变得毫无波澜。
+2. **将接收方切换到新密钥。** 对于 `httpCall`，请等一分钟，让缓存刷新后再停止接受旧密钥。
 
-3. **结束轮换。** 旧密钥停止签名，投递恢复为一个条目。
+3. **结束轮换。** 发送方停止使用旧密钥后，每次投递就只带一个签名。对于 `httpCall`，这一步最多需要一分钟。
 
    ```graphql
    mutation { endNotificationChannelSigningRotation(token: "oncall-hook") { token signingRotationOpen } }

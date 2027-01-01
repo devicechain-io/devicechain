@@ -24,7 +24,7 @@ Each row is one refused event, newest first:
 | **What the platform said** | The platform's own wording, shortened to 512 bytes. |
 | **Also folded in** | How many further records of the same reason from the same device were counted on this row. See [flood bound](#flood-bound). |
 
-The rows are a report. They are **not a queue**: nothing is re-sent, and the original events are not stored in your tenant's data. Fix the cause and the device's next events are accepted.
+The report **never retries events automatically**. Fix the cause first. If your operator has enabled [failed-event replay](../user-guide/ingest-failures.md#replay) (Preview), choose **Preview** to check the events, then **Replay** to add eligible events to history once. Replaying an event never raises an alarm, sends a command or changes the last known state.
 
 ## Reasons and what to do {#reasons}
 

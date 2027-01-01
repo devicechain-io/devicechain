@@ -254,7 +254,7 @@ curl -i -X POST "https://<host>/api/integrations/<tenant>/ttn-eu1/uplink-message
   }'
 ```
 
-`202 Accepted` 表示请求已被读取且令牌有效，并不表示已经存储了任何内容。接着在 DeviceChain 中查看：
+`202 Accepted` 表示令牌通过了身份验证。高负载时，服务可能在读取请求正文之前就返回该状态。你可以在 DeviceChain 中检查读数是否已保存：
 
 - 设备页面显示读数：`temperature` 21.5、`humidity` 45、`battery` 3300 和 `door` 1。
 - 集成页面在请求认证失败时显示 **Rejected token**（令牌被拒绝），显示没有可存储内容的上行的**未解码**计数，并在 **Unregistered devices seen** 中列出范围内没有任何设备持有的标识符。
