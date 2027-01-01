@@ -57,7 +57,7 @@ An LwM2M client registers over CoAP on DTLS, **UDP 5684**, presenting a pre-shar
 ./leshan-client-demo -u coaps://<lwm2m-host>:5684 -n sensor-001 -i <pskIdentity> -p <pskKeyHex>
 ```
 
-The platform then observes the device's sensor objects and stores each **SenML-JSON** notification as measurements. It does not store other sensor formats. An LwM2M 1.0-only client cannot send SenML-JSON, so it registers and takes commands but stores no measurements. See [LwM2M](../concepts/lwm2m.md) for presence, writes and what is not supported.
+The platform observes sensor instances and accepts named, finite numeric readings from SenML-JSON by default. For a TLV-only temperature sensor, an operator can [enable TLV telemetry (Preview)](../deployment/edge-services.md#lwm2m-10-only-clients) for its identity. Registration and commands can work even when a device refuses Observe. See [LwM2M](../concepts/lwm2m.md) for presence and commands.
 
 ## Sparkplug B {#sparkplug}
 

@@ -426,8 +426,10 @@ below is the only downlink coverage there is**, so run it rather than assuming t
 Validate against Eclipse **Leshan (pin the client to LwM2M 1.1)**: register a device, then a Read of
 a resource, a Write of a resource, an Execute, and the FOTA sequence above. Exercise the queue-mode
 path too: enqueue while the client is stopped, restart it, and check the command drains on the
-Register. A conformant 1.0-only client is served for presence and commands (Read sends no `Accept`,
-so it is not rejected), but its SenML telemetry Observe is 4.06'd until the TLV decode follow-up.
+Register. A 1.0-only client can accept commands and refuse the default SenML-JSON
+Observe with `4.06`. For Temperature telemetry, set `previewTelemetryFormat: "tlv"`
+(Preview) on its service identity. Device Info Reads decode text/plain and TLV independently
+of this setting. See [TLV temperature telemetry](README.md#tlv-temperature-telemetry-preview).
 
 ## Tuning
 

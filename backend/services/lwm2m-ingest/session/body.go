@@ -12,8 +12,8 @@ import (
 	"github.com/plgd-dev/go-coap/v3/udp/client"
 )
 
-// BodyLimit bounds one representation. Zero leaves the existing wire behavior
-// in place until the Preview rollout. 64 KiB allows 64 full 1024-byte blocks
+// BodyLimit bounds one representation. Zero preserves the default wire
+// behavior. 64 KiB allows 64 full 1024-byte blocks
 // for SenML batches, registration links and Device Info text/TLV.
 type BodyLimit int64
 
@@ -21,6 +21,14 @@ const (
 	MaxBodyBytes     BodyLimit = 64 << 10
 	PreviewBodyLimit BodyLimit = 0
 )
+
+// LimitFor selects the same byte budget before reassembly and before copying.
+func LimitFor(preview bool) BodyLimit {
+	if preview {
+		return MaxBodyBytes
+	}
+	return PreviewBodyLimit
+}
 
 // ErrBodyTooLarge distinguishes an oversized registration from a failed read.
 var ErrBodyTooLarge = errors.New("LwM2M body exceeds limit")
