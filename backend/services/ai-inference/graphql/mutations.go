@@ -159,27 +159,40 @@ func (r *SchemaResolver) InferSolutionCandidate(ctx context.Context, args struct
 // function token would be a client-settable entitlement surface, letting a caller shop across
 // functions for whichever one its tenant pointed at the most capable model.
 func (r *SchemaResolver) infer(ctx context.Context, function string, req InferenceRequestInput, maxOutputTokens int) (*InferenceResultResolver, error) {
-	if r.Inference == nil {
+	return r.inferWith(ctx, r.Inference, function, req, maxOutputTokens, nil)
+}
+
+// inferWith is infer over a named resolver: the assistant's carries its own provider connection.
+// admit, when given, is asked last, after every gate and before the provider, so a call that no
+// gate would let through costs nothing. Its error is served as it is.
+func (r *SchemaResolver) inferWith(ctx context.Context, res *inference.Resolver, function string, req InferenceRequestInput, maxOutputTokens int, admit func(context.Context) error) (*InferenceResultResolver, error) {
+	if res == nil {
 		return nil, fmt.Errorf("inference is not configured")
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return nil, fmt.Errorf("inference requires a tenant context")
 	}
-	if err := r.Inference.ValidatePrompt(req.systemPrompt(), req.Prompt); err != nil {
+	if err := res.ValidatePrompt(req.systemPrompt(), req.Prompt); err != nil {
 		return nil, err
 	}
 	// Every exit past this point records exactly one outcome, so the served + shed +
 	// denied counts reconcile against the requests that reached the cascade.
-	resolved, err := r.Inference.ResolveForFunction(ctx, tenant, function)
+	resolved, err := res.ResolveForFunction(ctx, tenant, function)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
 	}
+	if admit != nil {
+		if err := admit(ctx); err != nil {
+			r.Metrics.recordCall(outcomeFor(err))
+			return nil, err
+		}
+	}
 	// The usage receipt: an in-memory admission, written later off this path and counted as
 	// lost if it cannot be (usagereceipt.Batcher). It can never delay or fail the call.
 	r.Receipts.Admit(tenant, rand.Text())
-	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, req, maxOutputTokens)
+	result, err := runInference(ctx, res, r.Metrics, resolved, req, maxOutputTokens)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
