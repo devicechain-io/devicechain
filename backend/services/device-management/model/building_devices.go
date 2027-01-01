@@ -6,7 +6,6 @@ package model
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -91,67 +90,40 @@ func (api *Api) BuildingDevices(ctx context.Context, building string, tokens []s
 	}
 	at := time.Now()
 
-	type roomKey struct{ floor, space string }
 	type shownRoom struct {
 		number int
 		x, y   int64
 	}
 	shown := map[roomKey]shownRoom{}
 	var version string
-	var document []byte
+	var plan *buildingPlan
 	var devices []Device
 	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
-		var rooms []struct {
-			Version  int32
-			FloorKey string
-			ShownRoomOutline
-			OriginXMm, OriginYMm int64
+		if len(tokens) == 0 {
+			// Check access without loading a document for an empty request.
+			var space struct{ SpaceKey string }
+			return visibleBuildingSpaces(tx, building).Select("building_spaces.space_key").Take(&space).Error
 		}
-		if err := visibleBuildingSpaces(tx, building).Select(`building_spaces.version, building_spaces.floor_key, building_spaces.space_key,
-			building_spaces.origin_x_mm, building_spaces.origin_y_mm,
-			building_spaces.outline_mm AS outline,
-			DENSE_RANK() OVER (ORDER BY building_spaces.floor_order) AS floor`).
-			Order("floor, building_spaces.space_key").Find(&rooms).Error; err != nil {
+		rooms, published, err := visibleRooms(tx, building, true)
+		if err != nil {
 			return err
 		}
-		if len(rooms) == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		if len(tokens) == 0 {
-			return nil // No plan is read for a question about no device.
-		}
+		plan = published
 		outlines := make([]ShownRoomOutline, len(rooms))
 		for i, r := range rooms {
 			outlines[i] = r.ShownRoomOutline
 			shown[roomKey{r.FloorKey, r.SpaceKey}] = shownRoom{r.Floor, r.OriginXMm, r.OriginYMm}
 		}
-		var err error
 		if version, err = roomsVersion(tx.Statement.Context, rooms[0].Version, outlines); err != nil {
 			return err
 		}
-		// The matcher needs every floor. The document is reached through a visible room
-		// and stays in this function.
-		var plans []struct{ Document []byte }
-		if err := visibleBuildingSpaces(tx, building).
-			Joins(`JOIN building_versions v ON v.tenant_id = b.tenant_id AND v.building_id = b.id AND v.version = b.published_version`).
-			Select("v.document").Limit(1).Find(&plans).Error; err != nil {
-			return err
-		}
-		if len(plans) == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		document = plans[0].Document
 		return rdb.FindByKeys(tx.Select("devices.id", "devices.token").Order("devices.token"), &devices, "token", tokens)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if document == nil {
+	if plan == nil {
 		return nil, nil
-	}
-	plan, _, err := readBuildingDocument(document, true)
-	if err != nil {
-		return nil, fmt.Errorf("published plan: %v", err) // Not wrapped: its cause can name a hidden room.
 	}
 	matcher := plan.prepareMatcher()
 	_, limited := auth.ScopeFromContext(ctx)

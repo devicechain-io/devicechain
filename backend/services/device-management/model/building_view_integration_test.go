@@ -76,3 +76,43 @@ func TestBuildingDevicesPostgres(t *testing.T) {
 	checkOverlayCustomers(t, f)
 	checkOverlayAccess(t, f)
 }
+
+// postgresView runs the full migration chain, including the first room sweep,
+// before the old publisher replaces the active rows.
+func TestBuildingViewLatePublishPostgres(t *testing.T) {
+	checkLatePublish(t, postgresView(t))
+}
+
+func TestBuildingDevicesLatePublishPostgres(t *testing.T) {
+	checkLatePositions(t, seedOverlay(t, postgresView(t)))
+}
+
+// A second pod commits a replacement after the scoped room query but before
+// the fallback can fetch the version. Never combine old rights with a new plan.
+func TestBuildingViewOverlapSnapshotPostgres(t *testing.T) {
+	f := postgresView(t)
+	ctx := f.db.Statement.Context
+	want := f.read(t, f.member)
+	require.NoError(t, f.db.Exec("UPDATE building_spaces SET outline_mm = NULL WHERE building_id = ?", f.b.ID).Error)
+	b, err := f.api.BuildingByToken(ctx, f.b.Token)
+	require.NoError(t, err)
+	next, _, err := readBuildingDocument(b.Draft, true)
+	require.NoError(t, err)
+	next.Floors[1].Rooms[0].Area = nil
+	next.Floors[1].Rooms[0].Polygon = []planPoint{{1, 2}, {4, 2}, {4, 6}, {1, 6}}
+	stamp := storePlan(t, f.api, ctx, b, *next)
+
+	published := false
+	queries := f.api.RDB.Database.Callback().Query()
+	require.NoError(t, queries.After("gorm:query").Register("test:republish", func(tx *gorm.DB) {
+		if _, scoped := tx.Statement.Model.(*Area); scoped && !published && !tx.DryRun && tx.RowsAffected > 0 {
+			published = true
+			_, err := f.api.PublishBuilding(ctx, f.b.Token, stamp, b.PlacementEpoch, "editor")
+			require.NoError(t, err)
+		}
+	}))
+	t.Cleanup(func() { _ = queries.Remove("test:republish") })
+	require.Equal(t, want, f.read(t, f.member))
+	require.True(t, published)
+	f.miss(t, f.member, f.b.Token)
+}
