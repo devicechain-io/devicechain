@@ -464,7 +464,9 @@ func TestQueuedCommandSurvivesARestart(t *testing.T) {
 	r := newCmdRig(t, down, nil)
 	env := cmdEnvelope("cmd-1", "dev1", "n1", "")
 	r.send("dev1", env)
-	waitUntil(t, 10*time.Second, func() bool { return down.count() >= 1 })
+	// Also wait until the refused command is back in the queue. A stop before that leaves it marked as
+	// being handed over, which the next boot reports as unanswered instead of delivering it.
+	waitUntil(t, 10*time.Second, func() bool { return down.count() >= 1 && r.state("cmd-1") == stAccepted })
 
 	up := &fakeAdapter{}
 	r.restart(up, nil)
