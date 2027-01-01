@@ -7,6 +7,7 @@ import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import { transformAsync } from '@babel/core';
 import { babelOptimizerPlugin } from '@graphql-codegen/client-preset';
+import { readerFrameHeaders } from './frame-headers';
 
 // The frontend talks to the DeviceChain services over GraphQL. Each functional
 // area serves its own /graphql endpoint; the cluster ingress (deploy/helm
@@ -26,7 +27,7 @@ export default defineConfig(({ mode }) => {
   return {
     // Codegen's optimizer turns graphql(`...`) into direct document imports, so
     // production can discard the generated lookup maps and duplicate query text.
-    plugins: [react(), tailwindcss(), {
+    plugins: [react(), tailwindcss(), readerFrameHeaders, {
       name: 'graphql-document-imports',
       apply: 'build',
       enforce: 'pre',
@@ -55,6 +56,9 @@ export default defineConfig(({ mode }) => {
       // same name makes nginx answer a refresh or shared link with the immutable-cache 404 block.
       // Keep this in step with the `location /_app/` block in deploy/nginx.conf.
       assetsDir: '_app',
+      // The building file reader stays in files of its own, however small: inlined, it would be
+      // downloaded with the page that offers the import, before anyone chooses a file.
+      assetsInlineLimit: (file) => (/[\\/]routes[\\/]buildings[\\/]ifc[\\/]/.test(file) ? false : undefined),
     },
     // The console is a browser app, so its unit tests default to a DOM
     // environment: anything touching window/localStorage (the i18n config and
