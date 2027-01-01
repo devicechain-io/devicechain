@@ -32,6 +32,9 @@ module "nats" {
   service_users            = var.nats_service_users
   mqtt5_preview            = var.nats_mqtt5_preview
   mqtt_node_port           = var.nats_mqtt_node_port
+  mqtt_websocket           = var.nats_mqtt_websocket
+  mqtt_websocket_origin    = var.nats_mqtt_websocket_origin
+  traefik_namespace        = var.traefik_namespace
   mqtt_capable_users       = var.nats_mqtt_capable_users
   max_connections          = var.nats_max_connections
   max_payload              = var.nats_max_payload
