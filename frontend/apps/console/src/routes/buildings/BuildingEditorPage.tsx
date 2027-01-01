@@ -20,7 +20,8 @@ import { NotFoundState, PendingRecord } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { useToast } from '@/components/ui/toast';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { deleteBuilding, publishBuilding, readBuilding, readEditor, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
+import { deleteBuilding, publishBuilding, readBuilding, readEditor, refreshFrame, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
+import { readRuleRooms } from '@/lib/api/room-fences';
 import { useLeaveGuard } from '@/lib/hooks/use-leave-guard';
 import { useQuery } from '@/lib/hooks/use-query';
 import { quotedRecord, recordName } from '@/lib/record-name';
@@ -36,6 +37,7 @@ import { PlaceEquipment } from './PlaceEquipment';
 import { metresText } from './plan-device';
 import { PlanVersions } from './PlanVersions';
 import { isBlank } from './rings';
+import { RoomRules } from './RoomRules';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
@@ -119,11 +121,14 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [refused, setRefused] = useState<RefusedRoom | null>(null);
   /** What the server did not find the device of. */
   const [lost, setLost] = useState<Equipment | Pipe | null>(null);
+  /** The server said that rooms are not taken into rules here. */
+  const [roomsOff, setRoomsOff] = useState(false);
   const publishButton = useRef<HTMLButtonElement>(null);
   const latest = useRef(work);
   useEffect(() => { latest.current = work; }, [work]);
   const { building, plan } = work;
   const { token } = building;
+  const rules = useQuery(async () => (building.publishedVersion === null ? null : readRuleRooms(token, session)), [token, session, building.publishedVersion]);
   const several = plan.floors.length > 1;
   /** The server takes no plan like this one now. Its devices can still be placed: that does not write the plan. */
   const locked = plan.schemaVersion === 3 && !work.equipmentWrites ? 'equipmentOff' : plan.schemaVersion === 2 && !work.severalFloors ? 'floorsOff' : null;
@@ -141,6 +146,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   });
 
   const mayLook = mayReadPlaces(claims);
+  const mayChangeRules = hasAuthority(claims, 'location:read');
   const mayEquip = !!work.equipmentWrites && mayLook;
   const stored = newPicture ?? (hasPicture(floor) ? { ...floor.backdrop, token: floor.backdrop.pictureToken } : null);
   /** Goes up when the picture was stored again after it could not be loaded. */
@@ -283,6 +289,31 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       await settle(done, problem, placementEpoch);
     });
   };
+  async function moveDraft(building: Building, unsaved: 'publishChanged' | 'frameUnsaved'): Promise<PlanWork | undefined> {
+    if (isDirty(latest.current)) return void setFailed(t(unsaved));
+    setReplacing(true);
+    const taken = await run(async () => {
+      const { done, problem } = { done: undefined, ...await refreshFrame(building, session) };
+      if (!session.ownsSession()) return;
+      if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
+      const now = await reread(done);
+      if (!now) return;
+      if (problem && now.building.updatedAt === building.updatedAt) return setFailed(t(problem.is === 'unknown' ? 'write_unknown' : 'write_busy'));
+      // Refused, or someone saved over it before it was read back.
+      if (now.building.updatedAt !== done) return setConflict({ ...now, unpublished: unsaved === 'publishChanged' });
+      const next = { ...now, saved: now.plan };
+      // The publishing that goes on compares with it, perhaps before the page was drawn again.
+      latest.current = next;
+      setWork(next);
+      return next;
+    });
+    setReplacing(false);
+    return stay.current.signal.aborted ? undefined : taken || undefined;
+  }
+  /** Moves the draft to where its local frame is now. The room can be used only once the plan is live in the new place. */
+  async function takeFrameForRoom() {
+    if (await moveDraft(building, 'frameUnsaved')) setNote(t('framePublish'));
+  }
   /** Says what came of a publishing, from the building as it is afterwards. */
   async function settle(done: number | undefined, problem: WriteProblem | undefined, epoch: string) {
     if (!session.ownsSession()) return;
@@ -362,6 +393,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setNote(t('mineKept'));
   };
 
+  const roomRules = (floor: Floor | null) => <RoomRules building={token} session={session} plan={plan} floor={floor} rooms={rules} takesRooms={!!rules.data?.takesRooms && !roomsOff} mayUse={mayChangeRules} onOff={() => setRoomsOff(true)} onTakeFrame={() => void takeFrameForRoom()} onDone={setNote} />;
   const picker = several && <FloorPicker floors={byElevation(plan.floors)} value={floor.key} onChange={(key) => showFloor(plan.floors.find((of) => of.key === key)!)} />;
   if (deleted) return <Navigate to="/buildings" replace />;
   if (newer) return <PageShell title={building.name}><EmptyState description={t('newerPlan')} /></PageShell>;
@@ -422,6 +454,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {picker}
           {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
           <RoomTracer key={floor.key} {...paper} under={under} rooms={floor.rooms} refused={refused} outline={outline} onOutline={(outline) => begin({ outline })} onChange={(rooms) => change({ rooms })} />
+          {roomRules(floor)}
         </TabsContent>
         {mayEquip && (
           <TabsContent value="equipment">
@@ -434,6 +467,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {!mayLook ? <EmptyState description={t('placeNoRight')} />
             : building.publishedVersion === null ? <EmptyState description={t('publishFirst')} />
               : <PlaceDevices key={building.publishedVersion} start={floor.key} building={building} session={session} />}
+          {/* The plan cannot be changed here, but a room can still be given up. */}
+          {locked && roomRules(null)}
         </TabsContent>
         <TabsContent value="versions"><PlanVersions building={building} session={session} busy={busy || !!conflict} onTake={(version) => void takeVersion(version)} /></TabsContent>
       </Tabs>
