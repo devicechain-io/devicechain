@@ -33,21 +33,23 @@ DeviceChain 仓库的 [`examples/decoders`](https://github.com/devicechain-io/de
 ## 使用解码器 {#use}
 
 1. 在[设备配置文件](../user-guide/device-types-and-profiles.md)上，声明解码器 `metadata.json` 中列出的每个指标，键、类型和单位与其一致。只要解码器写入的某个指标尚未声明，保存就会被拒绝。
-2. 把解码器文档保存到配置文件的草稿上。Decoder 选项卡没有可粘贴整个文档的输入框，因此请用有设备编辑权限的令牌通过 [GraphQL](./payload-decoders.md#graphql) 发送：
+2. 打开配置文件的 **Decoder** 选项卡，选择**导入解码器**。粘贴 `decoder.json` 的内容，或选择该文件，然后选择**导入**。对话框会指出无法导入的内容，以及配置文件尚未声明的指标。解码器会填入选项卡中的行和测试向量，并替换原有内容。选择**保存解码器**：在此之前不会存储任何内容。
 
-```bash
-# HOST, TOKEN (a tenant access token) and PROFILE (the device profile's token) are yours.
-jq -n --arg token "$PROFILE" \
-  --rawfile document examples/decoders/dragino-lht65n/decoder.json \
-  '{query: "mutation($token: String!, $document: String!) { setDeviceProfileDecoder(profileToken: $token, document: $document) { token } }",
-    variables: {token: $token, document: $document}}' |
-curl -sS "https://$HOST/api/device-management/graphql" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d @-
-```
+   如果要用脚本发送文档，请用有设备编辑权限的令牌通过 [GraphQL](./payload-decoders.md#graphql) 发送：
 
-3. 打开配置文件的 **Decoder** 选项卡。解码器会以可编辑的行显示，每个测试向量都会标明通过或失败。
+   ```bash
+   # HOST, TOKEN (a tenant access token) and PROFILE (the device profile's token) are yours.
+   jq -n --arg token "$PROFILE" \
+     --rawfile document examples/decoders/dragino-lht65n/decoder.json \
+     '{query: "mutation($token: String!, $document: String!) { setDeviceProfileDecoder(profileToken: $token, document: $document) { token } }",
+       variables: {token: $token, document: $document}}' |
+   curl -sS "https://$HOST/api/device-management/graphql" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d @-
+   ```
+
+3. 在 **Decoder** 选项卡中，解码器会以可编辑的行显示，每个测试向量都会标明通过或失败。
 4. 在 **Test**（测试）面板中选择 **Frame**（帧），粘贴你设备的一帧（十六进制或 base64），设置它的 `fPort` 后运行。不会存储任何内容。请把读数与设备应当上报的内容核对。
 5. **发布**配置文件。此后[入站集成](./inbound-integrations.md)的实时上行就会用它解码。
 
