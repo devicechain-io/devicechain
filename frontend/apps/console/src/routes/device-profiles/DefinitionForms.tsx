@@ -92,7 +92,7 @@ export function MetricDefinitionForm({
   profileToken: string;
   entity?: MetricDefinition;
   // Pre-fills a NEW calculated metric (the "Unlike its own past" preset); every field stays editable.
-  initial?: { metricKey: string; name: string; expression: string };
+  initial?: { metricKey: string; name: string; unit: string; expression: string };
   // `createdKey` is the key of a metric this save created, as the person left it.
   onDone: (message: string, createdKey?: string) => void;
 }) {
@@ -105,7 +105,7 @@ export function MetricDefinitionForm({
   const [token, setToken] = useState(entity?.token ?? '');
   const [name, setName] = useState(entity?.name ?? initial?.name ?? '');
   const [dataType, setDataType] = useState(entity?.dataType ?? 'DOUBLE');
-  const [unit, setUnit] = useState(entity?.unit ?? '');
+  const [unit, setUnit] = useState(entity?.unit ?? initial?.unit ?? '');
   const [minValue, setMinValue] = useState(entity?.minValue?.toString() ?? '');
   const [maxValue, setMaxValue] = useState(entity?.maxValue?.toString() ?? '');
   const [description, setDescription] = useState(entity?.description ?? '');

@@ -155,7 +155,7 @@ describe('the two steps', () => {
     fireEvent.click(button('Create metric'));
     expect((await screen.findByTestId('unusual-saved')).textContent).toContain('temp_far is saved');
     expect(sent.metric).toHaveLength(1);
-    expect(sent.metric[0]).toMatchObject({ metricKey: 'temp_far', dataType: 'DOUBLE' });
+    expect(sent.metric[0]).toMatchObject({ metricKey: 'temp_far', dataType: 'DOUBLE', unit: 'C' });
     expect(sent.rule).toHaveLength(0);
     await waitFor(() => expect(button('Create detection rule').disabled).toBe(false));
     fireEvent.click(button('Create detection rule'));
@@ -176,6 +176,7 @@ describe('the two steps', () => {
     fireEvent.click(button('Create detection rule'));
     expect(await screen.findByText(/the broker is away/)).toBeTruthy();
     expect(done).not.toHaveBeenCalled();
+    expect(await screen.findByText(/The rule was not saved\. The calculated metric temp_gap is saved/)).toBeTruthy();
     expect(screen.getByTestId('unusual-saved').textContent).toContain('temp_gap is saved');
     expect(screen.getByTestId('unusual-saved').textContent).toContain('The rule is not saved until you create it');
     // And the person goes on from there.

@@ -619,6 +619,7 @@
   "unusualBack": "返回",
   "unusualMetricName": "{{metric}}：与均值的差值",
   "unusualRuleName": "{{metric}} 读数异常",
+  "unusualRuleFailed": "规则未保存。计算指标 {{key}} 已保存，你可以重试。",
   "unusualStepMetricTitle": "第 1 步（共 2 步）：差值指标",
   "unusualStepMetric": "检查计算指标并创建它。目前尚未保存任何内容。",
   "unusualStepRuleTitle": "第 2 步（共 2 步）：规则",

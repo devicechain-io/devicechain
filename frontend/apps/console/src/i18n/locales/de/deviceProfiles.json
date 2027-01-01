@@ -619,6 +619,7 @@
   "unusualBack": "Zurück",
   "unusualMetricName": "{{metric}}: Abstand zum Mittelwert",
   "unusualRuleName": "Ungewöhnlicher Messwert von {{metric}}",
+  "unusualRuleFailed": "Die Regel wurde nicht gespeichert. Die berechnete Metrik {{key}} ist gespeichert, Sie können es also erneut versuchen.",
   "unusualStepMetricTitle": "Schritt 1 von 2: die Abstandsmetrik",
   "unusualStepMetric": "Prüfen Sie die berechnete Metrik und legen Sie sie an. Noch ist nichts gespeichert.",
   "unusualStepRuleTitle": "Schritt 2 von 2: die Regel",

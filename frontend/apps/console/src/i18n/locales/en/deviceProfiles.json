@@ -619,6 +619,7 @@
   "unusualBack": "Back",
   "unusualMetricName": "{{metric}}: distance from average",
   "unusualRuleName": "Unusual {{metric}} reading",
+  "unusualRuleFailed": "The rule was not saved. The calculated metric {{key}} is saved, so you can try again.",
   "unusualStepMetricTitle": "Step 1 of 2: the distance metric",
   "unusualStepMetric": "Check the calculated metric and create it. Nothing is saved yet.",
   "unusualStepRuleTitle": "Step 2 of 2: the rule",

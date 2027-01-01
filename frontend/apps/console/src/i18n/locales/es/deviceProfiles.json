@@ -619,6 +619,7 @@
   "unusualBack": "Atrás",
   "unusualMetricName": "{{metric}}: distancia a la media",
   "unusualRuleName": "Lectura inusual de {{metric}}",
+  "unusualRuleFailed": "La regla no se ha guardado. La métrica calculada {{key}} sí está guardada, así que puedes intentarlo de nuevo.",
   "unusualStepMetricTitle": "Paso 1 de 2: la métrica de distancia",
   "unusualStepMetric": "Revisa la métrica calculada y créala. Todavía no se ha guardado nada.",
   "unusualStepRuleTitle": "Paso 2 de 2: la regla",

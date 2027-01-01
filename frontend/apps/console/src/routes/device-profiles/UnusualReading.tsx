@@ -33,7 +33,7 @@ interface Plan {
   distance: number;
   // The distance metric: saved already, or still to be created with this pre-fill.
   metricKey: string;
-  draft: { metricKey: string; name: string; expression: string } | null;
+  draft: { metricKey: string; name: string; unit: string; expression: string } | null;
   // Saved in this drawer, so the rule step can say so.
   created: boolean;
 }
@@ -42,6 +42,7 @@ type Choice = 'saved' | 'new';
 type Step = 'setup' | 'metric' | 'rule';
 // Named outside the JSX so the literal-string lint reads them as data.
 const STEP: Record<Step, Step> = { setup: 'setup', metric: 'metric', rule: 'rule' };
+const TOAST_ERROR = 'error';
 
 export function UnusualReading({ profileToken, onDone }: { profileToken: string; onDone: (message: string) => void }) {
   const { t } = useTranslation('deviceProfiles');
@@ -103,6 +104,8 @@ export function UnusualReading({ profileToken, onDone }: { profileToken: string;
           profileToken={profileToken}
           profileMetrics={(defs.current ?? []).map((m) => ({ key: m.metricKey, dataType: m.dataType }))}
           initialDefinition={definition}
+          // The form's own message is at its top, out of sight from the Create button.
+          onSaveError={() => toast(t('unusualRuleFailed', { key: plan.metricKey }), TOAST_ERROR)}
           onDone={onDone}
         />
       )}
@@ -163,6 +166,8 @@ function Setup({
     const draft = {
       metricKey: key,
       name: t('unusualMetricName', { metric: source }),
+      // A distance is in the units of what it is measured from.
+      unit: metric.unit ?? '',
       expression: distanceExpression(source, metric.dataType, length),
     };
     onContinue({ source, distance, metricKey: key, draft, created: false });

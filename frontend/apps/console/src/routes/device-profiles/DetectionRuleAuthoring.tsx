@@ -230,6 +230,8 @@ function PresetPicker({
           <Button
             size="sm"
             variant={unusualActive ? 'default' : 'outline'}
+            // The longest name of the row: it wraps rather than run out of its button on a phone.
+            className="h-auto min-h-9 whitespace-normal py-1.5"
             data-shot="rule-preset"
             data-shot-preset={UNUSUAL_PRESET}
             onClick={onPickUnusual}

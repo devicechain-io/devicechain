@@ -342,6 +342,7 @@ export function DetectionRuleForm({
   initialWarnings,
   authoredVia = 'FORM',
   onDone,
+  onSaveError,
 }: {
   profileToken: string;
   // The profile's metrics with their data types, sent with the inline check so a rule that names a
@@ -360,6 +361,8 @@ export function DetectionRuleForm({
   // Keep the Describe origin through human review and edits before the first save.
   authoredVia?: 'FORM' | 'DESCRIBE';
   onDone: (message: string) => void;
+  // Told when creating or updating the rule failed, for a caller that has more to say about it.
+  onSaveError?: () => void;
 }) {
   // A number box holding text that is not a number reads as blank, which would clear the
   // setting. This editor has no form to refuse the submit, so Save waits until it is fixed.
@@ -764,6 +767,7 @@ export function DetectionRuleForm({
       // Mid-upgrade, an older server cannot record that a rule was drafted with Describe, and
       // the rule is not saved without that mark: say when it can be, not that it failed.
       setFormError(err instanceof RuleDoorUnavailableError ? t('ruleDescribeSaveAfterUpgrade') : errMessage(err));
+      onSaveError?.();
     } finally {
       setBusy(false);
     }
