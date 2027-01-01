@@ -1,0 +1,44 @@
+{
+  "vendor": "Browan",
+  "model": "TBMS100",
+  "kind": "Motion and occupancy",
+  "fPort": 102,
+  "metrics": [
+    {
+      "key": "occupied",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "temperature",
+      "type": "INT",
+      "unit": "Cel"
+    },
+    {
+      "key": "minutes_since_event",
+      "type": "INT",
+      "unit": "min"
+    },
+    {
+      "key": "event_count",
+      "type": "INT"
+    }
+  ],
+  "datasheet": {
+    "title": "Browan Motion Sensor (PIR) Reference Manual, section 4 Messages",
+    "url": "https://cdn.shopify.com/s/files/1/0447/5633/6807/files/RM_Motion_Sensor_PIR__20200506_BQW_02_0006.pdf"
+  },
+  "notes": [
+    "This is a presence sensor, not a people counter: event_count counts triggers, not people.",
+    "Time and count are little-endian. The count restarts when the sensor is power-cycled."
+  ],
+  "vectors": {
+    "occupied": "built",
+    "free and freezing": "built",
+    "another port": "built"
+  }
+}
