@@ -284,6 +284,8 @@ READERS = [
         "deploy/opentofu/modules/nats/main.tf",
     ], [], "messaging/rebalanceable_streams_test.go:32, dedup_window_test.go:443"),
     ("backend/core", "semantic", ["NOTICE"], [], "semantic/semantic_test.go:487"),
+    # examples_test.go runs every ready decoder in examples/decoders through this engine.
+    ("backend/core", "payloaddecode", ["examples/decoders/**"], [], "payloaddecode/examples_test.go"),
     # core/core: the production-hardening page (hardening_docs_test.go:19); functionalareas*.go
     # name ".." only in a comment about os.ReadDir.
     ("backend/core", "core", ["docs/docs/deployment/production-hardening.md"], [], "core/hardening_docs_test.go:19"),
