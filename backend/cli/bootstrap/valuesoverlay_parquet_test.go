@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-func TestParquetOverlay(t *testing.T) {
-	t.Parallel()
+func parquetExportState(t *testing.T) *State {
+	t.Helper()
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "export.yaml", `
 functionalAreas:
   event-management:
@@ -23,7 +23,21 @@ functionalAreas:
 	}
 	st := compactState(false)
 	st.ValuesOverlay = overlay
-	manifest := renderFor(t, st)
+	return st
+}
+
+func TestReplayParquetChartProjection(t *testing.T) {
+	st := parquetExportState(t)
+	d := renderedDeployment(t, renderFor(t, st), "event-management")
+	canonical := instanceConfigSecretName(st.Instance)
+	if name, problem := instanceConfigProjection(d.Name, canonical, d.Spec.Template.Spec); problem != "" || name != canonical {
+		t.Fatalf("export projection: got Secret %q, want %q, problem %q", name, canonical, problem)
+	}
+}
+
+func TestParquetOverlay(t *testing.T) {
+	t.Parallel()
+	manifest := renderFor(t, parquetExportState(t))
 	for name, value := range map[string]string{
 		"DC_PARQUET_EXPORT":       "true",
 		"DC_PARQUET_EXPORT_HOSTS": "storage.example,storage.example:9443",
