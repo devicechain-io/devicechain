@@ -32,17 +32,6 @@ var (
 	ErrIneligible = errors.New("alarm owner unavailable")
 )
 
-func Enabled(getenv func(string) string) (bool, error) {
-	switch getenv("DC_ALARM_OWNERS_PREVIEW") {
-	case "", "false":
-		return false, nil
-	case "true":
-		return true, nil
-	default:
-		return false, errors.New("DC_ALARM_OWNERS_PREVIEW must be true or false")
-	}
-}
-
 type Client struct {
 	url  string
 	http *http.Client
@@ -93,17 +82,26 @@ func MembershipID(ctx context.Context, ref string) (int64, error) {
 	return int64(id), nil
 }
 
-// Only an explicit, data-free authorization refusal is definitive. Every other
-// upstream failure (including an old schema) leaves membership unknown.
-func (c *Client) query(ctx context.Context, doc string, vars, out any) error {
+// CallerToken checks local eligibility before any assignment or directory read.
+func CallerToken(ctx context.Context) (string, error) {
 	caller, ok := auth.ClaimsFromContext(ctx)
 	token, present := auth.BearerFromContext(ctx)
 	tenant, hasTenant := core.TenantFromContext(ctx)
-	if !ok || !present || strings.TrimSpace(token) == "" || caller.TokenType != auth.TokenTypeAccess ||
+	if !ok || !present || strings.TrimSpace(token) == "" || !auth.IsAlarmOwnerSession(caller) ||
 		!hasTenant || caller.Tenant != tenant || core.IsSystemContext(ctx) {
-		return auth.ErrForbidden
+		return "", auth.ErrForbidden
 	}
 	if err := auth.Authorize(ctx, auth.AlarmRead); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// Only an explicit, data-free authorization refusal is definitive. Every other
+// upstream failure (including an old schema) leaves membership unknown.
+func (c *Client) query(ctx context.Context, doc string, vars, out any) error {
+	token, err := CallerToken(ctx)
+	if err != nil {
 		return err
 	}
 	body, err := json.Marshal(map[string]any{"query": doc, "variables": vars})
@@ -253,8 +251,16 @@ func (c *Client) Directory(ctx context.Context, refs []string) (Session, []Membe
 		s, err := c.Session(ctx)
 		return s, nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	var s Session
 	rows, err := c.members(ctx, refs, &s)
+	if errors.Is(err, auth.ErrForbidden) {
+		// Live member:read may have been revoked. Recheck alarm access alone.
+		s, err = c.Session(ctx)
+		s.CanReadMembers = false
+		return s, nil, err
+	}
 	if err != nil {
 		return Session{}, nil, err
 	}
@@ -262,7 +268,8 @@ func (c *Client) Directory(ctx context.Context, refs []string) (Session, []Membe
 }
 
 func (c *Client) members(ctx context.Context, refs []string, session *Session) ([]Member, error) {
-	if len(refs) > rdb.MaxLookupKeys {
+	// Directory receives the owners of an already bounded bulk result.
+	if session == nil && len(refs) > rdb.MaxLookupKeys {
 		return nil, limit.Exceeded("references", len(refs), rdb.MaxLookupKeys)
 	}
 	for _, ref := range refs {

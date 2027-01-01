@@ -84,7 +84,7 @@ func (r *SchemaResolver) SetAlarmOwner(ctx context.Context, args struct {
 type assignmentHistory struct {
 	page  *model.AlarmAssignmentHistoryPage
 	ctx   context.Context
-	names map[string]*string
+	names map[string]*string // nil unless the caller may read membership references
 }
 
 func (p *assignmentHistory) EndCursor() *string { return p.page.EndCursor }
@@ -103,7 +103,7 @@ type assignmentChange struct {
 }
 
 func (p *assignmentHistory) ref(id *int64) *string {
-	if id == nil {
+	if id == nil || p.names == nil {
 		return nil
 	}
 	return new(ownerReference(p.ctx, *id))
@@ -119,10 +119,10 @@ func (p *assignmentHistory) name(ref *string) *string {
 func (r assignmentChange) CycleID() string        { return r.m.CycleID }
 func (r assignmentChange) Revision() string       { return strconv.FormatInt(r.m.Revision, 10) }
 func (r assignmentChange) ChangedAt() string      { return *util.FormatTime(r.m.ChangedAt) }
-func (r assignmentChange) Actor() string          { return *r.p.ref(&r.m.ActorMembershipID) }
+func (r assignmentChange) Actor() *string         { return r.p.ref(&r.m.ActorMembershipID) }
 func (r assignmentChange) PreviousOwner() *string { return r.p.ref(r.m.PreviousMembershipID) }
 func (r assignmentChange) NewOwner() *string      { return r.p.ref(r.m.NewMembershipID) }
-func (r assignmentChange) ActorName() *string     { return r.p.names[r.Actor()] }
+func (r assignmentChange) ActorName() *string     { return r.p.name(r.Actor()) }
 func (r assignmentChange) PreviousOwnerName() *string {
 	return r.p.name(r.PreviousOwner())
 }
@@ -151,18 +151,18 @@ func (r *SchemaResolver) AlarmAssignmentHistory(ctx context.Context, args struct
 	if err != nil {
 		return nil, err
 	}
-	h := &assignmentHistory{page: page, ctx: ctx, names: make(map[string]*string)}
+	h := &assignmentHistory{page: page, ctx: ctx}
 	if s.CanReadMembers {
+		h.names = make(map[string]*string)
 		var refs []string
 		for _, c := range h.Results() {
-			refs = append(refs, c.Actor())
-			for _, ref := range []*string{c.PreviousOwner(), c.NewOwner()} {
+			for _, ref := range []*string{c.Actor(), c.PreviousOwner(), c.NewOwner()} {
 				if ref != nil {
 					refs = append(refs, *ref)
 				}
 			}
 		}
-		members, _ := r.AlarmOwners.Members(ctx, refs)
+		members, _ := r.AlarmOwners.Members(ctx, uniqueOwnerReferences(refs))
 		for _, m := range members {
 			if m.Available {
 				h.names[m.Reference] = &m.DisplayName

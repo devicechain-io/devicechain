@@ -27,11 +27,12 @@ type ownerWire struct {
 	root           *SchemaResolver
 	api            *model.Api
 	calls, queries atomic.Int32
+	refs           atomic.Int32
 }
 
 func ownerSetup(t *testing.T, members, online, location bool) *ownerWire {
 	ctx, _, api := dispositionWireCtx(t, auth.AlarmRead)
-	ctx = auth.WithBearer(auth.WithClaims(ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}}), "reader")
+	ctx = auth.WithBearer(auth.WithClaims(ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeAccess, Username: "reader", SessionID: "login", Authorities: []string{"*"}}), "reader")
 	f := &ownerWire{ctx: ctx, api: api}
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&model.AlarmAssignmentChange{}))
@@ -60,6 +61,11 @@ func ownerSetup(t *testing.T, members, online, location bool) *ownerWire {
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
 			t.Error("invalid request")
+		}
+		f.refs.Add(int32(len(req.Variables.References)))
+		if !members && strings.Contains(req.Query, "alarmOwnerMembers") {
+			fmt.Fprint(w, `{"data":null,"errors":[{"extensions":{"code":"FORBIDDEN"}}]}`)
+			return
 		}
 		reference := "acme:1"
 		if r.Header.Get("Authorization") == "Bearer foreign" {
@@ -109,6 +115,7 @@ func TestAlarmOwnerPage(t *testing.T) {
 	require.Contains(t, data, `"state":"NOBODY"`)
 	require.EqualValues(t, 1, f.queries.Load())
 	require.EqualValues(t, 1, f.calls.Load())
+	require.EqualValues(t, 1, f.refs.Load())
 }
 
 func TestAlarmOwnerPreviewOff(t *testing.T) {
@@ -146,7 +153,9 @@ func TestAlarmOwnerPrivacy(t *testing.T) {
 	resp = s.Exec(f.ctx, ownerList, "", nil)
 	require.Empty(t, resp.Errors)
 	require.Contains(t, string(resp.Data), `"owner":null,"ownerName":null,"mine":true`)
-	require.Contains(t, string(s.Exec(f.ctx, ownerHistory, "", nil).Data), `"actor":"acme:1","actorName":null`)
+	history := s.Exec(f.ctx, ownerHistory, "", nil)
+	require.Empty(t, history.Errors)
+	require.Contains(t, string(history.Data), `"actor":null,"actorName":null,"previousOwner":null,"newOwner":null,"newOwnerName":null,"revision":"1"`)
 	require.NotEmpty(t, s.Exec(f.ctx, strings.Replace(ownerMine, "mine:true", `member:"acme:1"`, 1), "", nil).Errors)
 	for _, claims := range []*auth.Claims{
 		{Tenant: "acme", TokenType: auth.TokenTypeAccess, ScopeAnchors: []string{"customer:c"}},
@@ -175,7 +184,7 @@ func TestAlarmOwnerTarget(t *testing.T) {
 	require.Contains(t, string(resp.Data), `"previousOwner":"acme:2","newOwner":null,"newOwnerName":null,"revision":"2"`)
 	require.Contains(t, string(resp.Data), `"hasMore":true`)
 	ctx := core.WithTenant(auth.WithBearer(f.ctx, "foreign"), "foreign")
-	ctx = auth.WithClaims(ctx, &auth.Claims{Tenant: "foreign", TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}})
+	ctx = auth.WithClaims(ctx, &auth.Claims{Tenant: "foreign", TokenType: auth.TokenTypeAccess, Username: "reader", SessionID: "login", Authorities: []string{"*"}})
 	for _, query := range []string{ownerHistory, ownerWrite, ownerList} {
 		hidden := s.Exec(ctx, query, "", nil)
 		missing := s.Exec(ctx, strings.ReplaceAll(query, "alarm-01", "absent"), "", nil)
@@ -218,4 +227,88 @@ func TestAlarmOwnerFilters(t *testing.T) {
 	}
 	ctx := auth.WithClaims(f.ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeAccess, Authorities: []string{string(auth.AlarmRead)}})
 	require.NotEmpty(t, s.Exec(ctx, ownerWrite, "", nil).Errors)
+}
+
+func TestAlarmHistoryHandoff(t *testing.T) {
+	for _, allowed := range []bool{false, true} {
+		f := ownerSetup(t, allowed, true, true)
+		require.NoError(t, f.api.RDB.DB(f.ctx).Create(&model.AlarmAssignmentChange{
+			CycleID: "alarm-01", Revision: 2, ActorMembershipID: 1,
+			PreviousMembershipID: new(int64(2)), NewMembershipID: new(int64(1)),
+		}).Error)
+		s := gql.MustParseSchema(SchemaContent, f.root)
+		resp := s.Exec(f.ctx, ownerHistory, "", nil)
+		require.Empty(t, resp.Errors)
+		if allowed {
+			require.Contains(t, string(resp.Data), `"actor":"acme:1","actorName":"Lee","previousOwner":"acme:2","newOwner":"acme:1","newOwnerName":"Lee"`)
+			require.EqualValues(t, 2, f.refs.Load())
+		} else {
+			require.Contains(t, string(resp.Data), `"actor":null,"actorName":null,"previousOwner":null,"newOwner":null,"newOwnerName":null,"revision":"2"`)
+			require.Zero(t, f.refs.Load())
+		}
+	}
+}
+
+func TestAlarmAssignmentPersonOnly(t *testing.T) {
+	f := ownerSetup(t, true, false, false)
+	s := gql.MustParseSchema(SchemaContent, f.root)
+	for name, change := range map[string]func(*auth.Claims){
+		"account": func(c *auth.Claims) { c.Username = auth.ServiceAccountSubjectPrefix + "sa" },
+		"subject": func(c *auth.Claims) { c.Subject = auth.ServiceAccountSubjectPrefix + "sa" },
+		"agent":   func(c *auth.Claims) { c.ClientId = "client" },
+		"service": func(c *auth.Claims) { c.TokenType = auth.TokenTypeService },
+		"admin":   func(c *auth.Claims) { c.ActingAsSuperuser = true },
+		"no user": func(c *auth.Claims) { c.Username = "" },
+		"no sid":  func(c *auth.Claims) { c.SessionID = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			valid, _ := auth.ClaimsFromContext(f.ctx)
+			claims := *valid
+			change(&claims)
+			ctx := auth.WithClaims(f.ctx, &claims)
+			resp := s.Exec(ctx, ownerList, "", nil)
+			require.Empty(t, resp.Errors)
+			require.Equal(t, 3, strings.Count(string(resp.Data), `"assignment":null`))
+			require.Zero(t, f.queries.Swap(0))
+			require.Zero(t, f.calls.Swap(0))
+			_, err := f.root.AlarmOwners.Session(ctx)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.Zero(t, f.calls.Load())
+		})
+	}
+}
+
+func TestBulkAlarmAssignments(t *testing.T) {
+	f := ownerSetup(t, true, true, true)
+	db := f.api.RDB.DB(f.ctx)
+	alarms := make([]model.Alarm, 1001)
+	for i := range alarms {
+		a := &alarms[i]
+		a.Token = fmt.Sprintf("bulk-%d", i)
+		a.AlarmKey = a.Token
+		a.State = string(model.AlarmStateActive)
+	}
+	require.NoError(t, db.CreateInBatches(&alarms, 50).Error)
+	require.NoError(t, db.Exec("INSERT INTO alarm_cycle_owners SELECT tenant_id,id,id,token FROM alarms WHERE id > 3").Error)
+	require.NoError(t, db.Exec("INSERT INTO alarm_assignment_changes (tenant_id,cycle_id,revision,new_membership_id) SELECT tenant_id,current_cycle_id,1,alarm_id FROM alarm_cycle_owners WHERE alarm_id > 3").Error)
+	bulk := BulkAcknowledgeAlarmsResultResolver{M: model.BulkAcknowledgeResult{Acknowledged: alarms}, S: f.root, C: f.ctx}
+	for _, alarm := range bulk.Acknowledged() {
+		a, err := alarm.Assignment(f.ctx)
+		require.NoError(t, err)
+		require.NotNil(t, a)
+		require.Equal(t, alarm.M.Token, a.CycleID())
+		require.Equal(t, new("Lee"), a.OwnerName())
+	}
+	require.EqualValues(t, 2, f.queries.Load())
+	require.EqualValues(t, len(alarms), f.refs.Load())
+}
+
+func TestAlarmAssignmentMemberReadRevoked(t *testing.T) {
+	f := ownerSetup(t, false, true, true)
+	require.NoError(t, f.api.RDB.DB(f.ctx).Create(&model.AlarmAssignmentChange{CycleID: "alarm-01", Revision: 1, NewMembershipID: new(int64(1))}).Error)
+	s := gql.MustParseSchema(SchemaContent, f.root)
+	resp := s.Exec(f.ctx, ownerList, "", nil)
+	require.Empty(t, resp.Errors)
+	require.Contains(t, string(resp.Data), `"cycleId":"alarm-01","revision":"1","owner":null,"ownerName":null,"mine":true,"state":"ASSIGNED","availability":"UNKNOWN"`)
+	require.EqualValues(t, 2, f.calls.Load())
 }

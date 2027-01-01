@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	graphql "github.com/graph-gophers/graphql-go"
@@ -28,7 +29,7 @@ const emptyPage = `{"data":{"alarmOwnerCandidates":{"members":[],"hasMore":true}
 
 func caller() context.Context {
 	ctx := core.WithTenant(context.Background(), "acme")
-	return auth.WithClaims(ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}})
+	return auth.WithClaims(ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeAccess, Username: "reader", SessionID: "login", Authorities: []string{"*"}})
 }
 
 func directory(t *testing.T, reply string) (*Client, context.Context) {
@@ -63,6 +64,38 @@ func TestOriginalBearer(t *testing.T) {
 	require.ErrorIs(t, err, auth.ErrForbidden)
 	_, err = c.Session(auth.WithClaims(ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeService, Authorities: []string{"*"}}))
 	require.ErrorIs(t, err, auth.ErrForbidden)
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.ClientId = "agent"
+	_, err = c.Session(ctx)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestDirectoryMemberRefusal(t *testing.T) {
+	const denied = `{"data":null,"errors":[{"message":"alarmOwnerTarget","extensions":{"code":"FORBIDDEN"}}]}`
+	for _, live := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct{ Query string }
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				t.Error("invalid request")
+			}
+			if live && !strings.Contains(req.Query, "alarmOwnerMembers") {
+				fmt.Fprint(w, session)
+				return
+			}
+			fmt.Fprint(w, denied)
+		}))
+		t.Cleanup(server.Close)
+		ctx := auth.WithBearer(caller(), "original")
+		s, members, err := New(server.URL).Directory(ctx, []string{"acme:3"})
+		require.Nil(t, members)
+		if live {
+			require.NoError(t, err)
+			require.Equal(t, "acme:2", s.Reference)
+			require.False(t, s.CanReadMembers)
+		} else {
+			require.ErrorIs(t, err, auth.ErrForbidden)
+		}
+	}
 }
 
 func TestTenantBinding(t *testing.T) {
@@ -170,7 +203,7 @@ func TestDirectoryDeadline(t *testing.T) {
 func TestPreviewSwitch(t *testing.T) {
 	for _, value := range []string{"", "false", "true", "1", "TRUE"} {
 		t.Setenv("DC_ALARM_OWNERS_PREVIEW", value)
-		on, err := Enabled(os.Getenv)
+		on, err := config.AlarmOwnersPreviewEnabled(os.Getenv)
 		require.Equal(t, value == "true", on)
 		require.Equal(t, value == "1" || value == "TRUE", err != nil)
 	}

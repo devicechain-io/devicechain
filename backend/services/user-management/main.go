@@ -183,6 +183,10 @@ const envIdentityPassword = "DC_NATS_IDENTITY_PASSWORD"
 
 // Called after microservice has been initialized.
 func afterMicroserviceInitialized(ctx context.Context) error {
+	ownersEnabled, err := mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
+	if err != nil {
+		return err
+	}
 	ceilingMode, err := readServiceTokenCeilingMode()
 	if err != nil {
 		return err
@@ -467,7 +471,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	Microservice.MarkReady(IdentityManager.Validator())
 
 	parsed := gqlcore.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{
-		AlarmOwnersPreview: os.Getenv("DC_ALARM_OWNERS_PREVIEW") == "true",
+		AlarmOwnersPreview: ownersEnabled,
 	})
 	GraphQLManager = gqlcore.NewGraphQLManager(Microservice, core.NewNoOpLifecycleCallbacks(), parsed,
 		providers, Microservice.Readiness)

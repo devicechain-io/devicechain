@@ -40,6 +40,7 @@ How to choose:
 | bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
 | call the Kubernetes API from a service with a projected ServiceAccount token | `incluster.Open`, `incluster.Cluster.Do` | `backend/core/incluster` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
+| check whether a token could represent a signed-in alarm operator | `auth.IsAlarmOwnerSession` | `backend/core/auth` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | compare or store an email address, or match its domain | `emailaddr.Canonical`, `emailaddr.NormalizeDomain`, `emailaddr.Domain` | `backend/core/emailaddr` |
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
@@ -61,6 +62,7 @@ How to choose:
 | read a stored dashboard definition in Go | `boarddef.Parse`, `boarddef.Widget.Device`, `boarddef.Present` | `backend/core/boarddef` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
+| read the alarm owners Preview switch in either service | `config.AlarmOwnersPreviewEnabled` | `backend/core/config` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | register control writer logins and raise an owner's control writer floor | `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` | `backend/core/controljournal` |
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
@@ -89,6 +91,13 @@ How to choose:
 - **Not for:** writes to anything other than the Instance
 - **Tags:** dcctl, instance, compare and set, resourceVersion, retry on conflict
 
+### check whether a token could represent a signed-in alarm operator
+
+- **Use:** `auth.IsAlarmOwnerSession` (`backend/core/auth`)
+- **Replaces:** separate token, agent, service account, session and superuser checks in each service
+- **Example:** backend/services/user-management/identity/alarm_owners.go auth.IsAlarmOwnerSession(c)
+- **Not for:** proving live session standing or granting alarm access
+
 ### read a stored dashboard definition in Go
 
 - **Use:** `boarddef.Parse`, `boarddef.Widget.Device`, `boarddef.Present` (`backend/core/boarddef`)
@@ -112,6 +121,13 @@ How to choose:
 - **Example:** backend/services/command-delivery/processor/broker_handoff.go Reserve then Send with the prepared broker message
 - **Not for:** legacy SHADOW claims or independent reconciliation of an uncertain send
 - **Tags:** commands, dispatch, reservation, settlement, retry
+
+### read the alarm owners Preview switch in either service
+
+- **Use:** `config.AlarmOwnersPreviewEnabled` (`backend/core/config`)
+- **Replaces:** independent parsing of DC_ALARM_OWNERS_PREVIEW during startup
+- **Example:** backend/services/user-management/main.go mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
+- **Not for:** switches with different defaults or accepted values
 
 ### sign or verify exact activation evidence for a single purpose
 

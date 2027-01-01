@@ -668,7 +668,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
-	ownersEnabled, err := alarmowners.Enabled(os.Getenv)
+	ownersEnabled, err := mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
 	if err != nil {
 		return nil, nil, err
 	}

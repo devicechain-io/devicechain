@@ -7,12 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/alarmowners"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 type alarmSearchInput struct {
@@ -100,8 +103,13 @@ func ownerReference(ctx context.Context, id int64) string {
 	return fmt.Sprintf("%s:%d", tenant, id)
 }
 
+func uniqueOwnerReferences(refs []string) []string {
+	slices.Sort(refs)
+	return slices.Compact(refs)
+}
+
 func (r *AlarmResolver) Assignment(ctx context.Context) (*assignmentResolver, error) {
-	if r.S.AlarmOwners == nil || auth.Authorize(ctx, auth.AlarmRead) != nil {
+	if _, err := alarmowners.CallerToken(ctx); r.S.AlarmOwners == nil || err != nil {
 		return nil, nil
 	}
 	page := r.displayFields()
@@ -110,7 +118,12 @@ func (r *AlarmResolver) Assignment(ctx context.Context) (*assignmentResolver, er
 		for i, alarm := range page.alarms {
 			ids[i] = alarm.ID
 		}
-		rows, err := r.S.GetApi(ctx).AlarmAssignmentsFor(ctx, ids)
+		rows := make(map[uint]model.AlarmAssignment, len(ids))
+		err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+			part, err := r.S.GetApi(ctx).AlarmAssignmentsFor(ctx, batch)
+			maps.Copy(rows, part)
+			return err
+		})
 		if err != nil || len(rows) == 0 {
 			page.assignmentErr = err
 			return
@@ -121,7 +134,7 @@ func (r *AlarmResolver) Assignment(ctx context.Context) (*assignmentResolver, er
 				refs = append(refs, ownerReference(ctx, *row.MembershipID))
 			}
 		}
-		s, members, err := r.S.AlarmOwners.Directory(ctx, refs)
+		s, members, err := r.S.AlarmOwners.Directory(ctx, uniqueOwnerReferences(refs))
 		if errors.Is(err, auth.ErrForbidden) {
 			return
 		}

@@ -53,9 +53,7 @@ func (m *Manager) AlarmOwners(ctx context.Context, q AlarmOwnerQuery) (AlarmOwne
 	}
 	c, _ := auth.ClaimsFromContext(ctx)
 	tenant, ok := core.TenantFromContext(ctx)
-	if m.providerOnly || !ok || core.IsSystemContext(ctx) || c.Tenant != tenant || c.TokenType != auth.TokenTypeAccess ||
-		c.ActingAsSuperuser || auth.IsAgentOrigin(c) || c.Username == "" || c.SessionID == "" ||
-		strings.HasPrefix(c.Username, auth.ServiceAccountSubjectPrefix) || strings.HasPrefix(c.Subject, auth.ServiceAccountSubjectPrefix) {
+	if m.providerOnly || !ok || core.IsSystemContext(ctx) || c.Tenant != tenant || !auth.IsAlarmOwnerSession(c) {
 		return out, auth.ErrForbidden
 	}
 	if len(q.References) > rdb.MaxLookupKeys {

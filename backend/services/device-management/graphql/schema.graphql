@@ -2615,11 +2615,11 @@ type AlarmAssignmentChange {
     """Preview: may change in a minor release. Retained alarm cycle.""" cycleId: String!
     """Preview: may change in a minor release. Decimal revision after this change.""" revision: String!
     """Preview: may change in a minor release. Time of the change.""" changedAt: String!
-    """Preview: may change in a minor release. Membership reference of the operator.""" actor: String!
+    """Preview: may change in a minor release. Membership reference of the operator with member:read.""" actor: String
     """Preview: may change in a minor release. Current operator name with member:read.""" actorName: String
-    """Preview: may change in a minor release. Former membership reference before the change.""" previousOwner: String
+    """Preview: may change in a minor release. Former membership reference with member:read.""" previousOwner: String
     """Preview: may change in a minor release. Current name of the former owner with member:read.""" previousOwnerName: String
-    """Preview: may change in a minor release. Recipient membership reference, null on release.""" newOwner: String
+    """Preview: may change in a minor release. Recipient membership reference with member:read, null on release.""" newOwner: String
     """Preview: may change in a minor release. Current recipient name with member:read.""" newOwnerName: String
 }
 
