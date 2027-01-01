@@ -134,10 +134,10 @@ Chart 不再生成 Ingress 对象，`--ingress-controller nginx` 会被拒绝。
 
 ## 证书关卡 {#ingress-cutover-cert-gate}
 
-没有证书的 Gateway 会用控制器的默认证书响应 `https`，所以迁移会在四个时间点检查 Gateway 的证书。实例终止 TLS 且集群有 cert-manager 时适用这些检查；`--no-tls` 会跳过它们。Secret 由你自己提供的 Gateway（没有 cert-manager 签发者注解，也没有 `kubernetes.io/tls-acme: "true"`）无需等待，直接通过。
+没有证书的 Gateway 可能会用控制器的默认证书响应 `https`。使用 `--no-tls` 时没有要检查的 HTTPS 证书。如果你自行提供 Gateway 的 Secret（没有 cert-manager 签发者注解，也没有 `kubernetes.io/tls-acme: "true"`），`--drop-legacy-ingress` 会跳过等待 Certificate 的步骤。它仍会检查该 Secret 是否存在，以及 `tls.crt` 和 `tls.key` 是否都有内容。
 
 - **在迁移窗口内，** `dcctl upgrade` 会等待证书 30 秒，然后**给出警告并继续**。主机仍由 Ingress 对象提供，而且许多签发者只有在 DNS 指向 Traefik 之后才能签发 Gateway 的证书。
-- **`dcctl upgrade --drop-legacy-ingress`** 会在渲染或更改任何内容之前拒绝执行，除非 Gateway 的 cert-manager Certificate 处于 `Ready` 且由 Gateway 控制。实例还没有 Gateway 时它同样拒绝。请先迁移 DNS，让证书得以签发，用 `kubectl -n dci-<instance> get certificate` 查看，然后再运行该命令。
+- **`dcctl upgrade --drop-legacy-ingress`** 在缺少 Gateway 时会在渲染或更改任何内容之前停止。如果证书由 cert-manager 管理，Gateway 必须控制该 Certificate，且 Certificate 必须处于 `Ready` 状态。请先迁移 DNS，让证书得以签发，用 `kubectl -n dci-<instance> get certificate` 查看，然后再运行该命令。
 - **`dcctl install --remove-legacy-ingress`** 会检查集群上每个实例的 Gateway，并列出证书未 `Ready` 的实例。移除 `ingress-nginx` 不会改变这些实例的服务方式；这项检查是为了避免 Gateway 的证书问题在没有其他东西提供该主机之前一直无人察觉。
 - **让实例仅由 Gateway 提供服务的升级** 最多等待五分钟，失败时给出原因。失败时服务已经启动。
 

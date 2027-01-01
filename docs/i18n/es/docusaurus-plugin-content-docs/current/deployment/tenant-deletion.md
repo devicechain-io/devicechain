@@ -148,9 +148,9 @@ Las entradas conservadas se archivan bajo su eliminación. El campo
 filtro `tenant` de la consulta `auditEvents` de la API de administración para leer las entradas de
 esa eliminación en el diario administrativo.
 
-En la consola, abre **Admin → Auditoría** y usa el filtro de inquilino. Muestra cada eliminación
-completada como `<token> (eliminado el <fecha>)`, y al elegir una se ven las entradas conservadas de esa
-eliminación.
+En la consola, abre **Admin → Auditoría**. El filtro de inquilino carga la primera página con hasta
+1.000 eliminaciones completadas. Elige `<token> (eliminado el <fecha>)` para ver las entradas
+conservadas de esa eliminación.
 
 Si un identificador se reutilizó antes de la actualización, se rechazan los tokens de
 actualización emitidos en un segundo anterior a la creación del inquilino actual.
@@ -257,9 +257,9 @@ como error y la pasada termina bien. Por eso las [métricas de tareas
 programadas](./observability.md#maintenance-passes) que te dirían que el coordinador se ha parado
 siguen sanas todo el tiempo; responden a otra pregunta.
 
-`TenantPurgeStalled` responde a esta. Se dispara cuando la eliminación abierta más antigua lleva
-abierta más del doble de la retención de identificador configurada, bastante más allá del punto en
-que ya han transcurrido todas las esperas obligatorias. La consulta `tenantDeletions` de la API de
+`TenantPurgeStalled` se dispara cuando la eliminación abierta más antigua supera el doble del plazo
+configurado para retener el identificador y esa condición se mantiene durante 15 minutos.
+La consulta `tenantDeletions` de la API de
 administración indica entonces qué inquilino y qué sistema de almacenamiento siguen pendientes.
 Está paginada como las demás listas de la API de administración; para leer las eliminaciones
 abiertas:
@@ -482,16 +482,16 @@ terminado y, si no, por qué no?*, con:
 - una fila por sistema de almacenamiento que indica si ese sistema está limpio, si todavía retiene
   datos o si está reintentando tras un fallo.
 
-Esos tres estados de fila se mantienen separados a propósito. Los datos que aún se retienen no se
-liberarán hasta que alguien cambie algo, mientras que un fallo se resuelve por sí solo en el
-siguiente barrido.
+Cada barrido vuelve a intentar tanto los borrados aplazados como los fallidos. Los datos retenidos
+pueden desaparecer a medida que avanza la eliminación. Un fallo de almacenamiento puede persistir
+durante varios barridos.
 
 Algunos sistemas añaden una nota breve a una línea limpia, indicando lo que *decidieron no* revisar:
 por ejemplo, una base de datos de telemetría que no existe en esta instancia, o las cachés internas
 que una eliminación exime deliberadamente. Una nota es una aclaración sobre «limpio», no un problema
 sobre el que haya que actuar.
 
-Las eliminaciones completadas están en **Admin → Eliminaciones de inquilinos**, no en la página de un
+Las eliminaciones completadas están en **Admin → Inquilinos → Eliminaciones de inquilinos**, no en la página de un
 inquilino. Al completarse una eliminación se elimina el inquilino, así que una eliminación terminada
 ya no tiene página de inquilino donde aparecer. Esa lista, a nivel de instancia, es el registro
 duradero: el identificador, cuándo se solicitó, cuándo se completó, cuánto se borró y qué informó

@@ -162,7 +162,7 @@ error code on the sign-in page to check the client ID and redirect URI.
 
 After an upgrade, use only the new dcctl for the provider console.
 
-Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
+If you installed the provider with dcctl, use the dcctl release that matches the provider's currently installed version. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

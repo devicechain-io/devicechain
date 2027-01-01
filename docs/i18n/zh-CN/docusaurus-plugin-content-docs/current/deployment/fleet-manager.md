@@ -148,7 +148,7 @@ dcctl 会在写入前拒绝未知构建、降级和跳过次版本的升级。
 
 升级后，请仅使用新版 dcctl 管理提供商控制台。
 
-对于由 dcctl 发布的安装，使用对应的 v2.0 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。还需允许列出命名空间中的 BackendTLSPolicy 对象，并读取策略引用的签发方 CA ConfigMap。
+如果你用 dcctl 安装了提供商，请使用与提供商当前安装版本匹配的 dcctl。通过 Helm 安装的 v1.18 提供商请[继续使用 Helm](#rerun)。暂停自动化和其他写入操作。使用原计划、密钥托管文件和信任文件。配置了外部登录时，还要提供 `--external-ca` 和 `--external-pins`。允许删除归属已确认的 chart 资源和两条路由，并读取所有 Pod、ReplicaSet 和消息代理的 PVC。还需允许列出命名空间中的 BackendTLSPolicy 对象，并读取策略引用的签发方 CA ConfigMap。
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \
