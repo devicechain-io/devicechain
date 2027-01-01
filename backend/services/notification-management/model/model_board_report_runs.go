@@ -54,6 +54,8 @@ type BoardReportRun struct {
 	CreatedAt time.Time
 	rdb.TenantScoped
 	ReportID uint `gorm:"not null"`
+	// CSVPermission pins the owner's consent at planning. Older planners leave it NULL.
+	CSVPermission *string `gorm:"size:36" json:"-"`
 	// ScheduledFor is when the schedule fired, and the end of the period the report covers.
 	ScheduledFor time.Time `gorm:"not null"`
 	Status       string    `gorm:"not null;size:16"`

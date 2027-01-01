@@ -59,6 +59,12 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#SaveBoardReport": {
+		Probe:          "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol:         "saveBoardReport",
+		Why:            "ReportForm submits only the previous release's fields. TestBoardReportSaveOmitsCSV pins that fallback until the Console can handle older pods.",
+		OnlyInputField: "BoardReportSaveRequest.attachCsv",
+	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
 		Symbol: "packagesOffered",
@@ -584,6 +590,20 @@ func skewDocuments(t *testing.T, cur skewSchemas) (docs []skewDocument, unmatche
 		docs = append(docs, sd)
 	}
 	return docs, unmatched
+}
+
+// An older server refuses even attachCsv: false. Revisit the exemption when
+// the Console starts offering CSV, before sending the new field to any pod.
+func TestBoardReportSaveOmitsCSV(t *testing.T) {
+	for _, file := range []string{"routes/board-reports/ReportForm.tsx", "lib/api/board-reports.ts"} {
+		src, err := os.ReadFile(filepath.Join(repoRoot, "frontend/apps/console/src", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(src), "attachCsv") {
+			t.Errorf("%s uses attachCsv: replace the SaveBoardReport exemption with the rolling-upgrade handling", file)
+		}
+	}
 }
 
 func TestFrontendOperationsWorkAgainstThePreviousRelease(t *testing.T) {

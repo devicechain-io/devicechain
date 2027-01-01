@@ -55,6 +55,85 @@ func schedule7(t *testing.T) *scheduled {
 	return s
 }
 
+func (s *scheduled) saveCSV(attach bool, recipients ...string) *BoardReport {
+	s.Helper()
+	current, err := s.api.BoardReport(s.ana, "daily")
+	require.NoError(s, err)
+	edit := aReport("daily", recipients...)
+	edit.Cron = current.Cron
+	edit.ExpectedUpdatedAt = dcgraphql.FormatTime(current.UpdatedAt)
+	edit.AttachCSV = &attach
+	saved, err := s.api.SaveBoardReport(s.ana, edit)
+	require.NoError(s, err)
+	return saved
+}
+
+func TestCSVRequiresThePlannedPermission(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		s := schedule7(t)
+		s.saveCSV(enabled, "ana@x.io")
+		s.peers.readErr = errors.New("try again")
+		s.run()
+		require.True(t, s.peers.was.End.Equal(s.due))
+		require.Equal(t, enabled, s.peers.was.AttachCSV)
+
+		// Even renewed consent applies only to future firings.
+		s.saveCSV(true, "ana@x.io", "eva@x.io")
+		s.peers.readErr = nil
+		s.clock = s.due.Add(6 * time.Minute)
+		s.run()
+		require.Equal(t, []string{"ana"}, s.mailedTo())
+		require.False(t, s.peers.was.AttachCSV, "retry of an earlier definition")
+	}
+}
+
+func TestCSVNeedsCurrentConsent(t *testing.T) {
+	s := schedule7(t)
+	r := s.saveCSV(true, "ana@x.io")
+	require.NoError(t, s.runner.plan(s.base))
+	require.Equal(t, &r.Permission, s.runs()[0].CSVPermission)
+	require.NoError(t, s.api.RDB.DB(s.base).Model(&BoardReport{}).Where("id = ?", r.ID).UpdateColumn("csv_permission", nil).Error)
+	s.run()
+	require.Equal(t, []string{"ana"}, s.mailedTo())
+	require.False(t, s.peers.was.AttachCSV)
+}
+
+func TestCSVPlannedBeforeUpgrade(t *testing.T) {
+	s := schedule7(t)
+	s.saveCSV(true, "ana@x.io")
+	require.NoError(t, s.runner.plan(s.base))
+	run := s.runs()[0]
+	require.NoError(t, s.api.RDB.DB(s.base).Model(&BoardReportRun{}).Where("id = ?", run.ID).UpdateColumn("csv_permission", nil).Error)
+	s.run()
+	require.Equal(t, []string{"ana"}, s.mailedTo())
+	require.False(t, s.peers.was.AttachCSV)
+}
+
+func TestCSVLegacySave(t *testing.T) {
+	s := schedule7(t)
+	r := s.saveCSV(true, "ana@x.io")
+	require.NoError(t, s.runner.plan(s.base))
+	s.peers.live["legacy"] = "ana@x.io"
+	require.NoError(t, rdb.UpdateIfUnmoved(s.api.RDB.DB(s.base), &BoardReport{ID: r.ID}, r.UpdatedAt,
+		map[string]any{"permission": "legacy"}, ErrBoardReportMoved))
+	s.run()
+	require.Equal(t, []string{"ana"}, s.mailedTo())
+	require.False(t, s.peers.was.AttachCSV)
+	_, err := s.api.TestBoardReport(s.ana, "daily")
+	require.NoError(t, err)
+	require.False(t, s.peers.was.AttachCSV)
+}
+
+func TestCSVOnOwnerTest(t *testing.T) {
+	s := schedule7(t)
+	for _, enabled := range []bool{true, false} {
+		s.saveCSV(enabled, "ana@x.io")
+		_, err := s.api.TestBoardReport(s.ana, "daily")
+		require.NoError(t, err)
+		require.Equal(t, enabled, s.peers.was.AttachCSV)
+	}
+}
+
 func (s *scheduled) run() {
 	s.Helper()
 	require.NoError(s, s.runner.Run(context.Background()))
