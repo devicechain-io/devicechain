@@ -39,8 +39,7 @@ The device itself reports nothing here. The console uses that list to offer the 
 directly: a picker of declared commands, and a typed form built from the selected command's
 parameter schema, instead of a free-text box. A profile that declares no commands still gets
 the free-text form, matching what the platform will accept.
-Commands you have authored but not published are listed next to the picker as unavailable, so a
-missing command reads as "not published yet" rather than as a missing feature.
+When you create a command batch, its form also lists unpublished commands as unavailable.
 
 ## Command lifecycle {#command-lifecycle}
 
@@ -60,7 +59,7 @@ These states mean the command is not finished yet:
   [disabled](../guides/device-credentials.md#disabling-a-device) is held too, and stays held until
   the device is enabled, not until it reconnects: see
   [Commands held for a disabled device](../guides/sending-commands.md#held-while-disabled).
-- **`SENT`** — published to the device's own command topic, awaiting its response. Read it as
+- **`SENT`** — the platform sent the command to a topic or handed it out by HTTP pull. Read it as
   *dispatched toward a device the platform believed was live*, not as proof the device has it. A
   device that drops between the presence check and the publish still lands here. A command that
   stays here with no outcome for several minutes may be one nothing is holding any more; see
@@ -74,14 +73,16 @@ These states mean the command is not finished yet:
   device's queue is full, when it has just reconnected, or when a command ahead of it could not be
   confirmed. Such a command can be delivered moments later, without waiting for a wake.
 
-These states are terminal. Nothing moves out of a terminal state.
+These states usually end the command. If the platform refuses a repeated acknowledgement of a
+`ONEWAY` HTTP pull command after the route closes, it changes `SUCCESSFUL` to `FAILED` with outcome
+`UNKNOWN`.
 
-- **`SUCCESSFUL`** / **`FAILED`** — the device reported the outcome. The platform also records
-  `FAILED` when it cannot complete a command itself:
+- **`SUCCESSFUL`** / **`FAILED`** — the device, transport or platform determined the result. An accepted acknowledgement of a one-way HTTP pull command counts as success. The platform records `FAILED` in cases such as these:
   - the device's transport cannot carry commands at all;
   - a device did answer, but the platform could not record the answer after every attempt;
   - the platform could not publish the command to its device and stopped retrying;
-  - the command was waiting for a maintenance window and its device's profile no longer defines it.
+  - the command was waiting for a maintenance window and its device's profile no longer defines it;
+  - the device missed the final HTTP pull acknowledgement deadline.
 
   In each of these the command's `error` field says which, so you never mistake a
   platform-side `FAILED` for the device reporting a fault.
@@ -96,12 +97,12 @@ device.
 
 ### What a finished command amounts to {#outcome}
 
-Every terminal command also carries an `outcome` that says what physically happened, because `FAILED` alone spans three different facts:
+Every terminal command carries an `outcome` that tells you what the platform could establish.
 
-- **`SUCCEEDED`** — the device reported success.
-- **`NOT_DELIVERED`** — proven never to have reached the device (`EXPIRED`, `CANCELLED`, and the `FAILED` cases where the transport cannot carry commands, the platform stopped trying to publish, the device's profile no longer defines a command that was waiting for a window, or a command on the [HTTP pull channel](#http-command-pull) was handed out as many times as it allows and never acknowledged).
+- **`SUCCEEDED`** — the platform recorded success. For example, the network server queued an unconfirmed LoRaWAN downlink.
+- **`NOT_DELIVERED`** — the platform treats the command as undelivered (`EXPIRED`, `CANCELLED`, and the `FAILED` cases where the transport cannot carry commands, the platform stopped trying to publish, the device's profile no longer defines a command that was waiting for a window, or a command on the [HTTP pull channel](#http-command-pull) was handed out as many times as it allows and never acknowledged). A pull device may have received the command. **Wait for the platform to accept the acknowledgement before acting.**
 - **`REJECTED`** — the device received the command and reported a failure.
-- **`UNKNOWN`** — it may have acted: `TIMEOUT`, or a `FAILED` where the device answered and the platform lost the answer.
+- **`UNKNOWN`** — the device may have acted. This includes `TIMEOUT` and a `FAILED` after a lost response, a refused repeat acknowledgement of a one-way command or replacement of a device that may have received the command.
 
 It is recorded by the write that finished the command, not worked out from `status` and `error`, and a live command has none. [Retrying a batch](../guides/commanding-a-fleet.md#retry-the-devices-that-did-not-succeed) is selected by it.
 
@@ -225,11 +226,12 @@ it.
 
 ### How much backlog a tenant may hold {#held-command-ceiling}
 
-A backlog of undelivered commands drains in three ways and no others:
+The backlog shrinks in the following cases:
 
 - a device comes back or wakes up;
 - a command's TTL lapses and it records `EXPIRED`;
-- someone calls a command off and it records `CANCELLED`.
+- someone calls a command off and it records `CANCELLED`;
+- the profile no longer defines a command waiting for a maintenance window, so the command ends in `FAILED`.
 
 For a fleet that stays off and is left alone, the backlog sits until the TTL horizon. So it is
 bounded per tenant, and the bound is a real number at every level: **no setting means
@@ -296,7 +298,7 @@ The body of the `200` and of a response are published as [command-pull.schema.js
 
 A device may hold at most two waiting polls on each replica: its own, plus one for a reconnect whose earlier connection the server has not yet seen close. A third waiting poll from the same device is refused with `429` and `Retry-After: 5` even when its tenant has room, so keep one poll open at a time. A request with `wait=0` is never held open, so neither the device's limit nor the tenant's counts it.
 
-Each command a pull hands out is claimed by that pull, so two requests, two replicas or a retry never receive the same command. A held request asks the platform for the device's commands every couple of seconds, so a command issued while a device is polling reaches it within a few seconds.
+Only one pull can claim each attempt. If the platform gets no acknowledgement within 60 seconds and attempts remain, a later pull can return the same command. A held request asks the platform for the device's commands every couple of seconds, so a command issued while a device is polling reaches it within a few seconds.
 
 **Turning it on during an upgrade.** Upgrade device-management first, and set a device type's `commandChannel` to `HTTP_PULL` only once every replica of every service has been upgraded. A command-delivery replica from before this channel publishes a pull device's commands to a subject nobody reads, and they time out. If the command channel cannot be resolved, affected commands stay `QUEUED` without being published or moved to `HELD`. They are reconsidered on the first delivery sweep after recovery (30 seconds by default); decided cached or partial answers still apply. Existing `HELD` commands stay held while their channel is undecided.
 
@@ -315,7 +317,8 @@ A command carries `deliveredTime` and `deliveryEvidence` once the platform has e
 ### Who reports the outcome {#who-reports-the-outcome}
 
 A command is normally settled by the device: it reports `SUCCESSFUL` or a device-reported
-`FAILED`. The exceptions are a Sparkplug write, whose success the platform infers from the node's
+`FAILED`. An acknowledgement completes a one-way HTTP pull command. Other exceptions include a
+Sparkplug write, whose success the platform infers from the node's
 reported state, which can mean the value was already there (see [Sparkplug B](./sparkplug.md)),
 and a channel that has no device answer to wait for, such as an
 [unconfirmed LoRaWAN downlink](../guides/inbound-integrations.md#lorawan-downlink). An unconfirmed
@@ -329,6 +332,7 @@ state is one the platform writes on its own:
 - `FAILED` because the platform could not publish the command and stopped retrying;
 - `FAILED` because the command was waiting for a maintenance window and its device's profile no
   longer defines it.
+- `FAILED` because the last HTTP pull attempt went unacknowledged or the platform refused a repeat one-way acknowledgement after the route closed.
 
 Neither of the second and third is `TIMEOUT`, for the same reason in opposite directions: in one the
 device did answer, and in the other it was never sent anything. `TIMEOUT` would send you to
@@ -340,10 +344,10 @@ inspect working hardware in both cases.
   issue the command again once the cause is fixed.
 
 Reporting the result is the device's half of the contract; see
-[Responding to a command](../guides/connecting-a-device.md#responding-to-a-command). A device that
-never responds leaves its commands in `SENT` until their TTL turns them into `TIMEOUT`. The
-exception is LwM2M, where a command left without an outcome for several minutes is re-armed for
-the device's next wake instead, as described in
+[Responding to a command](../guides/connecting-a-device.md#responding-to-a-command). A command still
+in `SENT` when its TTL expires becomes `TIMEOUT`. An unacknowledged HTTP pull command can fail
+sooner with `NOT_DELIVERED` after its last attempt. After several minutes without a result, LwM2M
+can re-arm the command for the device's next wake, as described in
 [When the platform loses track of a command](#stranded-commands).
 
 Every command carries a TTL: one you set with `expiresAt`, or the platform default of seven days.
@@ -475,7 +479,7 @@ device type moved to another window or lost its window.
   keep waiting for the window until it opens, or until you cancel them. Commands enqueued after the
   change follow the new profile version and are not held. If the new profile version no longer
   defines the command at all, the waiting commands are never sent: they end `FAILED` with outcome
-  `NOT_DELIVERED`, and their `error` reads "Command no longer defined by this device's profile".
+  `NOT_DELIVERED`, and their `error` reads "Command no longer defined by this device's profile. It was waiting for a maintenance window and was never sent."
   The counter `devicechain_commanddelivery_command_delivery_window_commands_undefined_total` counts them.
 - A release is not a pause. Released commands are sent as soon as delivery reaches them, outside
   any window, so detaching the window from a type with many waiting disruptive commands sends them
@@ -488,8 +492,7 @@ device type moved to another window or lost its window.
 
 - A raw `lwm2m.execute`, or any command whose key is not declared `DISRUPTIVE` or `DESTRUCTIVE` in
   the published vocabulary, is not gated. That includes a profile that declares no vocabulary.
-- Over-the-air update gating is not built. The same window resolver is exposed so a later update
-  feature can use it.
+- Over-the-air rollouts have their own weekly maintenance window (Preview). Set `window` on the rollout to limit when devices receive update instructions and can start installing.
 - If device management is unreachable at enqueue time, the command is **refused**: the gate fails
   closed and never sends a command ungated. If command delivery has no device-management endpoint
   configured, the gate is off and a startup warning says so.
@@ -543,17 +546,13 @@ sum of the refusal counts, even when the named sample is short.
 
 ### Cancelling a batch stops what has not gone out {#cancelling-a-batch}
 
-Cancelling a batch moves its commands from `QUEUED`, `HELD` or `PARKED` to `CANCELLED`. Commands
-already `SENT` are left alone, and the devices that received them will still act on them.
+Cancelling a batch moves its `QUEUED`, `HELD` and `PARKED` commands to `CANCELLED`. The platform
+leaves `SENT` commands in place at that point so it can still record responses.
 
-`SENT` is the line, and it is drawn in one place: the platform calls off what it is still holding,
-and leaves alone what it has already put on the wire. A `SENT` command was dispatched toward a
-device believed to be live, so cancelling it recalls nothing. All it would do is make the platform
-stop listening for that device's answer, replacing a real outcome with a record saying an operator
-called it off. Across a fleet, the devices would act, the responses would be discarded, and the
-record would say the operation was called off.
+On the HTTP pull channel, a later pull can cancel a `SENT` command from that batch if the device has yet to
+acknowledge it. Wait for the platform to accept the acknowledgement before acting.
 
-Cancelling a **single** command draws exactly the same line: `QUEUED`, `HELD` and `PARKED` are
+When you cancel a **single** command, `QUEUED`, `HELD` and `PARKED` are
 cancelled, and a `SENT` command is returned unchanged rather than being driven to `CANCELLED`. See
 [Cancel one](../guides/sending-commands.md#cancel-one).
 

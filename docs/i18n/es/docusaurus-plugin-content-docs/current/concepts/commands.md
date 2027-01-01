@@ -41,8 +41,7 @@ consola usa esa lista para ofrecer los comandos directamente: un selector de com
 un formulario tipado construido a partir del esquema de parámetros del comando seleccionado, en
 lugar de un cuadro de texto libre. Un perfil que no declara comandos sigue obteniendo el formulario
 de texto libre, en coherencia con lo que la plataforma aceptará.
-Los comandos que has creado pero no publicado se muestran junto al selector como no disponibles, de
-modo que un comando que falta se lee como «aún no publicado» y no como una funcionalidad ausente.
+Cuando creas un lote, el formulario también muestra los comandos sin publicar como no disponibles.
 
 ## Ciclo de vida del comando {#command-lifecycle}
 
@@ -62,9 +61,8 @@ Estos estados significan que el comando aún no ha terminado:
   luego se [deshabilita](../guides/device-credentials.md#disabling-a-device) también queda
   retenido, y sigue así hasta que se habilita el dispositivo, no hasta que se reconecta: consulta
   [Comandos retenidos para un dispositivo deshabilitado](../guides/sending-commands.md#held-while-disabled).
-- **`SENT`** — publicado en el topic de comandos propio del dispositivo, a la espera de su
-  respuesta. Léelo como *despachado hacia un dispositivo que la plataforma creía activo*, no como
-  prueba de que el dispositivo lo tiene. Un dispositivo que se cae entre la comprobación de
+- **`SENT`** — la plataforma publicó el comando o lo entregó por consulta HTTP. El estado por sí solo
+  no prueba que el dispositivo lo haya recibido. Un dispositivo que se cae entre la comprobación de
   presencia y la publicación acaba igualmente aquí. Un comando que se queda aquí varios minutos sin
   desenlace puede ser uno que ya nadie tiene en su poder; consulta
   [Cuando la plataforma pierde el rastro de un comando](#stranded-commands).
@@ -79,15 +77,17 @@ Estos estados significan que el comando aún no ha terminado:
   pudo confirmar un comando anterior. Un comando así puede entregarse momentos después, sin
   esperar a un despertar.
 
-Estos estados son terminales. Nada sale de un estado terminal.
+Estos estados suelen cerrar el comando. Si la plataforma rechaza un acuse repetido de un comando
+`ONEWAY` tras cerrarse la ruta de consulta HTTP, cambia `SUCCESSFUL` a `FAILED` con resultado
+`UNKNOWN`.
 
-- **`SUCCESSFUL`** / **`FAILED`** — el dispositivo informó el resultado. La plataforma también
-  registra `FAILED` cuando no puede completar un comando ella misma:
+- **`SUCCESSFUL`** / **`FAILED`** — el dispositivo, el transporte o la plataforma determinó el resultado. Un acuse aceptado de un comando unidireccional por consulta HTTP cuenta como éxito. La plataforma registra `FAILED` en casos como estos:
   - el transporte del dispositivo no puede llevar comandos en absoluto;
   - un dispositivo sí respondió, pero la plataforma no pudo registrar la respuesta tras todos los
     intentos;
   - la plataforma no pudo publicar el comando a su dispositivo y dejó de reintentarlo;
-  - el comando esperaba una ventana de mantenimiento y el perfil de su dispositivo ya no lo define.
+  - el comando esperaba una ventana de mantenimiento y el perfil de su dispositivo ya no lo define;
+  - el dispositivo no acusó recibo antes de vencer el último plazo de la consulta HTTP.
 
   En cada uno de estos casos, el campo `error` del comando indica cuál fue, así que nunca confundes
   un `FAILED` del lado de la plataforma con un fallo informado por el dispositivo.
@@ -102,12 +102,12 @@ volvió nada, lo que apunta al dispositivo.
 
 ### Qué significa un comando terminado {#outcome}
 
-Todo comando terminal lleva además un `outcome` que dice qué ocurrió físicamente, porque `FAILED` por sí solo abarca tres hechos distintos:
+Cada comando terminal lleva un `outcome` que te indica qué pudo determinar la plataforma.
 
-- **`SUCCEEDED`** — el dispositivo informó éxito.
-- **`NOT_DELIVERED`** — demostrado que nunca llegó al dispositivo (`EXPIRED`, `CANCELLED` y los casos de `FAILED` en que el transporte no puede llevar comandos, la plataforma dejó de intentar publicarlo, el perfil del dispositivo ya no define un comando que esperaba una ventana, o un comando del [canal de consulta HTTP](#http-command-pull) se entregó tantas veces como permite y nunca se acusó).
+- **`SUCCEEDED`** — la plataforma registró el éxito. Por ejemplo, el servidor de red puso en cola un enlace descendente LoRaWAN sin confirmar.
+- **`NOT_DELIVERED`** — la plataforma considera que el comando no se entregó (`EXPIRED`, `CANCELLED` y los casos de `FAILED` en que el transporte no puede llevar comandos, la plataforma dejó de intentar publicarlo, el perfil del dispositivo ya no define un comando que esperaba una ventana, o un comando del [canal de consulta HTTP](#http-command-pull) se entregó tantas veces como permite y nunca se acusó). El dispositivo puede haber recibido el comando por consulta HTTP. **Espera a que la plataforma acepte el acuse antes de actuar.**
 - **`REJECTED`** — el dispositivo recibió el comando e informó un fallo.
-- **`UNKNOWN`** — puede haber actuado: `TIMEOUT`, o un `FAILED` en el que el dispositivo respondió y la plataforma perdió la respuesta.
+- **`UNKNOWN`** — el dispositivo puede haber actuado. Incluye `TIMEOUT` y los casos de `FAILED` por una respuesta perdida, el rechazo de un acuse repetido de un comando unidireccional o la sustitución de un dispositivo que pudo haber recibido el comando.
 
 Lo registra la escritura que terminó el comando, no se deduce de `status` y `error`, y un comando activo no lo tiene. [El reintento de un lote](../guides/commanding-a-fleet.md#retry-the-devices-that-did-not-succeed) se selecciona con él.
 
@@ -237,11 +237,12 @@ momento en que realmente se le envió al dispositivo.
 
 ### Cuánto pendiente puede retener un inquilino {#held-command-ceiling}
 
-Un pendiente de comandos no entregados se drena de tres maneras y de ninguna otra:
+La cola de comandos pendientes se reduce en estos casos:
 
 - un dispositivo vuelve o despierta;
 - vence el TTL de un comando y este registra `EXPIRED`;
-- alguien anula un comando y este registra `CANCELLED`.
+- alguien anula un comando y este registra `CANCELLED`;
+- el perfil deja de definir un comando que esperaba una ventana de mantenimiento y este pasa a `FAILED`.
 
 Para una flota que permanece apagada y a la que nadie toca, el pendiente se queda ahí hasta el
 horizonte del TTL. Por eso está acotado por inquilino, y la cota es un número real en todos los
@@ -308,7 +309,7 @@ El cuerpo del `200` y el de una respuesta se publican como [command-pull.schema.
 
 Un dispositivo puede mantener como máximo dos sondeos en espera en cada réplica: el suyo, más uno para una reconexión cuya conexión anterior el servidor aún no ha visto cerrarse. Un tercer sondeo en espera del mismo dispositivo se rechaza con `429` y `Retry-After: 5` aunque su inquilino tenga margen, así que mantén un solo sondeo abierto a la vez. Una solicitud con `wait=0` nunca se mantiene abierta, así que no cuenta ni para el límite del dispositivo ni para el del inquilino.
 
-Cada comando que entrega una consulta queda reclamado por ella, de modo que dos solicitudes, dos réplicas o un reintento nunca reciben el mismo comando. Una solicitud abierta pregunta a la plataforma por los comandos del dispositivo cada un par de segundos, así que un comando emitido mientras el dispositivo consulta le llega en pocos segundos.
+Solo una consulta puede reclamar cada intento. Si en 60 segundos la plataforma no recibe el acuse y quedan intentos, otra consulta puede devolver el mismo comando. Una solicitud abierta pregunta a la plataforma por los comandos del dispositivo cada un par de segundos, así que un comando emitido mientras el dispositivo consulta le llega en pocos segundos.
 
 **Activarlo durante una actualización.** Actualiza primero device-management y establece `commandChannel` en `HTTP_PULL` solo cuando todas las réplicas de todos los servicios estén actualizadas. Una réplica de command-delivery anterior a este canal publica los comandos de un dispositivo que usa `HTTP_PULL` en un subject sin lectores y terminan por tiempo de espera. Si no se puede resolver el canal, los comandos afectados siguen `QUEUED`, sin publicarse ni pasar a `HELD`. Se reconsideran en la primera pasada de entrega tras la recuperación (30 segundos por defecto); las respuestas decididas de la caché o de lecturas parciales siguen siendo válidas. Los comandos que ya estaban `HELD` siguen retenidos mientras el canal sea desconocido.
 
@@ -327,7 +328,8 @@ Un comando lleva `deliveredTime` y `deliveryEvidence` cuando la plataforma tiene
 ### Quién informa del desenlace {#who-reports-the-outcome}
 
 Normalmente, el dispositivo resuelve el comando: informa de `SUCCESSFUL` o de un `FAILED`
-reportado por él. Las excepciones son una escritura Sparkplug, cuyo éxito la plataforma infiere del
+reportado por él. Un acuse completa un comando unidireccional por consulta HTTP. Otras excepciones
+incluyen una escritura Sparkplug, cuyo éxito la plataforma infiere del
 estado informado por el nodo, lo que puede significar que el valor ya estaba ahí (consulta
 [Sparkplug B](./sparkplug.md)), y un canal en el que no hay una respuesta del dispositivo que esperar,
 como un [downlink LoRaWAN no confirmado](../guides/inbound-integrations.md#lorawan-downlink).
@@ -342,6 +344,7 @@ cuenta:
 - `FAILED` porque la plataforma no pudo publicar el comando y dejó de reintentarlo;
 - `FAILED` porque el comando esperaba una ventana de mantenimiento y el perfil de su dispositivo
   ya no lo define.
+- `FAILED` porque venció el último plazo de acuse de la consulta HTTP o la plataforma rechazó un acuse repetido de un comando unidireccional tras cerrarse la ruta.
 
 Ni el segundo ni el tercero es `TIMEOUT`, por la misma razón en direcciones opuestas: en uno el
 dispositivo sí respondió, y en el otro nunca se le envió nada. `TIMEOUT` te llevaría a inspeccionar
@@ -353,10 +356,10 @@ hardware que funciona en ambos casos.
   comando una vez corregida la causa.
 
 Informar del resultado es la mitad del contrato que le corresponde al dispositivo; consulta
-[Responder a un comando](../guides/connecting-a-device.md#responding-to-a-command). Un dispositivo
-que nunca responde deja sus comandos en `SENT` hasta que su TTL los convierte en `TIMEOUT`. La
-excepción es LwM2M, donde un comando que queda sin desenlace durante varios minutos se rearma para
-el próximo despertar del dispositivo, como se describe en
+[Responder a un comando](../guides/connecting-a-device.md#responding-to-a-command). Si vence el TTL
+de un comando en `SENT`, pasa a `TIMEOUT`. Un comando por consulta HTTP sin acuse puede fallar antes
+con `NOT_DELIVERED` tras el último intento. Tras varios minutos sin resultado, LwM2M puede rearmarlo
+para el próximo despertar del dispositivo, como se describe en
 [Cuando la plataforma pierde el rastro de un comando](#stranded-commands).
 
 Todo comando lleva un TTL: el que definas con `expiresAt`, o el predeterminado de la plataforma de
@@ -498,7 +501,7 @@ ventana.
   encolados después del cambio siguen la nueva versión del perfil y no se retienen. Si la nueva
   versión del perfil ya no define el comando, los comandos en espera no se envían nunca: terminan en
   `FAILED` con resultado `NOT_DELIVERED`, y su `error` dice "Command no longer defined by this
-  device's profile". El contador `devicechain_commanddelivery_command_delivery_window_commands_undefined_total` los cuenta.
+  device's profile. It was waiting for a maintenance window and was never sent." El contador `devicechain_commanddelivery_command_delivery_window_commands_undefined_total` los cuenta.
 - Liberar no es pausar. Los comandos liberados se envían en cuanto la entrega los alcanza, fuera de
   cualquier ventana, así que desvincular la ventana de un tipo con muchos comandos disruptivos en
   espera los envía todos en aproximadamente un minuto. Para detener los comandos en espera,
@@ -511,8 +514,7 @@ ventana.
 - Un `lwm2m.execute` sin procesar, o cualquier comando cuya clave no esté declarada `DISRUPTIVE` o
   `DESTRUCTIVE` en el vocabulario publicado, no se controla. Eso incluye un perfil que no declara
   vocabulario.
-- El control de las actualizaciones por aire no está construido. El mismo resolvedor de ventanas
-  está expuesto para que una futura función de actualizaciones lo use.
+- Los despliegues de actualizaciones por aire tienen su propia ventana semanal de mantenimiento (vista previa). Define `window` en el despliegue para limitar cuándo se avisa a los dispositivos y cuándo pueden iniciar la instalación.
 - Si la gestión de dispositivos no es alcanzable al encolar, el comando se **rechaza**: la compuerta
   falla cerrada y nunca envía un comando sin control. Si la entrega de comandos no tiene configurado
   un endpoint de gestión de dispositivos, la compuerta está desactivada y una advertencia al
@@ -570,18 +572,13 @@ corta.
 
 ### Cancelar un lote detiene lo que aún no ha salido {#cancelling-a-batch}
 
-Cancelar un lote mueve sus comandos de `QUEUED`, `HELD` o `PARKED` a `CANCELLED`. Los comandos que
-ya están en `SENT` se dejan en paz, y los dispositivos que los recibieron actuarán igualmente sobre
-ellos.
+Al cancelar un lote, los comandos en `QUEUED`, `HELD` y `PARKED` pasan a `CANCELLED`. En ese
+momento, la plataforma conserva los comandos en `SENT` para poder registrar las respuestas.
 
-`SENT` es la línea, y se traza en un solo sitio: la plataforma anula lo que todavía tiene en su
-poder y deja en paz lo que ya ha puesto en camino. Un comando `SENT` se despachó hacia un
-dispositivo que se creía activo, así que cancelarlo no revoca nada. Lo único que haría es que la
-plataforma dejara de esperar la respuesta de ese dispositivo, sustituyendo un desenlace real por un
-registro que dice que un operador lo anuló. A escala de flota, los dispositivos actuarían, las
-respuestas se descartarían y el registro diría que la operación se anuló.
+En el canal de consulta HTTP, una consulta posterior puede cancelar un comando del lote en `SENT` si
+el dispositivo aún no ha acusado recibo. Espera a que la plataforma acepte el acuse antes de actuar.
 
-Cancelar un comando **individual** traza exactamente la misma línea: `QUEUED`, `HELD` y `PARKED`
+Cuando cancelas un comando **individual**, `QUEUED`, `HELD` y `PARKED`
 se cancelan, y un comando `SENT` se devuelve sin cambios en lugar de llevarse a `CANCELLED`.
 Consulta [Cancela uno](../guides/sending-commands.md#cancel-one).
 

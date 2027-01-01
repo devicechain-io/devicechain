@@ -65,8 +65,7 @@ Follow one reading, a fuel level, from a device to a dashboard, then see what a 
 10. **The command makes the round trip.** `command-delivery` persists the command, checks that the
     device is present, and publishes it to the device's own command topic. The device acts and
     publishes its result to its own command-response topic, and `command-delivery` records the
-    outcome. The command then ends as a success, a rejection by the device, or one of the states
-    that say it never arrived; see [Commands](./commands.md#command-lifecycle). If the device was
+    outcome. The command can succeed, be rejected or fail delivery. After a timeout, you cannot tell whether the device acted. See [Commands](./commands.md#command-lifecycle). If the device was
     away, the command was held until it returned.
 
 The steps run on separate services connected by NATS JetStream, so each one can be scaled and

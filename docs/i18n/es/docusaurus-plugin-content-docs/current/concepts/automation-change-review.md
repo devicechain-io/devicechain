@@ -41,12 +41,12 @@ La plataforma clasifica el borrador frente a la versión activa.
 | `kind` | Qué cambió |
 | --- | --- |
 | `RULE_CHANGE` | En una sola regla cambió la definición, el indicador de habilitación o el ámbito de grupo, sin cambiar nada que una regla lea o envíe. Esa regla se reproduce. |
-| `NO_AUTOMATION_CHANGE` | No cambió ninguna regla ni nada que una regla lea o envíe. No se reproduce nada; el resultado es `NO_AUTOMATION_CHANGE` y puede aprobarse como `PASSED`. Por ejemplo, un cambio solo de descripción o del decodificador cuando no hay reglas habilitadas. |
-| `UNREVIEWABLE` | Cambiaron dos o más reglas, o una métrica o comando que una regla lee o envía. El resultado es `INCONCLUSIVE`; `reasons` enumera cada cambio. Divide el trabajo en una regla por revisión. |
+| `NO_AUTOMATION_CHANGE` | No cambió ninguna regla ni sus dependencias. Si hay alguna regla habilitada, tampoco pueden cambiar el decodificador ni la validación de métricas. No se reproduce nada; el resultado es `NO_AUTOMATION_CHANGE` y puede aprobarse como `PASSED`. Por ejemplo, un cambio solo de descripción o del decodificador cuando no hay reglas habilitadas. |
+| `UNREVIEWABLE` | Cambiaron dos o más reglas, o una métrica o comando que una regla lee o envía. Si hay alguna regla habilitada, cambiar el decodificador o la validación de métricas también impide la revisión. El resultado es `INCONCLUSIVE`; `reasons` enumera cada cambio. Revisa una regla a la vez y por separado los cambios en sus entradas. |
 
 Mientras haya alguna regla habilitada en cualquiera de las versiones, añadir o quitar cualquier métrica, cambiar cualquier cosa salvo sus etiquetas o cambiar el decodificador también cuenta como cambio de automatización, aunque ninguna regla nombre esa métrica. Un evento de medición se valida como un todo y el decodificador produce los valores que leen las reglas.
 
-Las demás ediciones aparecen en `profileChanges` con `automation: false`. Al aprobar, también las aceptas. El servidor encuentra la regla modificada si omites `ruleToken`; si lo proporcionas, debe nombrar esa regla.
+Las demás ediciones aparecen en `profileChanges` con `automation: false`. Al aprobar, también las aceptas. En `RULE_CHANGE`, el servidor identifica la regla modificada. Si indicas `ruleToken`, debe corresponder a esa regla. En `NO_AUTOMATION_CHANGE`, puedes indicar cualquier regla de la versión de referencia o del borrador.
 
 ## Resultados {#outcomes}
 
@@ -75,7 +75,7 @@ Una revisión que no puede demostrar que el borrador es seguro nunca pasa. Compr
 
 Se pueden reproducir reglas de umbral, duración y agregación con ventanas fijas consecutivas o deslizantes. Las acciones admitidas son activar alarma, enviar comando, llamada HTTP y publicar en un conector.
 
-Lo siguiente produce `fidelity.status: UNSUPPORTED`, resultado `INCONCLUSIVE` y ninguna diferencia: reglas de tasa de variación, repetición, ausencia, correlación y conectividad; agregaciones con ventanas de sesión o recuento; reglas que leen atributos de dispositivo o posición de geocerca; correlación por anclas de relación; reglas con ámbito de grupo; métricas calculadas cuyas fórmulas leen constantes de dispositivo; y cualquier otro tipo de acción.
+Lo siguiente produce `fidelity.status: UNSUPPORTED`, resultado `INCONCLUSIVE` y ninguna diferencia: reglas de tasa de variación, repetición, ausencia, correlación, conectividad y paso por una puerta; agregaciones con ventanas de sesión o recuento; reglas que leen atributos de dispositivo o posición de geocerca; correlación por anclas de relación; reglas con ámbito de grupo; métricas calculadas cuyas fórmulas leen constantes de dispositivo; y cualquier otro tipo de acción.
 
 ## Expectativas {#expectations}
 

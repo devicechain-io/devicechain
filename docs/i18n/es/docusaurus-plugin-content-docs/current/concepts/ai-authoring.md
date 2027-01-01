@@ -43,7 +43,7 @@ El [**nivel de inquilino (tenant tier)**](./tenant-tiers.md) determina qué mode
 
 - Un operador concede proveedores/modelos a **niveles** y (opcionalmente) a inquilinos individuales.
 - El modelo en uso para una capacidad dada es una **asignación `(inquilino, función) → modelo`** que recae en el **valor predeterminado del nivel**.
-- El servidor **nunca infiere** un valor predeterminado. Una concesión no es un predeterminado, y no existe un indicador de "hacer predeterminado". Si un nivel no empaqueta ningún modelo, el inquilino **no tiene modelo**: sin menú, no hay modelo.
+- En **Empaquetado de IA**, el operador puede elegir un modelo predeterminado para el nivel o seleccionar **Sin predeterminado**. El modelo predeterminado solo se usa si el inquilino no tiene una asignación para esa función y el modelo figura en el menú del inquilino.
 - Una asignación que apunta **fuera** del menú vigente se resuelve en **NINGUNO**, nunca en una sustitución silenciosa.
 
 Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay dos funciones de IA: la **redacción de reglas** y la **redacción de soluciones** (vista previa), que rellena [Configurar una solución](../user-guide/setting-up-a-solution.md#describe) a partir de una descripción. Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
@@ -62,11 +62,11 @@ Los usuarios **no** eligen un modelo por tarea. La elección de modelo es config
 - Nunca se ejecuta en la ruta en vivo de [detección y acciones](./event-processing.md). Esa ruta es CEL determinista, replay-correct para las reglas con umbral fijo (ve la [salvedad del reprocesamiento](../deployment/detection-engine.md#what-a-restart-costs) para las basadas en atributos) y sin modelo.
 - Nunca ve los datos de otro inquilino, y no es una puerta trasera privilegiada. Esto es distinto de la [superficie MCP](./mcp.md), donde un *agente* de IA opera la plataforma bajo el propio token con alcance de inquilino de un usuario.
 - Los datos de negocio del inquilino (nombres de dispositivos, valores de atributos) y los secretos no son del modelo para exponer; las claves permanecen de solo escritura en el almacén de secretos.
-- **No escribe nada.** Una regla redactada se devuelve para que una persona la revise y la guarde por la vía de autoría habitual, bajo su propio token. La llamada de redacción no persiste nada por sí misma.
+- **Tú decides si guardas la regla.** Revisa el borrador y guárdalo por la vía habitual con tu propio token. Cuando el servicio llama a un proveedor, pone en cola un registro de uso con el inquilino, un ID aleatorio y una marca de tiempo.
 
 ### No se admiten claves propias del inquilino (BYOK) {#bring-your-own-key-is-not-supported-and-will-not-be}
 
-Un inquilino no puede aportar su propia clave de proveedor, y esto no va a cambiar. Los proveedores son **configuración del operador a nivel de instancia**: un operador los registra, custodia las claves y decide qué niveles e inquilinos pueden usar qué modelos. La única palanca por inquilino es el indicador de consentimiento para la inferencia externa, y tampoco es de autoservicio: un inquilino puede leerlo, pero solo un operador puede fijarlo.
+Un inquilino no puede aportar su propia clave de proveedor, y esto no va a cambiar. Los proveedores son **configuración del operador a nivel de instancia**: un operador los registra, custodia las claves y decide qué niveles e inquilinos pueden usar qué modelos. El operador puede asignar un modelo por inquilino y función. El inquilino puede consultar su consentimiento para la inferencia externa, pero solo el operador puede cambiarlo.
 
 Esto es una decisión, no una carencia. Un cliente que necesite ejecutarse con su propia clave y su propia cuenta necesita una instancia dedicada, que es donde acaba también cualquier otra petición de infraestructura por inquilino. Una clave por inquilino dentro de una instancia compartida sería la única pieza de ese aislamiento ofrecida sin el resto.
 
