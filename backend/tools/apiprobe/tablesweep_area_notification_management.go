@@ -27,6 +27,11 @@ var tableSweepExemptionsNotificationManagement = tableSweepArea{
 			"only for a report (see board_reports).",
 		"notification-management.board_report_deliveries": "one person's mail of a board report's run " +
 			"(see board_report_runs).",
+		"notification-management.sms_sends": "one alarm sent as a text message. No API can save an SMS " +
+			"channel yet, and the first text would need a provider the probe does not have; the table's " +
+			"tenant column is proved by the purge drill.",
+		"notification-management.sms_daily": "what a tenant has used of its daily text message limit, " +
+			"written only with a text (see sms_sends).",
 
 		// ---- runtime state of a delivery mechanism -------------------------------
 		"notification-management.notification_states": "escalation state for a notification the policy has " +

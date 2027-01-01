@@ -128,6 +128,7 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	seedTenantDashboardManagement(t, db, tenant, base)
 	seedTenantAutomation(t, db, tenant, base)
 	seedTenantEventProcessing(t, db, tenant, base)
+	seedTenantNotificationManagement(t, db, tenant, base)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
