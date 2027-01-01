@@ -434,9 +434,9 @@ spec:
             summary: "MQTT capture sequence gap suspected"
             description: "Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes."
             # runbook_summary_es: Posible brecha en las secuencias de captura MQTT
-            # runbook_description_es: La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
+            # runbook_description_es: La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Abre Ingest para ver el intervalo de tiempo más reciente y la cobertura de la contabilización. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
             # runbook_summary_zh-CN: 疑似 MQTT 捕获序列缺口
-            # runbook_description_zh-CN: 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+            # runbook_description_zh-CN: 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内按保守估计检测到序列缺口。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点以及是否达到法定节点数，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
         # A capture incident that ended without an estimate (its recovery never settled, it had no
         # checkpoint before it, the sampler lost its view of leader changes for longer than it can
         # estimate across, its recovery reads fell below its checkpoint by more than the tolerance

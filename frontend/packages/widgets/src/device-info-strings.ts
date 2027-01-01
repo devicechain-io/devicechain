@@ -18,7 +18,7 @@ const es: typeof en = {
   customers: 'Clientes', presence: 'Conectividad', lastSeen: 'Última actividad', since: 'Desde',
   online: 'En línea', offline: 'Sin conexión', unknown: 'Sin estado todavía', loading: 'Cargando…',
   failed: 'No se pudo leer', forbidden: 'Acceso denegado', unsupported: 'No disponible en esta fuente de datos',
-  missing: 'Sin registrar', unavailable: 'Dispositivo no disponible', choose: 'Elija un dispositivo', yes: 'Sí', no: 'No',
+  missing: 'Sin registrar', unavailable: 'Dispositivo no disponible', choose: 'Elige un dispositivo', yes: 'Sí', no: 'No',
 };
 
 const zh: typeof en = {

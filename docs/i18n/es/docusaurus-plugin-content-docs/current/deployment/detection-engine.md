@@ -250,9 +250,9 @@ dimensionar el ajuste:
   ventana es una afirmación sobre un intervalo de tiempo, y una lectura de fuera del intervalo que
   la regla cubre en ese momento no es evidencia sobre ese intervalo. Contarla permitiría que «tres
   lecturas por encima de 80 en diez segundos» se disparara con lecturas separadas por una hora.
-- **Las reglas de duración descartan una lectura que cumple la condición y llega más atrás de la
-  frontera que su tiempo de sostenimiento.** Una lectura así solo podría cambiar un sostenimiento
-  que el motor ya decidió. Una lectura dentro de ese intervalo se coloca según su propia hora, no
+- **Las reglas de duración descartan una lectura que cumple la condición si al sumar a su hora
+  el tiempo de sostenimiento el resultado es anterior o igual a la frontera.** Solo podría cambiar un sostenimiento
+  que el motor ya decidió. Una lectura más cercana a la frontera se coloca según su propia hora, no
   según cuándo llegó. Una lectura tardía que muestra que la condición se interrumpió a mitad de una
   racha reinicia la racha desde la lectura más reciente que la cumplía, y una lectura tardía que
   cumple la condición nunca reabre una racha por encima de una interrupción que el motor ya vio, así
@@ -264,24 +264,17 @@ dimensionar el ajuste:
   umbral está elevada, una lectura más antigua que la más reciente que ha enviado el dispositivo se
   descarta y se cuenta, tanto si está dentro de la tolerancia como si queda muy por detrás, como una
   publicación reintentada un minuto tarde, así que una lectura más antigua no puede retirar una
-  alarma que una lectura más reciente mantiene elevada. Mientras no hay alarma, una lectura que
-  cumple la condición solo se descarta y se cuenta si queda más atrás que la tolerancia y además
-  quedó en cola para la detección más de 30 segundos después de que la plataforma la recibiera,
-  como ocurre con una publicación reintentada (no cuenta el tiempo que el propio motor de detección
-  tarda en leer la cola, por ejemplo durante un reinicio), así que una publicación reintentada no puede elevar una
-  alarma que lecturas más recientes habían retirado. Cualquier otra lectura que cumple la condición
-  se evalúa, así que un dispositivo cuyas lecturas tienen una fecha más atrasada que la tolerancia
-  respecto al resto, como uno cuyo reloj va retrasado o uno que sube lecturas guardadas durante un
-  corte, eleva una alarma de umbral con ellas según llegan. Las lecturas que llegan en orden de marca
-  de tiempo se evalúan en cuanto llegan, así que esto no añade retraso. De ello se siguen dos
-  contrapartidas. Una lectura que cumple la condición y llega fuera de orden sigue elevando la
-  alarma, aunque una lectura más reciente ya la hubiera retirado, cuando está dentro de la tolerancia
-  o llega a la plataforma de nuevo, como una lectura que el dispositivo envía por segunda vez; la
-  siguiente lectura del dispositivo la vuelve a retirar. Y una lectura que la plataforma retuvo más
-  de 30 segundos antes de ponerla en cola para la detección, durante una acumulación en la ingesta o
-  en la resolución por ejemplo, se trata como una
-  publicación reintentada: si cumple la condición y queda más atrás que la tolerancia, se descarta y
-  se cuenta. La lectura más reciente del dispositivo solo se
+  alarma que una lectura más reciente mantiene elevada. Si no hay alarma, la regla descarta
+  y cuenta una lectura que cumple la condición y queda detrás de la frontera si la plataforma
+  tardó más de 30 segundos en ponerla en cola para la detección desde que la recibió o si falta
+  alguna de esas dos marcas de tiempo. El tiempo de espera en la cola no cuenta.
+  Incluso dentro de la tolerancia, la regla descarta y cuenta una lectura que cumple la condición
+  si es anterior a la que retiró la alarma. Recuerda esa lectura hasta que la frontera avanza
+  más de diez minutos desde la retirada. Después sigue rechazando las activaciones anteriores
+  a la hora de retirada registrada. Las demás lecturas nuevas que cumplen la condición pueden
+  elevar la alarma de inmediato, incluso si el reloj del dispositivo va atrasado o si el
+  dispositivo envía lecturas guardadas durante una desconexión.
+  La lectura más reciente del dispositivo solo se
   recuerda mientras su alarma está elevada, y solo se descarta una lectura hasta diez minutos más
   antigua que ella: una más antigua se evalúa según llega, así que un dispositivo cuyo reloj se
   atrasa más de diez minutos, por ejemplo al corregir su zona horaria, no mantiene su alarma elevada
@@ -302,8 +295,8 @@ dimensionar el ajuste:
 
 En todos los casos la lectura se **almacena y grafica con normalidad**; esto afecta solo a la detección.
 
-Dentro de la tolerancia, una lectura fuera de orden se incorpora con normalidad, que es para lo que
-existe la tolerancia. Los tipos deslizantes leen su ventana tal como está en la **lectura más
+Incluso dentro de la tolerancia, una regla de umbral puede descartar una lectura antigua
+como se explica arriba. Los tipos deslizantes leen su ventana tal como está en la **lectura más
 reciente** que ha enviado el dispositivo (en la correlación, el avistamiento más reciente del área),
 sea cual sea el orden en que llegaron las lecturas. Por eso una lectura tardía solo cuenta junto a
 lecturas que estaban dentro de una misma ventana con ella en ese momento, y una alarma que eleva o
@@ -314,24 +307,21 @@ de la ráfaga es aproximado. En una agregación deslizante hay un caso que esper
 tardía retiraría una alarma que elevó una lectura más reciente, la retirada se retiene hasta que
 hayan podido llegar las lecturas de hasta una tolerancia más recientes. Si alguna vuelve a superar
 el umbral, la alarma sigue elevada en lugar de retirarse y volver a elevarse un instante después; si
-no, se retira, registrada en la lectura más reciente. Una lectura tardía demasiado antigua para esa ventana ya no influye en
-la alarma, y no se cuenta como descartada.
+no, se retira, registrada en la lectura más reciente. Una lectura que cumple la condición fuera
+de esa ventana cuenta como tardía si queda al menos una ventana por detrás de la frontera.
 
-Los tipos deslizantes, las reglas de duración, las reglas de umbral y las reglas de ventana de
-conteo y de tasa **cuentan lo que descartan**, una vez por cada regla que descarta una lectura.
-`detect_late_samples_total` sube cada vez que una lectura llega después de que haya pasado la
-ventana a la que pertenecía, cuando una regla de duración descarta una lectura que cumple la
-condición y queda más atrás de la frontera que su tiempo de sostenimiento, cuando una regla de
-ventana de conteo o de tasa descarta una lectura más antigua que otra que ya ha asentado, cuando
-una regla de umbral descarta una lectura más antigua que la más reciente de un dispositivo en alarma,
-o una lectura reintentada que cumple la condición y queda demasiado atrás de un dispositivo sin
-alarma, y cuando
-una lectura que no cumple la condición de una regla de duración llega después de que se elevara su
-alarma pero se tomó dentro de la racha que la elevó, antes de la elevación. Una lectura
-tardía anterior a toda la racha se ignora y no se cuenta: la racha empezó después de ella. Así, una
-flota cuyas reglas se han quedado calladas tiene algo que mirar en lugar de silencio; una subida acumulada
-es la causa habitual. Los agregados de ventana fija y las reglas de sesión descartan en silencio y
-no aparecen ahí.
+Si tres reglas marcan la misma lectura como tardía, `detect_late_samples_total` aumenta en tres.
+Las ventanas fijas y las sesiones cuentan las lecturas que cumplen la condición y llegan
+tras el cierre. Las reglas deslizantes cuentan las que quedan al menos una ventana por detrás
+de la frontera y las de duración, las que se retrasan al menos el tiempo de sostenimiento.
+Las reglas de ventana de conteo y de tasa cuentan las que cumplen la condición y son anteriores
+a una lectura ya asentada. Las reglas de umbral cuentan las lecturas obsoletas y las que
+cumplen la condición pero se rechazan por los motivos anteriores.
+
+Una regla de duración también cuenta una interrupción que llega después de elevar la alarma
+pero se registró durante la racha, antes de elevarla. Si es anterior a toda la racha, se ignora
+y no se cuenta. Si las reglas de tu flota dejan de activarse, consulta este contador. La causa
+habitual es una subida de lecturas acumuladas.
 
 Una regla de duración eleva su alarma cuando la frontera pasa el final del sostenimiento, y la
 frontera va por detrás de la lectura más reciente en la tolerancia de retraso. Una lectura que
@@ -413,10 +403,11 @@ por defecto) después de la lectura:
   «Tiempos» más arriba, y algunas se juzgan contra el padrón de dispositivos o la versión activa en el
   momento de publicarse.
 
-El `raisedTime` de una alarma es el tiempo de la *lectura* que la levantó, no el momento en que se
-escribió la alarma, así que el `queuedTime` de un comando menos el `raisedTime` de la alarma mide todo
-el camino desde la lectura, no un intervalo entre la alarma y el comando: ambos se escriben con
-milisegundos de diferencia. Las versiones anteriores retenían toda detección hasta el punto de
+El `raisedTime` de una alarma indica la hora del evento de detección. En una regla de duración es
+el fin del sostenimiento y en un agregado de ventana fija, el fin de la ventana. Si restas
+ese valor del `queuedTime` de un comando, obtienes el tiempo transcurrido desde ese instante
+hasta que el comando entró en la cola. Los reintentos pueden retrasar el envío.
+Las versiones anteriores retenían toda detección hasta el punto de
 control, lo que añadía entre nada y `checkpointIntervalSeconds` entre una lectura y su alarma y
 comandos.
 
@@ -442,14 +433,15 @@ que deja de reportar levante una señal distinta y accionable en lugar de dejar 
 
 Cuatro causas más que conviene revisar:
 
-- **Un «limpiar» de un operador no elimina la condición subyacente.** Si la condición sigue siendo
-  cierta, el siguiente evento reactiva la misma alarma. Limpiar es un acuse de que la ha visto, no
-  una supresión.
+- **Resolver y reconocer una alarma son acciones distintas.** Resolverla deja intacta la
+  condición que la provocó. Si la regla de umbral sigue activa, necesita una lectura que no
+  cumpla la condición para restablecerse antes de volver a elevar la alarma. Otra regla
+  también puede reactivarla.
 - **Un dispositivo que sale del alcance de una regla y luego se queda en silencio** conserva su
   alarma levantada. Los cambios de alcance surten efecto en el siguiente evento del dispositivo (en todas las réplicas de `device-management`; una réplica que no recibió el aviso del cambio se pone al día cuando caduca su copia en caché, en cinco minutos como máximo por defecto), y un dispositivo en
   silencio no tiene siguiente evento.
 - **La regla que la levantó ya no se ejecuta.** Una regla que se omite al cargarse —la pestaña
-  **Rule Health** del perfil la muestra como un error de compilación— no se evalúa, así que nada
+  **Estado de reglas** del perfil la muestra como un error de compilación— no se evalúa, así que nada
   resuelve la alarma que levantó antes. Limpia la alarma a mano cuando hayas corregido o retirado la
   regla.
 - **Una alarma de silencio (ausencia) que sigue levantada después de que cambió el dispositivo o la
@@ -485,7 +477,7 @@ Por orden de frecuencia con la que resulta ser la respuesta:
    device-management (ve más abajo).
 8. **La regla dejó de compilar tras una actualización.** Una actualización puede rechazar una regla
    que una versión anterior aceptaba. Esa regla se omite cuando el motor la carga, y la pestaña
-   **Rule Health** del perfil la muestra como un error de compilación con el motivo. Las notas de la
+   **Estado de reglas** del perfil la muestra como un error de compilación con el motivo. Las notas de la
    versión enumeran cada uno de esos cambios.
 
 :::note Una notificación de cambio perdida se repara, no se pierde
@@ -705,7 +697,7 @@ aplica igualmente, para que una duración signifique lo mismo que cualquier otra
 El techo se aplica cuando el motor **carga** una regla, no solo cuando se publica una. Una regla
 cuya ventana supere el techo vigente falla al compilar durante la carga y **se omite**: no se
 ejecuta. La evidencia es una línea de error en el registro del motor y un estado **Error de
-compilación**, con el diagnóstico del compilador, en la pestaña **Rule Health** del perfil, que
+compilación**, con el diagnóstico del compilador, en la pestaña **Estado de reglas** del perfil, que
 recompila cada regla publicada bajo el techo vigente. No se dispara ninguna alerta ni se mueve
 ninguna métrica —una regla omitida no retiene estado que medir.
 
@@ -719,7 +711,7 @@ Hay dos situaciones que producen esto, y ambas son silenciosas:
 
 Antes de bajar el límite o de actualizar, inventaríe las reglas publicadas con lapsos superiores al
 nuevo valor y acórtelas o retíralas de forma deliberada. Después, revisa el registro del motor en
-busca de `failed to compile; skipping` y confirma en la pestaña **Rule Health** del perfil que se
+busca de `failed to compile; skipping` y confirma en la pestaña **Estado de reglas** del perfil que se
 están ejecutando las reglas que espera.
 :::
 
@@ -739,7 +731,7 @@ que comparten todos los inquilinos. Una expresión que recorre las mediciones de
 mediciones que necesita.
 
 :::note Presupuestos del motor y techos explícitos del nivel
-Los umbrales del motor para reglas, claves vivas y muestras retenidas generan métricas y logs al superarse. Las claves vivas y muestras retenidas solo se miden. Device-management aplica `rulesPerTenant` al publicar y revertir solo si el nivel lo fija explícitamente. Cuenta las reglas habilitadas en las instantáneas activas de todo el inquilino; no cuenta borradores ni versiones sustituidas. Mantener o reducir el número de reglas del perfil siempre se permite sin consultar el techo, incluso si se supera. Un valor ausente o `null` no aplica el umbral informativo de 500. Durante una actualización gradual, un esquema antiguo de user-management también significa que no hay techo explícito. Otros fallos de consulta solo rechazan cambios que añaden reglas. Vigila `DetectTenantOverStateBudget` para detectar presión sobre el estado del motor.
+Los umbrales del motor para reglas, claves vivas y muestras retenidas generan métricas y logs al superarse. Las claves vivas y muestras retenidas solo se miden. Device-management aplica `rulesPerTenant` al publicar y revertir solo si el nivel lo fija explícitamente. Cuenta las reglas habilitadas en las instantáneas activas de todo el inquilino; no cuenta borradores ni versiones sustituidas. Mantener o reducir el número de reglas activas del perfil siempre se permite sin consultar el techo, incluso si se supera. Un valor ausente o `null` no aplica el umbral informativo de 500. Durante una actualización gradual, un esquema antiguo de user-management también significa que no hay techo explícito. Otros fallos de consulta solo rechazan cambios que añaden reglas. Vigila `DetectTenantOverStateBudget` para detectar presión sobre el estado del motor.
 
 Vigila **las cuatro** dimensiones de memoria. Fallan en direcciones distintas y ninguna implica a las
 otras, así que cualquiera de ellas leída por separado puede parecer sana mientras el motor se llena:
@@ -758,9 +750,10 @@ exigiría recorrerlo entero en cada punto de control. El recuento de últimas re
 un techo propio y no se cuenta como claves vivas, pero se atribuye al inquilino que lo conserva:
 `devicechain_eventprocessing_detect_tenants_over_keyed_state_budget` cuenta los inquilinos cuyas
 claves vivas más sus entradas de última resolución superan el umbral de claves vivas, y el registro
-nombra a cada uno de ellos con ambas cifras. Un inquilino cuyas alarmas se resolvieron todas no
-tiene ninguna clave viva, así que este es el único lugar donde aparece. Es un informe y nada más:
-nunca se descarta una entrada para devolver a un inquilino por debajo del umbral. Cada entrada se conserva para que una lectura atrasada
+nombra a cada uno de ellos con ambas cifras. Aunque se hayan resuelto todas las alarmas, un
+inquilino puede conservar claves vivas por resoluciones recientes, ventanas abiertas y
+temporizadores. El informe solo muestra estos datos.
+Nunca se descarta una entrada para devolver a un inquilino por debajo del umbral. Cada entrada se conserva para que una lectura atrasada
 anterior a la resolución nunca deje una regla activada sobre una alarma resuelta, se conserva cuando
 un dispositivo sale del alcance de cualquier regla que no sea de ausencia, y por lo demás solo la
 libera eliminar la regla o el dispositivo.
@@ -832,7 +825,7 @@ rechazó por obsoleto. Si ninguna réplica tiene la partición durante dos minut
 :::
 
 El estado por regla, la hora del último disparo y el conteo de disparos están disponibles en la
-consola, en la pestaña **Salud de las reglas** del perfil de dispositivo, junto a un feed en vivo de
+consola, en la pestaña **Estado de reglas** del perfil de dispositivo, junto a un feed en vivo de
 las detecciones a medida que ocurren.
 
 ### En qué se va el tiempo del bucle de detección {#loop-phases}

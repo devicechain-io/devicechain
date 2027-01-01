@@ -39,7 +39,7 @@ Para desasignar, haz clic en **Desasignar** en una fila. Los eventos futuros del
 
 ## Asignar un dispositivo (GraphQL) {#assign-a-device-graphql}
 
-Una asignación es un borde (edge) de relación del tipo reservado **`assigned`**. Se trata de un tipo rastreado incorporado, que se aprovisiona automáticamente por inquilino en su primer uso. Crea uno con la mutación masiva, direccionando el origen y el destino por `(type, token)`:
+Una asignación es un borde (edge) de relación del tipo reservado **`assigned`**. Se trata de un tipo rastreado incorporado, que se aprovisiona automáticamente por inquilino en su primer uso. Crea uno con la mutación masiva, direccionando el origen y el destino por `(type, token)`. Para cada asignación, sustituye `3f1c…` por un UUID nuevo.
 
 ```graphql
 mutation {

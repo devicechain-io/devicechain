@@ -2763,6 +2763,9 @@ jobs:
       - name: Structure-parity guard self-test
         run: node --test docs/scripts/structure-parity.test.mjs
 
+      - name: Docs version window and redirects
+        run: node --test docs/scripts/version-window.test.mjs
+
       - name: Translated docs keep English's anchors and structure
         run: node docs/scripts/check-structure-parity.mjs
 

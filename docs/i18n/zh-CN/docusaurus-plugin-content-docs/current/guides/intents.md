@@ -117,7 +117,7 @@ dcctl intent retire harbor-mode --server localhost --tenant harbor --email autho
 
 GraphQL 查询 `previewIntent` 接收一份意图文档，并答复其目标当前的情况：目标中有多少设备、这些设备按其配置文件为该键声明的值类型的分布，以及有多少设备持有值。配置文件未声明该键的设备计入 `declaredValueType` 为空的一行。它不存储任何内容，并且需要同时具备 `intent:write` 和 `device:read`；代理、服务令牌以及仅限租户部分范围的成员会被拒绝。
 
-它的 `eligibility` 为 `ELIGIBLE`，或者发布时针对目标、声明或与其他意图的重叠会给出的拒绝代码。符合条件并不表示该文档一定会发布：该答复是一个快照，而且发布时还会检查租户的被观察设备配额，预览不读取该配额，因此发布仍可能被拒绝。每个租户同一时间只运行一个预览；第二个会以 `CONFLICT` 拒绝，可以重试。答复中的每个计数都来自期望记录。
+它的 `eligibility` 为 `ELIGIBLE`，或者发布时针对目标、声明或与其他意图的重叠会给出的拒绝代码。符合条件并不表示该文档一定会发布：该答复是一个快照，而且发布时还会检查租户的被观察设备配额，预览不读取该配额，因此发布仍可能被拒绝。每个 `automation` Pod 同一时间只能为同一租户运行一个预览。如果该租户的第二个预览请求到达同一个 Pod，你会收到 `CONFLICT`。请等第一个预览结束后重试。答复中的每个计数都来自期望记录。
 
 ```bash
 dcctl intent preview -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
@@ -167,7 +167,7 @@ MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profil
 最近一次记录的配置同步或报告已超过 72 小时。
 
 显式查询计数会请求异步刷新。在过去 24 小时内有查询的意图，每五分钟最多启动一次刷新。
-`observedAt` 是读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
+`observedAt` 记录 device-management 读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
 同一范围内最近一次成功的快照可单独标注并显示。草稿、已暂停和已停用的意图返回
 `NOT_OBSERVING`。计数是只读数据，无新鲜度 SLO。
 

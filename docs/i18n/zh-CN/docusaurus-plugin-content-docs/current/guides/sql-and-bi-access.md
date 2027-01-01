@@ -36,7 +36,7 @@ DeviceChain 将遥测存储在 **TimescaleDB** 中，而 TimescaleDB 就是 Post
 读取者是名为 **`analytics_<tenant id>`** 的 PostgreSQL 登录角色。租户由角色名决定，因此 `analytics_acme` 只读取租户 `acme`。
 
 :::danger 角色名决定租户，而且这是唯一指定租户的地方
-如果租户 ID 为 `acme`，却将读取者命名为 `analytics_acmecorp`，它将读不到任何数据：所有查询都返回零行，但没有错误。没有第二个地方可以修正这个错误，也没有消息指出它。创建角色前，请在控制台核对租户 ID。租户 ID 必须不超过 53 个字符；参见[名称限制](#name-limits)。
+创建角色前，请在控制台核对租户 ID。如果你想让读取者访问 `acme`，却创建了 `analytics_acmecorp`，而 `acmecorp` 是另一个租户的 ID，**读取者就能读取另一个租户的数据**。如果没有租户使用这个 ID，查询会返回零行，且不会报错。输错 ID 时你不会收到提示。租户 ID 最多 53 个字符。参见[名称限制](#name-limits)。
 :::
 
 ### 名称限制 {#name-limits}
@@ -179,7 +179,7 @@ psql "postgres://analytics_acme@localhost:5432/<instance-id>" \
 - 唯一能更改会话身份的语句 `SET SESSION AUTHORIZATION`，会拒绝非超级用户执行。
 - 没有可覆盖此行为的会话设置。
 
-名称不含可识别租户的角色解析为空，读取零行。失败始终意味着“看不到任何内容”，绝不会意味着“看到所有内容”。
+视图按角色名的后缀精确匹配租户 ID。如果没有匹配的租户，查询会返回零行且不会报错。如果后缀匹配另一个租户的 ID，读取者就能读取那个租户的数据。
 
 ### 没有表权限 {#no-table-privileges}
 

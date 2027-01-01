@@ -48,10 +48,11 @@ A reader is a PostgreSQL login role named **`analytics_<tenant id>`**. The tenan
 role name, so `analytics_acme` reads the tenant `acme` and nothing else.
 
 :::danger The role name is the tenant, and it is the only place the tenant is written
-Name a reader `analytics_acmecorp` when your tenant id is `acme` and it reads nothing at all: every
-query returns zero rows, with no error. There is no second place to correct the mistake, and no
-message that names it. Check the tenant id in the console before you create the role. The tenant id
-must be 53 characters or shorter; see [Name limits](#name-limits).
+Check the tenant ID in the console before you create the role. If you create
+`analytics_acmecorp` instead of `analytics_acme` and `acmecorp` is another tenant's ID,
+**the reader sees that other tenant's data**.
+If no tenant has that ID, queries return zero rows without an error. You get no warning in either case.
+The tenant ID must be 53 characters or shorter. See [Name limits](#name-limits).
 :::
 
 ### Name limits {#name-limits}
@@ -236,8 +237,8 @@ session logged in as — PostgreSQL's `session_user` — and a reader cannot cha
   superuser.
 - There is no session setting to override it.
 
-A role whose name carries no recognised tenant resolves to nothing and reads zero rows. The failure
-is always "sees nothing", never "sees everything".
+The views match the role suffix exactly. A suffix that matches no tenant gives zero rows without an error.
+A suffix that matches another tenant gives the reader access to that tenant's data.
 
 ### No table privileges {#no-table-privileges}
 

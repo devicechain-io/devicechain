@@ -92,7 +92,7 @@ query { webhookSigningSecret(handle: "hooks/prod") { handle rotating } }
 
 ## 轮换密钥 {#rotating-a-secret}
 
-轮换不会丢失任何投递，因为在一段时间内两个密钥同时签名。
+在发送方开始用两个密钥签名之前，请让接收方继续接受旧密钥。
 
 1. **轮换。** 生成新密钥，只返回一次，并保留旧密钥。
 
@@ -106,11 +106,11 @@ query { webhookSigningSecret(handle: "hooks/prod") { handle rotating } }
    mutation { rotateWebhookSigningSecret(handle: "hooks/prod") { secret rotating } }
    ```
 
-   此后每次投递的 `webhook-signature` 中有**两个**条目，一个由新密钥签名，一个由旧密钥签名。持有任一密钥的接收方都会接受。
+   发送方获取两个密钥后，每次投递的 `webhook-signature` 中都有**两个**条目。接收方验证其中任意一个即可。
 
-2. **按自己的节奏将接收方迁移**到新密钥。能同时持有两个密钥的验证器会让这一步变得毫无波澜。
+2. **将接收方切换到新密钥。** 对于 `httpCall`，请等一分钟，让缓存刷新后再停止接受旧密钥。
 
-3. **结束轮换。** 旧密钥停止签名，投递恢复为一个条目。
+3. **结束轮换。** 发送方停止使用旧密钥后，每次投递就只带一个签名。对于 `httpCall`，这一步最多需要一分钟。
 
    ```graphql
    mutation { endNotificationChannelSigningRotation(token: "oncall-hook") { token signingRotationOpen } }
@@ -279,4 +279,5 @@ def verify(headers, raw_body, secrets, tolerance=300, now=None):
 | 已启用签名且密钥存在 | 投递携带三个请求头。 |
 | 已启用签名，但没有存储密钥，或存储的值不是有效密钥 | 投递被拒绝且**不重试**，不会发送任何内容。渠道将其计为 `reason="signing"`；`httpCall` 作为无效项进入死信。 |
 | 密钥存储暂时不可用 | 与任何瞬时故障一样，投递会重试。 |
+| 你配置的某个请求头名为 `webhook-id`、`webhook-timestamp` 或 `webhook-signature` | 在带签名的投递中，平台的值会替换它。 |
 | 已签名通道的 `authHeader` 为 `webhook-id`、`webhook-timestamp` 或 `webhook-signature` | 保存时通道会被拒绝，投递也会被拒绝且不重试，因为签名会覆盖你的凭据。请为凭据使用其他请求头名称。 |

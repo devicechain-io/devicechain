@@ -109,13 +109,15 @@ dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fl
   --console-ca /private/console-ca.crt
 ```
 
-El inicio de sesión se suspende mientras dcctl cierra ambas rutas, migra primero la base de identidad
-y luego la de Fleet con sus respectivos propietarios y comprueba las migraciones y los permisos.
-Espera a que las cargas privadas estén listas y verifica cada punto de acceso antes de publicar el emisor y,
-después, la consola. El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
+El inicio de sesión se suspende mientras dcctl cierra ambas rutas y comprueba las migraciones
+y los permisos de ejecución de las bases de identidad y de Fleet. Espera a que las cargas privadas
+estén listas y verifica cada punto de acceso antes de publicar el emisor y, después, la consola.
+El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
 
 Puedes reconciliar la misma versión. Un parche posterior o el paso a la siguiente versión menor requiere
-una combinación validada por la versión de destino. v2.1.0 acepta v2.0.0. No hay versiones de origen anteriores compatibles con v2.0.0.
+una combinación validada por la versión de destino. **v2.2.0 solo acepta actualizaciones desde v2.1.0.**
+Ambas bases de datos deben tener exactamente las migraciones y los permisos de v2.1.0.
+Esta actualización no añade migraciones. Si usas v2.0.0, actualiza primero a v2.1.0 con el dcctl de esa versión.
 Se rechazan las compilaciones desconocidas, los retrocesos y los saltos de versiones menores antes de escribir.
 El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway. Tras una interrupción o el código 1,
 comprueba el registro y las rutas. Repite con **el mismo identificador y los mismos datos**.
@@ -163,7 +165,7 @@ de error de la página de inicio de sesión para revisar el ID del cliente y la 
 
 Después de actualizar, usa solo la nueva versión de dcctl para la consola del proveedor.
 
-Usa el dcctl v2.0 correspondiente a la instalación publicada con dcctl. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
+Si instalaste el proveedor con dcctl, usa la versión de dcctl que coincida con la que tiene instalada ahora el proveedor. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

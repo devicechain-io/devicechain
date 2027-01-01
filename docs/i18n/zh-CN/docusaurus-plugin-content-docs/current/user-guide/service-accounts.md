@@ -11,7 +11,7 @@ sidebar_position: 20
 
 ## 账号能做什么 {#what-an-account-can-do}
 
-账号的权限**恰好是其角色的权限**。与成员不同，它不会额外获得只读的查看者基线权限：如果集成需要读取设备，就给它一个授予 `device:read` 的角色（内置的 **Viewer**（查看者）角色即可）。
+服务账号只能使用角色中适用于集成的权限。你可以用 `scope` 进一步限制这些权限。智能体账号可以读取数据，获准后还可以提议操作，但不能直接写入。服务账号不会自动获得只读权限：如果集成需要读取设备，就给它一个授予 `device:read` 的角色（内置的 **Viewer**（查看者）角色即可）。
 
 与成员一样，账号也可以被限定于**特定的客户或组**。这样它的令牌只能看到这些客户和组的设备及其数据，与[客户用户](./members-roles-and-customer-users.md#customer-users)完全相同。
 
@@ -27,7 +27,7 @@ sidebar_position: 20
 
 选择 **New service account**（新建服务账号）并填写：
 
-- **ID**：租户内唯一的标识符（字母、数字、连字符和下划线）。它在审计日志中代表该账号，创建后不能更改。
+- **ID**：租户内唯一的标识符，长度为 1 至 128 个字符。可用 ASCII 字母、数字、连字符和下划线，首字符必须是字母或数字。它在审计日志中代表该账号，创建后不能更改。
 - **Name**（名称）和 **Description**（描述），可选。
 - **Roles**（角色）：账号可以做什么。
 - **Can see**（可见范围）：**Whole tenant**（整个租户），或 **Specific customers or groups**（特定客户或组）。
@@ -84,7 +84,7 @@ curl -s -X POST https://dc.example.com/api/device-management/graphql \
 
 ## 把令牌绑定到资源 {#binding-a-token-to-a-resource}
 
-不带 `resource` 时，令牌不绑定任何资源，平台的各 API 都接受它，并带有该账号各角色的全部权限，或你所发送 `scope` 的上限。对于调用平台 API 的集成，这就是合适的令牌。MCP 服务器不接受它，因为 MCP 服务器要求令牌绑定到它自己。
+不带 `resource` 时，令牌不绑定任何资源，平台的各 API 都接受它。如果你提供了 `scope`，它会进一步限制账号的权限。对于调用平台 API 的集成，这就是合适的令牌。MCP 服务器不接受它，因为 MCP 服务器要求令牌绑定到它自己。
 
 带 `resource` 时，令牌会把该资源写为受众。在 `enforce`（从 `v1.3` 起的默认值）下，授权服务器只会把令牌绑定到它所提供的资源：MCP 服务器、位于 `<origin>/api/<区域>` 的某个区域的 API，或运维人员列为外部资源的地址。参见[令牌受众](../concepts/security-model.md#token-audience)。API 接受未绑定的令牌、绑定到该 API 自身区域的令牌或绑定到 MCP 服务器的令牌，拒绝绑定到其他任何资源的令牌。从 `v1.4` 起实例始终强制执行；`v1.2` 和 `v1.3` 接受的 `enforcement: observe` 会被拒绝。
 
@@ -98,7 +98,7 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" \
   https://dc.example.com/api/user-management/oauth/token
 ```
 
-指定 `resource` 的 `client_credentials` 请求必须显式提供 `scope`。缺少作用域或作用域为空时，令牌端点会返回 `invalid_scope`。平台在 `devicechain_usermanagement_oauth_unscoped_client_credentials_total` 中将这类拒绝记为 `rejected`。带作用域的令牌只拥有该作用域允许的权限。需要直接写入权限的集成应省略 `resource`，以获取未绑定的令牌。
+指定 `resource` 的 `client_credentials` 请求必须显式提供 `scope`。缺少作用域或作用域为空时，令牌端点会返回 `invalid_scope`。平台在 `devicechain_usermanagement_oauth_unscoped_client_credentials_total` 中将这类拒绝记为 `rejected`。读取作用域只允许账号角色也授予的读取操作。如需直接写入，请使用具有相应角色的普通服务账号，并同时省略 `resource` 和 `scope`。
 
 :::note 从 v1.18 升级的运维人员须知
 升级到 v2.0 之前，请使用 v1.18 的 `dcctl upgrade` 和取值文件，将

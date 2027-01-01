@@ -101,7 +101,8 @@ A decoder that is over a limit is refused when you save or publish it. An input 
 | Sections | 8 |
 | Readings one section can emit (scalar rows plus the `maxKeys` of map rows) | 64 |
 | Saved vectors | 20 |
-| Text given to `hex.decode` or `base64.decode`, in bytes | 8,192 |
+| Text given to `hex.decode`, in bytes | 8,192 |
+| Text given to `base64.decode`, in bytes including line breaks | 5,467 |
 | Literals in one `in` list | 16 |
 | A `let`, section or vector name, in bytes | 64 |
 | An output key or prefix, in bytes | 128 |

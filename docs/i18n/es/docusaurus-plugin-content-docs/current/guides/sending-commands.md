@@ -84,9 +84,9 @@ Volver a emitir con un token ya en uso no crea un segundo comando; recibes el or
 cambios. Eso hace seguro un reintento tras un fallo de red. Importa porque un comando es una
 actuación física, y una respuesta perdida no debe reiniciar un dispositivo dos veces.
 
-Esta repetición solo aplica a los comandos que **te pertenecen**. Si el token lo tiene un
-comando que la plataforma acuñó para un lote, recibes `TOKEN_IN_USE` en su lugar. Entregarte
-la actuación de otro dispositivo como si fuera tuya sería peor que decir que no.
+Elige un token único para cada comando nuevo. Si repites el envío directo, recuperas el comando
+con ese token en tu inquilino, aunque lo haya creado otro miembro. Si el comando pertenece a un
+lote, recibes `TOKEN_IN_USE`.
 
 ## Cuando se rechaza una admisión {#when-an-enqueue-is-refused}
 
@@ -119,7 +119,7 @@ redacción puede cambiar.
 | `COMMAND_NAME_TOO_LONG` | El nombre del comando supera los 128 bytes. | No |
 | `EXPIRES_AT_INVALID` | `expiresAt` no es una marca de tiempo RFC3339. | No |
 | `DELIVERY_OPTION_INVALID` / `DELIVERY_OPTION_NOT_APPLICABLE` | `deliveryMode` o `maxAttempts` no es un valor que la plataforma conozca, o el dispositivo no está en el [canal de consulta HTTP](../concepts/commands.md#http-command-pull), el único al que se aplican. | No |
-| `TOKEN_IN_USE` | El token lo tiene un comando que no te pertenece — en la práctica, uno que la plataforma acuñó para un lote. | No — elige otro token |
+| `TOKEN_IN_USE` | El token pertenece a un comando de un lote o intentas volver a emitir un comando con un token ya usado para otra operación. | No — elige otro token |
 | `COMMAND_REJECTED` | Llegó un rechazo sin clasificación. | No |
 
 La lista es abierta. Trata un código que no reconozcas como un rechazo que no puedes
@@ -154,7 +154,7 @@ query {
   commands(criteria: {
     pageNumber: 1, pageSize: 50,
     deviceToken: "sensor-001",
-    statuses: ["HELD", "PARKED", "SENT"]
+    statuses: ["QUEUED", "HELD", "PARKED", "SENT"]
   }) {
     results { token name status queuedTime }
     pagination { totalRecords }
@@ -165,6 +165,7 @@ query {
 Usa `statuses` cuando te importa un conjunto. «Todo lo que sigue en vuelo para este
 dispositivo» es:
 
+- `QUEUED` — en cola, a la espera de envío.
 - `HELD` — retenido porque el dispositivo está ausente o está deshabilitado.
 - `PARKED` — publicado hacia un dispositivo que resultó no estar despierto.
 - `SENT` — despachado y sin respuesta.
@@ -265,8 +266,8 @@ solo con los dispositivos [asignados](./managing-assignments.md) a esos clientes
   los comandos que ya se le enviaron. Los comandos enviados antes de que tu instancia registrara esto
   no se muestran a ese miembro.
 - **Envío.** Con `command:write`, el miembro puede enviar un comando a un dispositivo asignado ahora a
-  uno de sus clientes. Cualquier otro dispositivo se rechaza con `DEVICE_NOT_FOUND`, con el mismo
-  texto que para un dispositivo que no existe, sea cual sea el otro problema que tuviera el comando.
+  uno de sus clientes. La comprobación devuelve `DEVICE_NOT_FOUND` tanto si el dispositivo queda
+  fuera de su ámbito como si no existe. Un error de entrada, como un JSON inválido, puede aparecer antes.
 - **Retenciones.** `deviceCommandHold` responde para un dispositivo asignado ahora a uno de los
   clientes del miembro, y cuenta todos los comandos retenidos para él. Cualquier otro dispositivo
   falla con `NOT_FOUND`.
@@ -304,9 +305,9 @@ el control de una actuación física.
 `drainableCommands` es la lectura que esos transportes hacen primero. Está protegida por
 **`command:claim`**, la misma autoridad que `markCommandSent`, en lugar de una cuarta propia:
 quien tiene derecho a reclamar los comandos de un dispositivo es precisamente quien tiene
-derecho a averiguar cuáles hay para reclamar. Dado un token de dispositivo, devuelve los
-comandos que siguen esperando a ese dispositivo — `HELD` y `PARKED`, menos todo lo que ya pasó
-su horizonte de expiración — **del más antiguo al más reciente**, acotados por `limit`. Un
+derecho a averiguar cuáles hay para reclamar. Dado un token de dispositivo, devuelve los comandos
+`HELD` y `PARKED` que se pueden enviar, **del más antiguo al más reciente**, hasta `limit`. Excluye
+los caducados, los que están fuera de su ventana de envío y los de dispositivos deshabilitados. Un
 `limit` ausente o no positivo da 32, y 1000 es el techo.
 
 Si los comandos deben ejecutarse en un orden concreto, [espera el resultado de cada uno antes

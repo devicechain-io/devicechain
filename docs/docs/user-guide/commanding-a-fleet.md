@@ -9,7 +9,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 A **command batch** sends one command to many devices as a single, recorded operation: set a new
 setpoint on every thermostat in a building, or reboot a group of gateways. The batch keeps a record
-of what was attempted, which devices accepted the command and which were refused and why. You can
+of what was attempted, which devices the platform accepted or refused, and why. You can
 follow its commands, call it off, and retry the devices that did not succeed.
 
 This chapter is for operators who command devices in bulk. It assumes you know how a single command
@@ -27,8 +27,7 @@ The columns:
 - **Fired**: when the batch was sent.
 - **Command**: the command key it sent.
 - **Target**: **Device list** if the devices were named, or **Group** if a device group was resolved.
-- **Accepted / resolved**: how many devices accepted the command, out of how many the target
-  resolved to.
+- **Accepted / resolved**: how many devices the platform accepted out of all the devices in the target.
 - **Refused**: how many devices were refused.
 - **Cancelled**: a badge when the batch has been called off.
 
@@ -73,7 +72,7 @@ batch created. Badges under the name show the target kind and whether partial fa
 <GuideShot id="batch-detail-completed" alt="The detail page of the identify batch, batch-identify-rooftop, with Device list and All or nothing badges and Retry… and Cancel batch buttons. The Summary shows Fired, Resolved 2, Accepted 2, Refused 0, the line resolved = accepted + refused — 2 = 2 + 0, 0 of 2 waiting for a maintenance window when this batch fired, and the payload. The Refusals section reads: Every device the target resolved to was accepted. The Commands section begins below." />
 
 The **Summary** records the moment the batch fired: how many devices the target resolved to, how
-many accepted and how many were refused. These numbers do not change afterwards, and they always
+many the platform accepted and how many it refused. These numbers do not change afterwards, and they always
 add up: resolved = accepted + refused. The summary also says how many accepted commands were
 waiting for a maintenance window (see [Maintenance windows](#maintenance-windows) below).
 
@@ -97,16 +96,15 @@ exact total. What each per-device code means is explained in
 
 ## Cancelling a batch
 
-**Cancel batch** calls the batch off. It stops every command the platform is still holding for the
-batch. It cannot recall a command that has already been handed to a device: that device will still
-act on it.
+**Cancel batch** stops queued commands. It cannot recall commands already sent. A command can
+return to the queue during cancellation. Check the batch for commands still waiting.
 
 <GuideShot id="batch-cancel-confirm" alt="A confirmation dialog titled Call off “identify”? It says the platform is holding none of this batch's commands right now, so this may stop nothing, and that commands already handed to their devices cannot be recalled. The buttons are Leave it running and Cancel batch." />
 
-Before you confirm, the dialog tells you how many of the batch's commands the platform is still
-holding, so you know how much the cancel can stop. Choose **Cancel batch** to go ahead, or **Leave
-it running**. Afterwards the console reports what happened: how many commands were stopped, how many
-had already reached devices and how many had already finished.
+The dialog shows how many commands the platform is holding. That count can change before you
+confirm. Choose **Cancel batch** to go ahead, or **Leave it running**. Afterwards the console reports
+what happened: how many commands were stopped, how many had already reached devices and how
+many had already finished.
 
 A cancelled batch is stamped with when it was called off and how many commands that stopped.
 

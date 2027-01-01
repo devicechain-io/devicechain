@@ -62,7 +62,7 @@ title: 单点登录
 
 接收代码的页面（控制台为 `/login/sso/complete`，仪表板应用为 `/dash/sso/complete`）会立即把代码从地址栏中移除，并以 `Referrer-Policy: no-referrer` 提供，因此它加载的任何内容都无法携带该地址。登录完成后，或用户返回登录表单时，应用会重新加载，而不是继续停留在该页面上，因此会话的其余部分会发送正常的 `Referer`；默认的 OpenStreetMap 底图需要它。如果你自己的代理位于控制台之前，请把任何去除 Referer 的响应头限定在这两个确切路径上。
 
-登录被拒绝时，用户只会看到笼统的提示（“Single sign-on did not allow this account in”、“Your account exists but is not linked to this identity provider yet”），不会知道是哪项检查未通过。（链接自己的账号是例外：此时用户已经登录，每项检查都针对其自己的账号，因此链接被拒绝时会说明是哪项检查未通过；参见[链接](#linking)。）确切的结果由指标 `devicechain_usermanagement_sso_logins_total` 计数，拒绝事件连同提供商断言的地址一起写入审计日志。
+登录被拒绝时，你通常会看到笼统的提示。如果连接映射了组，而提供商报告组数过多、无法全部列出，控制台会说明这一限制，并请你联系管理员。[链接](#linking)自己的账号失败时，你会看到哪项检查未通过。`devicechain_usermanagement_sso_logins_total` 指标统计各类结果。审计日志通常记录提供商声明的用户邮箱。如果 ID 令牌验证失败，邮箱字段留空。
 
 ## 身份、链接与预配 {#linking}
 
@@ -71,7 +71,7 @@ DeviceChain 绝不会因为邮箱地址看起来相似，就把外部账号链�
 - **预配（即时，just-in-time）。**在开启预配的租户连接上，如果登录的地址**没有任何身份**，就会创建一个（无密码）并链接。这是唯一的自动写入。
 - **超级用户批准链接请求。**如果登录既未链接也未被预配（其地址已有身份，或该连接不做预配），登录会被拒绝，并在 **Identity providers → Link requests** 下出现一条**链接请求**。超级用户批准或拒绝它。如果该身份在连接所服务的租户中已有、且没有任何连接管理的成员关系，批准时需要做出选择：`convert` 表示此后由该连接管理这些成员关系，`keep_manual` 表示保持原样。标记为 *subject changed* 的请求表示该身份已在该连接上链接到另一个不同的账号，这正是邮箱地址被回收复用时的表现，请保持警惕。
 - **超级用户直接链接**（管理 API 中的 `linkIdentity`、`unlinkIdentity`）。实例连接只能由超级用户链接：通过这种方式，或通过批准链接请求。
-- **用户链接自己的账号。**以密码登录后，用户可以发起 `beginSsoLink`。无需指定连接：DeviceChain 使用其已验证域名正是该身份自己邮箱域名的租户连接（与按邮箱登录使用同一查找），且该连接必须已启用并已批准。提供商必须报告该身份自己的邮箱地址。在控制台中，从用户菜单选择 **Link single sign-on account**（链接单点登录账号），然后继续前往提供商；同样的操作也可通过 API 使用。所需的密码登录有效期为 15 分钟，超过后控制台会请用户先重新登录。链接与发起它的浏览器绑定：`beginSsoLink` 在其响应中设置一个短时有效的 HttpOnly Cookie，提供商返回时只在持有该 Cookie 的浏览器中链接账号，因此在一个浏览器中发起、在另一个浏览器中打开的地址不会链接任何账号。密码是通过接受邀请设置的账号，还必须重新登录才能链接：此时 `beginSsoLink` 需要 `password`，如果账号启用了第二因素，还需要来自身份验证器的 `mfaCode`（或一个恢复码）。每次拒绝都会说明哪项检查未通过：在前往提供商之前，`beginSsoLink` 以 `extensions.code` 失败（`SSO_LINK_NO_CONNECTION`、`SSO_LINK_ALREADY_LINKED`、`SSO_LINK_SESSION_REQUIRED`、`SSO_LINK_PASSWORD_REQUIRED`、`SSO_LINK_NOT_ALLOWED`、`SSO_LINK_STEP_UP_REQUIRED`、`SSO_LINK_MFA_REQUIRED`、`SSO_LINK_STEP_UP_FAILED`）；之后，返回地址带有 `error=link_email_mismatch`、`link_unverified_email`、`link_session_ended`、`link_already_linked`、`link_browser_mismatch`、`link_step_up_required` 或 `link_not_allowed`。
+- **用户链接自己的账号。**以密码登录后，用户可以发起 `beginSsoLink`。无需指定连接：DeviceChain 使用其已验证域名正是该身份自己邮箱域名的租户连接（与按邮箱登录使用同一查找），且该连接必须已启用并已批准。提供商必须报告该身份自己的邮箱地址。在控制台中，从用户菜单选择 **Link single sign-on account**（关联单点登录账号），然后继续前往提供商；同样的操作也可通过 API 使用。要发起链接，你需要有效的密码登录会话和身份令牌。令牌的有效期可配置，默认为 15 分钟。令牌过期后，请重新登录。链接与发起它的浏览器绑定：`beginSsoLink` 在其响应中设置一个短时有效的 HttpOnly Cookie，提供商返回时只在持有该 Cookie 的浏览器中链接账号，因此在一个浏览器中发起、在另一个浏览器中打开的地址不会链接任何账号。密码是通过接受邀请设置的账号，还必须重新登录才能链接：此时 `beginSsoLink` 需要 `password`，如果账号启用了第二因素，还需要来自身份验证器的 `mfaCode`（或一个恢复码）。每次拒绝都会说明哪项检查未通过：在前往提供商之前，`beginSsoLink` 以 `extensions.code` 失败（`SSO_LINK_NO_CONNECTION`、`SSO_LINK_ALREADY_LINKED`、`SSO_LINK_SESSION_REQUIRED`、`SSO_LINK_PASSWORD_REQUIRED`、`SSO_LINK_NOT_ALLOWED`、`SSO_LINK_STEP_UP_REQUIRED`、`SSO_LINK_MFA_REQUIRED`、`SSO_LINK_STEP_UP_FAILED`）；之后，返回地址带有 `error=link_email_mismatch`、`link_unverified_email`、`link_session_ended`、`link_already_linked`、`link_browser_mismatch`、`link_step_up_required` 或 `link_not_allowed`。
 
 租户连接会拒绝持有任何系统角色的身份，即使链接是在授予该角色之前建立的。已链接到某个连接的身份，不能在同一连接上再绑定第二个账号。
 
@@ -87,7 +87,7 @@ DeviceChain 绝不会因为邮箱地址看起来相似，就把外部账号链�
 
 - **仅限租户角色。**映射永远不能指定系统角色。拥有租户全部权限的映射或默认角色需要明确确认，并会被审计。
 - **在登录时生效。**提供商侧的变更会在用户下次登录时，或会话下次到达上限时（见下文）传达到 DeviceChain。
-- **组必须随令牌到达。**如果连接映射了组，而提供商报告某人的组过多无法列出（Microsoft Entra ID 的“groups overage”），登录会被**拒绝**，而不是当作“没有组”处理，那样会禁用此人的访问权限。请在提供商处解决，只发送应用所需的组。groups 声明既不是字符串也不是字符串列表，或列出的组超过 1,000 个时，同样会被拒绝。
+- **检查组声明。**如果连接映射了组，而提供商报告某人的组过多无法列出（Microsoft Entra ID 的“groups overage”），登录会被**拒绝**，而不是当作“没有组”处理，那样会禁用此人的访问权限。请在提供商处解决，只发送应用所需的组。如果组声明缺失或为 `null`，系统按没有组处理。如果组声明的值既不是 `null`、字符串或字符串列表，或列表包含超过 1,000 个组，登录同样会被拒绝。
 - **删除连接只会禁用而不会删除**它所管理的成员关系，因此提供商授予的角色绝不会悄悄变成手动授权。
 
 ## 为租户要求单点登录 {#require-sso}
@@ -131,7 +131,7 @@ MCP 客户端使用的 OAuth 授权页面在密码表单旁提供 **Sign in with
 
 因在错误浏览器中返回而被拒绝的单点登录关联，会针对发起该关联的账户记录 `sso_refused`。
 
-审计日志记录：连接的创建、更新和删除，密钥变更，域名的添加和移除，发现文档的批准，链接和取消链接，链接批准，超级用户每次绕过租户的单点登录要求，实例连接的租户进入，以及每次拒绝及提供商断言的地址。原始令牌和代码绝不会被记录。
+审计日志记录：连接的创建、更新和删除，密钥变更，域名的添加和移除，发现文档的批准，链接和取消链接，链接批准，超级用户每次绕过租户的单点登录要求，实例连接的租户进入，以及登录拒绝事件。如果提供商回调时使用了其他浏览器，日志会记录发起链接的账号邮箱。原始令牌和代码绝不会被记录。
 
 ## 另请参阅 {#see-also}
 

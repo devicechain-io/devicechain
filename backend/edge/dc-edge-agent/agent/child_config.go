@@ -133,6 +133,8 @@ func (a *Agent) ensureChildCapture(js nats.JetStreamContext) error {
 func (a *Agent) startChildConfig(ctx context.Context) error {
 	up := a.uplink
 	b := up.bridge
+	b.children = make(map[string]childState)
+	b.client = nil
 	b.file = "child-config-" + up.instanceID + "." + up.tenant + "." + up.gateway
 	data, err := os.ReadFile(filepath.Join(a.cfg.Local.StoreDir, b.file))
 	if err == nil {
@@ -146,7 +148,14 @@ func (a *Agent) startChildConfig(ctx context.Context) error {
 		return err
 	}
 	filter := up.childReportsFilter()
-	sub, err := a.js.Subscribe(filter, b.capture, nats.ManualAck(), nats.BindStream(childReportStream),
+	capture := func(m *nats.Msg) {
+		up.callbacks.RLock()
+		defer up.callbacks.RUnlock()
+		if ctx.Err() == nil {
+			b.capture(m)
+		}
+	}
+	sub, err := a.js.Subscribe(filter, capture, nats.ManualAck(), nats.BindStream(childReportStream),
 		nats.Durable(childReportStream), nats.MaxAckPending(maxConfigChildren))
 	if err != nil {
 		return err
@@ -154,7 +163,7 @@ func (a *Agent) startChildConfig(ctx context.Context) error {
 	if err := sub.SetPendingLimits(childReportSlots, childReportBytes); err != nil {
 		return err
 	}
-	go func() {
+	a.workers.Go(func() {
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
 		// As for telemetry, nc.Close detaches without deleting the durable.
@@ -169,7 +178,7 @@ func (a *Agent) startChildConfig(ctx context.Context) error {
 				b.retry()
 			}
 		}
-	}()
+	})
 	return nil
 }
 

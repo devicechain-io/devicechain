@@ -139,8 +139,8 @@
       "translationSha256": "de55679073da2ec22c437ac49b8b0c1fe846970fe0444626ce56a2de1387f60e"
     },
     "deployment/fleet-manager.md": {
-      "sourceSha256": "b1817f16915a2fa85ee6f401894974bfb7ff43741482b6b4dcbcef99b6995554",
-      "translationSha256": "c8843e8a1c6ae9af9892f1bb188591018e76dfb33274eb29ff0dc0bc0c130eb0"
+      "sourceSha256": "1fda8f6cec148faa48ff61af390c0cc7a20b78522287e5c42f9df23dc3b0c977",
+      "translationSha256": "76d5d3177ad3fa5caedb9eb302a3d24b5c11a57c2cc937fed73155ef86a1e9f2"
     },
     "deployment/fleet-provider-databases.md": {
       "sourceSha256": "4f6f828ed08936db94333c2628bf015319521136807e1fc6fdc390298df9e3cf",
@@ -359,8 +359,8 @@
       "translationSha256": "aee6f7037ebd63131dbc3596b14a55d0b5bc4f6114b7981ae0f66ee361fbccb1"
     },
     "guides/writing-a-custom-widget.md": {
-      "sourceSha256": "00d597c94994269dea6c9199222174b5650f6c94a2569b101fe86d84be00a242",
-      "translationSha256": "699c83d124bbed19a549e2f2cdd1302d5b680ca80757e37e73eeb147422d375a"
+      "sourceSha256": "d9969eb87c5dff2657abb22b6c2b4631a9777b25a03dff047c980ed36813e5f3",
+      "translationSha256": "410357e81e9e1e1da4c6a42347746086684e68ee28a40ca51f03654c8a6f9501"
     },
     "intro.md": {
       "sourceSha256": "c860726da0d5e6eaa2e83edef1ba914bde36b1d32a2931aedab40a9591d69a8d",
@@ -395,8 +395,8 @@
       "translationSha256": "ba7d34e37baf281a11ec5704a9234f255edf1c221a81a77afff44d7729c51634"
     },
     "reference/graphql-api.md": {
-      "sourceSha256": "11d000e0f773001d0768ed1823e792bac16d23905c54c24c7590e61889430dad",
-      "translationSha256": "8a807404919c56f3c9935a203d7ffc1f01b8fec02de17499e75766287308a9b5"
+      "sourceSha256": "b2c481945d5d431901c7aa67f37393a4e1829760748383fb4f4a4f445604bafc",
+      "translationSha256": "ad9e6f5f5173c89f97db30dafa2f519e2d5efe5560f11e76b7b8979d78e2efa9"
     },
     "reference/install-events.md": {
       "sourceSha256": "75409a7fbc5bc367a1109f43e67a03b5f204073f09dbe537bddcd5487b428f88",

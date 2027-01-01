@@ -43,10 +43,10 @@ El [**nivel de inquilino (tenant tier)**](./tenant-tiers.md) determina qué mode
 
 - Un operador concede proveedores/modelos a **niveles** y (opcionalmente) a inquilinos individuales.
 - El modelo en uso para una capacidad dada es una **asignación `(inquilino, función) → modelo`** que recae en el **valor predeterminado del nivel**.
-- El servidor **nunca infiere** un valor predeterminado. Una concesión no es un predeterminado, y no existe un indicador de "hacer predeterminado". Si un nivel no empaqueta ningún modelo, el inquilino **no tiene modelo**: sin menú, no hay modelo.
+- En **Empaquetado de IA**, el operador puede elegir un modelo predeterminado para el nivel o seleccionar **Sin predeterminado**. El modelo predeterminado solo se usa si el inquilino no tiene una asignación para esa función y el modelo figura en el menú del inquilino.
 - Una asignación que apunta **fuera** del menú vigente se resuelve en **NINGUNO**, nunca en una sustitución silenciosa.
 
-Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay tres funciones de IA: la **redacción de reglas**; la **redacción de soluciones** (Preview), que rellena [Configurar una solución](../user-guide/setting-up-a-solution.md#describe) a partir de una descripción; y el [**asistente**](#assistant) (vista previa). Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
+Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay tres funciones de IA: la **redacción de reglas**; la **redacción de soluciones** (vista previa), que rellena [Configurar una solución](../user-guide/setting-up-a-solution.md#describe) a partir de una descripción; y el [**asistente**](#assistant) (vista previa). Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
 
 ## En la consola {#where-it-lives-in-the-console}
 
@@ -105,11 +105,11 @@ El proveedor del modelo no recibe nada de esto: ni el clic, ni la alarma, ni el 
 - Nunca se ejecuta en la ruta en vivo de [detección y acciones](./event-processing.md). Esa ruta es CEL determinista, replay-correct para las reglas con umbral fijo (ve la [salvedad del reprocesamiento](../deployment/detection-engine.md#what-a-restart-costs) para las basadas en atributos) y sin modelo.
 - Nunca ve los datos de otro inquilino, y no es una puerta trasera privilegiada. Esto es distinto de la [superficie MCP](./mcp.md), donde un *agente* de IA opera la plataforma bajo el propio token con alcance de inquilino de un usuario.
 - Los datos de negocio del inquilino (nombres de dispositivos, valores de atributos) y los secretos no son del modelo para exponer; las claves permanecen de solo escritura en el almacén de secretos.
-- **No escribe nada.** Una regla redactada se devuelve para que una persona la revise y la guarde por la vía de autoría habitual, bajo su propio token. La llamada de redacción no persiste nada por sí misma.
+- **Tú decides si guardas la regla.** Revisa el borrador y guárdalo por la vía habitual con tu propio token. Cuando el servicio llama a un proveedor, pone en cola un registro de uso con el inquilino, un ID aleatorio y una marca de tiempo.
 
 ### No se admiten claves propias del inquilino (BYOK) {#bring-your-own-key-is-not-supported-and-will-not-be}
 
-Un inquilino no puede aportar su propia clave de proveedor, y esto no va a cambiar. Los proveedores son **configuración del operador a nivel de instancia**: un operador los registra, custodia las claves y decide qué niveles e inquilinos pueden usar qué modelos. La única palanca por inquilino es el indicador de consentimiento para la inferencia externa, y tampoco es de autoservicio: un inquilino puede leerlo, pero solo un operador puede fijarlo.
+Un inquilino no puede aportar su propia clave de proveedor, y esto no va a cambiar. Los proveedores son **configuración del operador a nivel de instancia**: un operador los registra, custodia las claves y decide qué niveles e inquilinos pueden usar qué modelos. El operador puede asignar un modelo por inquilino y función. El inquilino puede consultar su consentimiento para la inferencia externa, pero solo el operador puede cambiarlo.
 
 Esto es una decisión, no una carencia. Un cliente que necesite ejecutarse con su propia clave y su propia cuenta necesita una instancia dedicada, que es donde acaba también cualquier otra petición de infraestructura por inquilino. Una clave por inquilino dentro de una instancia compartida sería la única pieza de ese aislamiento ofrecida sin el resto.
 
@@ -122,7 +122,7 @@ Esto es una decisión, no una carencia. Un cliente que necesite ejecutarse con s
   - La entidad de proveedor está diseñada para admitir otros tipos, pero estos se rechazan al escribir hasta que llegue su implementación, en lugar de aceptarse y quedar inertes.
 - **El ciclo de reparación está acotado.** Una candidata que el compilador rechaza se le devuelve al modelo, con el propio error del compilador, un número fijo y pequeño de veces. Si para entonces ninguna candidata compila, el borrador vuelve sin éxito, con los motivos del compilador y el último intento del modelo para que veas qué probó. El ciclo nunca relaja el compilador para que un borrador encaje.
 - **Cada llamada de inquilino está limitada del lado del servidor**: tamaño del prompt, longitud de la salida, tiempo de espera y una tasa de peticiones por inquilino. Ninguno de estos valores lo aporta quien llama, y ninguno es ilimitado.
-- **Una lista fija de funciones.** La redacción de reglas, la redacción de soluciones (Preview) y el asistente (vista previa) son las tres únicas, y el servidor decide cuál usa cada llamada. Quien llama no puede elegir su propia función, porque elegir una función sería elegir un derecho de uso.
+- **Una lista fija de funciones.** La redacción de reglas, la redacción de soluciones (vista previa) y el asistente (vista previa) son las tres únicas, y el servidor decide cuál usa cada llamada. Quien llama no puede elegir su propia función, porque elegir una función sería elegir un derecho de uso.
 
 ### Excepción: pruebas de conectividad de proveedores {#one-deliberate-exception-to-the-consent-gate}
 

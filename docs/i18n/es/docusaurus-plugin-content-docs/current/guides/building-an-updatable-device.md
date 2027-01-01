@@ -79,7 +79,7 @@ mkdir -p "$ROOT/slots/a" && cp bin/ota-device "$ROOT/slots/a/"
 
 En Windows, compila `ota-device.exe`; el lanzador espera ese nombre.
 
-Pon la clave pública del firmante en un archivo de confianza y arranca el dispositivo bajo el lanzador:
+Pon la clave pública del firmante en un archivo de confianza, sustituye `<credentialId>`, signos `<` y `>` incluidos, por el id de credencial de tu dispositivo y arranca el dispositivo bajo el lanzador:
 
 ```bash
 openssl pkey -in signer.pem -pubout -out trust.pem

@@ -114,7 +114,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 需要了解两点：
 
-- 将该字段留空会**撤回**契约。这与空列表 `[]` 不同，后者声明此类型的资产不携带任何属性。
+- 留空会**清除草稿中的契约**。你无法发布空白字段。要声明这类资产不携带任何属性，请保存并发布 `[]`。
 - 保存只会更改草稿。在你再次发布之前，资产按**已发布**版本校验。
 
 <GuideShot id="asset-type-properties" alt="HVAC Unit 资产类型的 Properties 选项卡。一条说明指出此类型的资产按已发布的版本 1 校验，修改须再次发布后才生效。Property contract 字段包含一个 JSON 数组，声明了 manufacturer、ratedCapacityKw、installedYear 和 serviceTier。" />

@@ -6,7 +6,7 @@ title: 运行自动化区域
 
 自动化区域保存[声明式意图](../guides/intents.md)：每个意图指明一个已发布设备组应当保持的配置值。意图会被观察并据此报告，该区域本身不会写入设备。本页面向运维实例的人员：如何启用该区域、它需要什么、如何检查它的安全控制、批量变更告警意味着什么，以及如何关闭并重新开启该区域。
 
-影子偏差计数将意图与 DeviceChain 的期望记录进行比较。使用 `dcctl intent counts TOKEN` 或 `intentConfigurationCounts` 可以查看同时基于期望记录和设备最近一次被接受的上报的计数。使用 `dcctl intent status TOKEN --watch` 或 `intentEvents` 可以跟踪生命周期和评估的变化。
+影子偏差计数将意图与 DeviceChain 的期望记录进行比较。使用 `dcctl intent counts TOKEN` 或 `intentConfigurationCounts` 可以查看同时基于期望记录和设备最近一次被接受的上报的计数。查看这些计数需要整个租户范围的 `intent:read` 和 `device:read` 权限。使用 `dcctl intent status TOKEN --watch` 或 `intentEvents` 可以跟踪生命周期和评估的变化。
 
 `automationInfo.limits.maxDevicesPerIntent` 字段 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
 
@@ -29,7 +29,7 @@ dcctl enable-area local my-instance automation
 
 v1.18 的 `full` 实例已经运行该区域，因此升级到 v2.0 不会再添加它；为滚动升级规划连接预算时，请计入它在共享关系存储上的连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
 
-启用该区域只是部署它，并不会授予任何人访问权限。读取意图需要 `intent:read`，更改意图需要 `intent:write`，默认没有任何角色授予这两项权限。请先把它们授予租户中的某个角色，再期望 `dcctl intent` 可用。
+启用该区域只会部署它，不会授予访问权限。读取意图需要 `intent:read`，大多数更改需要 `intent:write`。默认情况下，任何角色都不授予其中任一权限。预览、发布或回滚意图还需要 `device:read`。有 `intent:write` 或 `alarm:write` 就可以暂停意图。使用 `dcctl intent` 前，先把所需权限授予租户中的角色。
 
 如果消息代理不对客户端进行身份验证，该区域会拒绝运行，`dcctl` 也会拒绝将其部署到这样的实例上。原因见下文。
 
@@ -43,10 +43,11 @@ v1.18 的 `full` 实例已经运行该区域，因此升级到 v2.0 不会再添
 | 签发凭据 | Secret `dci-<id>-mint-automation` | 让 Pod 获取服务令牌。至少 32 个字符。 |
 | 配置 | Secret `dci-<id>-config-automation` | 实例配置的精简副本，不含任何共享凭据。如果 Pod 拿到完整的实例文档，或精简集合之外的任何键，它会在启动时退出并列出这些键。 |
 | 迁移配置 | Secret `dci-<id>-config-automation-migrate` | 只由迁移 Job 读取。 |
+| 意图事件游标密钥 | Secret `dci-<id>-automation-intent-events` | Deployment 会挂载 `intent-event-keys`（如有）。 |
 
-这四个 Secret 由 `dcctl` 写入。自行管理 Secret 的安装必须创建它们，并在 chart 值中指定：`instance.areaDatabaseSecrets.automation`、`instance.areaMintSecrets`、`instance.existingSecret`，以及 `instance.areaConfigChecksums.automation` 和 `instance.areaMigrateConfigChecksums.automation`。缺少任何一项时，chart 会拒绝渲染，并指出缺少哪个值。每当登录密码更改时，请把 `instance.areaDatabaseLoginGenerations.automation` 设为新值，这样 Pod 会重启并使用新密码。
+`dcctl` 管理全部五个 Secret。如果你自行管理，请把 `instance.areaDatabaseSecrets.automation` 设为数据库登录凭据 Secret 的名称。签发凭据的 Secret 默认为 `dci-<id>-mint-automation`。要使用其他名称，请设置 `instance.areaMintSecrets.automation`。如果你使用 `instance.existingSecret`，请提供两个精简配置 Secret，并将各自 `instance` 文档的 SHA-256 校验和分别填入 `instance.areaConfigChecksums.automation` 和 `instance.areaMigrateConfigChecksums.automation`。每当登录密码更改时，请把 `instance.areaDatabaseLoginGenerations.automation` 设为新值，这样 Pod 会重启并使用新密码。
 
-该区域没有消息代理登录凭据。启用 `networkPolicy.enabled` 时，它的出站流量只有集群 DNS、user-management、device-management 和关系存储，没有其他。
+该区域没有消息代理登录凭据。启用 `networkPolicy.enabled` 时，它的出站流量可到达集群 DNS、user-management、device-management、关系存储和 `networkPolicy.additionalAllowedCidrs` 中的网段。
 
 ### 迁移 Job {#migration-job}
 
@@ -64,7 +65,7 @@ kubectl -n dci-my-instance logs job/my-instance-automation-migrate
 该区域不持有消息代理登录凭据，因此它的安全性取决于消息代理对每个客户端都进行身份验证。在启动时以及此后每 60 秒，该区域会打开一个不出示任何凭据的连接，并在消息代理应答后立即关闭。
 
 - **如果消息代理在启动时放行该连接，** 该区域不会启动，日志会提示开启消息代理身份验证。
-- **如果消息代理之后才开始放行，** Pod 会离开其 Service 端点（`/readyz` 返回 503），除 `suspendIntent` 和 `retireIntent` 之外的所有意图变更都会被拒绝并返回 `BOUNDARY_NOT_HELD`。Pod 不会重启。当某次检查无法判断（例如 TLS 不匹配），或三分钟内没有完成任何检查时，也会出现同样的情况。
+- **如果消息代理之后才开始放行，** Pod 会离开其 Service 端点（`/readyz` 返回 503）。需要通过消息代理检查的更改会失败并返回 `BOUNDARY_NOT_HELD`。你仍可暂停或退役意图、退役结果意图、撤销批准或关闭执行策略。Pod 不会重启。当某次检查无法判断（例如 TLS 不匹配），或三分钟内没有完成任何检查时，也会出现同样的情况。
 - 在消息代理应答之前就被网络拒绝的连接（例如出站策略所致）视为被拒绝。
 - 一旦之后的某次检查再次被拒绝，上述两种情况都会解除。
 
@@ -95,7 +96,7 @@ dcctl disable-area local my-instance automation
 
 - 它与 `dcctl enable-area` 使用相同的选项：`--kube-context`、`--dry-run` 和 `--escrow-file`。它需要 `tofu` 和保存实例状态的那台机器；如果你的 `dcctl` 与实例属于不同的 release，它会拒绝执行。
 - 对于实例配置文件所部署的领域，它会拒绝执行。在 `full` 实例上，该区域属于配置文件的一部分，因此命令会指出这一点并且不更改任何内容；请使用不含该区域的配置文件，或保持开启并暂停或退役意图。
-- 它会移除该区域的 Deployment 和迁移 Job，然后依次移除为便于查看而保留的失败迁移 Job 和 Pod、该区域的数据库登录，以及上述四个 Secret。只有在登录不拥有任何对象时才会将其删除；如果它拥有任何对象，命令会列出这些对象，不删除任何内容。
+- 它会移除该区域的 Deployment 和迁移 Job，然后依次移除为便于查看而保留的失败迁移 Job 和 Pod、该区域的数据库登录，以及上述五个 Secret。只有在登录不拥有任何对象时才会将其删除；如果它拥有任何对象，命令会列出这些对象，不删除任何内容。
 - **该区域的 schema 和数据行不会被触碰。** 意图、版本和事件仍然存在，租户清除仍会清除它们。
 - 区域关闭期间，`dcctl intent` 会报告该实例不提供意图服务，意图既不被观察，也不能被更改。
 - 之后的 `dcctl upgrade` 不会把该区域带回来。运行 `dcctl enable-area local my-instance automation` 即可：它会在同一份数据上创建新的登录和新的凭据。

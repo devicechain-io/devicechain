@@ -15,13 +15,13 @@ dcctl bootstrap local my-instance
 ```
 
 `dcctl` carries its own content. The OpenTofu infrastructure config, the Helm chart and the
-operator manifests are all embedded in it, so you never need a checkout of the source tree
-or `git` to deploy.
+operator manifests are embedded in it, so you can deploy published images without a source checkout
+or `git`. To use `--build`, run the command from a source checkout.
 
 It does not carry its own tools. `install` and `bootstrap` drive `kubectl` and `tofu`
-(or `terraform`) as binaries on your `PATH`, plus `docker` and `kind` when dcctl runs the cluster
-itself (the `local` provider) and `docker` when it builds images (`--build`). Both commands check
-for the ones the run needs before they start and stop if one is missing, so install them first. The full list is under [Prerequisites](#prerequisites).
+(or `terraform`) on your `PATH`. Install `docker` and `kind` if `dcctl` manages the cluster.
+For `--build`, you need `docker` and `ko`. If `ko` is missing, preflight warns you and the
+build fails. See [Prerequisites](#prerequisites).
 
 :::note Status
 `dcctl install local` and `dcctl bootstrap local` are implemented
@@ -54,7 +54,7 @@ In the `dc-system` namespace, it installs:
 
 Each in a namespace of its own, it installs:
 
-- the CloudNativePG operator (`cnpg-system`);
+- the CloudNativePG operator (`cnpg-system`), unless you pass `--no-cnpg`;
 - cert-manager (`cert-manager`);
 - monitoring (Prometheus and Grafana, in `monitoring` — see [Observability](./observability.md));
 - the ingress controller: Traefik, with the Gateway API definitions it serves. `ingress-nginx` is deprecated and is no longer installed. A cluster that already runs it keeps it, still serving, and gains Traefik beside it; see [Moving an existing install to Traefik](./ingress-cutover.md).
@@ -72,7 +72,7 @@ Which cluster it installs into:
 - **`local`** — `--cluster <name>` (default `devicechain`) names a kind cluster. If none of
   that name exists, `install` creates it, asking first unless you pass `--yes`. If one does,
   it is reused.
-- **Any provider** — `--kube-context <ctx>` installs into a cluster that already exists.
+- **Existing cluster** — `dcctl install local --kube-context <ctx>` installs into a cluster that already exists.
   `dcctl` never creates or deletes a cluster reached this way.
 
 To be walked through the checks, the choices and a review of the plan on screen before anything is
@@ -80,9 +80,8 @@ installed, run `dcctl install local --ui=tui`; see [Install terminal UI](./insta
 
 ### Re-running install {#re-running-install}
 
-Re-running `install` against the same cluster converges it: what is already in place is left
-as it is, and what is missing is added. That includes the backup store's volume, which keeps the
-size it has; see [Backup store size](#backup-store-size).
+Re-running `install` on the same cluster reapplies the operator and cluster prerequisites.
+The backup store's volume keeps its size. See [Backup store size](#backup-store-size).
 
 **Changing its settings** — `--ha`, `--compact`, monitoring, backups,
 `--backup-snapshot-class`, database placement — is refused while any instance exists on the cluster. Every instance was built to the settings in place when it was
@@ -90,8 +89,8 @@ bootstrapped, and none is rebuilt when they change. That includes the off-site a
 `--backup-credentials-file` naming a different endpoint or event-store bucket is refused too,
 because every instance's event store keeps archiving to the one it was built with.
 
-There is one exception: a re-run may raise `--max-connections` while instances run (see
-[the connection budget](#connection-budget)). Lowering it is refused like any other change. A
+While instances run, you can adjust the [WAL checkpoint target](#relational-store-wal) and raise
+`--max-connections` (see [the connection budget](#connection-budget)). Lowering the budget is refused. A
 re-run that does not pass `--max-connections` keeps the budget the cluster already has.
 
 **A run that failed partway through is repaired the same way.** Once the cause is fixed, run
@@ -109,7 +108,7 @@ be bootstrapped while it is still waiting. To follow the database, watch it with
 the same `dcctl install` again also keeps waiting, but it re-applies the prerequisites and refuses
 bootstraps while it runs.
 
-During install, upgrade or recovery, `dcctl` retries an apply only when every reported error is a chart download network failure. It makes up to three attempts, with waits of 5 and 15 seconds when they fit within ten minutes of the first attempt. Before retrying, it rechecks the cluster identity and lease. If an install still fails, rerun the same `dcctl install` command to continue.
+During install, upgrade or recovery, `dcctl` retries an apply if all errors are network failures while downloading charts. For these failures it makes up to three attempts, with waits of 5 and 15 seconds when they fit within ten minutes of the first attempt. Before retrying, it rechecks the cluster identity and lease. If the CloudNativePG admission webhook is unreachable, `dcctl` waits for it to recover. If it recovers, `dcctl` retries the apply once. If an install still fails, rerun the same `dcctl install` command to continue.
 
 ### Where install keeps its state {#install-state}
 
@@ -205,9 +204,9 @@ remove (see
 ### The connection budget {#connection-budget}
 
 The relational database has a fixed number of connections, set by `--max-connections`
-(default `700`). Each instance reserves a connection limit on its database login, sized from
-the areas it enables. `dcctl bootstrap` refuses an instance whose reservation does not fit in
-what is left.
+(default `700`). Each instance reserves connections for its own database login and any separate
+area logins. The total depends on the enabled areas. If it exceeds the remaining budget,
+`dcctl bootstrap` refuses the instance.
 
 The default profile runs eight services that use the database, so one default-profile instance
 reserves 339 connections and `700` admits two of them. A cluster installed with an earlier
@@ -218,24 +217,25 @@ That check runs **before anything of the instance is written** — no namespace,
 login — so a refused bootstrap leaves nothing to clean up. A cluster meant to hold many
 instances, or instances with many areas enabled, needs a larger budget.
 
-Each service keeps every connection its pool has opened, up to the pool size (20 unless
-`maxOpenConnections` is set), open between uses, and closes each one an hour after it was
-opened. The reservation allows each area one pod with a full pool of the default size, plus one
+By default, each service can keep its whole pool open between uses (20 connections unless
+`maxOpenConnections` is set). Set a smaller `maxIdleConnections` to keep fewer idle connections.
+After an hour, the pool closes each connection as soon as it is free.
+The reservation allows each area one pod with a full pool of the default size, plus one
 more pod during a rollout, so at the defaults every pool fits within it. A `replicas` count or a raised
 `maxOpenConnections` set through `--values` is counted in the reservation, rollout pod included, so
 the budget check above covers it. The same change made any other way is not counted and can hold
 more than the reservation after a busy period, so check it against the instance's connection limit.
 
-The budget is the one install setting that can change under running instances, and only
-upwards: re-run `dcctl install` with a larger `--max-connections`. It is not free. Changing
+While instances run, you can [tune WAL](#relational-store-wal) or raise the connection budget.
+To raise the budget, re-run `dcctl install` with a larger `--max-connections`. Changing
 the database's connection limit restarts its database instances one at a time. On a cluster
 installed without `--ha` there is only one, so **every instance on the cluster briefly loses
 its database** while it restarts. Do it in a quiet window.
 
-`dcctl upgrade` is admitted against the same budget. A release can change what an instance's
-relational areas need, so the upgrade compares this release's need with the limit the
-instance's login already holds, before it writes anything. A need that has not changed is not
-re-admitted. A grow the budget cannot admit is refused with nothing moved:
+`dcctl upgrade` checks the same budget. A release can change how many connections an instance's
+areas need. Before it writes anything, the upgrade checks the limits on the instance's database
+login and any separate area logins. If the limits still suffice, it skips the budget check. If the
+increase exceeds the budget, the upgrade stops before making changes:
 
 ```text
 this release needs instance "my-instance"'s database login to hold <n> connections, up from <m>,
@@ -259,11 +259,10 @@ signing in to the store.
 The bootstrap runs as an ordered pipeline that builds an instance, and tells you which step
 failed if one does.
 
-It is a create verb. Every credential the instance has is minted here — the database
-passwords, the broker's authority and logins, the cross-service secret, the secret-store root
-key — because none of them exists yet. Point it at an instance that is already running and it
-stops at step 3, before the infrastructure or the chart are touched. It names the command
-that does move a live instance: `dcctl upgrade`, covered in
+`dcctl bootstrap` creates an instance and generates its credentials, including database passwords,
+the broker's certificate authority and logins, the cross-service secret and the secret-store root key.
+A normal run against a live instance stops at step 3, before it touches the infrastructure or chart.
+To update a live instance, use `dcctl upgrade` as described in
 [Releases & Upgrades](./releases-and-upgrades.md#rolling-upgrades).
 
 A run that *failed* partway through is a different case, and re-running it is still how you
@@ -308,9 +307,10 @@ in-place upgrade. The refusal is the point: without it, the old database would b
 a new, empty one would take over the same hostname, leaving an instance that looks perfectly
 healthy and has no data in it.
 
-This is the one documented reason to run `dcctl bootstrap` against an instance that is
-already live, so `--allow-legacy-db-removal` is carved out of the refusal in step 3 as well
-as this one. Nothing else is.
+`--allow-legacy-db-removal` bypasses both this check and the live-instance check in step 3.
+Step 3 also allows recovery retries with `--restore-tsdb-from` or `--restore-root-key`.
+`dcctl` restores the event store only when creating it. If the instance already has a root key,
+the key you supply from escrow must match it.
 
 The flag is split along the same line as the databases. The relational database belongs to
 the cluster, so `dcctl install --allow-legacy-db-removal` covers it. The event store belongs
@@ -358,7 +358,7 @@ The chart's routes carry no configuration snippet. On a cluster that retains `in
 
 If you bring your own controller, it must implement the Gateway API and serve the Gateway and HTTPRoutes the chart renders (`ingress.controller: gateway`, the only value; the chart's README lists what such a controller must do):
 
-- `/api/<area>` to each area's Service port `graphql`, stripping the prefix.
+- Route `/api/<area>` to the area's Service port `graphql`, stripping the prefix. Skip `sparkplug-ingest` and `lwm2m-ingest`, which have no public API.
 - `/` to the console.
 - `/.well-known/oauth-protected-resource` (to `mcp`) and `/.well-known/oauth-authorization-server` (to
   `user-management`), without stripping anything, when those areas are enabled.
@@ -405,7 +405,7 @@ refuses such an instance and says to destroy it and bootstrap it again.
 
 ### The bootstrap steps {#bootstrap-steps}
 
-These are the steps the run prints as it goes (`[8/10] Install instance (Helm)`), so a
+These are the steps the run prints as it goes (`[8/11] Install instance (Helm)`), so a
 failure names a step you can find here:
 
 1. **Ensure local registry** — the developer `--build` path only: provision a local registry
@@ -417,8 +417,8 @@ failure names a step you can find here:
    cluster is refused rather than quietly applying over this one. See
    [The Cluster Lock](./cluster-lock.md), which also covers what to do when the cluster turns
    out to be claimed by somebody else.
-3. **Refuse a rebuild** — ask the cluster whether this instance is already live, and stop if
-   it is. Its position is deliberate on both sides. It comes *after* the lock, because a
+3. **Refuse a rebuild** — check whether the instance is live. If so, stop unless this is a recovery
+   run or you passed `--allow-legacy-db-removal`. It comes *after* the lock, because a
    concurrent bootstrap is exactly what would make the answer stale between reading it and
    acting on it. It comes *before* anything of the instance is applied, because every step
    below this one writes to a cluster that may already be running the instance it would be
@@ -445,19 +445,15 @@ failure names a step you can find here:
    that the first bootstrap never finished), the declaration also carries the annotation
    `core.devicechain.io/bootstrap-unfinished: "true"`. A run that ends successfully removes
    it, in the same write that records the instance as `Ready`.
-6. **Render configuration** — resolve the instance id, namespace, profile, and every generated
-   credential: the broker-auth material (a login for every area that uses the broker, and the callout issuer
-   key), the certificate authority that signs the broker's own TLS certificate, the
-   cross-service auth secret, and the **secret-store root key**. All of them are minted here,
-   because step 3 has established there is no live instance to take them from. Finishing a
-   half-built instance is the exception: there the step reads back what an earlier run already
-   put in the cluster rather than generating a second set. That includes an instance whose
-   earlier run got as far as writing its configuration document. The broker's certificate
-   authority is the one thing every run issues afresh.
+6. **Render configuration** — resolve the instance id, namespace and profile. Prepare the broker
+   logins, the callout issuer key, the cross-service auth secret and the **secret-store root key**.
+   On a retry, `dcctl` reuses saved credentials even if the previous run wrote the configuration
+   document. It keeps the broker's certificate authority, creating one if needed, and issues a
+   fresh server certificate each time.
    The step also records the broker's credentials on the machine you run it from, before the
    broker is configured with them. The broker is configured before the instance is, and its
    credentials cannot be recovered from the cluster once they are in it, so this is what lets
-   you resume an interrupted run by running it again. The root key is additionally escrowed to
+   you resume an interrupted run by running it again. By default, bootstrap also saves the root key to
    an encrypted file you keep; see [Disaster Recovery](./disaster-recovery.md).
 7. **Apply infrastructure** — `tofu apply` the embedded OpenTofu configuration via
    [terraform-exec](https://github.com/hashicorp/terraform-exec), for this instance only: its
@@ -466,8 +462,8 @@ failure names a step you can find here:
    and database on the shared relational database. The cluster's shared prerequisites are not
    applied here; [`dcctl install`](#install) put them in place. Subsequent runs are
    incremental.
-8. **Install instance (Helm)** — write the instance's **configuration document**, the one
-   every service reads its credentials and endpoints from. Then deploy the Helm chart via the
+8. **Install instance (Helm)** — write the instance's **configuration document**. Services with
+   area-specific credentials get separate runtime and migration Secrets. Then deploy the Helm chart via the
    Helm Go SDK, blocking until the workloads are ready. Step 3 looks for that document on any
    later run. The instance counts as live once a run has also ended successfully.
 9. **Wait for readiness** — poll each enabled area's Deployment until it has finished rolling
@@ -480,7 +476,9 @@ failure names a step you can find here:
    on the primary alone. If one has not, the step fails with an error naming the database and how
    many of its instances are ready; nothing is undone, and running the same `dcctl bootstrap`
    again finishes the instance.
-10. **Report access info** — print the namespace, the superuser's email and where its password
+10. **Even out broker leadership** — try to spread leadership of eligible streams and consumers
+    across broker servers. If this fails, `dcctl` warns you and continues.
+11. **Report access info** — print the namespace, the superuser's email and where its password
     is kept (plus the password itself, once, and only when the output is a terminal: on the run
     that generated it, or on the run that finishes a bootstrap that failed before showing it;
     piped or redirected output names the `dci-<instance>-superuser` Secret instead), and how to
@@ -714,8 +712,8 @@ The alerts for snapshots are described under
   [opentofu.org](https://opentofu.org). Run `dcctl preflight local` to check that it is there,
   and the rest of your environment, up front. The preflight also refuses a version older than
   1.10, so an old binary stops the run before anything is created.
-- **`kubectl`** on your `PATH`, and **`docker`** and **`kind`** for the `local`
-  provider. The preflight check fails if any the run needs is missing. Docker is needed only for a
+- **`kubectl`** on your `PATH`. Install **`docker`** and **`kind`** if `dcctl` manages the kind
+  cluster. Preflight fails if a required tool is missing. Docker is needed only for a
   local kind cluster or for `--build`: an install into a cluster you name with `--kube-context`,
   from published images, does not check for it or use it. Where it is needed, its daemon must
   be reachable: Docker Engine on Linux, Docker Desktop on macOS and Windows.
@@ -763,8 +761,8 @@ plus the web console with `docker build`, into a local registry, and deploys by 
 dcctl bootstrap local my-instance --build
 ```
 
-The only difference between the two paths is the registry the pods pull from. The pipeline,
-chart and operator are identical.
+`--build` uses the local registry and the `dev` tag by default. Bootstrap deploys the instance
+images. To deploy the operator from source too, run `dcctl install local --build` first.
 
 ## Bootstrap flags {#useful-flags}
 
@@ -773,7 +771,7 @@ chart and operator are identical.
 | `--cluster <name>` | `local` provider: the kind cluster to create the instance on (default `devicechain`). It must already have been [installed](#install); bootstrap never creates a cluster. |
 | `--kube-context <name>` | Target an installed cluster through this kube-context instead. |
 | `--size <size>` | The instance's size preset: `base` (the default), `perf-12k`, `perf-16k` or `perf-20k`. `perf-20k` targets throughput; acknowledgement latency is unvalidated. Recorded on the instance and applied again by every upgrade. A `--values` overlay and an OpenTofu variable you state yourself win over it. See [Choosing a size](./sizing.md). |
-| `--profile <profile>` | Functional-area profile: `default` (the standard system, used when omitted), `full` (everything — adds AI inference, outbound connectors, MCP, Sparkplug B ingest and LwM2M ingest; over-the-air update management is part of `default`), `telemetry`, or `ingest-only`. |
+| `--profile <profile>` | Functional-area profile: `default` (the standard system, used when omitted), `full` (everything — adds AI inference, outbound connectors, MCP, Sparkplug B ingest, LwM2M ingest and `automation`; over-the-air update management is part of `default`), `telemetry`, or `ingest-only`. |
 | `--enable-area <area>` | Deploy a functional area on top of the profile, such as `--enable-area outbound-connectors`. Repeatable. To add one to an instance that is already running, see [Adding a functional area later](#enable-area). |
 | `--build` | Build images from source into a local registry (developer path; needs the source tree + Docker + ko). |
 | `--registry` / `--version` | Override the image registry / tag (defaults: published `ghcr.io/devicechain-io`, or `localhost:5000` + `dev` with `--build`). |
@@ -979,8 +977,8 @@ already exist rather than adding a tuning axis of its own:
 It does **not** change which services run. That stays on each instance's `--profile`, where
 it is named and visible. A profile *larger* than `default` — today only `full` — is rejected
 on a compact cluster. The published compact numbers are measured on `default`, so they would
-not describe an instance running five more services (AI inference, outbound connectors, MCP,
-Sparkplug B ingest and LwM2M ingest). The smaller profiles (`telemetry`, `ingest-only`) are
+not describe an instance running six more services (AI inference, outbound connectors, MCP,
+Sparkplug B ingest, LwM2M ingest and `automation`). The smaller profiles (`telemetry`, `ingest-only`) are
 accepted.
 
 You can keep both TLS and monitoring. An explicit `--no-tls=false` or `--no-monitoring=false`
@@ -997,9 +995,9 @@ It takes *both* install flags: `dcctl install --no-tls` without `--compact` is r
 instance is served.
 :::
 
-The CloudNativePG operator itself is installed on *every* cluster, compact included: one
-Deployment requesting 100m/128Mi, plus its CRDs. That is a footprint cost compact does not
-avoid, and it is deliberate. Backup is not a high-availability feature, so the storage tier
+By default, `install` deploys the CloudNativePG operator even on compact clusters. It adds one
+Deployment requesting 100m/128Mi, plus its CRDs. Use `--no-cnpg` if the cluster already runs
+the operator. Backup is not a high-availability feature, so the storage tier
 has one shape everywhere. Both databases now run on the operator — the relational store and
 the event store alike.
 
@@ -1045,8 +1043,10 @@ stream and KV bucket replicated across it**. The instance then survives the loss
 node without losing messages, device sessions, or live state.
 
 ```bash
-dcctl install local --ha
-dcctl bootstrap local my-instance
+# Use the context of an existing cluster with at least three nodes that can each run a broker.
+CTX=ha-cluster
+dcctl install local --kube-context "$CTX" --ha
+dcctl bootstrap local my-instance --kube-context "$CTX"
 ```
 
 That one setting sets both halves, and that is the point of it. The broker's size is
@@ -1420,9 +1420,9 @@ store's primary, the busiest database pod.
   relabelled or tainted after the install.
 - The apply checks the same count against the number of instances each database actually runs, and
   refuses before it creates or changes that database.
-- A node that is cordoned for maintenance, or not ready, does not count. While a node upgrade has
-  one of the database nodes out, a re-run of `install` or a new `bootstrap` is refused; finish the
-  upgrade, then re-run. What the databases do while the node is out is under
+- The placement check does not test the node's `Ready` condition directly. If maintenance leaves too few
+  eligible nodes, `install` and `bootstrap` refuse the placement. Finish the upgrade and try
+  again. For details about the databases during maintenance, see
   [Maintaining a database node](#ha-database-node-maintenance).
 - The two databases' primaries still [prefer different nodes](#ha-database-primaries), among the
   nodes you chose. If the selection is a single node, they share it.
@@ -1881,8 +1881,8 @@ An install made with Helm alone, without `dcctl`, must create that Secret itself
 ### Sign in to the console {#sign-in}
 
 The instance includes the **web console**. The ingress serves it at the host root
-(`https://<host>/`) and routes `https://<host>/api/<area>/graphql` to each functional-area
-service. Open the console in a browser and sign in with the superuser's email and password.
+(`https://<host>/`) and routes `https://<host>/api/<area>/graphql` to enabled areas with a
+public API. Open the console in a browser and sign in with the superuser's email and password.
 
 A fresh instance is **tenant-less**, so you land in the admin console (`/admin`) to create
 your first tenant and assign memberships. Switch into a tenant to reach the tenant console.
@@ -1910,7 +1910,7 @@ uses — see [Trying it with simulated data](../intro.md#trying-it-with-simulate
 
 Every command that talks to an instance's platform API (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` and `device register`) takes the same selector flags. `--server` (`-s`) names the host. `--instance` (`-i`) names the instance: on `sim` it is the instance id in the event-ingress path, and on the others, when `--server` is not given, it uses the host (and TLS setting, unless `--tls` is given) the instance was declared with. For example, `dcctl events failed -i my-instance -t acme ...`.
 
-Three built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest campuspulse` for a campus of eight buildings on the same 24-minute day, with boards for its electricity and its water and a wall screen that turns to a building when an alarm is raised. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
+Try these three built-in manifests to explore different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest campuspulse` for a campus of eight buildings on the same 24-minute day, with boards for its electricity and its water and a wall screen that turns to a building when an alarm is raised. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
 
 ### Adding a functional area later {#enable-area}
 
@@ -1931,7 +1931,8 @@ dcctl enable-area local my-instance outbound-connectors
 - The instance is applied the way `dcctl upgrade` applies it (the message broker and event store,
   the configuration document, then the services), at the version the instance already runs, and
   the command waits for every service to be ready. So, like an upgrade, it runs on the machine that
-  holds the instance's state, needs `tofu`, and mints no credentials.
+  holds the instance's state and needs `tofu` or `terraform`. If `automation` lacks a database password
+  or a credential for requesting service tokens, `dcctl` creates it when you enable the area.
 - It does not change versions. It refuses when your `dcctl` is from a different release than the
   instance; [upgrade](./releases-and-upgrades.md) the instance first.
 - Naming an area the instance already runs changes nothing. If the last run on the instance did
@@ -1971,8 +1972,8 @@ dcctl disable-area local my-instance automation
 - The area's Deployment and migration Job go with the release, and user-management stops mounting
   the area's credential. Then, in this order, the command removes what the release never owned:
   the area's failed migration Jobs and pods that were kept for reading; the area's database login;
-  and the four Secrets dcctl wrote for it (its mint credential, its database login, and its runtime
-  and migration configuration documents). Only a Secret this instance's `dcctl` wrote is deleted;
+  and the five Secrets for `automation` (its mint credential, database login, runtime and migration
+  configuration documents, and intent event cursor key). Only a Secret this instance's `dcctl` wrote is deleted;
   any other is refused.
 - **The database login is dropped only if it owns nothing.** The command checks it is the login
   dcctl made for the area, switches it so nothing can sign in as it, ends that login's own sessions,

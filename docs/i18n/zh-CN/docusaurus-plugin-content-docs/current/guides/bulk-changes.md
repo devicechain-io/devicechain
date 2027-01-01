@@ -157,7 +157,7 @@ dcctl bulk-change resume <token> --max-posts-per-second 2 --tenant acme --email 
 dcctl bulk-change abort <token> --tenant acme --email operator@example.com --password <password>
 ```
 
-暂停会停止新应用，直到恢复。恢复时省略的限制保持不变。Resume 接受速率和阈值选项，以及可选的 `--contract-digest`；省略摘要时，客户端请求服务器恢复预览并使用返回的摘要。本版本拒绝放宽合同，也拒绝在阈值仍被触及时恢复。
+暂停会停止应用新的行，直到恢复。恢复时省略的限制保持不变。Resume 接受速率和阈值选项，以及可选的 `--contract-digest`；省略摘要时，客户端请求服务器恢复预览并使用返回的摘要。本版本拒绝放宽合同，也拒绝在阈值仍被触及时恢复。
 
 中止会永久取消尚未应用的行。已应用的行继续等待结论，证据可能仍为 OPEN。控制隔离锁超时会返回错误；请先查询状态，再决定下一步。
 

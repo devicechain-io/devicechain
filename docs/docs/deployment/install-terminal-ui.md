@@ -200,8 +200,8 @@ replace each `<...>` placeholder with its value first; supply credentials privat
 from a file or your secret manager, rather than typing them where your shell history keeps them.
 
 The review opens with **Back** focused, and keys typed before it has settled are ignored.
-**Approve and install** then asks once more, *Install this plan now?* Only `y` answers yes, and
-only once the question has been on screen for a moment; `n`, Esc or Enter return to the review.
+**Approve and install** then asks once more, *Install this plan now?* Both `y` and `Y` confirm
+only once the question has been on screen for a moment. `n`, `N`, Esc or Enter return to the review.
 `y` is not an action on any earlier screen, so an extra Enter, or a key pressed while the terminal was still
 showing an earlier screen, can never approve the install.
 
@@ -411,7 +411,7 @@ approval is confirmed with `y`, which is not an action on any earlier screen.
 `dcctl setup local` is guided only. It needs stdin, stdout and stderr to be an interactive terminal
 (not CI, not `TERM=dumb`), and it has no `--yes`. Without a terminal it changes nothing and exits 2,
 naming the two commands to run instead. Its flags (`--kube-context`, `--cluster`, `--compact`,
-`--ha`, `--no-splash`) only set where the screens start; each can be changed on them. `--expose-lan`
+`--ha`) set choices you can change on screen. `--no-splash` skips the opening logo. `--expose-lan`
 is not on the screens: it publishes the local cluster's ports on every host interface instead of
 127.0.0.1 only, and because kind fixes a cluster's ports when it creates it, the flag applies only
 when setup creates the cluster.
@@ -453,7 +453,7 @@ dcctl no console to draw on, so it uses the plain output.
 
 **A key I pressed did nothing.** Each screen's footer lists the keys that work on it, and `?` or F1
 opens its help. A screen that starts something, such as the review, ignores keys pressed before it
-has settled; wait a moment and press the key again. Approvals are confirmed with `y` only.
+has settled; wait a moment and press the key again. Approvals are confirmed with `y` or `Y`.
 
 **The terminal looks wrong after dcctl exits.** dcctl puts the terminal back on every exit,
 including Ctrl+C and errors. If a terminal is still left in a strange state, for example after

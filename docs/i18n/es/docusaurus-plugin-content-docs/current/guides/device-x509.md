@@ -21,7 +21,7 @@ Disponible por MQTT en el broker de la plataforma y para enviar eventos [por HTT
 
 ## Crear una CA de prueba y un certificado de dispositivo {#mint}
 
-El certificado del dispositivo debe llevar el uso extendido de clave de **autenticación de cliente** y no debe ser una CA. Su nombre común (CN) pasa a ser el id externo del dispositivo, así que usa el número de serie u otro id con el que quieras conocerlo.
+El certificado del dispositivo debe llevar el uso extendido de clave de **autenticación de cliente** y no debe ser una CA. Si el dispositivo se registra al conectarse por primera vez, su nombre común (CN) pasa a ser su id externo. Usa el número de serie u otro id con el que quieras identificarlo. Fijar un certificado en un dispositivo existente conserva su id externo.
 
 ```bash
 # A CA: a P-256 key and a self-signed certificate that may sign certificates.
@@ -120,7 +120,7 @@ La plataforma verifica la cadena al crear la credencial y rechaza una que no pod
 2. Fija `maxDevices`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla con un nombre común que ningún dispositivo haya usado registra un dispositivo nuevo, así que el tope y un ancla estrecha son lo que acota el daño de un error.
 3. Pon en marcha la flota. La primera vez que un dispositivo se conecta, la plataforma lo crea con el nombre común del certificado como id externo, le fija el certificado y lo deja entrar. Las conexiones posteriores usan la huella fijada.
 
-El token del dispositivo se deriva de su nombre común, lo que importa para el ID de cliente de abajo. El registro habitual en la primera conexión crea un dispositivo nuevo. Para un dispositivo precreado y reservado para el perfil, o cuyo aprovisionamiento se haya restablecido, usa una credencial fijada (opción A).
+El token del dispositivo se deriva de su nombre común, lo que importa para el ID de cliente de abajo. El registro habitual en la primera conexión crea un dispositivo nuevo. Para un dispositivo precreado y reservado para el perfil, usa una credencial fijada (opción A).
 
 Para volver a inscribir un dispositivo con certificado que cumpla los requisitos en su registro existente, sigue el [procedimiento de `resetDeviceCertificates`](../concepts/device-certificates.md#certificate-reset-and-recovery). Vuelve a conectar con un certificado válido para la misma identidad para registrar el nuevo pin. Para la renovación habitual en un perfil que la tenga habilitada, consulta la [renovación en el mismo dispositivo](#renewal).
 
@@ -344,9 +344,9 @@ El simulador representa dispositivos con certificado: `dc-simulator --x509` crea
 
 ## Lo que esto no hace {#limits}
 
-- **Las listas de revocación las aportas tú; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, [configura una dirección de la que descargarla](../concepts/device-certificates.md#crl-fetch), o revoca un certificado por huella; todas estas opciones lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta. Tras subir una lista o revocar, comprueba `sessionsEnded` en el resultado; una lista descargada no lo indica. Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta revocada rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
+- **Las listas de revocación las aportas tú; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, [configura una dirección de la que descargarla](../concepts/device-certificates.md#crl-fetch), o revoca un certificado por huella; todas estas opciones lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta. Tras subir una lista o revocar, comprueba `sessionsEnded` en el resultado; una lista descargada no lo indica. Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta que indica que se revocó el certificado rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
 - **Una CA con restricciones de nombre se rechaza.** El ancla de confianza es el límite de la identidad.
-- **Adopción después de un restablecimiento.** Usa un certificado fijado para restaurar el acceso.
+- **Adopción tras un restablecimiento general del aprovisionamiento.** Para que un dispositivo que cumpla los requisitos vuelva a registrarse, restablece sus certificados con `resetDeviceCertificates`. Vuelve a conectarlo con un certificado válido para la misma identidad.
 - **Sin registro, renovación ni comandos por HTTPS, y sin registro ni renovación por LwM2M.**
 
 La [página de conceptos](../concepts/device-certificates.md#not-supported) explica por qué. Para el lado del broker, incluido lo que cambia al actualizar una instancia existente, consulta [Autenticación por certificado](../deployment/device-certificates.md).

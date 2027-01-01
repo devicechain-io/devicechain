@@ -149,8 +149,8 @@ facetas, Explorar y los grupos dinámicos se tratan en
 
 ## Tipos
 
-Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra la columna Apariencia
-(la insignia con la que se dibuja el tipo), el ID, una descripción y la fecha de creación.
+Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra el nombre
+(en la insignia con la que se representa el tipo), el ID debajo, una descripción y la fecha de creación.
 
 <GuideShot id="area-types-list" alt="La lista Tipos de área con un tipo, Building, de ID bp-building. Arriba a la derecha está el botón Nuevo tipo de área." />
 
@@ -171,8 +171,8 @@ o una obligatoria ausente se rechazan.
 
 Dos cosas que conviene saber:
 
-- Dejar el campo vacío **retira** el contrato. No es lo mismo que una lista vacía `[]`, que declara
-  que los activos de este tipo no llevan nada.
+- Dejar el campo vacío **borra el contrato del borrador**. No puedes publicar el campo en blanco.
+  Para indicar que los activos de este tipo no tienen propiedades, guarda y publica `[]`.
 - Guardar solo cambia el borrador. Los activos se validan contra la versión **publicada** hasta que
   vuelvas a publicar.
 

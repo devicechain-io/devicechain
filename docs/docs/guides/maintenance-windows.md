@@ -156,7 +156,7 @@ whenever the device returns.
 
 - A window belongs to a device type. There is no group, per-device or tenant-default window, and no
   blackout windows or holidays.
-- Over-the-air update gating is not built.
+- For over-the-air updates, set a separate weekly `window` on the rollout (Preview). It controls when devices are offered the update and when they can start installing it.
 - If device management cannot be reached when you enqueue, the command is refused rather than sent
   ungated.
 

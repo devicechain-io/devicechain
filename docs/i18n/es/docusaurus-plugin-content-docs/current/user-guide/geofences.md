@@ -84,7 +84,8 @@ En el mapa puedes:
 - pulsar Alt y hacer clic en un vértice para eliminarlo, o
 - hacer clic en el tirador pequeño en mitad de una arista para añadir allí un vértice.
 
-Haz clic en **Guardar cambios** para aplicar lo que has editado. **Eliminar**, arriba a la derecha,
+Haz clic en **Guardar cambios** para aplicar tus cambios. Si alguna área usa la geocerca como límite,
+desvincúlala primero de cada área. **Eliminar**, arriba a la derecha,
 borra la geocerca tras confirmarlo. La eliminación no se puede deshacer. Una regla que siga
 nombrando el ID de una geocerca eliminada ya no puede evaluarla e informa de errores de
 evaluación; consulta [geocercas desconocidas o ausentes](../concepts/geofencing.md#unknown-fence).

@@ -397,8 +397,11 @@ for (const [route, slug] of [['/alarms', 'alarms'], ['/dashboards/:token', 'dash
       const header = heading.locator('xpath=ancestor::div[contains(@class, "border-b")][1]');
       // The four filters stand under the header, above the list.
       const filters = page.locator('main [data-shot="combobox"]');
-      if (slug === 'alarms') await expect(filters).toHaveCount(4);
-      else await expect(header.locator('[data-shot="dashboard-edit"]')).toBeVisible();
+      // This wait covers the whole first load. The default of five seconds is too short for the
+      // dashboard editor on a slow CI runner, and running out says nothing about the layout.
+      const firstLoad = { timeout: 20_000 };
+      if (slug === 'alarms') await expect(filters).toHaveCount(4, firstLoad);
+      else await expect(header.locator('[data-shot="dashboard-edit"]')).toBeVisible(firstLoad);
       await expect.poll(session.quiet).toBe(true);
       await page.evaluate(() => document.fonts.ready);
       await shot(page, `${slug}-1024-${lang}-${theme}`, true);

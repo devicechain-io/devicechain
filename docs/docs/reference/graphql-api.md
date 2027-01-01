@@ -79,6 +79,12 @@ The `proposeAssistantAlarmAck` mutation on `user-management` is in Preview and o
 
 With buildings Preview enabled, `buildingView` returns only rooms and devices visible to the caller. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true. `buildingReportedPositions` takes up to 100 device tokens and places the latest reported position of each device in a room. It requires `location:read` in addition to `device:read`. A room is named only when the position is certain: a floor needs a reported `elevation` with a `verticalAccuracy` that fits inside that floor. Without it the floor stays unknown. Each position has the `version` of the plan it was looked up in. Draw it only on a plan with the same version: that of `buildingView`, or `publishedVersion` for tenant-wide readers.
 
+After a local frame moves, use `refreshBuildingFrame` with the building token and draft timestamp to update only the draft’s frame. Review the changed fences again before publishing.
+
+With the room fence Preview enabled, tenant-wide readers can list `roomFences` on `publishedBuilding`. Use `bindRoomFence` to get a stable token for an alarm rule and `retireRoomFence` after removing references. Both require the same approval as creating a 3D zone. Before publishing changed shapes, review `previewBuildingPublication` and send its approvals in order as `roomConfirmations` to `publishBuilding`.
+
+Tenant-wide building readers can ask for `GeoFence` field `roomOwner` to see the building, published room and floor. With room or 3D zone authoring off, they can still list existing bindings. Authors can preview changes and retire bindings. Retirement requires a fresh second factor and also works while plans with equipment are switched off. `roomRules` on `buildingDraft` says whether another room can be bound now.
+
 Six more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:
 

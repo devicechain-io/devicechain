@@ -9,6 +9,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 )
 
 // A second entry into the start phase must not re-register these components' metrics.
@@ -98,4 +99,25 @@ func TestSecondStartDoesNotReRegisterMetrics(t *testing.T) {
 			t.Errorf("the registry does not hold %q; those instruments went somewhere else, or nowhere", w)
 		}
 	}
+}
+
+func TestDispatchHelpDistinguishesAttemptsFromDelivery(t *testing.T) {
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "command-delivery"}
+	reg := prometheus.NewRegistry()
+	ms.UseMetricsRegistry(reg)
+	delivery := NewDeliveryMetrics(ms)
+	delivery.StrandedRecovered.WithLabelValues("PARKED")
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	help := map[string]string{}
+	for _, family := range families {
+		help[family.GetName()] = family.GetHelp()
+	}
+	const prefix = "devicechain_commanddelivery_command_delivery_"
+	require.Contains(t, help[prefix+"claims_stranded_total"], "defer")
+	require.Contains(t, help[prefix+"stranded_recovered_total"], "retry")
+	require.Contains(t, help[prefix+"stranded_recovered_total"], "already have acted")
+	require.Contains(t, help[prefix+"presence_read_errors_total"], "skip unresolved devices")
+	require.Contains(t, help[prefix+"presence_gate_off_dispatches_total"], "before the claim")
 }

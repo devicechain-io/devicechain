@@ -222,7 +222,8 @@ func buildMetrics() {
 			"Artifact download requests, by outcome: served, aborted (the client went away or the object "+
 				"could not be read mid-stream), or why it was refused before any byte was served "+
 				"(capability_malformed, capability_invalid, capability_expired, stale, gone, "+
-				"range_not_satisfiable, busy). A rising capability_invalid rate is someone guessing.",
+				"range_not_satisfiable, busy, device_disabled, error). A rise in capability_invalid may indicate "+
+				"guessing or use of a valid capability for the wrong artifact.",
 			[]string{"result"}),
 		Bytes: Microservice.NewCounter("update_download_bytes_total",
 			"Artifact bytes streamed to devices."),

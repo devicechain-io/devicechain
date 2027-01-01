@@ -82,7 +82,7 @@ mutation {
 }
 ```
 
-`rotateIntegrationToken(token)` replaces the token and returns the new one once. The old token stops working at once, with no overlap, so update the sender straight after. `updateIntegration` changes everything except the token and the type. `deleteIntegration` removes the integration; the aliases on devices stay.
+`rotateIntegrationToken(token)` replaces the token and returns the new one once. Update the sender immediately. Events sent with the old token can be lost even if you get `202`. `updateIntegration` changes everything except the token and the type. `deleteIntegration` removes the integration; the aliases on devices stay.
 
 ## Identify devices with aliases {#aliases}
 
@@ -163,7 +163,7 @@ Use a generic JSON integration for any system that can post JSON: a gateway vend
 | `idFrom` | Required. Where the device identifier is: `pointer:/device/id` (a [JSON pointer](https://datatracker.ietf.org/doc/html/rfc6901) into each item), `header:X-Device-Id` (a request header) or `query:device` (a query parameter). A header or query identifier applies to every item of the request. |
 | `itemsPointer` | Optional. A pointer to an array in the body; each element is one uplink. Without it the body is one uplink, or a bare array of uplinks. |
 | `timePointer` | Optional. A pointer to the time the sender recorded, as an RFC 3339 string or an epoch number in seconds or milliseconds. Without it the time of receipt is used. |
-| `framePointer`, `frameEncoding` | Optional. Where an encoded raw frame is (`HEX` or `BASE64`). It is only sampled, to help you see what an undecoded uplink held. |
+| `framePointer`, `frameEncoding` | Optional. Where an encoded raw frame is (`HEX` or `BASE64`). A profile decoder can read it as `frame`. It can also be sampled to show what an undecoded uplink held. |
 
 Every key in an item except the identifier and the time is a candidate reading. For example, with `idFrom` set to `pointer:/serial`, `itemsPointer` set to `/readings` and `timePointer` set to `/ts`:
 
@@ -211,7 +211,7 @@ A network server that does not get an answer in time sends a message again, and 
 | Sender | The key |
 | --- | --- |
 | ChirpStack v4 | The `deduplicationId`. |
-| The Things Stack v3 | The device's DevEUI (its device id, when the integration identifies devices by `DEVICE_ID` and the message carries no DevEUI), the frame counter and `received_at`. |
+| The Things Stack v3 | The device's DevEUI, the frame counter and `received_at`. In `DEVICE_ID` mode, the key uses the device id if the DevEUI is missing or invalid. |
 | Generic, with `timePointer` | A digest of the device and the item, plus the sender's time. A retry carries the same item and time, so it is stored once. |
 | Generic, without `timePointer` | A digest of the device and the item, plus the time of receipt. A retry is a new key, so it is **stored twice**. |
 
@@ -243,7 +243,7 @@ A network server sees only the status code, and some suspend a webhook that is r
 | `429` | Too many failed logins for this integration, too many requests from one address whose token the platform has not just verified, or, on one replica, too many requests for integrations it has never verified. Retry after the `Retry-After` interval. |
 | `503` | The platform cannot check the token or take the message right now, or is applying backpressure. Retry. A `Retry-After` header means the platform is applying backpressure: a single uplink was not stored, but in a generic array the items before the refusal may have been, so give a generic sender a `timePointer` to make the retry safe. |
 
-A change to an integration is quick but not instant at the endpoint, which remembers what it learned about an integration for up to a minute (up to 15 minutes while device-management is unreachable). After you rotate a token or switch an integration off, it can keep answering `202` for up to a minute to a sender that is still using the old one, but nothing sent in that minute is stored. After you switch an integration back on, it can keep answering `403` for up to a minute.
+The endpoint caches the result of a successful token check for up to a minute (up to 15 minutes while device-management is unreachable). After you rotate a token or switch an integration off, the endpoint can still return `202` for the old token. The platform checks each event again before storing it. It rejects events sent with a revoked token or through a disabled integration. You can use the new token immediately. After you switch the integration back on, the endpoint can still return `403` for up to a minute.
 
 ## Limits {#limits}
 
@@ -262,7 +262,7 @@ A change to an integration is quick but not instant at the endpoint, which remem
 
 **Over the allowance, the answer is `202`, not `429`.** A refusal would lose the message anyway, and some network servers suspend a webhook that is refused, which would then drop traffic that was within the allowance. The consequence is that the sender believes the data arrived and it did not. The `IntegrationShedAccepted` alert tells an operator when this is happening; raise the tenant's ceiling or reduce what the integration sends.
 
-**Bounds on unauthenticated traffic.** Someone who knows an integration's URL cannot use it to spend the tenant's allowance or an integration's good traffic: wrong tokens are limited per integration (a burst of 30, then 1 a second), requests whose token the platform has not verified in the last minute are limited per source address (a burst of 60, then 5 a second) and, for integration names it has never verified, per replica (a burst of 100, then 20 a second). The `ingress-nginx` front end also limits each address to 200 requests a second and answers `503` beyond that; it limits per client only when the controller is told to trust the load balancer's forwarded address, and the Gateway API front end has no such limit. A network server's steady traffic with a valid token costs its address about one request a minute against the platform's own limits. The `IntegrationAuthFailuresSustained` alert fires when failures keep up for ten minutes, which is what a sender still using a rotated token looks like.
+**Bounds on unauthenticated traffic.** Someone who knows an integration's URL cannot use it to spend the tenant's allowance or an integration's good traffic: wrong tokens are limited per integration (a burst of 30, then 1 a second), requests whose token the platform has not verified in the last minute are limited per source address (a burst of 60, then 5 a second) and, for integration names it has never verified, per replica (a burst of 100, then 20 a second). The chart's Gateway API route adds no per-address rate limit. A network server's steady traffic with a valid token costs its address about one request a minute against the platform's own limits. The `IntegrationAuthFailuresSustained` alert fires when failures keep up for ten minutes, which is what a sender still using a rotated token looks like.
 
 ## Commands to integration devices {#commands}
 
@@ -322,7 +322,7 @@ Set `"confirmed": true` in the command and the network server asks the device to
 | The device acknowledged the frame (`ack`, acknowledged) | `SUCCEEDED`. The result carries `{"stage":"acknowledged",...}`. |
 | The network server gave up waiting for the acknowledgement (`ack`, not acknowledged) | `TIMEOUT`, outcome unknown. The device may have heard the frame and its acknowledgement been lost, so sending again may act twice. |
 | A gateway accepted the frame for transmission (`txack`) | Recorded, and the command keeps waiting. A gateway sending a frame is not the device receiving it. |
-| Nothing by the deadline | `TIMEOUT`, outcome unknown. The deadline is the command's own expiry, or 24 hours when it has none. |
+| Nothing by the deadline | `TIMEOUT`, outcome unknown. The wait ends after 24 hours by default, or sooner if the command expires first. |
 
 ChirpStack reports an acknowledgement only if the HTTP integration of the application is set to send the `ack` event, and the same integration must be the one you registered in DeviceChain (the URL and token above): the report is read through the integration's own token, so it can only settle commands sent through that integration, to devices registered under it. Enable the `txack` event as well if you want the transmission to be recorded; it is optional.
 

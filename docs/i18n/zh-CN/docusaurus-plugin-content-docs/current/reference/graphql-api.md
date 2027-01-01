@@ -74,6 +74,12 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 启用建筑预览后，`buildingView` 仅返回调用者可见的房间和设备。房间轮廓使用各房间内的局部坐标，单位为米。调用者无权读取安装位置时，每个设备的位置均为 null，`positionWithheld` 为 true。`buildingReportedPositions` 最多接受 100 个设备令牌，并将每个设备最近上报的位置对应到房间。除 `device:read` 外，还需要 `location:read`。只有在位置确定时才会给出房间：判断楼层需要上报 `elevation`，并且其 `verticalAccuracy` 误差范围完全落在该楼层内。否则楼层保持未知。每个位置都带有查找时所用平面图的 `version`。只应将其绘制在版本相同的平面图上：即 `buildingView` 的版本，或拥有整个租户读取权限的用户所见的 `publishedVersion`。
 
+本地坐标系移动后，使用建筑令牌和草稿时间戳调用 `refreshBuildingFrame`，只更新草稿中的坐标系。发布前请重新检查变更的围栏。
+
+启用房间围栏预览后，拥有整个租户读取权限的用户可通过 `publishedBuilding` 的 `roomFences` 列出围栏。使用 `bindRoomFence` 获取报警规则所需的稳定令牌，移除引用后可用 `retireRoomFence` 停用围栏。两项操作均需与创建三维区域相同的确认。发布形状变更前，请检查 `previewBuildingPublication` 的结果，并按返回顺序将确认信息作为 `roomConfirmations` 传给 `publishBuilding`。
+
+拥有整个租户建筑读取权限的用户可通过 `GeoFence` 的 `roomOwner` 字段查看所属建筑及已发布的房间和楼层。关闭房间围栏或三维区域创建功能后，仍可列出现有绑定。作者可预览变更并解除绑定。解除绑定需要近期的双因素验证，在关闭带有机械设备的平面图时也可进行。`buildingDraft` 的 `roomRules` 说明现在能否绑定其他房间。
+
 另有六个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：
 
 | 端点 | 覆盖内容 |
@@ -515,8 +521,8 @@ OAuth 客户端的重定向 URI 和 scope 不可清空：空重定向允许列�
   这防止一种不可见失败：把 `enabled: null` 转成 `false` 会禁用凭据或停用规则并返回成功，
   而 `false` 又是完全合法的明确值。
 - **省略密钥现在会保留它。**`updateDeviceCredential` 的 `credentialValue` 过去会在任何未重发它的更新中被清空，
-  设备会在下次连接时离线，而破坏它的编辑却返回 `200`。自动注册配置的密文根本不能通过更新修改：
-  `updateProvisioningProfile` 没有密文字段，`rotateProvisioningProfileSecret` 是替换它的唯一方式。
+  设备会在下次连接时离线，而破坏它的编辑却返回 `200`。自动注册配置的机密根本不能通过更新修改：
+  `updateProvisioningProfile` 没有机密字段，`rotateProvisioningProfileSecret` 是替换它的唯一方式。
 
 发送 `metadata` 时会完整替换，`null` 会清除。
 它在 Schema 中是不透明 JSON 字符串，而非映射，因此没有按键合并可选；API 从来不能单独定位某个键。
@@ -527,14 +533,14 @@ OAuth 客户端的重定向 URI 和 scope 不可清空：空重定向允许列�
 
 | 操作 | 作用 |
 | --- | --- |
-| `createProvisioningProfile` | 创建配置并返回 `{ profile, issuedSecret }`。对使用密文的配置，密文由服务器生成（43 个字符，256 位），这个响应是它出现的唯一位置：平台只存储摘要。请求中没有 `provisionSecret`。证书配置会指定一个信任锚，没有密文，`issuedSecret` 为 `null`。`maxDevices`（至少为 1，省略表示无上限）限制该配置注册的设备数。 |
-| `rotateProvisioningProfileSecret(token)` | 替换密文并只返回一次新密文。旧密文立即失效，没有重叠。已注册的设备不受影响。服务器开始生成密文之前创建的配置，也靠它投入使用。证书配置没有密文，因此对其轮换会被拒绝。 |
-| `updateProvisioningProfile` | 部分更新。它没有密文字段。`maxDevices` 可以设置，也可以用 `null` 清除。 |
+| `createProvisioningProfile` | 创建配置并返回 `{ profile, issuedSecret }`。对使用机密的配置，机密由服务器生成（43 个字符，256 位），这个响应是它出现的唯一位置：平台只存储摘要。请求中没有 `provisionSecret`。证书配置会指定一个信任锚，没有机密，`issuedSecret` 为 `null`。`maxDevices`（至少为 1，省略表示无上限）限制该配置注册的设备数。 |
+| `rotateProvisioningProfileSecret(token)` | 替换机密并只返回一次新机密。旧机密立即失效，没有重叠。已注册的设备不受影响。服务器开始生成机密之前创建的配置，也靠它投入使用。证书配置没有机密，因此对其轮换会被拒绝。 |
+| `updateProvisioningProfile` | 部分更新。它没有机密字段。`maxDevices` 可以设置，也可以用 `null` 清除。 |
 | `revokeProvisionedDevices(profileToken)` | 禁用该配置签发的每一份凭据，终止这些设备的在线会话，并返回禁用的数量。 |
 | `resetDeviceProvisioning(deviceToken)` | 删除自注册签发给某台设备的凭据并终止其会话。设备保留其预指定，因此可以再次注册。 |
 | `deleteProvisioningProfile(token)` | 只要还有设备持有该配置签发的凭据（包括已吊销的），就会被拒绝（`REFERENCE_VIOLATION`）。 |
 
-在类型上，`ProvisioningProfile` 新增 `maxDevices`、`provisionedDeviceCount` 和 `secretIssued`（在服务器生成密文之前为 false，此时配置处于**需要轮换（Rotate required）**状态；证书配置没有密文，因此始终为 false）。设备新增 `expectedProvisioningProfile`（它的预指定），凭据新增 `provisioningProfile`。`createDevice` 和 `importDevices` 接受 `provisioningProfileToken` 来预指定设备，`DeviceSearchCriteria` 接受 `provisioningProfile` 和 `expectedProvisioningProfile`。端点本身是纯 HTTP，在[设备协议参考](./device-protocol.md#self-registration)中说明。
+在类型上，`ProvisioningProfile` 新增 `maxDevices`、`provisionedDeviceCount` 和 `secretIssued`（在服务器生成机密之前为 false，此时配置处于**需要轮换**状态；证书配置没有机密，因此始终为 false）。设备新增 `expectedProvisioningProfile`（它的预指定），凭据新增 `provisioningProfile`。`createDevice` 和 `importDevices` 接受 `provisioningProfileToken` 来预指定设备，`DeviceSearchCriteria` 接受 `provisioningProfile` 和 `expectedProvisioningProfile`。端点本身是纯 HTTP，在[设备协议参考](./device-protocol.md#self-registration)中说明。
 
 ## 入站集成 {#integrations}
 
@@ -806,7 +812,7 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 }
 ```
 
-返回与 `refresh` 相同的 `AuthToken` 令牌对。保存两个替换令牌后重试操作，无需退出登录。会话标识符和纪元保持不变，`mfa_time` 更新；普通刷新不会更新因素验证时间。两个令牌必须属于同一用户名和租户。代理、服务、身份和刷新令牌不能授权此操作；OAuth 刷新令牌不能用于指定会话。已结束的会话和纪元已轮换的会话都会被拒绝。
+`stepUp` 返回与 `refresh` 相同的 `AuthToken` 令牌对。保存两个替换令牌后重试操作。会话标识符和纪元保持不变，`mfa_time` 更新；普通刷新不会更新因素验证时间。两个令牌必须属于同一用户名和租户。代理、服务、身份和刷新令牌不能授权此操作；OAuth 刷新令牌不能用于指定会话。已结束的会话和纪元已轮换的会话都会被拒绝。
 
 只接受 TOTP 验证码。恢复码会被拒绝，**既不校验，也不消耗**。验证码错误、被重放或因锁定而被拒绝时，都会返回 `invalid code`，并与登录共用同一套因素锁定机制。验证码错误后，刷新令牌仍可使用。每个请求只允许验证一次。单点登录会话返回 `STEP_UP_SSO`，未设置验证因素的账号返回 `MFA_NOT_ENROLLED`。控制台的审批对话框会在保持登录的情况下完成验证，并提示你重试。只有在该变更操作不可用时，才会提供重新登录的选项，包括服务器版本较旧、网络或存储故障、使用单点登录或尚未设置验证因素的情况。
 
@@ -821,7 +827,7 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 | `regenerateRecoveryCodes` | 替换恢复码。需要密码和一个代码。 |
 | `disableTotp` | 关闭该因素并结束所有会话，包括调用者的会话。需要密码和一个代码。 |
 | `setTenantMfaRequired` | 对租户的密码登录要求该因素。在租户平面上需要 `member:write`，且不能低于层级的下限。在管理 API 上需要指明租户。 |
-| `resetIdentityMfa` | 管理 API。移除某个身份的因素。存在未处理的错误代码时要求提供 `newPassword`。 |
+| `resetIdentityMfa` | 管理 API。移除某个身份的因素。存在尚未清除的验证码输错记录时要求提供 `newPassword`。 |
 
 `Membership.mfaRequired` 和成员列表的 `mfaEnabled` 让客户端知道会发生什么。进入要求该因素的租户的登录会被拒绝，并返回下列错误码之一。
 
@@ -837,7 +843,7 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 | `MFA_ENROLLMENT_REQUIRED` | `selectTenant`、刷新 | 同上，但账号尚未设置。请先用 `beginTotpEnrollment` 设置。 |
 | `MFA_ALREADY_ENROLLED` | `beginTotpEnrollment` | 已开启一个因素。请先关闭。 |
 | `MFA_NOT_ENROLLED` | `regenerateRecoveryCodes`、`disableTotp` | 没有因素。 |
-| `MFA_RESET_NEEDS_PASSWORD` | `resetIdentityMfa`（管理 API） | 账号存在未处理的错误代码；重置时请同时提供 `newPassword`。 |
+| `MFA_RESET_NEEDS_PASSWORD` | `resetIdentityMfa`（管理 API） | 账号存在尚未清除的验证码输错记录；重置时请同时提供 `newPassword`。 |
 
 尝试次数过多的错误不带错误码，与登录[退避](#sign-in-backoff)相同。`verifyMfa`、`beginTotpEnrollment`、`confirmTotpEnrollment`、`regenerateRecoveryCodes` 和 `disableTotp` 各会消耗请求的一次[凭据检查](#credential-checks-per-request)，密码和代码合起来算一次。`mfaStatus`、`setTenantMfaRequired` 和 `resetIdentityMfa` 不消耗。C# SDK 把质询报告为 `MfaRequiredException`；参见[双重身份验证](../guides/two-factor-authentication.md#csharp)。
 

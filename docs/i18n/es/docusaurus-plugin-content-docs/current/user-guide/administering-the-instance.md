@@ -42,7 +42,7 @@ servicios nuevos.
 Abre un inquilino por su nombre. Usa el botón de copiar de la columna **ID del inquilino**
 para distinguir a los que tienen el mismo nombre. Si un inquilino no tiene nombre, su ID sirve de
 enlace. La página de detalle y su barra superior también muestran el nombre. Mientras se elimina un
-inquilino, su fila lleva la etiqueta de eliminación en curso y la fecha de inicio.
+inquilino, su fila lleva la etiqueta **Eliminando** y la fecha de inicio.
 
 ### Crear un inquilino
 
@@ -68,11 +68,11 @@ consola confirma la creación. Si entretanto editaste el formulario, la consola 
 del inquilino y un enlace a su página para que hagas los cambios allí. Si el ID corresponde a otro
 inquilino o a uno eliminado, **Iniciar un nuevo intento** genera un ID nuevo.
 
-<GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo ID del inquilino muestra un UUID generado con un botón de copiar. Debajo están Nombre, un selector de nivel vacío, Configuración (JSON), la tasa y la ráfaga de ingesta y la tasa y la ráfaga de salida, todas con el valor predeterminado, y el principio de los límites de autorregistro." />
+<GuideShot id="admin-tenant-new" alt="El formulario Nuevo inquilino. El campo ID del inquilino muestra un UUID generado con un botón de copiar. Debajo están Nombre (ejemplo: Acme Corp), un selector de nivel que muestra «Selecciona un nivel…», Configuración (JSON), la tasa y la ráfaga de ingesta y la tasa y la ráfaga de salida, todas con el valor predeterminado, y el principio de los límites de autorregistro." />
 
 Con una identidad de operador que tenga `tenant:write`, ejecuta `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"` y selecciona la instancia con `--instance` o `--server`. La CLI guarda el nombre, el nivel y el UUIDv4 generado antes de enviar la solicitud. Usa `--id` para proporcionar un ID. Si se pierde la respuesta, repite las opciones de destino y de inicio de sesión con `dcctl tenant create --resume` para reenviar la misma solicitud. Si el servidor responde con un rechazo, por ejemplo un nivel mal escrito, no se creó nada y la solicitud guardada se elimina para que la siguiente ejecución empiece limpia; la excepción es `--resume`, que la conserva cuando no se puede leer el registro o este ya muestra ese ID. Un conflicto queda sin resolver salvo que `tenant:read` confirme un inquilino habilitado y activo con ese ID, nombre y nivel. Se permiten los nombres duplicados y se muestra un aviso cuando son visibles.
 
-Usa `--tenant "Acme Manufacturing"` para cambios masivos, intenciones, consultas de credenciales o de cuarentena de tokens de dispositivo y los comandos que inician sesión por su cuenta: `attr`, `events` (incluida la repetición), `presence`, `product`, `relationship`, `rule test` y la recuperación de tokens de dispositivo. Un ID exacto tiene prioridad sobre un nombre visible. Si dos inquilinos comparten nombre, dcctl muestra sus IDs para que elijas uno. Cuando coincide un nombre, dcctl escribe el nombre y el ID en la salida de error estándar. Sin terminal, los comandos que cambian el estado o exportan evidencias requieren el ID exacto. La verificación de evidencias sin conexión también usa el ID. Usa el ID al volver a ejecutar un comando, ya que el nombre puede cambiar o reutilizarse.
+Usa `--tenant "Acme Manufacturing"` para cambios masivos, intenciones, consultas de credenciales o de cuarentena de tokens de dispositivo y los comandos que inician sesión por su cuenta: `attr`, `events` (incluida la repetición), `presence`, `product`, `relationship`, `test` y la recuperación de tokens de dispositivo. Un ID exacto tiene prioridad sobre un nombre visible. Si dos inquilinos comparten nombre, dcctl muestra sus IDs para que elijas uno. Cuando coincide un nombre, dcctl escribe el nombre y el ID en la salida de error estándar. Sin terminal, los comandos que cambian el estado o exportan evidencias requieren el ID exacto. La verificación de evidencias sin conexión también usa el ID. Usa el ID al volver a ejecutar un comando, ya que el nombre puede cambiar o reutilizarse.
 
 ### La página de un inquilino
 
@@ -106,7 +106,7 @@ retenidos**, la **Prioridad de reducción** y tres límites de geocercas: **Núm
 **Puntos por geocerca** y **Presupuesto de puntos de geocercas**. Cada campo lleva una breve
 explicación en la consola. **Guardar cambios** guarda a la vez las pestañas Básico y Ajustes.
 
-<GuideShot id="admin-tenant-settings" alt="La pestaña Ajustes de Acme Properties: la tasa y la ráfaga de ingesta, la tasa y la ráfaga de salida y la tasa y la ráfaga de autorregistro, todas con el valor predeterminado; la casilla de enrutamiento externo de IA sin marcar; la tasa y la ráfaga de redacción de IA; y el principio del límite de comandos retenidos." />
+<GuideShot id="admin-tenant-settings" alt="La pestaña Ajustes de Acme Properties: la tasa de ingesta (lecturas/s) y su ráfaga, la tasa de salida (llamadas/s) y su ráfaga y la tasa de autorregistro (registros/s) y su ráfaga, todas con el valor predeterminado; en Enrutamiento externo de IA, la casilla «Permitir que una IA externa redacte reglas para este inquilino» sin marcar; la tasa de redacción de IA (solicitudes/min) y su ráfaga; y el principio del límite de comandos retenidos." />
 
 La pestaña **Ajustes efectivos** es de solo lectura. Muestra el resultado para las tasas y ráfagas de
 ingesta, de salida, de autorregistro y de redacción de IA: el valor del nivel, la anulación de este inquilino y el valor
@@ -116,7 +116,7 @@ predeterminado de la plataforma, que es un límite real, nunca «ilimitado». Cu
 del propio valor predeterminado de un servicio, la consola muestra **Establecido por el servicio**. El
 nombre del nivel en la explicación enlaza con el nivel.
 
-<GuideShot id="admin-tenant-effective" alt="La pestaña Ajustes efectivos de Acme Properties. La explicación nombra el nivel Silver como enlace. Una tabla lista las tasas y ráfagas de ingesta, de salida, de redacción de IA y de autorregistro y el límite de comandos retenidos, cada una con un guion en las columnas de nivel y de anulación y con un valor efectivo que establece el servicio, con una insignia de valor predeterminado de la plataforma. La prioridad de descarte muestra 60 en el nivel y como valor efectivo, con una insignia de nivel." />
+<GuideShot id="admin-tenant-effective" alt="La pestaña Ajustes efectivos de Acme Properties. La explicación nombra el nivel Silver como enlace. Una tabla lista las tasas y ráfagas de ingesta, de salida, de redacción de IA y de autorregistro y el límite de comandos retenidos, cada una con un guion en las columnas de nivel y de anulación y con un valor efectivo que establece el servicio, con una insignia de valor predeterminado de la plataforma. La prioridad de reducción muestra 60 en el nivel y como valor efectivo, con una insignia de nivel." />
 
 La pestaña **Modelos de IA** elige qué modelo de IA usa el inquilino para cada función de IA.
 Necesita el servicio opcional de IA; en una instancia sin él, la pestaña indica que el área no está
@@ -178,7 +178,7 @@ lo tienen.
 
 Usa `dcctl usage export` para exportar el uso diario de eventos junto con el nivel actual de cada inquilino; consulta la [referencia de comandos](../reference/dcctl.md#dcctl-usage-export). Exporta el historial de facturación antes de purgar un inquilino, porque la purga borra su uso.
 
-<GuideShot id="admin-tiers" alt="La lista de niveles con cuatro filas, cada una con un asa para arrastrar: bronze (Bronze, empaquetado de entrada: el primero en reducirse bajo contención y un conjunto reducido de modelos de IA, entre otras cosas), gold (Gold, empaquetado premium: el último en reducirse bajo contención y el conjunto más amplio de modelos de IA, entre otras cosas), pilot (Pilot, para evaluaciones con plazo: un límite de ingesta pequeño y el primero en reducirse bajo carga) y silver (Silver, el empaquetado estándar), este último con 2 inquilinos y el resto con 0. Cada etiqueta de nivel tiene su propio color. Arriba a la derecha hay un botón Nuevo nivel." />
+<GuideShot id="admin-tiers" alt="La lista de niveles con cuatro filas, cada una con un asa para arrastrar: bronze (Bronze, empaquetado de entrada: el primero en reducirse bajo contención y un conjunto reducido de modelos de IA, entre otras cosas), gold (Gold, empaquetado premium: el último en reducirse bajo contención y el conjunto más amplio de modelos de IA, entre otras cosas), pilot (Pilot, para evaluaciones con plazo: un límite de ingesta pequeño y el primero en reducirse bajo carga) y silver (Silver, empaquetado estándar: límites máximos y derechos de uso predeterminados de la plataforma), este último con 2 inquilinos y el resto con 0. Cada etiqueta de nivel tiene su propio color. Arriba a la derecha hay un botón Nuevo nivel." />
 
 Arrastra una fila por su asa para cambiar el orden en que se listan los niveles. El orden es solo de
 presentación: no es una clasificación, y nada se calcula a partir de él. **Nuevo nivel** crea uno.
@@ -189,7 +189,7 @@ La página de un nivel tiene tres pestañas. **Básico** contiene el ID, que no 
 nombre, una descripción para los operadores y el **Color** de su etiqueta. El color es solo de
 presentación.
 
-<GuideShot id="admin-tier-basic" alt="La página del nivel Pilot, con ID pilot, una etiqueta pilot, 0 inquilinos y un botón Eliminar. La pestaña Básico muestra el ID pilot en gris, el nombre Pilot, la descripción del nivel, una fila de muestras de color con una verde azulada seleccionada junto a una etiqueta de vista previa, y un botón para guardar los cambios." />
+<GuideShot id="admin-tier-basic" alt="La página del nivel Pilot, con ID pilot, una etiqueta pilot, 0 inquilinos y un botón Eliminar. La pestaña Básico muestra el ID pilot en gris, el nombre Pilot, la descripción del nivel (evaluaciones con plazo: un límite de ingesta pequeño y el primero en reducirse bajo carga), una fila de muestras de color con una verde azulada seleccionada junto a una etiqueta de vista previa, y un botón para guardar los cambios." />
 
 **Ajustes** contiene los **Límites máximos** del nivel: las tasas y ráfagas de ingesta, de salida, de
 redacción de IA y de autorregistro. Deja un campo en blanco para usar el valor predeterminado de la plataforma. Un
@@ -202,7 +202,7 @@ misma forma. La misma pestaña tiene un campo para cada uno, debajo de las tasas
 valor predeterminado de la plataforma. El valor propio de un inquilino en su pestaña Ajustes sigue
 teniendo prioridad sobre el del nivel.
 
-<GuideShot id="admin-tier-settings" alt="La pestaña Ajustes del nivel Pilot, bajo el encabezado de límites máximos: tasa de ingesta 50, ráfaga de ingesta 100, tasa de salida 5, ráfaga de salida 10 y prioridad de descarte 10. La redacción de IA, el autorregistro, el límite de comandos retenidos, el número de geocercas y los puntos por geocerca muestran el valor predeterminado de la plataforma." />
+<GuideShot id="admin-tier-settings" alt="La pestaña Ajustes del nivel Pilot, bajo el encabezado de límites máximos: tasa de ingesta 50, ráfaga de ingesta 100, tasa de salida 5, ráfaga de salida 10 y prioridad de reducción 10. La redacción de IA, el autorregistro, el límite de comandos retenidos, el número de geocercas y los puntos por geocerca muestran el valor predeterminado de la plataforma." />
 
 **Modelos de IA** elige qué modelos de IA concede el nivel, y necesita el servicio opcional de IA. Un
 nivel no se puede eliminar mientras algún inquilino lo tenga. Consulta
@@ -243,7 +243,7 @@ membresías.
   al inquilino. Cuando la conexión se elimina o deja de atender al inquilino, la membresía se puede
   editar como cualquier otra.
 
-<GuideShot id="admin-identity-detail" alt="La página de Maria Chen, maria.chen@acme-properties.example, habilitada, con botones Deshabilitar y Eliminar. El panel Acceso tiene un selector de roles de sistema con Guardar y un campo para establecer la contraseña. El panel de autenticación de dos factores indica que está desactivada. El panel Membresías muestra Acme Properties, con ID sim-acme, habilitada, con el rol Facilities viewer y los botones Guardar roles, Deshabilitar y Quitar. Debajo, los selectores para añadir a un inquilino con roles y el botón Añadir membresía." />
+<GuideShot id="admin-identity-detail" alt="La página de Maria Chen, maria.chen@acme-properties.example, habilitada, con botones Deshabilitar y Eliminar. El panel Acceso tiene un selector de roles de sistema con Guardar y un campo Establecer contraseña con el botón Establecer. El panel de autenticación de dos factores indica que está desactivada. El panel Membresías muestra Acme Properties, con ID sim-acme, habilitada, con el rol Facilities viewer y los botones Guardar roles, Deshabilitar y Quitar. Debajo, los selectores para añadir a un inquilino con roles y el botón Añadir membresía." />
 
 La lista tiene una columna **Dos pasos**. En la página de una identidad, la sección **Autenticación en dos pasos** muestra si está activada y tiene **Restablecer dos pasos** para una persona que perdió el teléfono: elimina el autenticador y los códigos de recuperación y termina todas las sesiones. Si la identidad ha tenido códigos incorrectos desde el último correcto, es posible que otra persona conozca su contraseña, así que el restablecimiento también pide una contraseña nueva. Consulta [Autenticación en dos pasos](/guides/two-factor-authentication#reset) y, para un operador que no puede iniciar sesión, [break-glass](/guides/two-factor-authentication#break-glass). El `clearPassword` de la API de administración también elimina el segundo factor de la persona, porque sin contraseña ya no queda nada que proteger.
 
@@ -265,7 +265,7 @@ pueden definir roles propios, que solo existen en ese inquilino y solo llevan pe
 Gestionan sus miembros, invitaciones y roles por sí mismos, sin la consola de administración;
 consulta [Miembros, roles y usuarios de cliente](/user-guide/members-roles-and-customer-users).
 
-<GuideShot id="admin-role-detail" alt="La página del rol de inquilino Facilities viewer, con su nombre como título y su ID al lado. El ámbito muestra inquilino seleccionado y sistema no disponible. El ID facilities-viewer en gris, el nombre Facilities viewer y una descripción que dice que lee dispositivos, estado en vivo, telemetría y alarmas, y reconoce alarmas. Los permisos son device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read y location:read. Un botón para guardar los cambios y otro Eliminar." />
+<GuideShot id="admin-role-detail" alt="La página del rol de inquilino Facilities viewer, con su nombre como título y su ID al lado. El ámbito muestra inquilino seleccionado y sistema no disponible. El ID facilities-viewer en gris, el nombre Facilities viewer y una descripción que dice que lee dispositivos, estado en vivo, telemetría y alarmas, y reconoce alarmas. No modifica nada más. Los permisos son device:read, state:read, event:read, alarm:read, alarm:write, dashboard:read y location:read. Un botón para guardar los cambios y otro Eliminar." />
 
 Los nombres y descripciones de los roles son datos que escribió quien los creó, así que aparecen tal
 como se escribieron.
@@ -282,7 +282,7 @@ apruebe los endpoints del proveedor.
 
 Debajo de la lista, **Solicitudes de vinculación** reúne los inicios de sesión rechazados porque
 coincidían con una identidad existente que no tiene vínculo con ese proveedor. Una solicitud no
-concede nada hasta que la **apruebas**; **Rechazar** la borra.
+concede nada hasta que eliges **Aprobar**; **Rechazar** la borra.
 
 **Nueva conexión** abre un formulario. El **Tipo** decide para quién es la conexión:
 
@@ -300,7 +300,7 @@ cambiar después. El secreto de cliente es de solo escritura: no se vuelve a mos
 está dentro de tu red y su certificado TLS lo firmó tu propia autoridad de certificación, pega ese
 certificado de CA (PEM) en **Certificados de CA privada**, o elige el archivo.
 
-<GuideShot id="admin-identity-provider-new" alt="El panel Nuevo proveedor de identidad. El tipo tiene Inquilino seleccionado, con Instancia como alternativa, y explica que los inicios de sesión de un proveedor de inquilino solo pueden entrar en sus inquilinos. Campos: ID, nombre, emisor, ID de cliente, secreto de cliente (de solo escritura), ámbitos y claim de correo, cada uno con una breve explicación." />
+<GuideShot id="admin-identity-provider-new" alt="El panel Nuevo proveedor de identidad. El tipo tiene Inquilino seleccionado, con Instancia como alternativa, y explica que los inicios de sesión de un proveedor de inquilino solo pueden entrar en sus inquilinos. Campos: ID, nombre, emisor (ejemplo: https://login.example.com), ID de cliente, secreto de cliente (de solo escritura), ámbitos (ejemplo: openid email profile) y claim de correo (ejemplo: email), cada uno con una breve explicación." />
 
 La página de una conexión tiene cuatro pestañas, con **Habilitar** (o **Deshabilitar**) y
 **Eliminar** arriba.
@@ -337,10 +337,10 @@ conexión, y en ningún otro. Elige **Guardar inquilinos** después de cambiar l
 <GuideShot id="admin-identity-provider-tenants" alt="La pestaña Inquilinos de Acme Google Workspace. Bajo Inquilinos atendidos, el selector contiene Acme Properties (sim-acme). El botón Guardar inquilinos está en gris porque no ha cambiado nada." />
 
 **Dominios** lista los dominios de correo que representa esta conexión, quién afirmó cada uno y
-cuándo. Añade uno en **Añadir un dominio**, o **Quítalo**. Los proveedores de correo gratuito y los
+cuándo. Añade uno en **Añadir un dominio**, o quítalo con **Quitar**. Los proveedores de correo gratuito y los
 sufijos públicos se rechazan, y un dominio pertenece a una sola conexión.
 
-<GuideShot id="admin-identity-provider-domains" alt="La pestaña Dominios de Acme Google Workspace. Bajo Dominios verificados, una fila: acme-properties.example, afirmado por superuser@devicechain.local con su fecha, y un botón Quitar. Debajo, un campo para añadir un dominio y un botón Añadir dominio." />
+<GuideShot id="admin-identity-provider-domains" alt="La pestaña Dominios de Acme Google Workspace. Bajo Dominios verificados, una fila: acme-properties.example, afirmado por superuser@devicechain.local con su fecha, y un botón Quitar. Debajo, un campo para añadir un dominio (ejemplo: example.com) y un botón Añadir dominio." />
 
 La conexión de estas capturas está aprobada pero sigue deshabilitada, así que todavía nadie puede
 iniciar sesión con ella. Para la configuración completa, paso a paso, consulta

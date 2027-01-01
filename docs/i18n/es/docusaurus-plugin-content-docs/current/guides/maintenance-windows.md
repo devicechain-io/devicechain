@@ -82,7 +82,7 @@ mutation {
 }
 ```
 
-`impact` es `NORMAL` si se omite. **Add LwM2M standard commands**, en la consola, crea
+`impact` es `NORMAL` si se omite. **Añadir comandos estándar de LwM2M**, en la consola, crea
 `lwm2m.reboot` como `DISRUPTIVE`. Las definiciones declaradas antes no cambian. Un comando cuya clave
 no esté declarada con alguno de estos impactos, incluido un `lwm2m.execute` sin procesar, nunca se
 retiene.
@@ -161,7 +161,7 @@ enviarse cuando el dispositivo vuelva.
 
 - Una ventana pertenece a un tipo de dispositivo. No hay ventana por grupo, por dispositivo ni
   predeterminada del inquilino, ni ventanas de bloqueo o festivos.
-- El control de las actualizaciones por aire no está construido.
+- Para las actualizaciones por aire, configura una ventana semanal `window` en el despliegue (vista previa). Esta ventana es independiente y determina cuándo se ofrece la actualización y cuándo puede empezar la instalación.
 - Si no se puede alcanzar la gestión de dispositivos al encolar, el comando se rechaza en lugar de
   enviarse sin control.
 
