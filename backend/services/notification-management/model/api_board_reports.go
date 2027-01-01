@@ -229,7 +229,7 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 				if err := rdb.UpdateIfUnmoved(tx, existing, existing.UpdatedAt, map[string]any{
 					"name": report.Name, "dashboard_id": report.DashboardID, "dashboard_token": report.DashboardToken,
 					"channel_id": report.ChannelID, "owner": report.Owner, "permission": report.Permission,
-					"csv_permission": report.CSVPermission,
+					"csv_permission":        report.CSVPermission,
 					"permission_expires_at": report.PermissionExpiresAt, "cron": report.Cron, "time_zone": report.TimeZone,
 					"window_days": report.WindowDays, "next_fire_at": next, "paused_at": nil, "pause_reason": nil,
 				}, ErrBoardReportMoved); err != nil {
