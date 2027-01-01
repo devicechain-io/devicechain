@@ -72,7 +72,7 @@ export const tankLevelWidget = defineWidget({
 | `constraints` | 可选，跨多个选项的规则，例如 `greater-than`。 |
 | `defaults` | 新添加组件的初始选项。 |
 | `interactions` | 组件请求的宿主回调。 |
-| `freshness` | 可选，设为 `true` 即启用。仅限 `measurement` 通道：框架会显示组件最新样本的时间间隔。若组件还声明了数值选项 `staleAfterSeconds`，超过该时长的数值会变灰并标记为过期。没有该选项时只显示时间间隔，不会标记任何内容为过期。只显示单个数值的组件应通过 `<WidgetFrame sampleTime={sample?.occurredTime ?? null}>` 传入该样本的时间，使时间间隔对应屏幕上的数值，而不是最后到达的测量值。 |
+| `freshness` | 可选，设为 `true` 即启用。仅限 `measurement` 通道：框架会显示组件最新样本距今多久。若组件还声明了数值选项 `staleAfterSeconds`，超过该时长的数值会变灰并标记为过期。没有该选项时只显示距今时长，不会标记任何内容为过期。只显示单个数值的组件应通过 `<WidgetFrame sampleTime={sample?.occurredTime ?? null}>` 传入该样本的时间，使显示的时长对应屏幕上的数值，而不是最后到达的测量值。 |
 | `layout` | 可选的尺寸限制，以网格单元计。参见[尺寸](#size)。 |
 
 ### 通道与绑定策略 {#channels-and-binding-policy}
@@ -225,7 +225,7 @@ layout: {
 
 `useWidgetTimeRange()` 返回时间范围：`spanSeconds`、`paused`，以及暂停时的 `pausedAt`。组件在看板之外渲染时它为 `undefined`，因此请处理这种情况，而不要假定为一小时。`withinSpan(samples, spanSeconds, end)` 会丢弃早于跨度的样本。看板暂停时，宿主会把除 `control` 以外的所有数据通道保持在屏幕上的快照，因此你的组件无需自行实现暂停逻辑。
 
-看板也可以显示固定的起止窗口。此时组件读到的时间范围看起来像一个被冻结的滚动范围：`paused` 为 `true`，`pausedAt` 是窗口的结束时间，`spanSeconds` 是窗口长度，因此只理解滚动范围的组件会准确绘制该窗口（实时数据流已经关闭），无需任何修改。想要表明“固定窗口”的组件可以读取可选字段 `absolute`（`fromMs` 与 `toMs`，纪元毫秒），它仅在此情形下存在。
+看板也可以显示固定的起止窗口。此时组件读到的时间范围看起来像一个被冻结的滚动范围：`paused` 为 `true`，`pausedAt` 是窗口的结束时间，`spanSeconds` 是窗口长度，因此只理解滚动范围的组件会准确绘制该窗口（已经脱离实时数据的末端），无需任何修改。想要表明“固定窗口”的组件可以读取可选字段 `absolute`（`fromMs` 与 `toMs`，纪元毫秒），它仅在此情形下存在。
 
 不指定精度时，`formatValue(value)` 最多显示 3 位小数；小于 1 的数值保留 4 位有效数字。传入精度可固定小数位数。
 

@@ -380,7 +380,7 @@ curl -sS -i -X POST "$DC_URL/api/integrations/sim-lora/chirpstack?event=up" \
 HTTP/1.1 202 Accepted
 ```
 
-网络服务器得到的是 `202`，因为集成接受了这条消息。拒绝是你这一侧的一条记录。用 `dcctl events failed` 读取它，带上租户、身份及其密码。如果实例不在 `localhost` 上，请加上带有你的主机和端口的 `--server`（例如 `localhost:8080`），实例不在 `localhost` 的 80 端口时才需要；这个命令没有 `--instance`：
+网络服务器得到的是 `202`，因为集成接受了这条消息。拒绝是你这一侧的一条记录。用 `dcctl events failed` 读取它，带上租户、身份及其密码。如果实例不在 `localhost` 的 80 端口上，请加上带有你的主机和端口的 `--server`（例如 `localhost:8080`）；这个命令没有 `--instance`：
 
 ```bash
 dcctl events failed -t sim-lora --email lora@sim.devicechain.local --password "$PW"

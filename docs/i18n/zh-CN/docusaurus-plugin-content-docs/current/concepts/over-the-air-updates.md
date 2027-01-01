@@ -241,7 +241,7 @@ title: 空中（OTA）更新
 
 ## 监控 {#monitoring}
 
-该服务的指标（包括报告结论、下载授权以及被截止期移动的尝试）列在[指标参考](../deployment/metrics-reference.md#update-management)中。
+该服务的指标（包括报告结论、下载授权、被截止期移动的尝试以及发布分发的内容）列在[指标参考](../deployment/metrics-reference.md#update-management)中。
 
 ## 相关内容 {#related}
 
