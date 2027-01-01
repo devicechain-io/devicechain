@@ -61,7 +61,7 @@ import {
   useBoundDevices,
   type AbsoluteLabels,
 } from '@devicechain/widgets';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 
@@ -176,7 +176,9 @@ export default function App() {
 
   // Register the token getter ONCE at mount. Every request and every websocket (re)connect
   // resolves its token through it, so a refreshed token reaches the hub by that route.
-  useEffect(() => {
+  // A layout effect: with a session already at hand (single sign-on), a child loads the linked
+  // dashboard in its own mount effect, which runs before the plain effects of its parents.
+  useLayoutEffect(() => {
     setAuthTokenGetter(() => session.getAccessToken());
     setUnauthorizedHandler({
       refresh: (token, identity) => identity ? Promise.resolve(null) : session.forceRefresh(token),
