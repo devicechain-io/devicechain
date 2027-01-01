@@ -77,8 +77,7 @@ GA 之前发布频繁，因此**次版本**表示里程碑，例如重要功能�
 
 镜像发布到公开 GitHub Container Registry 的 `ghcr.io/devicechain-io` 下，
 例如 `ghcr.io/devicechain-io/device-management`。
-它们支持多架构（`linux/amd64` 和 `linux/arm64`），基于 distroless nonroot 镜像构建，
-以非特权用户运行，无 shell，攻击面最小化。
+镜像支持多架构（`linux/amd64` 和 `linux/arm64`）。服务采用 distroless nonroot 基础镜像，以非特权用户运行，无 shell，攻击面很小。控制台在 Alpine 上以非特权用户运行 nginx。
 
 注册表公开，因此拉取已发布镜像无需凭据。
 
@@ -88,8 +87,8 @@ GA 之前发布频繁，因此**次版本**表示里程碑，例如重要功能�
 在两条命令中使用同一版本标签。以下示例创建本地实例。
 
 ```bash
-dcctl install local --compact --version <version>
-dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
+dcctl install local --compact --version "<version>"
+dcctl bootstrap local devicechain --host localhost --no-tls --version "<version>"
 ```
 
 `dcctl` 安装的 chart 也作为 OCI 制品发布。chart 标签省略发布和镜像标签开头的 `v`。
@@ -118,7 +117,7 @@ helm get values dc -n default -o yaml > dc-values.yaml
 helm upgrade dc deploy/helm/devicechain \
   -n default \
   -f dc-values.yaml \
-  --set image.tag=<new-version>
+  --set-string image.tag="<new-version>"
 
 rm dc-values.yaml   # 此文件包含实例机密
 ```
@@ -128,10 +127,10 @@ rm dc-values.yaml   # 此文件包含实例机密
 但只要传入*任何*值，包括升级必需的单个镜像版本 `--set`，Helm 就从 chart 默认值开始，
 安装时设置的所有内容都消失。包括实例根密钥，没有它无法读取运行中实例的已存储密钥。
 
-发生时不会损坏数据，因为 chart 缺少根密钥时拒绝渲染：
+如果由 Helm 写入配置 Secret，缺少根密钥时 chart 会拒绝渲染。以 v1.18 为例：
 
 ```
-Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config.yaml:21:4): instance.config.infrastructure.secrets.rootKey is required: every instance seals its token-signing key under it, along with any integration credentials it stores, and user-management cannot start without it. Set it to a base64 256-bit key (openssl rand -base64 32); dcctl bootstrap mints one automatically.
+instance.config.infrastructure.secrets.rootKey is required when Helm writes Secret dci-devicechain-config entry instance. Supply a base64-encoded 256-bit key there so v1.11 pods can start, and keep the deployed key unchanged on upgrade.
 ```
 
 `--reuse-values` 也可用，但 chart 默认值跨版本改变时，它会无声保留旧条目。
@@ -140,26 +139,24 @@ Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config
 
 :::caution 实例配置来自你管理的 Secret 时
 通过 `instance.existingSecret` 挂载非 chart 写入的 Secret，即 External Secrets 和 sealed-secrets 常用形态，
-现在必须满足五项条件。任何一项不满足，`helm upgrade` **在渲染时失败**，不会继续。
-release 中不会发生任何变化；拒绝就是全部效果。
+必须通过目标 chart 的检查。只要有一项检查失败，`helm upgrade` 就会**拒绝渲染**，现有 release 保持原样。
 
 - **Secret 必须命名为 `dci-<instance.id>-config`**，位于实例命名空间。
   其他名称会被拒绝，因为 `dcctl` 按这个固定名称读回配置，判断实例是否存在；
   缺少 Secret 会被视为新安装，重跑会在运行中的实例上生成新的根密钥、数据库和代理凭据。
   如果 Secret 使用其他名称，升级前以此名称重新创建，例如 External Secrets 的 `target.name` 或 sealed secret 的 `metadata.name`。
 - **必须提供 `instance.existingSecretChecksum`**：Secret `instance-runtime` 键下文档的 SHA256，64 个小写十六进制字符。
-  chart 无法读取你的 Secret，因此它用来在配置变化时滚动 Pod；没有它，凭据轮换会应用成功却不重启任何组件。
-  文档每次改变都应重新计算：
+  在线升级时，Helm 会读取两个 Secret 来核对根密钥，但只检查校验和的格式。校验和变化会触发 Pod 重启以加载新配置。如果沿用旧校验和，即使凭据更新成功，Pod 也可能继续使用旧凭据。每次修改文档后都要重新计算：
 
   ```bash
-  kubectl get secret dci-<instance.id>-config -n dci-<instance.id> \
+  kubectl get secret "dci-<instance.id>-config" -n "dci-<instance.id>" \
     -o jsonpath='{.data.instance-runtime}' | base64 -d | sha256sum | cut -d' ' -f1
   ```
 
 - **`networkPolicy.enabled` 开启时必须提供 `networkPolicy.externalConfigPorts`**，
   用 `nats` 和 `rdb` 键重述文档中的代理和数据库端口。
   否则 chart 从自己的默认值读取，端口不一致会无声阻断服务自身出站流量，表现为代理或数据库中断。
-- **`metrics.natsPodMonitor` 开启时必须提供 `metrics.natsBrokerHost`**，即文档中的代理主机名。
+- **同时开启 `metrics.enabled` 和 `metrics.natsPodMonitor` 时必须提供 `metrics.natsBrokerHost`**，即文档中的代理主机名。
   代理位于实例命名空间时使用短 Service 名，位于其他位置时使用 `<service>.<namespace>`。
   它决定 PodMonitor 监视哪个命名空间；不一致的默认值会导致什么也不监视。
   也可设置 `metrics.natsPodMonitor=false`。
@@ -168,21 +165,38 @@ release 中不会发生任何变化；拒绝就是全部效果。
   `dci-<instance.id>-config` Secret 的 `instance` 条目中；两者不一致或缺少任何一个，渲染都会被拒绝。
   升级时切勿更换密钥。
 
-每个 `helm` 错误都会指出所需值和原因。
-chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，以及未部署 AI 功能区时移除
-`infrastructure.aiInference`，仍像以前一样由你自行复现。
+- **从 `instance-runtime` 的 JSON 中移除 `infrastructure.secrets.rootKey`。** 保留原来的 `instance` 条目，确保 v1.11 的 Pod 仍能启动。
+- **提供 device-management 的迁移 Secret。** 升级前必须已存在 `dci-<instance.id>-config-device-management-migrate`，其 `instance` 键下存放只保留 `persistence.rdb` 的实例文档。将该条目的 SHA-256 填入 `instance.areaMigrateConfigChecksums.device-management`。v1.18 及更早版本的 chart 不要求提供它。
+- **如果启用 `automation`**，请创建专用数据库账号，把凭据 Secret 的名称填入 `instance.areaDatabaseSecrets.automation`。在 `dci-<instance.id>-config-automation` 中放入精简的运行时配置，在 `dci-<instance.id>-config-automation-migrate` 中只放数据库配置。将两个 Secret 的 `instance` 条目的 SHA-256 分别填入 `instance.areaConfigChecksums.automation` 和 `instance.areaMigrateConfigChecksums.automation`。
+
+请按目标 chart 生成配置。加入 `infrastructure.shutdown` 和 chart 在 `infrastructure.tokenAudience` 下推导出的令牌受众。未部署 AI 推理时移除 `infrastructure.aiInference`，未启用跟踪时移除跟踪配置，`infrastructure.egress.devAllowedDestinations` 为空时也将其移除。
 :::
 
 <a id="zero-downtime-upgrades"></a>
 
 :::caution 仅用 chart 安装的实例还需注意两点
 - **使用 `instance.existingSecret` 时，请自行创建所需的 `instance.configMountSecret` 副本。** chart 不会代为准备它，而 `dcctl upgrade` 也不适用于仅用 chart 安装的实例。除非你已创建名为 `dci-<instance.id>-config-mount-` 加 16 位小写十六进制字符的带版本副本，否则请将该值留空。
-- **升级前，请从 `extraEnv` 中移除 `DC_POD_UID` 以及 event-management 的 `DC_REPLAY_WRITER_ROLLOUT`。** chart 会自行设置这两个变量；若发布配置设置了其中任何一个，渲染将失败并指出该条目。
+- **升级前，请从 `extraEnv` 中移除 `DC_POD_UID`、event-management 的 `DC_REPLAY_WRITER_ROLLOUT` 和 notification-management 的 `DC_NOTIFICATION_ROLLOUT`。** chart 会自行设置这些变量；若发布配置设置了其中任何一个，渲染将失败并指出该条目。
 :::
 
 ## 滚动升级 {#rolling-upgrades}
 
-升级需要执行**两个命令**。第一个用于集群，第二个用于集群中的每个实例。
+每升级一个版本，为集群运行一次 `dcctl install`，再为每个实例分别运行 `dcctl upgrade`。请逐个次版本升级。使用 `--allow-skipped-minor` 跳过次版本的做法不受支持。
+
+**[从 v1.18 升级到 v2.0](#v200-before-upgrade) 时，请安排停服。**
+
+1. 请将每个实例升级到指定的 v1.18 版本。先升级到 v2.0，才能继续升级到后续 v2 版本。
+2. 若存储版本从 `v1beta1` 切换到了 `v1`，请用 v1.18 的 `dcctl` 运行 `dcctl instances rewrite-storage --kube-context "<context>"`。请确认有重写完成的证明，或有记录表明存储从一开始就使用 `v1`。
+3. 用 v1.18 的 `dcctl` 将 `functionalAreas.user-management.unscopedClientCredentials` 设为 `enforce`。等所有实例的每个 user-management 副本和其他服务都完成更新，再运行 v2.0 的 `dcctl install`。
+4. 逐个实例查看停服计划。按提示确认，或传入 `--accept-major-pause`。
+
+:::warning 计划停服
+API 和控制台将不可用。重试前请检查中断的写入。
+只有到达代理有限容量的捕获存储的发布消息才可能保留。缓冲区满或代理领导者切换都可能导致已确认的消息丢失。MQTT QoS 0 尽力交付。新连接和重连都可能失败。
+停服期间不接收也不存储 HTTP 接入数据和 LoRaWAN webhook。停服期间不会缓冲 LwM2M、外部 MQTT 或 Sparkplug 消息。
+:::
+
+同一主版本内滚动升级时，请为以下中断做好准备。
 如果逐个更新 Pod，拥有多个副本的功能区可以继续提供服务。
 通知管理服务会先停止所有旧 Pod，再启动新 Pod。即使有多个副本，通知投递和通知 API 也会在这段时间暂停。
 
@@ -194,18 +208,18 @@ chart 正常写文档时的两项转换，即 `infrastructure.shutdown` 块，�
 运行前检查目标版本的发布说明：
 
 ```bash
-dcctl install local --version <new-version>
-dcctl upgrade local devicechain --version <new-version>
+dcctl install local --compact --version "<new-version>"
+dcctl upgrade local devicechain --version "<new-version>"
 ```
 
-两条命令都请使用目标版本自带的 `dcctl`：一个 `dcctl` 只会安装并升级到它自己的版本，如果集群是由更旧的 `dcctl` 安装的，`dcctl upgrade` 会拒绝执行。运行 `dcctl install` 时，请使用安装该集群时的同样设置，例如 `--ha` 或 `--compact`。集群上有实例运行时，它会拒绝改变这些设置；参见[重新运行安装](./bootstrap.md#re-running-install)。
+两条命令都请使用目标版本的 `dcctl`。如果集群的安装版本较旧，`dcctl upgrade` 会拒绝执行。请沿用最初安装集群时的设置，例如 `--ha` 或 `--compact`。集群上有实例运行时，它会拒绝更改这些模式，但允许重新加载 `max_wal_size`；参见[重新运行安装](./bootstrap.md#re-running-install)。
 
-在已有集群上，`dcctl install` 和常规（非试运行）的 `dcctl upgrade` 会检查实时的 Instance CRD 以及安装者的权限。在 install 把现有 CRD 的存储版本从 `v1beta1` 切换到 `v1` 之前，它要求提供针对该 CRD 的 UID、经过验证的控制平面快照回执。如果规划之后声明中的镜像仓库、镜像版本、配置档或额外功能区发生变化，请检查这一变更，并基于当前声明重新运行升级。
+在已有集群上，两条命令都会检查集群中的 Instance CRD，运行 `dcctl upgrade --dry-run` 时也会检查。v1 安装程序将存储版本从 `v1beta1` 切换到 `v1` 前，要求提供针对该 CRD 的 UID、经过验证的控制平面快照回执。如果规划之后声明中的镜像仓库、镜像版本、配置档或额外功能区发生变化，请检查这一变更，并基于当前声明重新运行升级。
 
 :::note 已测量的内容
-升级曾在本地集群上手动演练：一个以 `--ha` 安装的实例在 MQTT 流量持续运行时被原地升级（四台设备以 QoS 1 发布，合计每秒 20 条消息，`infrastructure.nats.mqttFailClosed` 保持默认的关闭状态），其代理滚动两次，设备在每次滚动后重新连接。在一次演练中，代理已确认的每条消息之后仍被保存（11,009 条中的 11,009 条）。在另一次演练中，11,262 条已确认消息中丢失了 11 条，全部发生在某台代理服务器重启、MQTT 捕获流更换主节点期间。`mqttFailClosed` 关闭时，无论流量大小，每次代理滚动都应预期出现一个类似的短暂丢失窗口；见 [MQTT：平台代理](../reference/transport-matrix.md#mqtt--the-platform-broker)。这些演练是手动进行的。作为发布关卡的自动升级检查在没有流量的情况下运行。
+升级曾在本地集群上手动演练：一个以 `--ha` 安装的实例在 MQTT 流量持续运行时被原地升级（四台设备以 QoS 1 发布，合计每秒 20 条消息，`infrastructure.nats.mqttFailClosed` 保持默认的关闭状态），其代理滚动两次，设备在每次滚动后重新连接。在一次演练中，代理已确认的每条消息之后仍被保存（11,009 条中的 11,009 条）。在另一次演练中，11,262 条已确认消息中丢失了 11 条，全部发生在某台代理服务器重启、MQTT 捕获流更换主节点期间。`mqttFailClosed` 关闭时，无论流量大小，每次代理滚动都应预期出现一个类似的短暂丢失窗口；见 [MQTT：平台代理](../reference/transport-matrix.md#mqtt--the-platform-broker)。这些演练是手动进行的。发布前的自动检查还会验证升级前启动的批量变更能否在升级后完成。
 
-尚未在生产规模的集群上、持续生产负载下测量过升级，因此 DeviceChain 不承诺不中断的升级。只有一个副本的功能区和通知管理服务在更新时会短暂中断。每台代理服务器重启时也会短暂中断。未使用 `--ha` 时，唯一的代理服务器会重启，期间代理不可用。在断开连接期间发送数据的设备必须重试。
+尚未在生产规模的集群上、持续生产负载下测量过升级，因此 DeviceChain 不承诺不中断的升级。单副本功能区和通知管理服务更新时，请为短暂中断做好准备。每台代理服务器重启时也会短暂中断。未使用 `--ha` 时，唯一的代理服务器会重启，期间代理不可用。在断开连接期间发送数据的设备必须重试。
 :::
 
 一次发布中的服务镜像、chart、Operator 和 `dcctl` 使用同一版本。
@@ -217,7 +231,7 @@ dcctl upgrade local devicechain --version <new-version>
 若 Schema 停留在实例初次 bootstrap 的版本，会无声丢弃后续发布新增的字段。
 此命令也更新集群其他共享前置组件，参见[安装集群](./bootstrap.md#install)。
 
-**`dcctl upgrade` 更新一个实例**，不修改任何共享内容：
+**`dcctl upgrade` 更新一个实例。** 如果你更改告警路由，它还会将新路由发布到集群中的所有实例。它会更新目标实例的以下内容。
 
 1. **实例基础设施**：消息代理 NATS 和事件存储，按本发布提供的 OpenTofu 配置应用，
    确保改变这些内容的发布也到达已有实例，而非只影响新实例。
@@ -235,50 +249,47 @@ dcctl upgrade local devicechain --version <new-version>
 **手动**安装的 Operator 没有该标识，`dcctl` 无法区分有意手装与被旧 `dcctl` 覆盖。
 该检查不推翻无法观察的选择，而是打印所需 install 命令后继续。
 如果你并非手动安装 Operator，应把提示视为原本会发生的拒绝，继续前先运行 `dcctl install`。
-下面的安装检查是另一项，仍然适用：`dcctl install` 从未完成的集群没有安装记录，
-其升级会被拒绝，直到运行过 `dcctl install`。
+升级仍会单独检查安装记录。安装中断后，记录可能仍显示正在安装。请先完成 `dcctl install` 再升级。
 
-**升级还会检查 install 已经运行，并且只升级到自身 dcctl 的发布。** Operator 的定义可以在多个发布之间保持不变而控制器已经变化，所以仅检查 Operator 无法发现 `dcctl install` 被跳过。因此 `dcctl upgrade` 还会读取集群中的安装记录（其中记有最后一次完成 `dcctl install` 的 `dcctl` 版本），并在以下情况**拒绝**：该版本早于执行升级的 `dcctl`、某次安装已开始但未完成，或集群没有可用的记录。拒绝信息会指出需要先运行的 install 命令，且不会更改任何内容。在已安装的版本上再次运行升级不会被拒绝，由更新版本的 `dcctl` 安装的集群也不会。从源码构建的 `dcctl` 不参与比较。从本发布起，用更新的补丁版本 `dcctl` 执行普通的 `dcctl upgrade` 也需要先运行 `dcctl install`。
+**升级还会检查上次完成安装的版本。** Operator 的定义可以在多个发布之间保持不变而控制器已经变化，所以仅检查 Operator 无法发现 `dcctl install` 被跳过。因此 `dcctl upgrade` 还会读取集群中的安装记录（其中记有最后一次完成 `dcctl install` 的 `dcctl` 版本），并在以下情况**拒绝**：该版本早于执行升级的 `dcctl`、某次安装已开始但未完成，或集群没有可用的记录。拒绝信息会指出需要先运行的 install 命令，且不会更改任何内容。在已安装的版本上再次运行升级不会被拒绝，由更新版本的 `dcctl` 安装的集群也不会。没有发布版本号的开发构建会跳过这项比较。从本发布起，用更新的补丁版本 `dcctl` 执行普通的 `dcctl upgrade` 也需要先运行 `dcctl install`。
 
-显式的 `--version` 在 `dcctl upgrade` 和 `dcctl install` 中都受同一规则约束，两个方向都是如此。**早于**当前 `dcctl` 的发布会被拒绝，因为它的 chart 和基础设施配置属于它自己的发布，会围绕从未见过这些配置的镜像来规划；要回退，在该发布的说明允许时，请使用旧发布的 `dcctl`。**晚于**当前 `dcctl` 的发布同样会被拒绝，用当前 `dcctl` 去安装也无济于事：安装记录记录的是执行安装的 `dcctl`，而不是传入的 `--version`。请获取新发布的 `dcctl`，用它运行 `dcctl install`，然后再升级。`--version` 等于当前 `dcctl` 的发布和来自你自己的镜像仓库（`--registry`）的标签不受影响。不带 `--version` 的升级在实例声明的发布晚于当前 `dcctl` 时会被拒绝；从 v1.16 起，如果升级会把实例已固定的发行镜像替换为标签，也会被拒绝（参见 [v1.16.0](#v1160-before-upgrade)）。这两项拒绝都没有跳过选项。
+两条命令都请使用目标版本的 `dcctl`。两者都会拒绝通过 `--version` 指定其他发布版本，即使用的是镜像仓库也一样，因为 chart 和基础设施配置都随该二进制文件发布。安装记录标明实际运行的二进制文件版本。**即使使用旧版工具也会拒绝降级**。请升级到修复版本，或用当前的 `dcctl` 恢复备份。省略 `--version` 时，升级使用声明中的版本。如果声明的版本更新，或从 v1.16 起升级会把固定的发行镜像换成标签，命令都会拒绝执行（参见 [v1.16.0](#v1160-before-upgrade)）。这两项检查都无法跳过。对于 v2，即使省略 `--version`，目标版本和镜像仓库也必须与 `dcctl` 内置的发布清单一致。
 
-需要查看会改什么时，可以先给任一命令加 `--dry-run`。
-`dcctl upgrade` 从实例记录取得目标集群，不作猜测，并明确输出该集群。
+你可以先给任一命令加上 `--dry-run` 查看变更。请核对 `dcctl upgrade` 显示的上下文。如果 `--kube-context` 与实例记录冲突，升级会被拒绝。记录无法读取时，请显式指定上下文。两者都没有时，命令会推测上下文为 `kind-<instance>`。
 
 :::warning 先升级平台，再升级边缘代理
 使用[网关上行](./edge-services.md#gateway-identity)的边缘代理在网关命名空间中发布。如果平台的 `event-sources` 不认识该命名空间，并且开启了 `infrastructure.nats.mqttFailClosed`，它会在消息代理处确认这些消息然后丢弃，而代理这一侧看不出任何迹象。请先完成集群和每个实例的升级（`event-sources` 与 `device-management` 的每个副本，以及消息代理的授权），再重启任何使用该上行的版本的代理。消息代理尚未升级的代理无法订阅其通知，也不会报告其上行已连接。
 :::
 
-:::tip 读取所有凭据，不生成任何凭据
-`dcctl upgrade` 保留实例当前使用的数据库所有者密码、代理 authority 和登录凭据、跨服务密钥、密钥存储根密钥，
+:::tip 升级沿用的凭据
+`dcctl upgrade` 保留实例当前使用的数据库所有者密码、代理的证书颁发机构和各项独立登录凭据、跨服务密钥、密钥存储根密钥，
 以及在集群部署它们时，监控仪表盘管理员密码和集群内备份存储凭据。
-版本变化不能变成凭据变化。
+升级也可能创建数据库账号、代理登录凭据和密钥，并停用代理的共用登录凭据。
 
 这经过验证，而非只是声明：对运行中实例升级前后，比较所有这些凭据的摘要，
 唯一变化是每个服务、控制台和 Operator 的镜像标签。
 :::
 
 :::warning 升级不能用于轮换凭据
-因为设计上保留凭据，它不会轮换任何凭据。
-需要改变凭据时，升级不会替你完成；其中几种目前还没有受支持的轮换流程。
+升级会保留根密钥。你可以提供新文件来替换 LwM2M 密钥和 Sparkplug 密码。部分凭据仍没有受支持的轮换流程。
 :::
 
 :::note 更新版本，不改变实例形态
 profile、拓扑和启用的功能区来自实例自身声明，即 `dcctl bootstrap` 在集群记录的内容，而非这里输入的标志。
 改变实例*是什么*是另一个问题，答案也不同：例如提高副本数不会重新复制按旧副本数创建的消息流。要为运行中的实例添加功能领域，使用 [`dcctl enable-area`](./bootstrap.md#enable-area)，它会将该领域记录在声明中。
 
-此命令也有意不做一件事：除让服务执行自身迁移外，不接触数据库数据，而且绝不调整卷大小。
+服务自行执行数据库迁移。升级可以创建数据库角色并调整连接数上限。JetStream 和事件存储沿用现有卷大小。
 :::
 
 ### 运维人员的调优会被保留 {#upgrade-tuning}
 
-升级不会改变实例的形态，但会保留你为它设置的调优。传给 `dcctl bootstrap --values` 或 `dcctl upgrade --values` 的 values 文件会记录在实例上，之后每次升级都会再次应用；`--reset-values` 可将其移除。参见[调优实例](./tuning-an-instance.md)。
+升级不会改变实例的形态，但会保留你为它设置的调优。传给 `dcctl bootstrap --values` 或 `dcctl upgrade --values` 的 values 文件会记录在实例上，后续升级会沿用它，直到你用新的 `--values` 文件替换它；`--reset-values` 可将其移除。参见[调优实例](./tuning-an-instance.md)。
 
 MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl upgrade` 上的 `--mqtt-fail-closed` 会记录在实例上，省略该参数的升级会保留已记录的值，无论开启还是关闭。参见 [fail-closed MQTT](./observability.md#mqtt-fail-closed)。
 
 ### 已配置的凭据会被保留 {#upgrade-provisioned-credentials}
 
-你通过文件交给 `dcctl` 的凭据，即 [LwM2M 预共享密钥](./edge-services.md#lwm2m-identities)和 [Sparkplug 代理密码](./edge-services.md#sparkplug-sources)，保存在 `dcctl` 自己写入、位于 Helm 发布之外的 Secret 中。升级不会触碰它们，也不会从发布中读取任何机密内容。早期版本配置了 LwM2M 密钥的实例，其第一次升级会在发布变更之前把密钥迁移到专属 Secret；Helm 历史记录中更早的版本仍保存着旧的值，因此如果这对你有影响，请在升级后轮换密钥。你手动设置在发布的 `lwm2m-ingest` 块上的配置不再随升级保留（只保留身份及其投射）；请把它们放进通过 `--values` 传入的[值文件](./tuning-an-instance.md)。 移除密钥（撤销时则是整个 Secret）要等到发布成功之后，因此失败的升级不会让仍在运行的 Pod 在容器重启时缺少它所读取的密钥；如果发布成功而只有这一步清理失败，`dcctl` 会给出警告并附上完成它的命令。
+你通过文件交给 `dcctl` 的凭据，即 [LwM2M 预共享密钥](./edge-services.md#lwm2m-identities)和 [Sparkplug 代理密码](./edge-services.md#sparkplug-sources)，保存在 `dcctl` 自己写入、位于 Helm 发布之外的 Secret 中。升级会沿用这些凭据，除非你替换或撤销它们。升级时也会从 Helm 值中读取旧密钥。早期版本配置了 LwM2M 密钥的实例，其第一次升级会在发布变更之前把密钥迁移到专属 Secret；Helm 历史记录中更早的版本仍保存着旧的值，因此如果这对你有影响，请在升级后轮换密钥。`dcctl` 会保留 `lwm2m-ingest` 的 `config.security.identities`、`sparkplug-ingest` 的 `config.sources` 和两者允许的 `extraEnv` 条目。请把其他设置放进通过 `--values` 传入的[值文件](./tuning-an-instance.md)。移除密钥（撤销时则是整个 Secret）要等到发布成功之后，因此失败的升级不会让仍在运行的 Pod 在容器重启时缺少它所读取的密钥；如果发布成功而只有这一步清理失败，`dcctl` 会给出警告并附上完成它的命令。
 
 ### 升级会应用哪些基础设施 {#upgrade-infrastructure}
 
@@ -288,30 +299,28 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
 与 bootstrap 一样，需要 `PATH` 中有 `tofu`。
 准备配置时会向 provider 注册表或你的镜像索取 provider；dry run 也会在用于计划的本地工作目录中这样做。
 
-它保留实例当前运行配置：如上保留每项凭据，JetStream 卷和事件存储卷保持原大小。
+升级按上述规则沿用凭据，JetStream 卷和事件存储卷保持原大小。
 新版本为新实例使用不同大小时，升级会说明；自行扩容参见[事件存储卷](./bootstrap.md#event-store-volume)。
 事件存储保留归档路径；恢复过的存储也保留其恢复来源归档。
 
-以下情况会拒绝，且不修改任何内容：
+以下检查会阻止应用基础设施计划。生成计划时，`dcctl` 可能已更新本地文件。
 
-- **本机没有实例状态。**配置状态位于初次 bootstrap 机器的 `~/.devicechain/instances/<instance>/`。
+- **计划因缺少状态而要重建代理或事件存储的 Helm release。** 配置状态位于初次 bootstrap 机器的 `~/.devicechain/instances/<instance>/`。
   在该机器升级，或先复制此目录。里面含凭据，应保持私有，权限为 `0700`。
-- **计划会删除或替换配置管理的内容**，例如代理或事件存储。
-  拒绝会指出对象。对应发布说明会解释如何迁移。
+- **计划会删除或替换受管资源**，例如代理或事件存储。
+  替换 `terraform_data` 只会重新执行检查。拒绝信息会指出资源。对应版本的发布说明会解释如何迁移。
   检查针对配置管理的资源；删除资源内部对象会表现为该资源的变更。
 - **计划会缩短事件存储恢复窗口，或不再声明某个分析读取用户**，而升级读取的内容没有声明这些设置。
   这些值是手动设置的，直接应用会清理备份，或让读取用户密码失去管理。
   按下文声明后重新升级。
 - **计划会关闭事件存储备份。**任何声明都无法绕过：`dcctl` 根据集群安装方式决定备份是否开启。
-  `--skip-infrastructure` 只更新服务，保留事件存储原样。
+  `--skip-infrastructure` 可跳过对事件存储应用计划，限制见下文。
 - **开始前代理或事件存储不健康**，例如服务器未就绪，或存储正在故障转移。先恢复它。
-  唯一例外是代理上次滚动未完成，部分服务器已用新设置，而其中一个未就绪。
-  只有 apply 能改变正在滚动的目标设置，因此升级会覆盖应用，在计划中说明，并等待新设置完成滚动。
-  若所有服务器已运行相同设置但少了一个，例如丢失节点，仍拒绝。
+  代理上次更新中断时，如果各服务器配置的修订版本不一致，只有重新应用配置才能改变目标设置。升级会在计划中说明这一情况，应用配置并等待更新完成。所有服务器配置相同却缺少一台时，升级仍会拒绝执行。若你为扩容移除了 StatefulSet，请等待卷扩容完成并确认现有服务器已就绪。升级会重建 StatefulSet，即使这时还缺少服务器。
 - **计划同时改变事件存储镜像和设置**，且存储不止一个实例；数据库 Operator 拒绝这种操作。
   拒绝会说明应按什么顺序应用。
 
-`--skip-infrastructure` 仅更新服务，与本发布之前的升级行为相同；升级结束时会说明保留了什么。
+`--skip-infrastructure` 会跳过用 OpenTofu 更新代理和事件存储的步骤。证书续签仍会执行，可能重启代理。如果已对外开放 MQTT，请去掉此选项，或先用 `--mqtt-exposure none` 关闭访问。
 
 **你自行设置的配置值。**与 bootstrap 一样，升级使用 `dcctl` 的值应用配置。
 声明在实例状态旁 `~/.devicechain/instances/<instance>/infra/instance/` 中的
@@ -323,12 +332,11 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
 升级若降低代理请求或限制，会在计划中打印警告。
 
 这只适用于 `dcctl` 自身不传入的变量，因为命令行 `-var` 会覆盖这些文件和 `TF_VAR_`。
-每次 apply，`dcctl` 都会传入：
+以下是 `dcctl` 根据不同条件传入的参数示例。
 
 - **使用 `--compact` 安装的实例**：代理的 `nats_cpu_request`、`nats_memory_request` 和卷大小。
-  在 `terraform.tfvars` 设置这些请求对 compact 实例无效。`nats_memory_limit` 不在此列。
-- **根据集群安装方式**：数据库备份是否开启（`enable_database_backups`）、快照类
-  （`backup_snapshot_class`）和数据库节点放置。通过 `dcctl install` 修改，而非此文件。
+  在 `terraform.tfvars` 中设置这些请求对 compact 实例无效。如果你没有指定这些值，规模预设可以提供这两项请求和 `nats_memory_limit`。
+- **根据集群设置**，禁用备份时传入 `enable_database_backups=false`，指定快照类时传入 `backup_snapshot_class`，每次应用都传入数据库节点放置设置。请通过 `dcctl install` 修改这些设置，不要在此文件中修改。
 
 升级警告和拒绝会说明某值属于哪种情况。
 
@@ -340,15 +348,15 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
   节点无法容纳服务器新请求时，会停在 `Pending`：`--ha` 下其他两个仍服务，
   非 HA 下代理一直**停机**，直到有空间；升级最多 15 分钟后失败并说明原因。
 - **设备认证回调改为加密，其密钥也随之移动。**过去设备密码会以明文经过代理，任何监听的服务都能读到。
-  `dcctl upgrade` 会创建名为 `dci-<实例>-callout` 的 Secret，保存回调的签名种子和新的加密种子，
-  只挂载到 `device-management`；实例配置只保留它们的公钥部分。首次执行此变更的升级分两步应用代理，
+  启用认证时，`dcctl upgrade` 会创建名为 `dci-<实例>-callout` 的 Secret，保存回调的签名种子和新的加密种子，
+  只有 `device-management` 通过环境变量读取这两个种子。实例配置只保留公钥部分。加密尚未启用时，升级分两步应用代理，
   以便设备持续连接：先把服务滚动到既能读取加密请求、也能读取未加密请求的响应方，然后才重新应用代理并开启加密。
   第二步是 NATS 服务器的又一次滚动重启。连接在被重启服务器上的设备会自行重连，`--ha` 下在数秒内完成；
   没有 `--ha` 时代理照常不可用约一分钟。若第二步失败，设备仍可连接，再次运行 `dcctl upgrade` 即可完成。
 - **所有人需要重新登录一次，登录状态迁入独立账户。**刷新令牌、OAuth 授权码、单点登录记录和登录限流计数，
   过去都放在所有服务共用的 NATS 账户里，任何服务凭据都能读取它们，或把它们复制到自己的流中。
-  `dcctl upgrade` 会创建一个新的登录凭据，以及名为 `dci-<实例>-identity` 的 Secret，保存其密码，
-  只挂载到 `user-management`。代理新增一个独立的 `IDENTITY` 账户，只有该凭据能进入，
+  `dcctl upgrade` 将登录密码保存在名为 `dci-<实例>-identity` 的 Secret 中，
+  只通过 `DC_NATS_IDENTITY_PASSWORD` 向 `user-management` 提供密码。代理新增一个独立的 `IDENTITY` 账户，只有该凭据能进入，
   与另一个账户不共享任何内容。旧的存储桶会被**删除，而不是复制**：其中的令牌曾可被所有服务读取，
   迁移只会让这种暴露继续存在。升级前的所有会话都会结束，人们需要在控制台和仪表板重新登录，
   MCP 和 OAuth 客户端需要重新授权。已签发的访问令牌在到期前仍然有效，默认 15 分钟。
@@ -356,16 +364,16 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
   不会有任何静默丢失：`user-management` 首次启动时会记录它删除的存储桶，`dcctl upgrade` 结束时也会说明。
   代理为添加该账户重启一次，`--ha` 下逐个服务器重启。如果实例声明该账户存在而密码缺失，
   `user-management` 会拒绝启动，而不是退回共用账户。
-- **每个功能区获得自己的消息代理登录凭据。**此前所有服务都用同一个共用登录凭据连接消息代理，因此任何 Pod 都可以出示、任何一次配置泄露都会暴露所有服务的凭据。
-  `dcctl upgrade` 会为每个使用消息代理的功能区各创建一个登录凭据，并为代理管理再创建一个，各自保存在名为 `dci-<实例>-nats-<功能区>` 的 Secret 中，只挂载到该功能区的 Pod。
-  `mcp` 和 `ai-inference` 从不打开代理连接，因此不挂载任何一个。每个登录凭据只被限定在其功能区所使用的范围内：它写入的流、读取时使用的消费者（名称精确指定，因此一个功能区无法改写、领取或确认另一个功能区的消息）、它打开的键值存储桶，以及它自己的答复主题。登录凭据不再能向其他功能区的流发布消息、写入其他功能区的缓存，或订阅其他功能区的答复。这些授权由服务所受检查的同一份声明生成，因此不会落后于服务的实际行为。共用凭据在本次升级中保留在新凭据旁边，权限与以往相同，因此尚未重启的服务仍能连接；在下一次升级之前，它仍在每个 Pod 读取的配置中，因此 Pod 仍可出示它，这还不是针对被攻破服务的边界。再运行一次 `dcctl upgrade` 即可停用它：当每个功能区都已使用自己的登录凭据、且上一次升级已经完成时，该次升级会把共用凭据从代理和实例配置中移除，代理再重启一次，结束时的摘要会说明执行了哪个阶段（或为什么没有停用）。新实例从不拥有共用凭据。停用之后不支持回滚到更早的版本：请重新运行较新版本的 `dcctl upgrade`。另有两项授权有意更宽：event-sources 保留对代理 MQTT 存储的更新权限，user-management 可以在所有流中清除已删除租户的数据，但 event-sources 用来保证已确认消息持久性的那些消费者除外。不使用 dcctl 运行 Chart 并自带消息代理的安装，可以用 `dcctl broker permissions` 打印同样的授权。
+- **代理登录凭据各有自己的权限。** 此前所有服务都用同一个共用登录凭据连接消息代理，因此任何 Pod 都可以出示、任何一次配置泄露都会暴露所有服务的凭据。
+  启用认证后，`dcctl upgrade` 为使用代理的功能区、管理任务和重放分别创建登录凭据，保存在各自的 `dci-<实例>-nats-<principal>` Secret 中。`mcp`、`ai-inference` 和 `automation` 无需代理登录凭据。重放使用 `event-replay` 和 `event-replay-resolver`。
+  每个登录凭据只被限定在其功能区所使用的范围内：它写入的流、读取时使用的消费者（名称精确指定，因此一个功能区无法改写、领取或确认另一个功能区的消息）、它打开的键值存储桶，以及它自己的答复主题。登录凭据不再能向其他功能区的流发布消息、写入其他功能区的缓存，或订阅其他功能区的答复。这些授权由服务所受检查的同一份声明生成，因此不会落后于服务的实际行为。共用凭据在本次升级中保留在新凭据旁边，权限与以往相同，因此尚未重启的服务仍能连接；只要配置中还保留共用凭据，能读取它的 Pod 就能使用它。**此时仍无法防范已被攻破的服务。** 请再次运行 `dcctl upgrade`，不要加 `--skip-infrastructure`。上次操作必须以 `Ready` 结束，所有凭据 Secret 和代理用户必须已存在，当前 Helm release 还必须包含代理管理 Job。只有满足这些条件，升级才会从代理和实例配置中移除共用凭据，代理再重启一次，结束时的摘要会说明执行了哪个阶段（或为什么没有停用）。新实例从不拥有共用凭据。停用之后不支持回滚到更早的版本：请重新运行较新版本的 `dcctl upgrade`。另有两项授权有意更宽：event-sources 保留对代理 MQTT 存储的更新权限，user-management 可以在所有流中清除已删除租户的数据，但 event-sources 用来保证已确认消息持久性的那些消费者除外。不使用 dcctl 运行 Chart 并自带消息代理的安装，可以用 `dcctl broker permissions` 打印同样的授权。
   代理为添加这些用户重启一次，`--ha` 下逐个服务器重启。如果实例声明这些凭据存在而某个功能区缺少自己的那一个，该功能区会拒绝启动，而不是退回共用凭据。
   已有的凭据永不替换：升级只创建缺失的。
-- **流和存储桶现在由一个管理登录凭据在服务滚动之前创建。**流的配置决定了消息以哪个主题存储，因此让每个服务自行创建和修改它所使用的流，意味着其中任何一个都可以改造某个流来捕获或伪造消息。Chart 现在会在每次安装和升级之前运行一个作业 `<实例>-broker-admin`（Helm 的 pre-install 和 pre-upgrade 钩子）。它使用任何 Deployment 都不挂载的代理管理登录凭据，做的是过去每个服务在启动时各自做的事：创建缺失的对象，把已有对象的主题、去重窗口、丢弃策略、大小上限和副本数恢复为声明的值；对于旧版本以不同保留策略创建的那一个捕获流，则等待它的读取方把积压读完，再按声明重新创建。这一等待可能需要几分钟。服务不再创建或修改任何东西：它检查自己打开的每个流和存储桶是否与其版本的声明一致，缺失或不一致时拒绝启动，并指明是哪个流、哪里不同。如果作业失败，升级会在任何服务滚动之前失败，`dcctl upgrade` 会打印作业的日志；上一版本的服务继续运行。`dcctl broker reconcile <实例>` 会再次运行同一个作业，这也是恢复被手工删除的流或存储桶的办法。功能区登录凭据不再有创建、更新或删除流和存储桶的权利，但有两个有意保留的例外：event-sources 保留对代理自带 MQTT 存储的权限，user-management 保留删除旧的登录状态存储桶副本的权利。event-processing 对 resolved-events 流的重放（重启后的追赶、实时缺口填补和规则预览）现在按序列号读取该流，不会在代理上创建任何消费者，因此没有任何功能区对消息流上其他功能区的消费者拥有权利；管理作业会为此打开该流的直接读取。随之有两处行为变化。缓存存储桶的存活时间固定为五分钟，因为现在由作业创建它们，不再向每个服务询问；device-management 的缓存存活时间设置只限制副本在自己内存中保留条目的时间。在实例配置中调高的副本数会在作业运行时（即下一次升级）生效，而不是在每次 Pod 重启时。上一版本的 Pod 如果在代理更新之后、作业运行之前重启，在尝试重新配置某个流时会被拒绝；向前升级后即可启动。不使用 dcctl 运行 Chart 的安装需要在第一次安装前准备好命名空间和管理登录凭据的 Secret，因为作业在 Chart 创建任何对象之前运行；它可以用 `brokerAdmin.enabled=false` 关闭该作业，并用 `dc-broker-admin` 镜像自行创建流和存储桶。
+- **流和存储桶现在由一个管理登录凭据在服务滚动之前创建。**流的配置决定了消息以哪个主题存储，因此让每个服务自行创建和修改它所使用的流，意味着其中任何一个都可以改造某个流来捕获或伪造消息。Chart 现在会在每次安装和升级之前运行一个作业 `<实例>-broker-admin`（Helm 的 pre-install 和 pre-upgrade 钩子）。它使用任何 Deployment 都不挂载的代理管理登录凭据，做的是过去每个服务在启动时各自做的事：创建缺失的对象，把已有对象的主题、去重窗口、丢弃策略恢复为声明的值，检查降低容量上限是否安全，并按需增加副本数；对于旧版本以不同保留策略创建的那一个捕获流，则等待它的读取方把积压读完，再按声明重新创建。这一等待可能需要几分钟。其他服务会在启动时逐一检查自己打开的每个流和存储桶是否与其版本的声明一致，缺失或不一致时拒绝启动，并指明是哪个流、哪里不同。如果作业失败，升级会在任何服务滚动之前失败，`dcctl upgrade` 会打印作业的日志；上一版本的服务继续运行。`dcctl broker reconcile <实例>` 会再次运行同一个作业，这也是恢复被手工删除的流或存储桶的办法。功能区登录凭据的管理权限有限。event-sources 管理代理自带的 MQTT 存储，user-management 可以删除旧的登录存储桶副本，还会在专用账户中管理登录存储桶。event-processing 对 resolved-events 流的重放（重启后的追赶、实时缺口填补和规则预览）现在按序列号读取该流，不会在代理上创建任何消费者，因此没有任何功能区对消息流上其他功能区的消费者拥有权利；管理作业会为此打开该流的直接读取。随之有两处行为变化。缓存存储桶的存活时间固定为五分钟，因为现在由作业创建它们，不再向每个服务询问；device-management 的缓存存活时间设置只限制副本在自己内存中保留条目的时间。在实例配置中调高的副本数会在作业运行时（即下一次升级）生效，而不是在每次 Pod 重启时。上一版本的 Pod 如果在代理更新之后、作业运行之前重启，在尝试重新配置某个流时会被拒绝；向前升级后即可启动。不使用 dcctl 运行 Chart 的安装需要在第一次安装前准备好命名空间和管理登录凭据的 Secret，因为作业在 Chart 创建任何对象之前运行；它可以用 `brokerAdmin.enabled=false` 关闭该作业，并用 `dc-broker-admin` 镜像自行创建流和存储桶。
 - **事件存储 Pod 变化时重启**，例如新镜像或放置位置。仅设置变化无需重启，直接重新加载。
   `--ha` 下先重启备用实例，再把主角色切换过去。
   没有 `--ha` 时唯一实例重启，回来前 event-management 无法存储事件。
-  事件在接入流中等待并重试，只有失败重试约四分钟后才放弃。
+  事件在 `resolved-events` 流中等待。写入服务检测到存储中断时，会等存储恢复响应后再确认消息。其他可重试的错误仍有投递次数上限。
 - **两者可能同时重启。**它们一起应用，升级等待两者健康后才更新服务。
 
 改变事件存储镜像的发布，现在通过这一步到达已有实例：它们会重启到新镜像。
@@ -373,14 +381,14 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
 
 #### 代理的领导权会被重新均衡 {#upgrade-broker-leadership}
 
-滚动重启代理服务器后，最后重启的那台不领导任何流或消费者，其余服务器领导全部；在实测负载下，这使发布确认延迟增加了约一倍。服务滚动完成后，触及过代理的升级会请求每个负载过高的流和消费者的领导者把领导权交给一个已同步的副本，并打印每台服务器在前后各领导多少。移动逐个进行，每次都等新的领导者同步后再进行下一个。已经向设备确认过的设备数据所在的流被刻意排除在重新均衡之外：代理自带的 MQTT 流、设备采集流，以及摄入服务写入的所有流。这些流上的领导者变更曾丢失已告知设备“安全”的消息，任何延迟收益都不值得，也没有包含它们的选项；它们的不均衡会在下一次代理滚动时或自行消除。该步骤有时间上限且尽力而为：无法完成时只给出警告，升级仍然成功。`dcctl broker rebalance <instance>` 可按需运行同一步骤，用于以其他方式重启过的代理。在重新均衡之前，承载每个已解析事件的流会保持在不领导设备采集流或入站流的服务器之外（仅当它们的领导者落在同一台服务器时才会移动，仅靠重新均衡可能让它们留在一起）。摘要的末尾会写出这些流由谁领导：已解析事件的流显示为 “separated”；当没有任何已同步的副本位于空闲服务器时显示 “SHARED”（服务器数量少于这类流、空闲服务器上没有它的副本，例如五台服务器配三个副本，或副本落后）；移动失败或被跳过时显示 “NOT CONFIRMED”。设备采集流和入站流从不移动，因此当同一台服务器同时领导二者时，该行只是如实说明，并会在下一次代理滚动时消除。
+滚动重启代理服务器后，最后重启的那台不领导任何流或消费者，其余服务器领导全部；在实测负载下，这使发布确认延迟增加了约一倍。服务更新后，如果代理 Pod 有变化或无法核实其身份，`dcctl` 会请求符合条件的流和消费者的领导者把领导权交给一个已同步的副本，并打印每台服务器在前后各领导多少。移动逐个进行，每次都等新的领导者同步后再进行下一个。已经向设备确认过的设备数据所在的流被刻意排除在重新均衡之外：代理自带的 MQTT 流、设备采集流，以及摄入服务写入的所有流。这些流上的领导者变更曾丢失已告知设备“安全”的消息，任何延迟收益都不值得，也没有包含它们的选项；它们在代理下次滚动后仍可能不均衡。该步骤有时间上限且尽力而为：无法完成时只给出警告，升级仍然成功。`dcctl broker rebalance "<instance>"` 可按需运行同一步骤，用于以其他方式重启过的代理。均衡前，`dcctl` 会尝试让 `resolved-events` 的领导者避开领导设备采集流、入站流或 `$MQTT_msgs` 的服务器。摘要的末尾会写出这些流由谁领导：已解析事件的流显示为 “separated”；当没有任何已同步的副本位于空闲服务器时显示 “SHARED”（服务器数量少于这类流、空闲服务器上没有它的副本，例如五台服务器配三个副本，或副本落后）；移动失败或被跳过时显示 “NOT CONFIRMED”。设备采集流、入站流和 `$MQTT_msgs` 的领导者固定不动。即使重启后，它们也可能继续共用服务器，摘要会注明这一点。
 
 ### 升级还检查什么 {#upgrade-checks}
 
 升级同时检查两件事，因为版本升级可靠地发生在运行实例上，而日历并不保证执行检查。
 
 **代理证书。**消息代理使用有效期一年的证书，由 `dcctl` 在 bootstrap 时创建并保存在集群的 CA 签发。
-升级在最后 30 天内，或证书不再覆盖代理互连所用全部名称时重新签发。
+升级会在证书的最后 30 天内，或证书不再覆盖代理互连所用的名称或外部 MQTT 主机名（`--mqtt-host`）时重新签发。
 后者会发生在实例扩容时，即使证书离过期还很远。
 签发使用**同一** CA，无需重新建立信任。仅证书变化时**不会**重启代理：代理原地切换证书，升级随后最多等待五分钟，直到每个代理都报告新证书的到期时间。
 若某个代理在此期间未切换，升级会给出警告并重启代理，确保没有代理继续提供旧证书。
@@ -393,15 +401,14 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
 升级确实进行的重启是普通的滚动重启，一次一个代理，与任何代理滚动一样会让设备重新连接。
 
 在 `dcctl` 开始保存 CA 之前 bootstrap 的实例无法原地重新签发。
-升级会说明并继续，不会失败；重建实例才能生成新 CA 和证书。
+重建实例才能生成新的 CA 和证书。若证书缺少必需的 MQTT 主机名，且无法使用签发证书的 CA，升级会停止。请恢复签发 CA，或用 `--mqtt-exposure none` 关闭 MQTT 对外访问后重试。
 
-**根密钥托管。**每次升级都检查实例托管制品是否仍保护实际运行的根密钥。
-检查**无需口令**：制品记录被保护密钥的指纹，与运行密钥比较不会解开任何内容。
+**根密钥托管。** 版本升级结束时，`dcctl` 会比较托管文件头中的指纹和运行中根密钥的指纹。这一步**无需口令**。请提供口令，以便验证文件能否打开并恢复这把密钥。
 
 | 检查结果 | 行为 |
 |---|---|
-| 制品保护运行中的密钥 | 说明后保持原样 |
-| 制品保护**不同**密钥 | 明确警告。它通常属于同名旧实例；从它恢复会得到无法读取自身密钥的集群 |
+| 指纹匹配 | 保留文件，并报告密钥验证成功、未提供口令或打开失败。如果失败，请检查口令，或把文件移到别处后加上 `--escrow-passphrase-file` 重试 |
+| 指纹对应**另一把**密钥 | 明确警告。它通常属于同名旧实例；从它恢复会得到无法读取自身密钥的集群 |
 | 没有制品 | 传入 `--escrow-passphrase-file` 或设置 `DCCTL_ESCROW_PASSPHRASE` 时创建一个，否则警告根密钥唯一副本位于集群内 |
 
 这让最初用 `--no-escrow` 创建的实例以后取得托管。
@@ -440,11 +447,10 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
   其他等待，没有竞争和重复 DDL。
 
 :::tip 生产环境至少运行两个副本
-要在滚动期间持续提供服务，每个支持多 Pod 服务的功能区使用 `replicas: 2` 或更多，让滚动始终有存活 Pod 处理流量。
-单副本替换时仍有短暂间隙。可全局设置 `--set replicas=2`，或逐区设置 `functionalAreas.<area>.replicas`。
-上述四个单 Pod 功能区是例外：`mcp`、`sparkplug-ingest` 和 `lwm2m-ingest` 在任何策略下都拒绝多副本；
-`event-processing` 只接受第二副本作为热备，并须同时设置 `strategy: RollingUpdate`，否则渲染失败并说明原因。
-多副本功能区自动渲染 `PodDisruptionBudget`，使节点排空无法一次驱逐全部副本。
+要在滚动升级期间持续提供服务，请为支持多副本的功能区设置 `replicas: 2` 或更多。即使只有一个副本，默认的 `RollingUpdate` 也会先启动新 Pod，再停止旧 Pod。若先停止旧 Pod，请预留中断时间。可全局设置 `--set replicas=2`，或按功能区设置 `functionalAreas.<area>.replicas`。
+上述四个功能区是例外：`mcp`、`sparkplug-ingest` 和 `lwm2m-ingest` 在任何策略下都拒绝多副本；
+`event-processing` 允许增加副本作为热备，并须同时设置 `strategy: RollingUpdate`，否则渲染失败并说明原因。
+如果使用全局设置，请单独配置每个已启用且只允许单副本的功能区。默认开启的 `podDisruptionBudget.enabled` 为多副本功能区生成 `PodDisruptionBudget`。默认值 `maxUnavailable: 1` 会限制节点排空期间的自愿驱逐。
 
 速率上限由各副本独立执行，所以两个 `event-sources`、`outbound-connectors` 或 `ai-inference` 副本，
 最多可接受租户上限的两倍。参见[治理](../concepts/governance.md#per-replica)。
@@ -452,14 +458,14 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
 
 ### 事件在代理上的编码格式 {#event-wire-format}
 
-设备发送的每个事件都会以消息形式两次经过代理，写入保留的流：一次是接收时的原样，一次是针对其设备解析之后。实例配置中的 `infrastructure.messaging.wireFormat` 决定这些消息的编码方式：
+事件通常先以原样进入 `inbound-events`，匹配设备后进入 `resolved-events`。代理捕获的 MQTT 事件还会先经过 `device-events-capture`。实例配置中的 `infrastructure.messaging.wireFormat` 决定这些消息的编码方式。
 
 | 取值 | 编码 |
 | --- | --- |
 | `compact` | **自 `v0.24.0` 起为默认值。** 每个时间以纳秒计数表示，每个设备凭据的封印以二进制表示。每条消息约小三分之一，即每个事件占用更少的代理磁盘、网络和保留容量。 |
 | `legacy` | 每个时间以文本表示，每个封印以文本形式表示，与 `v0.22.0` 及更早版本写入的字节完全相同。`v0.23.0` 默认写入此格式。 |
 
-其他任何值（包括 `Compact`）都会被拒绝：服务不会启动，其日志会指出该键。它属于挂载的配置，与[日志级别](./observability.md#the-log-level)相同，设置方式也相同。
+空字符串会选择 `compact`。其他未知值（包括 `Compact`）都会被拒绝，服务不会启动，日志会指出该键。请在挂载的配置中设置它，与[日志级别](./observability.md#the-log-level)放在一起。`dcctl` 的值文件允许设置信封开关，但不接受 `wireFormat`。
 
 - **自 `v0.23.0` 起的每个版本都能读取两种格式。** 升级前以 `legacy` 形式写入的消息仍保留在流中，照常读取，包括对检测规则在升级前开始的时间窗口所做的回放预览。
 - **请经由 `v0.23.0` 升级，不要从 `v0.22.0` 或更早版本直接升级。** `v0.22.0` 及更早版本只能读取 `legacy`：这些版本上的服务会丢弃 `compact` 消息，或将其作为失败消息搁置，因此从这些版本直接滚动升级到写入 `compact` 的版本，会丢失新旧 Pod 同时运行期间写入的事件。请先将每个实例升级到 `v0.23.0`，等所有 Pod 都运行该版本后，再升级到之后的版本。使用 chart 安装时，也可以在升级期间设置 `legacy`，待所有 Pod 都完成滚动后再移除。`dcctl` 没有设置它的选项。
@@ -471,11 +477,11 @@ MQTT 故障关闭确认也以同样方式保留：`dcctl bootstrap` 或 `dcctl u
 事件信封把同一租户的多个事件放进 resolved-events 流（对于原样接收的事件则是 inbound-events 流）中的一条消息，而不是每个事件一条消息，从而减少代理为每个事件所做的工作。它由两个设置控制，**两者默认都关闭**：`infrastructure.messaging.envelopes.resolved`（device-management 把已解析的事件写成信封）和 `infrastructure.messaging.envelopes.inbound`（event-sources 把入站事件写成信封，最多等待 `inboundLingerMillis` 毫秒，默认 5，最大 10，以等待繁忙租户的第二个事件）。在值文件的 `instance.config.infrastructure.messaging.envelopes` 下设置，参见[调优实例](./tuning-an-instance.md)。读取不是开关：自 `v1.1.0` 起，无论设置如何，所有服务都同样读取信封和单事件消息；设置只决定服务是否写入信封。下面的每条规则对其中任一个以及两者同时适用。
 
 - **何时可以安全开启。** 实例的每个 Pod 都运行 `v1.1.0` 或更高版本之后，而不是之前。较早版本的 Pod 无法读取信封，会将其作为失败消息搁置，其中的事件对该 Pod 而言即告丢失。请先升级，等所有 Pod 都完成滚动，再设置该值。
-- **检测引擎如何处理重复。** 在少数情况下（例如重试期间确认丢失），同一个事件会两次进入流。事件存储和设备状态本来就能吸收这种情况。该值开启时，检测引擎还会记住约过去十分钟代理时间（平台自身的重新投递跨度）内它已应用的每个事件的标识，跳过第二份副本，并在 `detect_duplicate_events_skipped_total` 上计数。该计数持续不为零，说明上游有东西在重复存储事件。该值关闭时，检测引擎不保存这份记忆，其开销和行为不变。标识与事件存储使用的相同，因此同一设备在同一纳秒的两次完全相同的读数，在两处都只计一次。
-- **开销。** 在约每秒 20,000 个事件时，内存保存约 1,200 万个标识，约 540 MB（外推值），仅在检测主节点上（备节点接任时才构建）。实测在每秒 6,000 个事件时增加约 190 MB，在每秒 12,000 个事件时增加约 300 MB，每个标识约 45 至 55 字节；在每秒 5,000 个事件时预计约 150 MB。开关开启时，请按[服务规格](./bootstrap.md#service-sizing)中的说明为 `event-processing` 配置内存。超过约每秒 25,000 个事件时会触发上限，保存的时间不足十分钟（每秒 100,000 个事件时约 2.7 分钟）。重启或更换主节点后，检测引擎会先重新读取流中最近十分钟的内容再继续，因此在繁忙的流上这一步耗时更长；它记录在 `detect_guard_prime_seconds` 和 `detect_guard_prime_events_total` 上，而 `detect_guard_prime_partial_total` 统计流已无法回溯那么远的次数。
-- **不覆盖什么。** 如果副本在第一份之后超过十分钟才到达（例如入站消费者被重建并从头重新投递），检测引擎会第二次应用它，在计数类或窗口类规则中可能被计两次。
-- **关闭。** 将该值设为 `false`。流中已有的信封会保留到过期或被消费，并仍会被读取。
-- **迁移到低于 `v1.1.0` 的版本。** `dcctl upgrade` 会记录该值何时开启，并在关闭时记录入站流和已解析流中最新消息的位置。迁移到低于 `v1.1.0` 的版本会在以下情况被拒绝：该值仍处于开启状态；任一流仍保留关闭之前的消息；缺少关闭时间的记录（请在当前版本再运行一次 `dcctl upgrade` 来生成）；以及在流的抽样中发现信封（每个流的最旧保留消息和最新的 256 条，这也能发现在 `dcctl` 之外被更改的设置）。当它无法检查，或目标不是发布版本标签时，同样会拒绝。不改变版本的运行永远不会被拒绝。`--allow-envelope-downgrade` 会在给出警告的前提下跳过拒绝：较早版本上的服务会将信封作为失败消息搁置，其中的事件对该服务而言即告丢失。
+- **检测引擎如何处理重复。** 在少数情况下（例如重试期间确认丢失），同一个事件会两次进入流。事件存储和设备状态本来就能吸收这种情况。任一开关开启时，检测引擎还会记住约过去十分钟代理时间（平台自身的重新投递跨度）内它已应用的每个事件的标识，跳过第二份副本，并在 `devicechain_eventprocessing_detect_duplicate_events_skipped_total` 上计数。如果该计数持续增长，说明检测引擎不断收到重复事件。请先检查重试和重新投递，再判断是否重复存储。两个开关都关闭时，检测引擎不保存这份记忆。标识与事件存储使用的相同，因此同一设备在同一纳秒的两次完全相同的读数，在两处都只计一次。
+- **开销。** 在约每秒 20,000 个事件时，内存保存约 1,200 万个标识，约 540 MB（外推值），仅在检测主节点上（备节点接任时才构建）。实测在每秒 6,000 个事件时增加约 190 MB，在每秒 12,000 个事件时增加约 300 MB，每个标识约 45 至 55 字节；在每秒 5,000 个事件时预计约 150 MB。开关开启时，请按[服务规格](./bootstrap.md#service-sizing)中的说明为 `event-processing` 配置内存。超过约每秒 25,000 个事件时会触发上限，保存的时间不足十分钟（每秒 100,000 个事件时约 2.7 分钟）。重启或更换主节点后，检测引擎会先重新读取流中最近十分钟的内容再继续，因此在繁忙的流上这一步耗时更长；它记录在 `devicechain_eventprocessing_detect_guard_prime_seconds` 和 `devicechain_eventprocessing_detect_guard_prime_events_total` 上，而 `devicechain_eventprocessing_detect_guard_prime_partial_total` 统计流已无法回溯那么远的次数。
+- **不覆盖的情况。** 每次收到副本都会刷新事件的记忆时间。如果记录过期或缓存因容量不足而将其移除，之后收到的副本就可能让计数规则或窗口规则重复计数。例如，重新创建入站消费者并从头投递时就可能发生这种情况。
+- **关闭。** 将两个开关都设为 `false` 即可关闭重复检测。流中已有的信封会保留到过期或被消费，并仍会被读取。
+- **迁移到低于 `v1.1.0` 的版本。** `dcctl upgrade` 会拒绝降级。从支持信封的版本迁移到低于 `v1.1.0` 的版本或未知目标时，还会检查信封。标签相同时跳过这项检查。开启任一开关时，`dcctl` 会记录这次操作。两个开关都关闭后，它会记录各流的最新消息位置。如果任一开关仍开启、无法检查流，或在任一流最早的一条消息或最新的 256 条消息中发现信封，检查就会拒绝继续。抽样可能漏掉中间的信封，包括在 `dcctl` 之外写入的信封。如果有启用记录，关闭时的位置记录缺失或无法读取，或仍有消息的位置小于或等于记录的位置，也会阻止迁移。请在当前版本再次运行 `dcctl upgrade` 补记缺失的位置。等两个流都排空或消息过期。`--allow-envelope-downgrade` 只会跳过信封检查并给出警告。**旧版服务会将信封标记为失败，该服务会丢失其中的事件。**
 
 ## 从较早版本升级 {#pre-declaration-recreate}
 
@@ -506,14 +512,14 @@ dcctl bootstrap local devicechain
 
 对于通过 `--kube-context` 访问、`dcctl` 从不删除的集群，也要把该 `--kube-context` 传给 `destroy`，用创建它的工具重建集群，并同样传给 `install` 和 `bootstrap`。`dcctl upgrade` 拒绝时会打印这套步骤。
 
-`dcctl` 现在把本地状态保存在 `~/.devicechain/instances/<instance>/` 下。较早版本保存在 `~/.devicechain/<instance>/`，新的 `dcctl` 不会读取、列出或删除它，所以 `destroy` 会根据实例名推断集群，并且需要 `--without-state`。实例删除后，请自行删除旧目录（`rm -rf ~/.devicechain/<instance>`；其中以明文保存基础设施状态），并且不要动 `~/.devicechain/escrow/`：根密钥托管文件存放在那里，仍可打开该实例的数据库备份（参见[灾难恢复](./disaster-recovery.md#after-destroy)）。
+`dcctl` 现在把本地状态保存在 `~/.devicechain/instances/<instance>/` 下。较早版本保存在 `~/.devicechain/<instance>/`，新的 `dcctl` 不会读取、列出或删除它，所以 `destroy` 会根据实例名推断集群，并且需要 `--without-state`。实例删除后，请自行删除旧目录（`rm -rf ~/.devicechain/"<instance>"`；其中以明文保存基础设施状态），并且不要动 `~/.devicechain/escrow/`。默认托管文件是其中的 `<instance>-rootkey.escrow`。请同时保留自定义路径的托管文件。根密钥仍可打开该实例的数据库备份（参见[灾难恢复](./disaster-recovery.md#after-destroy)）。
 
 :::caution 先导出：重建丢弃数据
 [销毁保护](#data-durability)只保护普通 helm 操作，不保护有意 destroy。
 有需要的遥测、设备定义或仪表盘，开始前导出。
 :::
 
-当你升级到记录声明的版本后，就恢复为普通的原地升级。
+使用会记录声明的版本后，请按[升级步骤](#rolling-upgrades)操作，包括[从 v1.18 到 v2.0 的检查和停服](#v200-before-upgrade)。
 
 ## 近期版本 {#recent-releases}
 

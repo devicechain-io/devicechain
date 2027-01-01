@@ -97,8 +97,8 @@ during this period — again, the release notes are what tell you.
 
 Images are published to the public GitHub Container Registry under
 `ghcr.io/devicechain-io` — for example `ghcr.io/devicechain-io/device-management`. They are
-multi-arch (`linux/amd64` and `linux/arm64`) and built on a distroless nonroot base, so
-they run as an unprivileged user with no shell and a minimal attack surface.
+multi-arch (`linux/amd64` and `linux/arm64`). Services use a distroless nonroot base, so they run
+unprivileged with no shell and a minimal attack surface. The console runs nginx without privileges on Alpine.
 
 Because the registry is public, no credentials are required to pull released images.
 
@@ -109,8 +109,8 @@ Download the `dcctl` binary for the tag you want from the
 both commands. This example shows a local instance.
 
 ```bash
-dcctl install local --compact --version <version>
-dcctl bootstrap local devicechain --host localhost --no-tls --version <version>
+dcctl install local --compact --version "<version>"
+dcctl bootstrap local devicechain --host localhost --no-tls --version "<version>"
 ```
 
 The chart that `dcctl` installs is also published as an OCI artifact. Its chart tag
@@ -148,7 +148,7 @@ helm get values dc -n default -o yaml > dc-values.yaml
 helm upgrade dc deploy/helm/devicechain \
   -n default \
   -f dc-values.yaml \
-  --set image.tag=<new-version>
+  --set-string image.tag="<new-version>"
 
 rm dc-values.yaml   # this file holds your instance's secrets
 ```
@@ -160,11 +160,10 @@ changes the version, which is the whole point of an upgrade — Helm starts from
 defaults instead, and everything you set at install time is gone. That includes the instance
 root key, without which the stored secrets of a running instance cannot be read.
 
-Nothing is corrupted when it happens, because the chart refuses to render without the root
-key:
+When Helm writes the configuration Secret, the chart refuses to render without the root key. For example, the v1.18 chart reports this error.
 
 ```
-Error: UPGRADE FAILED: execution error at (devicechain/templates/instance-config.yaml:21:4): instance.config.infrastructure.secrets.rootKey is required: every instance seals its token-signing key under it, along with any integration credentials it stores, and user-management cannot start without it. Set it to a base64 256-bit key (openssl rand -base64 32); dcctl bootstrap mints one automatically.
+instance.config.infrastructure.secrets.rootKey is required when Helm writes Secret dci-devicechain-config entry instance. Supply a base64-encoded 256-bit key there so v1.11 pods can start, and keep the deployed key unchanged on upgrade.
 ```
 
 `--reuse-values` also works, but it silently keeps stale entries when the chart's own
@@ -174,10 +173,7 @@ where you can see them.
 
 :::caution If the instance config comes from a Secret you manage
 An install that mounts its instance config from a Secret the chart does not write — set with
-`instance.existingSecret`, the pattern External Secrets and sealed-secrets produce — now has
-to satisfy five conditions, and `helm upgrade` **fails the render** rather than proceeding
-when one is not met. Nothing in the release changes when that happens; the refusal is the
-whole effect.
+`instance.existingSecret`, the pattern External Secrets and sealed-secrets produce — must pass the target chart's checks. If a check fails, `helm upgrade` **refuses to render** and leaves the release untouched.
 
 - **The Secret must be named `dci-<instance.id>-config`**, in the instance's namespace. Any
   other name is refused, because `dcctl` reads the config back by exactly that name to decide
@@ -186,13 +182,10 @@ whole effect.
   instance. If your Secret is under another name, create it again under this one (an
   External Secrets `target.name`, a sealed secret's `metadata.name`) before you upgrade.
 - **`instance.existingSecretChecksum` is required**: the sha256 of the document under the
-  Secret's `instance-runtime` key, as 64 lowercase hex characters. The chart cannot read your Secret,
-  so this is what rolls the pods when the config changes; without it a rotated credential
-  would apply cleanly, restart nothing and report success. Recompute it whenever the document
-  changes:
+  Secret's `instance-runtime` key, as 64 lowercase hex characters. During an upgrade Helm looks up both Secrets to check the root key, but checks only the format of the checksum. Changing the checksum restarts the pods so they pick up the new config. With a stale checksum, a credential change can succeed while the pods keep using the old credential. Recompute it whenever the document changes:
 
   ```bash
-  kubectl get secret dci-<instance.id>-config -n dci-<instance.id> \
+  kubectl get secret "dci-<instance.id>-config" -n "dci-<instance.id>" \
     -o jsonpath='{.data.instance-runtime}' | base64 -d | sha256sum | cut -d' ' -f1
   ```
 
@@ -200,7 +193,7 @@ whole effect.
   with keys `nats` and `rdb` restating the broker and database ports your document names.
   The chart would otherwise take them from its own defaults, and a port that disagrees
   silently blocks the services' own egress — which presents as a broker or database outage.
-- **`metrics.natsBrokerHost` is required while `metrics.natsPodMonitor` is on** — the
+- **`metrics.natsBrokerHost` is required while both `metrics.enabled` and `metrics.natsPodMonitor` are on** — the
   broker's hostname as your document names it (the short Service name for a broker in this
   instance's namespace, `<service>.<namespace>` for one elsewhere). It decides which
   namespace the PodMonitor watches; a default that does not match monitors nothing. Or set
@@ -211,22 +204,38 @@ whole effect.
   `dci-<instance.id>-config` Secret as well; the render is refused when the two differ or
   either is missing. Never replace the key on an upgrade.
 
-Each `helm` error names the value it wants and why. The two transforms the chart normally
-applies while writing the document — the `infrastructure.shutdown` block, and the removal of
-`infrastructure.aiInference` when that area is not deployed — remain yours to reproduce, as
-before.
+- **Omit `infrastructure.secrets.rootKey` from the `instance-runtime` JSON.** Keep the original `instance` entry so v1.11 pods can still start.
+- **Supply device-management's migration Secret.** `dci-<instance.id>-config-device-management-migrate` must exist before the upgrade, with the instance document reduced to `persistence.rdb` under the key `instance`. Set `instance.areaMigrateConfigChecksums.device-management` to the SHA-256 of that entry. Charts for v1.18 and earlier do not ask for it.
+- **If you enable `automation`**, create its database login and set `instance.areaDatabaseSecrets.automation` to the login Secret's name. Put the reduced runtime config in `dci-<instance.id>-config-automation` and the database config alone in `dci-<instance.id>-config-automation-migrate`. Set `instance.areaConfigChecksums.automation` and `instance.areaMigrateConfigChecksums.automation` to the SHA-256 of each Secret's `instance` entry, respectively.
+
+Match the target chart's configuration. Include `infrastructure.shutdown` and the token audiences the chart derives under `infrastructure.tokenAudience`. Omit `infrastructure.aiInference` if you do not deploy that area. Omit disabled tracing and empty `infrastructure.egress.devAllowedDestinations` too.
 :::
 
 <a id="zero-downtime-upgrades"></a>
 
 :::caution Two more things for a chart-only install
 - **With `instance.existingSecret`, create any `instance.configMountSecret` copy yourself.** The chart does not stage it, and `dcctl upgrade` does not apply to a chart-only install. Leave the value empty unless you have made a versioned copy named `dci-<instance.id>-config-mount-` followed by 16 lowercase hex characters.
-- **Remove `DC_POD_UID`, and event-management's `DC_REPLAY_WRITER_ROLLOUT`, from `extraEnv` before you upgrade.** The chart sets both itself, and a release that sets either fails to render and names the entry.
+- **Remove `DC_POD_UID`, event-management's `DC_REPLAY_WRITER_ROLLOUT` and notification-management's `DC_NOTIFICATION_ROLLOUT` from `extraEnv` before you upgrade.** The chart sets these variables itself, and a release that sets any of them fails to render and names the entry.
 :::
 
 ## Rolling upgrades {#rolling-upgrades}
 
-Upgrading takes **two commands**. Run the first for the cluster and the second for each instance.
+For each release, run `dcctl install` once for the cluster and `dcctl upgrade` for each instance. Advance one minor release at a time. Skipping one with `--allow-skipped-minor` is unsupported.
+
+**Plan a service pause for [the upgrade from v1.18 to v2.0](#v200-before-upgrade).**
+
+1. Use the approved v1.18 release on every instance. Go to v2.0 first, then to any later v2 release.
+2. On v1.18, if Instance storage switched from `v1beta1` to `v1`, run `dcctl instances rewrite-storage --kube-context "<context>"` with that release’s `dcctl`. Check for proof that the rewrite finished or that storage started at `v1`.
+3. Set `functionalAreas.user-management.unscopedClientCredentials` to `enforce` with v1.18 `dcctl`. Wait for all user-management replicas and all other services to finish updating on every instance before running v2.0 `dcctl install`.
+4. Review the pause for each instance. Accept it at the prompt or pass `--accept-major-pause`.
+
+:::warning Planned service pause
+The API and console will be unavailable. Check interrupted writes before retrying.
+Only publishes that reach the broker's bounded capture storage can be retained. A full buffer or leader change can lose acknowledged messages. MQTT QoS 0 is best effort. New connections and reconnects can fail.
+HTTP ingest and LoRaWAN webhooks are not accepted or stored during the pause. The pause does not buffer LwM2M, external MQTT or Sparkplug.
+:::
+
+For rolling upgrades within a major release, check which services can stay available.
 An area with multiple replicas can keep serving if its pods roll one at a time.
 Notification management stops all old pods before starting their replacements. Notification
 delivery and the notification API pause during that gap, even with multiple replicas.
@@ -239,13 +248,13 @@ whose event store holds more than 4,000,000 rows not yet compressed**, or a tabl
 Check the release notes for the version you are moving to before running it:
 
 ```bash
-dcctl install local --version <new-version>
-dcctl upgrade local devicechain --version <new-version>
+dcctl install local --compact --version "<new-version>"
+dcctl upgrade local devicechain --version "<new-version>"
 ```
 
-Run both with the dcctl of the release you are moving to: a dcctl installs and upgrades only to its own release, and `dcctl upgrade` refuses when the cluster's install was made by an older one. Give `dcctl install` the same settings the cluster was installed with, such as `--ha` or `--compact`. It refuses to change them while an instance runs on the cluster; see [Re-running install](./bootstrap.md#re-running-install).
+Run both commands with the target release’s `dcctl`. An older cluster install blocks `dcctl upgrade`. Repeat the original install settings, such as `--ha` or `--compact`. While instances run, it refuses changes to those modes but allows `max_wal_size` changes because they only require a reload; see [Re-running install](./bootstrap.md#re-running-install).
 
-On an existing cluster, `dcctl install` and a regular, non-dry-run `dcctl upgrade` check the live Instance CRD and the installer's permissions. Before install switches an existing CRD from `v1beta1` to `v1` storage, it requires a verified control-plane snapshot receipt for that CRD's UID. If the declaration's image registry, image version, profile or extra areas change after planning, review the change and rerun the upgrade from the current declaration.
+On an existing cluster, both commands check the live Instance CRD, even with `dcctl upgrade --dry-run`. Before switching storage from `v1beta1` to `v1`, the v1 installer requires a verified control-plane snapshot receipt for that CRD's UID. If the declaration's image registry, image version, profile or extra areas change after planning, review the change and rerun the upgrade from the current declaration.
 
 :::note What has been measured
 The upgrade has been rehearsed by hand on a local cluster: an instance installed with `--ha` was upgraded
@@ -256,7 +265,7 @@ afterwards (11,009 of 11,009). In another, 11 of 11,262 acknowledged messages we
 broker server restarted and the MQTT capture stream changed leader. With `mqttFailClosed` off, expect a
 short window of loss like this at every broker roll, at any rate of traffic; see
 [MQTT, the platform broker](../reference/transport-matrix.md#mqtt--the-platform-broker). The rehearsals
-are manual. The automated upgrade check that gates a release runs with no traffic.
+are manual. The release gate also starts a bulk change before the upgrade and checks that it finishes successfully afterwards.
 
 An upgrade under sustained production load, on a cluster of production size, has not been
 measured, so DeviceChain does not promise an upgrade without interruption. Plan for a short
@@ -276,7 +285,7 @@ the instance was bootstrapped at silently discards any field a later release add
 command also moves the rest of the cluster's shared prerequisites; see
 [Install the cluster](./bootstrap.md#install).
 
-**`dcctl upgrade` moves one instance**, and moves nothing that is shared:
+**`dcctl upgrade` moves one instance.** If you change alert routing, it also publishes the new routes to every instance in the cluster. For the instance you upgrade, it updates:
 
 1. **the instance's infrastructure**: its message broker (NATS) and its event store, applied
    from the OpenTofu configuration this release ships, so a release that changes either reaches
@@ -285,7 +294,7 @@ command also moves the rest of the cluster's shared prerequisites; see
 2. **the configuration document** every service reads its credentials and endpoints from,
    recomposed from this release's chart and written by `dcctl`, which owns it;
 3. **the Helm release** that runs the services, which rolls them onto the new images and
-   waits for each area to finish.
+   waits for each area to finish. The v1.18 to v2.0 upgrade stops all services first.
 
 **Order matters, and the upgrade checks it.** The operator is what the instance's
 declaration is defined by, so it has to be at the new release before an instance is moved
@@ -301,26 +310,23 @@ carries none, and `dcctl` cannot tell a deliberate hand-install from one an olde
 overwrote. Rather than overrule a choice it cannot see, that check prints a note naming the
 install command and continues. If you did not install the operator by hand, treat that note
 as the refusal it would otherwise have been and run `dcctl install` before going further.
-The install check below is separate and still applies: a cluster `dcctl install` never finished
-has no install record, so an upgrade of it is refused until `dcctl install` has run.
+The separate install check still applies. An interrupted install can leave a record marked as in progress. Finish `dcctl install` before upgrading.
 
-**The upgrade also checks that the install ran, and only moves to its own dcctl's release.** An operator's definitions can stay the same across a release while its controller changes, so the operator check alone cannot tell that `dcctl install` was skipped. `dcctl upgrade` therefore also reads the install record in the cluster, which names the `dcctl` that last finished `dcctl install`, and **refuses** when that is older than the `dcctl` doing the upgrade, when an install started and did not finish, or when the cluster has no usable record. The refusal names the install command to run first and changes nothing. Running the upgrade again at the version that was installed is not refused, and neither is a cluster installed by a newer `dcctl`. A `dcctl` built from source is not compared. From this release, a plain `dcctl upgrade` with a newer patch release of `dcctl` also needs `dcctl install` first.
+**The upgrade also checks the last completed install.** An operator's definitions can stay the same across a release while its controller changes, so the operator check alone cannot tell that `dcctl install` was skipped. `dcctl upgrade` therefore also reads the install record in the cluster, which names the `dcctl` version that last finished `dcctl install`, and **refuses** when that is older than the `dcctl` doing the upgrade, when an install started and did not finish, or when the cluster has no usable record. The refusal names the install command to run first and leaves the cluster unchanged. Running the upgrade again at the version that was installed is not refused, and neither is a cluster installed by a newer `dcctl`. Development builds without a release version skip this comparison. From this release, a plain `dcctl upgrade` with a newer patch release of `dcctl` also needs `dcctl install` first.
 
-An explicit `--version` is held to the same rule, in both directions, for `dcctl upgrade` and `dcctl install`. A release **older** than the `dcctl` running it is refused, because its chart and infrastructure configuration are its own release's and would be planned around images that have never seen them; to go back, where that release's notes allow it, use the `dcctl` of the older release. A release **newer** than the `dcctl` running it is refused as well, and installing it with this `dcctl` would not help: the install record names the `dcctl` that ran the install, not the `--version` it was given. Get the `dcctl` of the newer release, run `dcctl install` with it, then upgrade. `--version` equal to the running `dcctl`'s release, and a tag on a registry of your own (`--registry`) are unaffected. An upgrade with no `--version` is refused when the instance is declared at a release newer than the `dcctl` running it, and, from v1.16, when it would replace the instance's pinned release images with tags (see [v1.16.0](#v1160-before-upgrade)). Neither refusal has an override.
+Run both commands with the target release's `dcctl`. Each refuses a different release in `--version`, even on a mirror, because it uses the chart and infrastructure configuration shipped with the binary. The install record identifies the binary that ran the install. **Downgrades are refused**, even with an older binary. Move forward to a fixed release or restore a backup with the current `dcctl`. Without `--version`, an upgrade starts from the declared version. It refuses a newer declaration and, from v1.16, replacing pinned images with tags (see [v1.16.0](#v1160-before-upgrade)). Neither refusal has an override. For v2, the target version and registry must match the release manifest in `dcctl` even if you omit `--version`.
 
-Run either with `--dry-run` first if you want to see what it would move. `dcctl upgrade`
-takes the target cluster from the instance's own record rather than guessing, and says
-which.
+Run either with `--dry-run` first to see what it would move. Check the context `dcctl upgrade` reports. It refuses a `--kube-context` that conflicts with the instance record. If the record is unreadable, supply the context explicitly. If both are absent, it guesses `kind-<instance>`.
 
 :::warning Upgrade the platform before the edge agents
 An edge agent on the [gateway uplink](./edge-services.md#gateway-identity) publishes in the gateway namespace. A platform whose `event-sources` does not know that namespace, running with `infrastructure.nats.mqttFailClosed` on, acknowledges those messages at the broker and drops them, and nothing on the agent shows it. Finish upgrading the cluster and every instance (every replica of `event-sources` and `device-management`, and the broker's grants) before you restart any agent on a version that uses it. An agent whose broker has not been upgraded cannot subscribe to its notices and does not report its uplink connected.
 :::
 
-:::tip It reads every credential and mints none
+:::tip Credentials an upgrade reuses
 `dcctl upgrade` keeps what the instance is running on: the database owner passwords, the
-broker's authority and logins, the cross-service secret, the secret-store root key, and —
+broker's authority and individual logins, the cross-service secret, the secret-store root key, and —
 where the cluster runs them — the monitoring dashboard's admin password and the in-cluster
-backup store's credential. A version change cannot become a credential change.
+backup store's credential. An upgrade can create database and broker logins and keys. It can also retire the shared broker login.
 
 This is verified rather than asserted. An upgrade of a running instance was checked by
 comparing a digest of every one of those credentials before and after, and the only thing
@@ -328,8 +334,7 @@ that had changed was the image tag — on every service, the console and the ope
 :::
 
 :::warning An upgrade is not a way to rotate credentials
-Because it keeps them by design, it rotates nothing. If you need to change a credential, an
-upgrade will not do it — and for several of them there is no supported procedure today.
+An upgrade keeps the root key. You can replace LwM2M keys and Sparkplug passwords by supplying new files. Several credentials still have no supported rotation procedure.
 :::
 
 :::note It moves a version, not an instance's shape
@@ -340,19 +345,18 @@ replica count, for one, does not re-replicate messaging streams that were create
 one. To add a functional area to a running instance, use
 [`dcctl enable-area`](./bootstrap.md#enable-area), which records it in that declaration.
 
-One thing is deliberately outside this command as well: it does not touch the databases' data
-beyond letting the services run their own migrations, and it never resizes a volume.
+Services run their own database migrations. The upgrade can create database roles and adjust connection limits. It keeps the existing JetStream and event store volume sizes.
 :::
 
 ### Operator tuning is carried {#upgrade-tuning}
 
-An upgrade does not change an instance's shape, but it does keep the tuning you gave it. A values file passed to `dcctl bootstrap --values` or `dcctl upgrade --values` is recorded on the instance and applied again by every later upgrade; `--reset-values` removes it. See [Tuning an Instance](./tuning-an-instance.md).
+An upgrade does not change an instance's shape, but it does keep the tuning you gave it. A values file passed to `dcctl bootstrap --values` or `dcctl upgrade --values` is recorded on the instance and applied again by later upgrades until you replace it with another `--values` file; `--reset-values` removes it. See [Tuning an Instance](./tuning-an-instance.md).
 
 The fail-closed MQTT acknowledgement is carried the same way: `--mqtt-fail-closed` on `dcctl bootstrap` or `dcctl upgrade` is recorded on the instance, and an upgrade that omits the flag keeps what was recorded, on or off. See [fail-closed MQTT](./observability.md#mqtt-fail-closed).
 
 ### Provisioned credentials are carried {#upgrade-provisioned-credentials}
 
-Credentials you gave `dcctl` with a file, the [LwM2M pre-shared keys](./edge-services.md#lwm2m-identities) and the [Sparkplug broker passwords](./edge-services.md#sparkplug-sources), are kept in Secrets that `dcctl` writes itself, outside the Helm release. An upgrade leaves them alone and reads nothing secret out of the release. The first upgrade of an instance provisioned with LwM2M keys by an earlier version moves them into their own Secret before the release changes; the earlier revisions in Helm's history still hold the old values, so rotate the keys afterwards if that matters to you. Settings you put on the `lwm2m-ingest` block of the release by hand are no longer kept across upgrades (only the identities and their projection are); put them in a [values file](./tuning-an-instance.md) given with `--values`. Removing a key, or a whole Secret on a withdrawal, waits until the release has succeeded, so a failed upgrade never leaves a pod that is still running without a key it reads when its container restarts; if the release succeeds and only that cleanup fails, `dcctl` warns with the command that finishes it.
+Credentials you gave `dcctl` with a file, the [LwM2M pre-shared keys](./edge-services.md#lwm2m-identities) and the [Sparkplug broker passwords](./edge-services.md#sparkplug-sources), are kept in Secrets that `dcctl` writes itself, outside the Helm release. An upgrade reuses them unless you replace or withdraw them. It can read older keys from Helm values. The first upgrade of an instance provisioned with LwM2M keys by an earlier version moves them into their own Secret before the release changes; the earlier revisions in Helm's history still hold the old values, so rotate the keys afterwards if that matters to you. For `lwm2m-ingest`, `dcctl` carries forward `config.security.identities`. For `sparkplug-ingest` it carries forward `config.sources`. Both keep permitted `extraEnv` entries. Put other settings in a [values file](./tuning-an-instance.md) given with `--values`. Removing a key, or a whole Secret on a withdrawal, waits until the release has succeeded, so a failed upgrade never leaves a pod that is still running without a key it reads when its container restarts; if the release succeeds and only that cleanup fails, `dcctl` warns with the command that finishes it.
 
 ### What an upgrade applies to the infrastructure {#upgrade-infrastructure}
 
@@ -364,41 +368,36 @@ its backup and archive configuration. The upgrade plans first and prints what wi
 preparing the configuration asks the provider registry (or your mirror) for its providers; a
 dry run does that too, in the local working directory it plans in.
 
-It keeps what the instance is running on. Every credential is kept, as above. The JetStream
+It reuses credentials with the exceptions described above. The JetStream
 volume and the event store's volume keep their sizes. When this release creates a different
 size for new instances, the upgrade says so, and
 [Event store volume](./bootstrap.md#event-store-volume) shows how to grow one yourself. The event
 store keeps the path it archives under, and a store that was restored keeps the archive it was
 restored from.
 
-It refuses, and changes nothing, when:
+The following checks stop the infrastructure apply. Planning may already have updated local files.
 
-- **This machine has no state for the instance.** The configuration's state lives in
+- **The plan would recreate the broker or event store Helm release because its state is missing.** The configuration's state lives in
   `~/.devicechain/instances/<instance>/` on the machine that bootstrapped it. Run the upgrade
   there, or copy that directory first. It holds credentials, so keep it private (mode `0700`).
-- **The plan would delete or replace something the configuration manages**, such as the broker
-  or the event store. The refusal names what. The release notes for such a release say how to
-  move. This judges the resources the configuration manages; an object dropped from inside one
-  of them is shown as a change to that resource.
+- **The plan would delete or replace a managed resource**, such as the broker
+  or the event store. Replacing a `terraform_data` check only reruns the check. The refusal names the resource. The release notes explain how to
+  move. This applies to the resources the configuration manages. Removing an object inside a managed resource
+  appears as a change to that resource.
 - **The plan would shorten the event store's recovery window, or stop declaring an analytics
   reader**, that nothing this upgrade reads declares. Those are values set by hand, and applying
   without them would prune backups or leave a reader's password unmanaged. Declare them as
   described below and run the upgrade again.
 - **The plan would switch the event store's backups off.** No declaration gets this through:
   `dcctl` decides whether backups are on from how the cluster was installed. `--skip-infrastructure`
-  moves the services and leaves the event store as it is.
+  skips the event store changes in the plan, subject to the restrictions below.
 - **The broker or the event store is not healthy before it starts**, such as a server that is
-  not ready or a store mid-failover. Bring it back first. The one exception is a broker whose last
-  roll did not finish, with some servers already on new settings and one of them not ready. Only
-  an apply can change the settings it is rolling to, so the upgrade applies over it, says so with
-  the plan, and waits for the new settings to roll out. A broker short of a server on the settings
-  every server already runs, for example after losing a node, is still refused.
+  not ready or a store mid-failover. Bring it back first. If a broker update stalled between revisions, only an apply can change the target settings. The upgrade explains this in the plan, applies the settings and waits for the update to finish. A missing server on an otherwise uniform revision still blocks the upgrade. If you removed the StatefulSet to expand storage, the upgrade can recreate it once the pods and volumes pass readiness and expansion checks.
 - **The plan changes the event store's image and its settings together** on a store of more
   than one instance, which the database operator refuses. The refusal gives the order to apply
   them in.
 
-`--skip-infrastructure` moves only the services, as upgrades before this release did, and the
-upgrade ends by saying what it left.
+`--skip-infrastructure` skips the OpenTofu apply for the broker and event store. Certificate renewal still runs and can restart the broker. If MQTT is exposed, omit this flag or run a separate upgrade with `--mqtt-exposure none` first.
 
 **Values you set on the configuration yourself.** An upgrade applies the configuration with
 `dcctl`'s values, as a bootstrap does. A value is kept when it is declared in a
@@ -411,14 +410,12 @@ broker's `nats_cpu_request`, `nats_memory_request` and `nats_memory_limit`. A br
 limit the upgrade would lower is printed as a warning with the plan.
 
 This works only for a variable `dcctl` does not pass itself, because OpenTofu lets a `-var` on the
-command line override those files and `TF_VAR_`. `dcctl` passes, on every apply:
+command line override those files and `TF_VAR_`. Examples include the following settings.
 
 - **for an instance installed with `--compact`**, the broker's `nats_cpu_request` and
   `nats_memory_request`, and the sizes of its volumes. Setting those requests in
-  `terraform.tfvars` has no effect on a compact instance. `nats_memory_limit` is not among them.
-- **from how the cluster was installed**, whether database backups are on
-  (`enable_database_backups`), the snapshot class (`backup_snapshot_class`) and the databases'
-  node placement. Change those through `dcctl install`, not in this file.
+  `terraform.tfvars` has no effect on a compact instance. A size preset can supply both requests and `nats_memory_limit` unless you set them yourself.
+- **from the cluster settings**, `enable_database_backups=false` when backups are off, `backup_snapshot_class` when set and database node placement on every apply. Use `dcctl install` to change these settings.
 
 The upgrade's warnings and refusals say which case a value is in.
 
@@ -431,10 +428,8 @@ What a running instance sees:
   stays `Pending`: under `--ha` the other two keep serving, but without `--ha` the broker stays
   **down** until there is room, and the upgrade fails after up to 15 minutes saying so.
 - **The device authentication callout is encrypted, and its keys move.** A device's password used to
-  cross the broker in the clear to any service that listened for it. `dcctl upgrade` creates a
-  Secret named `dci-<instance>-callout` that holds the callout's signing seed and a new encryption
-  seed and is mounted into `device-management` only; the instance configuration keeps just their
-  public halves. The first upgrade that does this applies the broker in two steps so devices keep
+  cross the broker in the clear to any service that listened for it. With authentication on, `dcctl upgrade` creates a
+  Secret named `dci-<instance>-callout`. It passes the signing and encryption seeds to `device-management` alone through environment variables. The instance configuration keeps just their public halves. When encryption is pending, the upgrade applies the broker in two steps so devices keep
   connecting: the services roll first onto a responder that reads both encrypted and unencrypted
   requests, and only then is the broker applied again with encryption on. That second step is one
   more rolling restart of the NATS servers. Devices connected through the server that restarts
@@ -444,8 +439,8 @@ What a running instance sees:
 - **Everyone signs in once more, and the sign-in state moves to an account of its own.** Refresh
   tokens, OAuth authorization codes, single sign-on records and the sign-in throttle used to live in
   the NATS account every service shares, where any service login could read them or copy them into a
-  stream of its own. `dcctl upgrade` creates a new login and a Secret named `dci-<instance>-identity`
-  that holds its password and is mounted into `user-management` only. The broker gets a separate
+  stream of its own. `dcctl upgrade` creates the login if needed and keeps its password in the Secret `dci-<instance>-identity`,
+  which supplies `DC_NATS_IDENTITY_PASSWORD` only to `user-management`. The broker gets a separate
   `IDENTITY` account that only that login can enter and that shares nothing with the other account.
   The old buckets are **deleted, not copied**: their tokens were readable by every service, so
   carrying them over would keep the exposure alive. Every session from before the upgrade ends, so
@@ -457,21 +452,16 @@ What a running instance sees:
   upgrade` says so when it finishes. The broker restarts once, one server at a time under `--ha`, to
   add the account. `user-management` refuses to start if the instance says the account exists and its
   password is missing, rather than fall back to the shared account.
-- **Every area gets a broker login of its own.** Until now every service signed in to the message
+- **Broker logins have separate permissions.** Until now every service signed in to the message
   broker with one shared login, so any pod could present, and any leak of its configuration exposed,
-  the credential of all of them. `dcctl upgrade` creates one login per area that uses the broker, and
-  one for broker administration, and stores each in a Secret named `dci-<instance>-nats-<area>` that
-  is mounted into that area's pod only. `mcp` and `ai-inference` never open a broker connection and
-  mount none. Each login is held to what its area uses, and no more: the streams it writes, the
+  the credential of all of them. With authentication enabled, `dcctl upgrade` creates separate logins for areas that use the broker, for administration and for replay. Each has a Secret named `dci-<instance>-nats-<principal>`. `mcp`, `ai-inference` and `automation` need no broker login. Replay uses `event-replay` and `event-replay-resolver`. Each login is held to what it uses, and no more: the streams it writes, the
   consumers it reads under (named exactly, so one area cannot rewrite, take messages from or
   acknowledge another's), the key-value buckets it opens, and its own reply
   subjects. A login can no longer publish into another area's streams, write another area's cache, or
   subscribe to another area's replies. The grants are generated from the same declarations the
   services are checked against, so they cannot fall behind what a service does. The shared login stays in place beside the new ones through this
   upgrade, with the permissions it always had, so services that have not restarted yet keep connecting;
-  until the next upgrade it is still in the configuration every pod reads, so a pod can still present it, and
-  this is not yet a boundary against a compromised service. Run `dcctl upgrade` once more to retire it. When every
-  area already runs its own login and the previous upgrade finished, that upgrade removes the shared login from the broker and from the
+  while the shared login remains in the configuration, a pod can still present it. **It still offers no protection against a compromised service.** Run `dcctl upgrade` again without `--skip-infrastructure` to retire it. The last run must have finished in `Ready`, all login Secrets and broker users must already exist and the deployed release must include the broker administrator Job. Only then does the upgrade remove the shared login from the broker and from the
   instance configuration, with one more broker restart, and its closing summary says which phase ran
   (or why it did not retire the login). A new instance never has a shared login. Once it is retired,
   rolling back to an earlier release is not supported: run the newer `dcctl upgrade` again instead. Two grants are wider by design: event-sources keeps update rights on the broker's MQTT
@@ -487,17 +477,14 @@ What a running instance sees:
   messages. The chart now runs a job, `<instance>-broker-admin`, before every install and upgrade
   (a Helm pre-install and pre-upgrade hook). It signs in with the broker administration login, which
   no Deployment mounts, and does what every service used to do for itself at start: it creates what is
-  missing, puts back the subjects, duplicate window, discard policy, size ceilings and replica count of
-  what exists, and, for the one capture stream an older release created with a different retention,
+  missing, restores subjects, duplicate windows and discard policy, checks before lowering size limits and increases replication where needed. For the one capture stream an older release created with a different retention, it
   waits for its reader to drain it before recreating it as declared. That wait can take a few minutes.
-  A service no longer creates or changes anything: it checks that every stream and bucket it opens
-  matches what its release declares, and refuses to start, naming the stream and what differs, when one
+  Each service checks that the streams and buckets it opens match the release.
+  It refuses to start and names the stream and the difference if one
   is missing or wrong. If the job fails, the upgrade fails before any service rolls, and `dcctl upgrade`
   prints the job's log; the services of the previous release keep running. `dcctl broker reconcile
   <instance>` runs the same job again, which is also how to recover a stream or bucket deleted by hand.
-  Area logins no longer hold the right to create, update or delete a stream or bucket, with two
-  exceptions that stay by design: event-sources keeps its rights on the broker's own MQTT stores, and
-  user-management keeps the right to delete the old copies of the sign-in buckets. event-processing's
+  Area logins have limited management rights. event-sources manages the broker's own MQTT stores. user-management can delete the old sign-in buckets and manages the new ones in the dedicated account. event-processing's
   replays of the resolved-events stream (its catch-up after a restart, the live-gap fill and the rule
   preview) now read the stream by sequence, which creates no consumer on the broker, so no area holds a
   right over another area's consumers on a message stream; the administration job turns on the
@@ -513,8 +500,7 @@ What a running instance sees:
 - **The event store restarts when its pods change**, for example for a new image or placement.
   A settings-only change reloads without a restart. Under `--ha` the standbys restart first, then
   the primary role switches to one of them. Without `--ha` the one instance restarts and
-  event-management cannot store events until it is back. Those events wait in the ingest stream
-  and are retried, and one is given up on only after about four minutes of failed retries.
+  event-management cannot store events until it is back. The events wait on `resolved-events`. During a detected outage the writer leaves them unacknowledged until the store responds. Other retryable errors still have a delivery limit.
 - **The two can restart at the same time.** They are applied together, and the upgrade waits for
   both to report healthy before it moves the services.
 
@@ -526,11 +512,11 @@ needs.
 
 Rolling the broker's servers leaves the one restarted last leading no streams or consumers while the others
 lead everything, and at a measured load that roughly doubled publish acknowledgement latency. After the
-services have rolled, an upgrade that touched the broker asks the leader of each over-loaded stream and
-consumer to hand over to a replica that is up to date, and prints how many each server leads before and
+services finish updating, `dcctl` compares the broker pod IDs before and after the upgrade. If they differ or it cannot verify them, it asks each eligible stream or
+consumer leader to hand over to a replica that is up to date. It prints how many each server leads before and
 after. Moves run one at a time, each waiting for the new leader to be current before the next. The step is bounded and best effort: if it cannot finish it warns and the upgrade still succeeds.
-Streams that hold device data already acknowledged to the device are deliberately never rebalanced: the broker's MQTT streams, the device capture stream and every stream an ingest service writes. A leader change on them has lost messages that devices had been told were safe, so no latency gain is worth it and there is no option to include them. Their imbalance clears at the next broker roll, or on its own.
-Before the balancing, the stream that carries every resolved event is kept off the server that leads the device capture or the inbound stream, which the balancing alone could leave sharing one server. The summary ends with where those streams are led: the resolved stream reads "separated"; "SHARED" when no current replica sits on a free server (fewer servers than such streams, a free server that holds no replica of it as with five servers at three replicas, or replicas that are behind); "NOT CONFIRMED" when the move failed or was skipped. The capture and inbound streams are never moved, so when one server leads both the line says so as information, and it clears at the next broker roll.
+Streams that hold device data already acknowledged to the device are deliberately never rebalanced: the broker's MQTT streams, the device capture stream and every stream an ingest service writes. A leader change on them has lost messages that devices had been told were safe, so no latency gain is worth it and there is no option to include them. Their load can stay uneven even after a broker restart.
+Before balancing, `dcctl` tries to put the resolved-events leader on a different server from the device capture, inbound and `$MQTT_msgs` leaders. Balancing alone could leave them together. The summary lists the leaders for these streams: the resolved stream reads "separated"; "SHARED" when no current replica sits on a free server (fewer servers than such streams, a free server that holds no replica of it as with five servers at three replicas, or replicas that are behind); "NOT CONFIRMED" when the move failed or was skipped. The capture, inbound and `$MQTT_msgs` leaders never move during balancing. The summary flags any that share a server. They can still share it after the next broker restart.
 `dcctl broker rebalance <instance>` runs the same step on demand, for a broker restarted some other way.
 
 ### What else an upgrade checks {#upgrade-checks}
@@ -541,7 +527,7 @@ live instance and a calendar is not.
 **The broker's certificate.** The messaging broker serves a certificate valid for a year,
 issued by an authority `dcctl` mints at bootstrap and keeps in the cluster. An upgrade
 re-issues that certificate when it is inside its last 30 days, or when it no longer covers
-every name the brokers dial each other by — which is what scaling an instance up does to a
+every name the brokers dial each other by or the external MQTT hostname (`--mqtt-host`). Scaling up or adding a hostname can affect a
 certificate that is otherwise still comfortably in date. The re-issue is under the **same**
 authority, so nothing has to re-trust anything. When only the certificate changes, the broker
 is **not** restarted: it swaps the certificate in place, and the upgrade then waits, up to five
@@ -561,18 +547,14 @@ certificate change. A restart the upgrade does make is an ordinary rolling resta
 at a time, and reconnects devices the way any broker roll does.
 
 An instance bootstrapped before `dcctl` kept that authority cannot have its certificate
-re-issued in place. The upgrade says so and continues rather than failing; recreating the
-instance is what mints a fresh authority and certificate.
+re-issued in place. Recreating the instance mints a fresh authority and certificate. If the certificate lacks a required MQTT host and the signing authority is unavailable, the upgrade stops. Restore the signing authority or disable MQTT exposure with `--mqtt-exposure none` and retry.
 
-**The root-key escrow.** Every upgrade checks that the escrow artifact for this instance
-still protects the key the instance is actually running on. That check needs **no
-passphrase** — the artifact records a fingerprint of the key it protects, so matching it
-against the running one opens nothing.
+**The root-key escrow.** After a successful version upgrade, `dcctl` compares the fingerprint in the escrow file with the fingerprint of the running root key. It can do this **without a passphrase** because the fingerprint is in the file header. Supply the passphrase to check that the file actually opens and recovers that key.
 
 | What it finds | What it does |
 |---|---|
-| The artifact protects the running key | Says so, and leaves it alone |
-| The artifact protects a **different** key | Warns loudly. It most often belongs to an earlier instance of the same name, and restoring from it would recover a cluster that cannot read its own secrets |
+| The fingerprint matches | Keeps the file. Reports whether it verified the key, lacked a passphrase or failed to open the file. If verification fails, check the passphrase or move the file aside and rerun with `--escrow-passphrase-file` |
+| The fingerprint names a **different** key | Warns loudly. It most often belongs to an earlier instance of the same name, and restoring from it would recover a cluster that cannot read its own secrets |
 | There is no artifact | Writes one, if you passed `--escrow-passphrase-file` (or set `DCCTL_ESCROW_PASSPHRASE`). Otherwise it warns that the only copy of the root key is inside the cluster |
 
 This is how an instance first created with `--no-escrow` gains an escrow later. None of these
@@ -629,15 +611,11 @@ What makes the rollout safe:
   wait — no races, no duplicate DDL.
 
 :::tip Run at least two replicas in production
-To keep serving through a rollout, run `replicas: 2` (or more) for each area that can serve from more
-than one pod, so the rollout always has a live pod serving traffic. A single replica still
-has a brief gap while its one pod is replaced. Set it globally with `--set replicas=2`, or
+To keep serving during a rolling upgrade, run `replicas: 2` or more per area that supports it. The default `RollingUpdate` starts a replacement before stopping the old pod even with one replica. Allow for a gap if the old pod stops first. Set replicas globally with `--set replicas=2`, or
 per area under `functionalAreas.<area>.replicas`. The four single-pod areas above are the
 exception: `mcp`, `sparkplug-ingest` and `lwm2m-ingest` refuse more than one replica under
 any strategy, and `event-processing` takes a second replica only as a warm standby, with
-`strategy: RollingUpdate` set alongside it — the render fails and says why otherwise. A
-`PodDisruptionBudget` is rendered automatically for any area with more than one replica, so
-node drains can't evict every replica at once.
+`strategy: RollingUpdate` alongside it. Otherwise the chart refuses to render and explains why. Override the global count for each enabled area that requires one replica. When `podDisruptionBudget.enabled` is true (the default), the chart creates a `PodDisruptionBudget` for each multi-replica area. The default `maxUnavailable: 1` limits voluntary evictions during node drains.
 
 Rate ceilings are enforced by each replica separately, so two replicas of `event-sources`,
 `outbound-connectors` or `ai-inference` can admit up to twice a tenant's ceiling. See
@@ -646,8 +624,7 @@ Rate ceilings are enforced by each replica separately, so two replicas of `event
 
 ### The event wire format {#event-wire-format}
 
-Every event a device sends crosses the broker twice as a message on a retained stream: once as
-received, and once resolved against its device. `infrastructure.messaging.wireFormat` in the
+A device event normally travels through `inbound-events` as received and `resolved-events` after it is matched to a device. Broker MQTT capture adds `device-events-capture` before those streams. `infrastructure.messaging.wireFormat` in the
 instance configuration sets how those messages are encoded:
 
 | Value | Encoding |
@@ -655,9 +632,7 @@ instance configuration sets how those messages are encoded:
 | `compact` | **The default from `v0.24.0`.** Each time as a count of nanoseconds and each device credential's seal in binary. About a third smaller per message, which means less broker disk, network and retention used per event. |
 | `legacy` | Each time as text and each seal in its text form, byte for byte what `v0.22.0` and earlier wrote. `v0.23.0` writes it by default. |
 
-Anything else, including `Compact`, is refused: the service does not start, and its log names
-the key. It is part of the mounted configuration, like the [log level](./observability.md#the-log-level),
-and is set the same way.
+An empty string selects `compact`. Any unrecognized value, including `Compact`, is refused: the service does not start, and its log names the key. Set it in the mounted configuration, alongside the [log level](./observability.md#the-log-level). The `dcctl` values file accepts the envelope switches but excludes `wireFormat`.
 
 - **Every release from `v0.23.0` on reads both.** Messages written in the `legacy` form before an
   upgrade stay on the retained streams and are read as before, including by the replay preview of
@@ -692,11 +667,7 @@ decide only whether a service writes them. Every rule below applies to either on
   events in it are lost to that pod. Upgrade first, wait until every pod has rolled, then set it.
 - **What the detection engine does with a duplicate.** In rare cases, such as a lost
   acknowledgement during a retry, one event reaches the stream twice. Event storage and device
-  state already absorb that. With the setting on, the detection engine also remembers the identity
-  of every event it has applied for about the last ten minutes of broker time (the platform's own
-  redelivery span), skips a second copy and counts it on `detect_duplicate_events_skipped_total`.
-  A sustained non-zero rate means something upstream is storing events twice. With the setting off
-  the detection engine keeps no such memory and its cost and behavior are unchanged. The identity
+  state already absorb that. With either switch on, the detection engine remembers event identities for up to about ten minutes of broker time (the platform's redelivery span). It skips repeats and counts them on `devicechain_eventprocessing_detect_duplicate_events_skipped_total`. A sustained non-zero rate means duplicates keep reaching detection. Check for redelivery before assuming they were stored twice. With both switches off, the engine keeps no such memory. The identity
   is the one the event store uses, so two identical readings from one device at the same nanosecond
   are counted once by both.
 - **What it costs.** At about 20,000 events a second the memory holds roughly 12 million
@@ -708,23 +679,11 @@ decide only whether a service writes them. Every rule below applies to either on
   memory covers less than ten minutes (about 2.7 minutes at 100,000 a second). After a restart or a
   change of leader the detection engine reads the last ten minutes of the stream again before it
   resumes, so that step takes longer on a busy stream; it is reported on
-  `detect_guard_prime_seconds` and `detect_guard_prime_events_total`, and
-  `detect_guard_prime_partial_total` counts the times the stream no longer reached back that far.
-- **What it does not cover.** A copy that arrives more than ten minutes after the first, for
-  example when an inbound consumer is recreated and redelivers from its start, is applied by the
-  detection engine a second time, which can count it twice in a counting or windowed rule.
-- **Turning it off.** Set the value to `false`. Envelopes already on the stream stay until they
-  expire or are consumed, and are still read.
-- **Moving to a release below `v1.1.0`.** `dcctl upgrade` records when the setting is turned on,
-  and when it is turned off records the position of the newest message of the inbound and resolved
-  streams. A move below `v1.1.0` is refused while the setting is on, while either stream still
-  holds a message from before the setting was turned off, while the record of when it was turned
-  off is missing (run `dcctl upgrade` once more at the current version to make it), and when an
-  envelope is found in a sample of the streams (the oldest retained message and the newest 256 of
-  each, which also catches a setting changed outside `dcctl`). It also refuses when it cannot
-  check, or when the target is not a release tag. A run that moves no version is never refused.
-  `--allow-envelope-downgrade` skips the refusal, with a warning: a service on the earlier release
-  sets an envelope aside as failed and the events in it are lost to that service.
+  `devicechain_eventprocessing_detect_guard_prime_seconds` and `devicechain_eventprocessing_detect_guard_prime_events_total`, and
+  `devicechain_eventprocessing_detect_guard_prime_partial_total` counts the times the stream no longer reached back that far.
+- **What it does not cover.** A repeat refreshes the time the engine remembers an event. Once the entry expires or the cache fills and drops it, a later copy can count twice in a counting or windowed rule. This can happen when an inbound consumer is recreated and starts reading from the beginning.
+- **Turning it off.** Set both switches to `false` to stop the detection engine from filtering duplicates. Envelopes already on the streams stay until they expire or are consumed, and are still read.
+- **Moving to a release below `v1.1.0`.** `dcctl upgrade` refuses release downgrades. It also checks for envelopes when moving from a release that reads them to a target below `v1.1.0` or an unknown target. It skips this check for the same tag. When you enable either switch, `dcctl` records it. When you disable both, it records the newest position on each stream. The check refuses to proceed if either switch is on, it cannot inspect the streams, or it finds an envelope in the oldest message or the newest 256 on either stream. Sampling can miss envelopes between them, including ones written outside `dcctl`. After recorded use, missing or unreadable positions or messages still at or below either position also block the move. Run `dcctl upgrade` again at the current version to record missing positions. Let both streams drain or wait for retention to expire. Check again before proceeding. `--allow-envelope-downgrade` bypasses only the envelope check and warns you. **An earlier service sets an envelope aside as failed and loses the events it contains.**
 
 ## Upgrading from an older release {#pre-declaration-recreate}
 
@@ -755,7 +714,7 @@ dcctl bootstrap local devicechain
 
 For a cluster reached with `--kube-context`, which `dcctl` never deletes, pass that `--kube-context` to `destroy`, recreate the cluster with whatever created it, and pass it to `install` and `bootstrap` as well. `dcctl upgrade` prints this recipe when it refuses.
 
-`dcctl` now keeps its local state under `~/.devicechain/instances/<instance>/`. Older releases kept it at `~/.devicechain/<instance>/`, which the new `dcctl` does not read, list or remove, so `destroy` guesses the cluster from the instance name and needs `--without-state`. Once the instance is gone, remove that old directory yourself (`rm -rf ~/.devicechain/<instance>`; it holds the infrastructure state in cleartext) and leave `~/.devicechain/escrow/` alone: the root-key escrow artifact lives there and still opens that instance's database backups ([Disaster Recovery](./disaster-recovery.md#after-destroy)).
+`dcctl` now keeps its local state under `~/.devicechain/instances/<instance>/`. Older releases kept it at `~/.devicechain/<instance>/`, which the new `dcctl` does not read, list or remove, so `destroy` guesses the cluster from the instance name and needs `--without-state`. Once the instance is gone, verify the exact path and remove that old directory yourself (`rm -rf ~/.devicechain/"<instance>"`; it holds the infrastructure state in cleartext) and leave `~/.devicechain/escrow/` alone. It holds the default escrow file, `<instance>-rootkey.escrow`. Preserve any file you chose elsewhere too. The root key still opens the instance’s database backups ([Disaster Recovery](./disaster-recovery.md#after-destroy)).
 
 :::caution Export first — recreation discards your data
 The [destroy guard](#data-durability) protects the databases from an ordinary `helm`
@@ -763,7 +722,7 @@ operation, not from a deliberate `dcctl destroy`. If the instance holds telemetr
 definitions or dashboards you care about, dump them before you start.
 :::
 
-Once you are on a release that records a declaration, ordinary in-place upgrades resume.
+Once your release records a declaration, follow the [upgrade steps](#rolling-upgrades), including the [v1.18 to v2.0 checks and pause](#v200-before-upgrade).
 
 ## Recent releases {#recent-releases}
 
