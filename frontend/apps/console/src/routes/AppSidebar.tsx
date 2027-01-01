@@ -13,6 +13,7 @@ import {
   Megaphone,
   Axis3d,
   Boxes,
+  Building,
   Building2,
   ChevronRight,
   CalendarClock,
@@ -85,6 +86,7 @@ import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client'
 import { NavUser } from '@/routes/NavUser';
 import { AREA, useAreaStatus } from '@/lib/capabilities';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { useBuildingsHere } from '@/lib/buildings-here';
 import { lazyRetry } from '@/lib/lazyRetry';
 import { LoadingState } from '@/components/ui/loading-state';
 import { readNavState, writeNavState, type NavOpenState } from '@/lib/navState';
@@ -100,8 +102,9 @@ interface NavLeaf {
   // Authority required to see this item; omit for always-visible (e.g. Home).
   requires?: string;
   // Names a gate beyond authority. 'updates' hides the item unless the update-management
-  // area is KNOWN to be deployed and the caller may read it (see useUpdateAccess).
-  gate?: 'updates';
+  // area is KNOWN to be deployed and the caller may read it (see useUpdateAccess). 'buildings'
+  // hides it unless the server said that buildings are switched on (see useBuildingsHere).
+  gate?: 'updates' | 'buildings';
   // Shown to a member limited to part of the tenant (a customer user). Everything else is
   // hidden from one, because the server refuses it to them whatever their role says. The
   // opt-in mirrors the server's: a new leaf is hidden from scoped members until someone
@@ -270,6 +273,7 @@ export const NAV: NavNode[] = [
           // by device-management under the same authority.
           { labelKey: 'geofences', href: '/geofences', icon: Pentagon, requires: 'device:read' },
           { labelKey: 'localFrames', href: '/local-frames', icon: Axis3d, requires: 'device:read' },
+          { labelKey: 'buildings', href: '/buildings', icon: Building, requires: 'device:read', gate: 'buildings' },
         ],
       },
       // Facets classify every member family (ADR-061), so they are one cross-cutting
@@ -339,7 +343,7 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
 const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
 const Favourites = lazyRetry(() => import('@/routes/favourites/Favourites'));
 
-function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, hidden?: string): boolean {
+function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, hidden?: string, buildingsVisible?: boolean): boolean {
   if (leaf.href === hidden) return false;
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
   if (leaf.href === '/outcome-intents') return outcomeAccess(claims).page;
@@ -348,18 +352,19 @@ function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boo
   // The tenant's switch for the assistant is on the same page, with a grant of its own.
   if (leaf.href === '/tenant-security' && hasAuthority(claims, ASSISTANT_POLICY)) return true;
   if (leaf.gate === 'updates' && !updatesVisible) return false;
+  if (leaf.gate === 'buildings' && !buildingsVisible) return false;
   return !leaf.requires || hasAuthority(claims, leaf.requires);
 }
 
 // Drop nav the user can't use: leaves they lack the authority for, then any sub-group and any
 // section left with nothing visible. Pages stay fail-closed server-side regardless; this just
 // avoids advertising what would only return "forbidden".
-export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, hidden?: string): NavNode[] {
+export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, hidden?: string, buildingsVisible = false): NavNode[] {
   return NAV.flatMap<NavNode>((node) => {
-    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, hidden) ? [node] : [];
+    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, hidden, buildingsVisible) ? [node] : [];
     const items = node.items.flatMap<NavItem>((item) => {
-      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, hidden) ? [item] : [];
-      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, hidden));
+      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, hidden, buildingsVisible) ? [item] : [];
+      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, hidden, buildingsVisible));
       return children.length > 0 ? [{ ...item, children }] : [];
     });
     return items.length > 0 ? [{ ...node, items }] : [];
@@ -398,12 +403,13 @@ export function useVisibleNav() {
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
+  const buildings = useBuildingsHere();
   // Agent proposals wait on the instance and the policy; everything else in the inbox only on what this person may decide.
   const decides = eligibleSources(claims, area => area === 'update-management' && !updates.present)
     .some(source => !['alarms', 'commands', 'intentProposals'].includes(source));
   // Offered unless the instance is known to run no automation. Its address works either way, for Stop.
   const automation = useAreaStatus(AREA.automation);
-  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), automation === 'absent' ? '/outcome-intents' : undefined);
+  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), automation === 'absent' ? '/outcome-intents' : undefined, buildings === 'on');
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {

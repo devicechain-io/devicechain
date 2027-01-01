@@ -139,12 +139,15 @@ retira de nuevas asignaciones; su registro y su contenido se conservan.
 asignación se rechaza (`UNVERIFIED_ARTIFACT_REFUSED`) salvo que el artefacto esté [firmado](#signers) por un
 firmante activo o `allowUnverifiedArtifacts` esté activado. Un
 [dispositivo deshabilitado](../guides/device-credentials.md#disabling-a-device) se rechaza con
-`DEVICE_DISABLED`; mientras un dispositivo está deshabilitado, sus informes de actualización y
-solicitudes de descarga se descartan y un enlace de descarga que ya tenía deja de funcionar, hasta
-que se vuelve a habilitar, momento en que se le vuelve a ofrecer su asignación actual. Deshabilitar no cancela una actualización en curso: los
-[plazos](#deadlines) siguen corriendo y pueden pasarla a `TIMED_OUT` o `UNKNOWN`; si el dispositivo
-se vuelve a habilitar antes de que venza el plazo de la fase, su siguiente informe continúa la
-actualización y un enlace de descarga que ya tenía vuelve a funcionar. Un dispositivo trabaja hacia
+`DEVICE_DISABLED`. El servicio comprueba el estado actual del dispositivo antes de emitir un enlace
+y en cada descarga, incluso con un enlace anterior. Mientras el dispositivo está deshabilitado, sus
+informes de actualización se descartan y las descargas se rechazan. Los informes de actualización y la sincronización
+pueden tardar hasta cinco segundos en reflejar un cambio de estado. Deshabilitar un dispositivo no
+cancela una actualización en curso. Los [plazos](#deadlines) siguen corriendo y pueden pasarla a
+`TIMED_OUT` o `UNKNOWN`. Si vuelves a habilitar el dispositivo antes de que venza el plazo de la fase,
+puede reanudar su asignación actual y reutilizar un enlace que siga vigente.
+Al volver a habilitarlo, la plataforma le ofrece de nuevo su asignación actual. Un dispositivo trabaja hacia
+**un objetivo por componente**:
 **un objetivo por componente**:
 
 - asignar mientras la actualización anterior del componente sigue en curso se rechaza hasta que esa

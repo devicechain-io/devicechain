@@ -79,12 +79,12 @@ If the device has not been born on the session yet (the node is offline, or the 
 | Status | Meaning |
 | --- | --- |
 | `SENT` | Published; waiting for the node to report the value. Lasts up to the confirm window |
-| `SUCCESSFUL`, reported | The node reported the metric at the requested value after the command was published. The result records the metric, the value, when it was reported and in which message |
+| `SUCCESSFUL`, reported | The node reported the metric at the requested value. The result records the metric, the value, when it was reported and in which message |
 | `SUCCESSFUL`, already at the value | The node had already reported that value, and reported nothing different within the window. The platform did not see the node act on this command |
 | `TIMEOUT` | Nothing confirmed it within the window (2 minutes by default). **This is not a failure**: the node may have ignored or rejected the command, the broker may have dropped it, or the node obeyed and has not reported yet |
 | `FAILED`, not delivered | Refused before anything was sent: commands not enabled for that source, an invalid value, a metric that is not allowed, an expired command, or the breaker below. The stored response carries a [reason code](#command-refusals) saying which |
 
-Two cautions follow from that. *Confirmed* means the metric **reached** the value, not that this request caused it: Sparkplug does not authenticate who published, so anyone who can publish to the node's topic on your broker can make a metric read any value, and the broker's publish ACLs are what stand behind the evidence. And a metric a node reports only on change may leave a command at `TIMEOUT` even though it worked. A report older than the command, and a report flagged historical, never count as confirmation.
+Two cautions follow from that. *Confirmed* means the metric **reached** the value, not that this request caused it: Sparkplug does not authenticate who published, so anyone who can publish to the node's topic on your broker can make a metric read any value, and the broker's publish ACLs are what stand behind the evidence. And a metric a node reports only on change may leave a command at `TIMEOUT` even though it worked. Reports flagged historical never count. To allow for clock skew, a matching metric can have a timestamp up to 30 seconds before publication by default (`clockSkewSeconds`). A report older than that allowance does not count.
 
 A newer write to the same metric on the same device ends the older one that is still waiting, as `TIMEOUT` with the reason *superseded*. A rebirth is confirmed by the node's next birth, and a reboot by a birth with a new birth sequence number, within its own, longer window.
 

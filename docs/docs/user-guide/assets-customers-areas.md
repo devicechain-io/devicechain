@@ -162,8 +162,8 @@ one is refused.
 
 Two things to know:
 
-- Leaving the field empty **withdraws** the contract. That is not the same as an empty list `[]`,
-  which declares that assets of this type carry nothing.
+- Leaving the field empty **clears the draft contract**. You can't publish a blank field. To declare that
+  assets of this type carry no properties, save and publish `[]`.
 - Saving changes only the draft. Assets are checked against the **published** version until you
   publish again.
 

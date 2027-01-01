@@ -15,12 +15,12 @@ import (
 // The expected values below are LITERALS, never read from the constants the board is
 // built from: a comparison to the constant that produced a value cannot fail.
 
-// sitepulseBoard decodes the scenario's one dashboard, failing loudly when there is
+// sitepulseBoard decodes the scenario's site dashboard, failing loudly when there is
 // none so every test below fails by VALUE on a tree without the board.
 func sitepulseBoard(t *testing.T, m SimManifest) dashboardDefinition {
 	t.Helper()
-	if len(m.Dashboards) != 1 {
-		t.Fatalf("sitepulse declares %d dashboards, want exactly 1 (sp-dashboard)", len(m.Dashboards))
+	if len(m.Dashboards) != 2 {
+		t.Fatalf("sitepulse declares %d dashboards, want 2 (sp-dashboard, sp-haul-truck)", len(m.Dashboards))
 	}
 	var def dashboardDefinition
 	if err := json.Unmarshal([]byte(m.Dashboards[0].Definition), &def); err != nil {
@@ -423,6 +423,41 @@ func TestSitepulseBoardCarriesNoCommandWidgetYet(t *testing.T) {
 	if got := widgetsOfType(def, commandWidgetType); len(got) != 0 {
 		t.Errorf("the board carries %d command widgets; dispatch is a later slice", len(got))
 	}
+}
+
+func TestSitepulseTripFollowsOneHaulTruck(t *testing.T) {
+	var def dashboardDefinition
+	if err := json.Unmarshal([]byte(sitepulseManifest(t).Dashboards[1].Definition), &def); err != nil {
+		t.Fatal(err)
+	}
+	checkDemoGrid(t, def)
+	trip := widgetByID(t, def, "sp-trip")
+	ds := trip.Datasource
+	if trip.Type != "map" || trip.Options["tripPlayback"] != true || ds == nil ||
+		ds.Kind != "slot" || ds.Location == nil || ds.Location.Series != "latest" || len(ds.Measurements) != 0 {
+		t.Fatalf("trip needs a location map with playback: %+v", trip)
+	}
+	slot := def.Slots[ds.Slot]
+	if slot.Type != "device" || slot.DefaultBinding == nil || slot.DefaultBinding.Kind != "device" {
+		t.Fatalf("trip needs a device slot, got %s: %+v", ds.Slot, slot)
+	}
+	p := newPlane(t)
+	for _, u := range p.units {
+		if u.device.Token != slot.DefaultBinding.DeviceToken {
+			continue
+		}
+		if u.device.DeviceTypeToken != SitepulseHaulerTypeToken || u.track == nil {
+			t.Fatalf("%s has no haul road", u.device.Token)
+		}
+		start := readingsAt(p)[u.device.ExternalId].fix
+		p.advanceTo(60)
+		next := readingsAt(p)[u.device.ExternalId].fix
+		if start == nil || next == nil || (start.Latitude == next.Latitude && start.Longitude == next.Longitude) {
+			t.Fatalf("%s did not move in a minute", u.device.Token)
+		}
+		return
+	}
+	t.Fatalf("truck %q is missing from the fleet", slot.DefaultBinding.DeviceToken)
 }
 
 func TestSitepulseBoardTracksTheResizedFleet(t *testing.T) {

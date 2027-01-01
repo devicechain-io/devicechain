@@ -20,10 +20,10 @@ Import is **create-only** and **safe to run again**. The device token is the key
 3. Choose a CSV file, or paste the rows. The file needs a header row.
 4. Check the column mapping. Columns whose header matches a field are mapped for you, including the headers the console's own **Export CSV** writes, so an exported list can be imported as it is. Choose a device type for the whole file if the file has no type column.
 5. Choose **Check the file**. This is a dry run: the server decides every row exactly as the real import will and writes nothing. The results list each row's outcome and can be filtered by outcome.
-6. Choose **Import N devices** (N is the number of rows the check found would be created). The rows are sent in batches of 1000, one after another, with progress; **Stop after this batch** ends the run cleanly between batches.
+6. Choose **Import N devices** (N is the number of rows the check found would be created). The console shows progress as it sends batches of up to 1000 rows. If the batch reaches 3 MiB first, the console starts a new one. **Stop after this batch** ends the run cleanly between batches.
 7. When it finishes, download the **results** (every row's outcome) or the **failed rows**, fix them, and import that file. Devices that were already created report `EXISTS` and are left alone.
 
-A file may hold up to 10,000 rows and 5 MiB. A larger file is refused before it is read; split it and import the parts.
+A file may hold up to 10,000 data rows and 5 MiB. The console checks the size before reading the file and counts rows as it reads. If you exceed either limit, split the file and import the parts.
 
 ### Reading the file {#reading-the-file}
 
@@ -37,7 +37,7 @@ A file may hold up to 10,000 rows and 5 MiB. A larger file is refused before it 
 
 | Column | Required | Meaning |
 | --- | --- | --- |
-| `token` | Yes | The device's token: letters, digits, hyphens and underscores, starting with a letter or digit, up to 128 characters. It is the key a re-run matches on. It may be left empty only on a row that gives an `externalId` and a `provisioningProfileToken` naming a certificate profile: the server then derives the token from the external id. |
+| `token` | Conditional | Start the device token with a letter or digit. Use letters, digits, hyphens and underscores. The limit is 128 characters in **None** mode or 117 in **Factory credentials** mode. It is the key a re-run matches on. It may be left empty only on a row that gives an `externalId` and a `provisioningProfileToken` naming a certificate profile: the server then derives the token from the external id. |
 | `deviceTypeToken` | Yes, per row or for the whole file | The token of an existing device type. An unknown type makes the row `INVALID`. |
 | `externalId` | No | Your business identifier, up to 256 characters, unique in the tenant. It is checked for conflicts and is never the key. |
 | `name` | No | Up to 128 characters. |
@@ -59,13 +59,13 @@ Devices are always created **enabled**; there is no column for disabling a devic
 
 There is no mode that generates credentials and hands you a file of secrets. DeviceChain does not author a secret-bearing file.
 
-Credential columns are refused outside factory-credentials mode, so a secret cannot ride along in a file by accident.
+In **None** mode, the console skips credential columns. If you send credential values directly to the API in this mode, it marks the row `INVALID`.
 
-A pre-provisioned mode, for fleets that provision themselves, arrives with self-service provisioning.
+For devices that register themselves, choose **None** and set `provisioningProfileToken` to earmark each device for its profile.
 
 ### How secrets are handled {#secrets}
 
-`credentialValue` is **write-only**. It is stored only as a keyed digest, exactly as when you register a credential on its own, and it appears in no outcome, no message, no log line and no results file. The **failed rows** file never contains a secret column, so a corrected file needs its secrets added back from your own source. In the console the secrets are held in the page only while the import runs and are cleared when it ends. The file itself remains your responsibility.
+`credentialValue` is **write-only**. It is stored only as a keyed digest, exactly as when you register a credential on its own, and it appears in no outcome, no message, no log line and no results file. The **failed rows** file contains neither passwords nor access tokens, so add them back from your own source before you import it again. In the console the secrets are held in the page only while the import runs and are cleared when it ends. The file itself remains your responsibility.
 
 On a re-run, a row whose device and credential id already exist is `EXISTS`; the secret is **not compared**, so a changed password in a re-run changes nothing. To rotate a password, use the credential's own update.
 
@@ -76,10 +76,10 @@ On a re-run, a row whose device and credential id already exist is `EXISTS`; the
 | `CREATED` | The device (and its credential) was created. In a dry run: would be. |
 | `EXISTS` | The device already exists exactly as the row describes it. A success; nothing was written. |
 | `CONFLICT` | The token exists with different `deviceTypeToken`, `externalId`, `name`, `description` or `metadata`; or the external id or credential id belongs to another device; or the device exists without the credential the row names. Nothing was written. |
-| `INVALID` | The row is malformed or names something that does not exist: a bad token, an unknown device type, a value over its limit, invalid JSON, a repeated token, external id or credential id elsewhere in the same file, or a credential problem. |
-| `REFUSED` | The row is well-formed and a rule refused it: a credential type that is not supported. |
+| `INVALID` | The row is malformed or names something that does not exist: a bad token, an unknown device type, a value over its limit, invalid JSON, a repeated token, external id or credential id earlier in the same batch, or a credential problem such as an unsupported type. |
+| `REFUSED` | A rule blocks creation, for example while the device token is in quarantine. |
 
-Every outcome other than `CREATED` and `EXISTS` carries a `code` and a `message` that name the field. A message never contains a credential secret; it may repeat a token you supplied, such as a device type token. An import never adds a credential to a device that already exists; use the credential's own create for that.
+Every outcome other than `CREATED` and `EXISTS` carries a `code` and a `message` that explain the problem. A message never contains a credential secret; it may repeat a token you supplied, such as a device type token. An import never adds a credential to a device that already exists; use the credential's own create for that.
 
 ## Over GraphQL {#graphql}
 

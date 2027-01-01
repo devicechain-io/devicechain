@@ -43,7 +43,7 @@ export const COMPARE_STRINGS: ByLanguage<CompareStrings> = {
   },
   es: {
     capped: (shown, total) =>
-      `Mostrando ${shown} de ${total} dispositivos (los primeros ${shown}); aumente Máximo de líneas, hasta 12, para ver más.`,
+      `Mostrando ${shown} de ${total} dispositivos (los primeros ${shown}); aumenta Máximo de líneas, hasta 12, para ver más.`,
     cappedPage: (shown, read, total) =>
       `Mostrando ${shown} de ${total} dispositivos: el grupo es mayor que los ${read} dispositivos leídos, y se dibujan los primeros ${shown}.`,
     bucketed: (bucket) => `prom. por ${bucket}`,

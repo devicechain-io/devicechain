@@ -172,3 +172,40 @@ func (e *shareEnv) issueStates(t *testing.T) (*DashboardShareLink, string) {
 	require.NoError(t, err)
 	return link, cred
 }
+
+// A building is read for the viewer, and a public link has no viewer. A board that holds one, at the root
+// or in a detail view that can be opened, gives no link at all: not one with the building in it, and not
+// one with the building quietly left out. A detail view nothing opens is not part of the link.
+func TestShareLinkRefusesABoardWithABuilding(t *testing.T) {
+	const reason = `widget "house" is a building, which shows the rooms a signed-in viewer may see and so cannot be shown on a public link`
+	const house = `{"id": "house", "type": "building", "layout": {"base": {"mode": "grid", "col": 0, "row": 1, "cols": 4, "rows": 2}}, "options": {"title": "Building", "buildingToken": "juniper-house"}}`
+	env := newShareEnv(t)
+	for name, tc := range map[string]struct {
+		before string
+		allow  bool
+	}{
+		"at-the-root": {before: `{
+    "id": "overview"`},
+		"in-a-detail-view": {before: `{
+      "id": "detail-card"`},
+		"in-a-view-nobody-opens": {before: `{"id": "private-map"`, allow: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, 1, strings.Count(shareStateDefinition, tc.before))
+			env.publish(t, "tenant-a", name, strings.Replace(shareStateDefinition, tc.before, house+", "+tc.before, 1), "acme")
+			link, credential, err := env.api.CreateDashboardShareLink(env.admin("tenant-a"), name, "acme", 1, nil)
+			if tc.allow {
+				require.NoError(t, err)
+				require.NotContains(t, string(link.Payload), "house")
+				return
+			}
+			require.EqualError(t, err, "this version cannot be published as a public link: "+reason)
+			require.Nil(t, link)
+			require.Empty(t, credential)
+			var stored int64
+			ctx := core.WithTenant(context.Background(), "tenant-a")
+			require.NoError(t, env.db.WithContext(ctx).Model(&DashboardShareLink{}).Where("dashboard_token = ?", name).Count(&stored).Error)
+			require.Zero(t, stored)
+		})
+	}
+}

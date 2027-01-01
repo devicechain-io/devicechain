@@ -56,7 +56,7 @@ The centre and zoom apply only when a map has **nothing of its own to fit to**. 
 
 Saving refuses any value that breaks these rules, because each one would otherwise fail silently later.
 
-**These rules apply at the tenant and instance tiers only.** A per-surface override (a map widget's tile URL, or the geofence editor's personal field) is held in your browser and never reaches the server. Nothing checks it beyond the credit-line rule above. A URL that is `http://`, that carries a Leaflet-style `{s}`, or that points at a style JSON is accepted there and handed straight to the renderer. The renderer then draws blank tiles with no message and no fallback. If a personal override shows an empty map, walk the rules below as a checklist.
+**These rules apply at the tenant and instance tiers only.** The geofence editor keeps your personal override in your browser. When you save a dashboard, the server stores each map widget's override with it. If an override leaves the map blank, check the URL against the rules below.
 
 - **`https` only.** A console served over HTTPS blocks tiles fetched over HTTP as mixed content, so an `http://` source would be stored but never render. If you run an internal tile server on plain HTTP, put it behind TLS.
 - **It must be a template.** The URL needs `{z}`, `{x}` and `{y}`, or `{bbox-epsg-3857}`, or `{quadkey}`. Without a placeholder, every tile on the map requests the same image. That is the shape of the two common paste errors: a single tile's URL, and a style JSON URL.

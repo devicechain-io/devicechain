@@ -49,11 +49,10 @@ recargas la página, o abres `/dash/` en otra pestaña, tendrás que iniciar ses
 
 ## Cargar un panel
 
-Después de iniciar sesión, **Cargar un panel** lista **Tus paneles**: los paneles publicados que
-puedes abrir. Elige uno para abrirlo. Si tu acceso está limitado a algunos de los clientes del
-inquilino o a grupos de dispositivos, la lista contiene los paneles publicados compartidos con esos
-clientes o grupos; si no, contiene todos los paneles publicados del inquilino. La lista muestra los 200 primeros, y lo indica cuando
-hay más.
+Después de iniciar sesión, elige un panel publicado en **Tus paneles**, dentro de **Cargar un panel**.
+Si tu acceso se limita a clientes o grupos de dispositivos, solo ves los paneles compartidos con ellos.
+El visor muestra los paneles publicados entre los primeros 200 a los que tienes acceso.
+Si te avisa de que hay más, ese recuento incluye los paneles que aún no se han publicado.
 
 Debajo de la lista, también puedes abrir un panel por su **ID del panel**, que puedes copiar de su
 página en la consola: escríbelo y elige **Cargar publicado**. El visor obtiene la versión que se
@@ -82,7 +81,7 @@ datos. El indicador de conexión muestra **En vivo** mientras la conexión en vi
 activa; un dispositivo que simplemente no envía datos no lo cambia. Si se corta la conexión muestra
 **Reconectando**, y **Sin conexión** cuando lleva 20 segundos caída, o de inmediato si el propio
 navegador se queda sin conexión; los widgets se reanudan solos cuando vuelve. El visor no puede cambiar el panel, pero las acciones de los widgets siguen funcionando para
-quien tiene permiso para usarlas. Quien tenga un rol con `alarm:write` puede reconocer y borrar
+quien tiene permiso para usarlas. Quien tenga un rol con `alarm:write` puede reconocer y resolver
 alarmas desde el panel, y quien tenga `command:write` puede enviar comandos a dispositivos reales. El
 servidor comprueba esos permisos en cada acción. Consulta
 [Acciones y permisos](../concepts/dashboards.md#acciones-y-permisos).
@@ -182,7 +181,7 @@ aplicando.
 Un par `from` y `to` que no se puede usar (solo uno de los dos, sin zona, el inicio no anterior al
 fin, un intervalo fuera del rango de un minuto a 31 días o un fin en el futuro) se ignora, y una
 nota bajo los controles del intervalo de tiempo indica los valores y el motivo, así que el panel
-nunca muestra algo distinto en silencio. El panel se abre en vivo.
+nunca muestra algo distinto en silencio. El panel se abre en vivo salvo que también indiques `paused=1`.
 
 En modo quiosco el panel ocupa toda la página. El indicador de conexión está en la esquina superior
 izquierda. Con los controles del quiosco visibles, puedes **Descargar datos del panel** y, en los paneles
@@ -215,7 +214,7 @@ siguiente**; `chrome=0` oculta la franja y conserva la barra.
 
 - El siguiente panel se lee en los últimos diez segundos del actual, de modo que el cambio es a un
   panel ya cargado. La versión en vivo de cada panel se vuelve a leer en cada pasada: un panel que
-  publique aparece la próxima vez que la lista llegue a él.
+  publiques aparece la próxima vez que la lista llegue a él.
 - Usar el panel pausa la rotación. Un clic, una pulsación de tecla, un desplazamiento o un toque
   detienen la lista, para que nadie sea apartado de un widget que está leyendo, y se reanuda tras 30
   segundos sin ninguno de ellos. **Pausar la rotación** la mantiene detenida hasta que elijas

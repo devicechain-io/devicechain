@@ -105,15 +105,16 @@ dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fl
   --console-ca /private/console-ca.crt
 ```
 
-Sign-in pauses while dcctl closes both routes, migrates identity then Fleet as
-their respective owners and verifies the migration records and runtime grants.
-It waits for the private workloads and checks every endpoint before publishing
-the issuer and then the console. The observer keeps running. Inventory may lag.
-Managed instances are unchanged.
+Sign-in pauses while dcctl closes both routes and verifies the migration records
+and runtime grants for identity and Fleet. It waits for the private workloads and
+checks every endpoint before publishing the issuer and then the console.
+The observer keeps running. Inventory may lag. Managed instances are unchanged.
 
 Use the same release to reconcile. A forward patch or move to the next minor
-requires a pair qualified by the target release. v2.1.0 accepts v2.0.0. v2.0.0 has
-no earlier eligible source. Unknown builds, downgrades and skipped minors are refused before writes.
+requires a pair qualified by the target release. **v2.2.0 accepts upgrades only from v2.1.0.**
+Both databases must already have exactly the v2.1.0 migrations and grants.
+This upgrade adds no migrations. If you run v2.0.0, upgrade to v2.1.0 first with
+that release’s dcctl. Unknown builds, downgrades and skipped minors are refused before writes.
 Exit 0 reports completion after Gateway HTTPS checks. After an interruption or
 exit 1, check the receipt and routes. Retry with the **same request ID and inputs**.
 If a route UID is uncertain, block traffic externally and verify ownership in
@@ -161,7 +162,7 @@ error code on the sign-in page to check the client ID and redirect URI.
 
 After an upgrade, use only the new dcctl for the provider console.
 
-Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
+If you installed the provider with dcctl, use the dcctl release that matches the provider's currently installed version. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

@@ -79,7 +79,8 @@ On the map, you can:
 - Alt-click a corner to remove it, or
 - click the small handle in the middle of an edge to add a corner there.
 
-Click **Save changes** to apply your edits. **Delete** at the top right removes the fence after you
+Click **Save changes** to apply your edits. If any area uses this fence as its boundary, unlink it
+from each area before deleting it. **Delete** at the top right removes the fence after you
 confirm. A deletion cannot be undone. A rule that still names the deleted fence's ID can no
 longer evaluate it and reports evaluation errors; see
 [unknown or missing fences](/concepts/geofencing#unknown-fence).

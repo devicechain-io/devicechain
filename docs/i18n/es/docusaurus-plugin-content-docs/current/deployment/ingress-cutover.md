@@ -159,10 +159,10 @@ mover el DNS de cada uno.
 
 ## La compuerta del certificado {#ingress-cutover-cert-gate}
 
-Un Gateway sin certificado responde `https` con el certificado por defecto del controlador, así que el paso comprueba el certificado del Gateway en cuatro momentos. Las comprobaciones se aplican cuando la instancia termina TLS y el clúster tiene cert-manager; `--no-tls` las omite. Un Gateway cuyo Secret aportas tú (no lleva anotación de emisor de cert-manager ni `kubernetes.io/tls-acme: "true"`) no tiene nada que esperar y las supera.
+Un Gateway sin certificado puede responder a `https` con el certificado predeterminado del controlador. Con `--no-tls` no hay ningún certificado HTTPS que comprobar. Si aportas el Secret del Gateway (sin anotación de emisor de cert-manager ni `kubernetes.io/tls-acme: "true"`), `--drop-legacy-ingress` omite la espera del Certificate. Aun así, comprueba que el Secret exista y que `tls.crt` y `tls.key` tengan contenido.
 
 - **Durante la ventana,** `dcctl upgrade` espera 30 segundos al certificado y después **avisa y continúa**. Los objetos Ingress siguen sirviendo el host, y muchos emisores solo pueden emitir el certificado del Gateway cuando el DNS apunta a Traefik.
-- **`dcctl upgrade --drop-legacy-ingress`** se niega, antes de generar o cambiar nada, salvo que el Certificate de cert-manager del Gateway esté `Ready` y lo controle el Gateway. También se niega cuando la instancia aún no tiene Gateway. Mueve antes el DNS para que se pueda emitir el certificado, comprueba `kubectl -n dci-<instance> get certificate` y ejecuta de nuevo el comando.
+- **`dcctl upgrade --drop-legacy-ingress`** se detiene antes de generar o cambiar nada si falta el Gateway. Si cert-manager gestiona el certificado, el Gateway debe controlar el Certificate y este debe estar `Ready`. Mueve antes el DNS para que se pueda emitir el certificado, comprueba `kubectl -n dci-<instance> get certificate` y ejecuta de nuevo el comando.
 - **`dcctl install --remove-legacy-ingress`** comprueba el Gateway de cada instancia del clúster y nombra las que no tienen el certificado `Ready`. Quitar `ingress-nginx` no cambia cómo se sirven esas instancias; la comprobación evita que un certificado roto del Gateway pase inadvertido hasta que nada más sirva el host.
 - **Una actualización que deja una instancia solo en el Gateway** espera hasta cinco minutos y falla indicando el motivo. Los servicios ya están en marcha cuando falla.
 

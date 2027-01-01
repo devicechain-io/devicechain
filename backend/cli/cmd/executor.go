@@ -87,9 +87,9 @@ Then retry.`,
 		Use: "releases", Short: "Manage the releases the executor may deploy (Preview)", Long: executorPreviewHelp, Args: cobra.NoArgs,
 	}
 	allow := &cobra.Command{
-		Use: "allow", Short: "Approve this dcctl's release for Bootstrap and Upgrade (Preview)",
+		Use: "allow", Short: "Approve this dcctl's release for Upgrade and AreaChange (Preview)",
 		Long: executorPreviewHelp + "\n\nApproves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
-			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
+			"The executor requires an approved release for Upgrade and AreaChange. In this Preview it cannot run Bootstrap, even with approval. To approve another release, run that release's dcctl. " +
 			"An approval cannot be edited or removed; unenroll and enroll again to start over.",
 		Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {

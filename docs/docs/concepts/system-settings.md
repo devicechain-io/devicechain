@@ -98,8 +98,10 @@ one does not affect entities that already exist.
 ## Default language {#locale-default}
 
 `locale.default` decides the language the console opens in, for people who have not picked one for
-themselves. Its value is a [BCP-47](https://www.rfc-editor.org/info/bcp47) language tag in a JSON
-string (`"en"`, `"es"`, `"de"`, `"zh-CN"`), or `null`, which is what it ships as.
+themselves. It accepts a subset of [BCP-47](https://www.rfc-editor.org/info/bcp47) tags.
+Use a JSON string with a two- or three-letter language code, optionally followed by a four-letter
+script code, a region (two letters or three digits), or both in that order. Separate the parts with hyphens
+(`"en"`, `"zh-Hans-CN"`, `"es-419"`). The default is `null`.
 
 `null` is not "unset". It means *no instance-wide default: let each viewer's browser decide*. That
 is why the shipped console still follows a Spanish browser out of the box. Setting a tag here
@@ -123,7 +125,7 @@ usual reason a change here "does not work".
 
 The tag is checked for shape, not for whether this build ships that language:
 
-- An unknown but well-formed tag is stored, and has no effect until its catalog exists. The console
+- An unknown tag in this format is stored, and has no effect until its catalog exists. The console
   warns you when you type one.
 - A tag must be stored in canonical form (`es-MX`, not `es-mx`).
 - A blank string is refused. Use `null` instead.

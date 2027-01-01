@@ -325,6 +325,25 @@ describe('the deep link', () => {
     expect(field.value).toBe('missing');
   });
 
+  it('loads the linked board with the session that single sign-on handed over', async () => {
+    const accessToken = jwt(3600);
+    window.sessionStorage.setItem(HANDOFF, JSON.stringify({ accessToken, refreshToken: jwt(86400) }));
+    landOn('?dashboard=wall');
+    serve();
+    // What a request made at this moment would send. The load starts on mount.
+    const sent: (string | null | undefined)[] = [];
+    h.load.mockImplementation(async () => {
+      sent.push(await h.getter?.());
+      return board;
+    });
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sent).toEqual([accessToken]);
+    expect(screen.getByTestId('board')).toBeTruthy();
+  });
+
   it('survives a single sign-on round trip: the query is put back where the return page leaves', async () => {
     const realLocation = window.location;
     const replace = vi.fn();

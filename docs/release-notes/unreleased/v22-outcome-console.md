@@ -4,27 +4,24 @@ section: whats-new
 
 ## en
 
-- **Outcome intents in the Console (Preview).** A device profile has a new tab, **Outcome limits**. It declares how far, how often and how slowly the platform may adjust one setting to keep one reading in a range. Saving changes the draft only, and declaring limits allows nothing to act. Where the Preview is switched off, a save is refused and the tab says why; the stored limits stay readable.
-- A new page, **Operate > Outcome intents**, lists the published outcome intents, where each one stands and how far its trial is. It offers Stop for everything that is started, also while the Preview is off.
-- Each outcome intent has a page of its own with its exact limits, what the trial decided and why, its versions, and what it ran on the device. It can be retired there.
-- Creating an outcome intent asks for a device and the wanted range. The rest comes from the limits on its device profile, and the result of the check is shown before anything is published. Before you start, you need a published device profile with outcome limits, a published group whose only member is that device, and a current configuration of the device that holds the setting.
-- Reviews of outcome intents wait in the approvals inbox, with the trial exactly as it was when the review was asked for. A bulk change made by an intent says so and cannot be started or resumed by hand.
-- The page of an outcome intent says what its trial still lacks, and asks for the review. Trials and reviews work in this release; starting an outcome intent is not available yet.
+- **In the v2.2 Console you can write, try out and review outcome intents (Preview), but none can control equipment yet.**
+- Use **Outcome limits** on the device profile to set the range, step size and wait times for the trial. Saving updates only the draft. Declaring limits grants no permission to change the device. With the Preview off, you can still read saved limits. If you try to save, the tab explains why you can't.
+- **Operate > Outcome intents** lists published intents, their status and trial progress. To create one, choose a device and a target range. You need a published profile with outcome limits, a published group containing only that device and a current device configuration with the setting. The Console fills in the rule from the profile and shows the check result before you publish.
+- Open an intent to see its limits, versions, trial decisions and reasons. The page shows what the trial still needs. You can request a review there or retire the intent.
+- The approvals inbox shows the trial as it stood when you requested review. If withdrawal returns `WITHDRAWAL_UNCONFIRMED`, automation has withdrawn the review. Repeat the withdrawal to get confirmation from device-management.
 
 ## es
 
-- **Intenciones de resultado en la Consola (vista previa).** El perfil de dispositivo tiene una pestaña nueva, **Límites de resultado**. Declara hasta dónde, con qué frecuencia y con qué lentitud puede la plataforma ajustar un parámetro para mantener una lectura en un rango. Guardar solo cambia el borrador, y declarar límites no permite actuar. Donde la vista previa está desactivada, se rechaza el guardado y la pestaña explica por qué; los límites guardados se pueden seguir leyendo.
-- Una página nueva, **Operar > Intenciones**, muestra las intenciones de resultado publicadas, en qué punto está cada una y cuánto lleva su prueba. Ofrece Detener para todo lo que está iniciado, también con la vista previa desactivada.
-- Cada intención de resultado tiene su propia página con sus límites exactos, lo que decidió la prueba y por qué, sus versiones y lo que ejecutó en el dispositivo. Desde ella se puede retirar.
-- Para crear una intención de resultado se piden un dispositivo y el rango deseado. Lo demás viene de los límites de su perfil de dispositivo, y el resultado de la comprobación se muestra antes de publicar nada. Antes de empezar necesitas un perfil de dispositivo publicado con límites de resultado, un grupo publicado cuyo único miembro sea ese dispositivo y una configuración actual del dispositivo que contenga el ajuste.
-- Las revisiones de intenciones de resultado esperan en la bandeja de aprobaciones, con la prueba exactamente como estaba al pedir la revisión. Un cambio masivo hecho por una intención lo indica y no se puede iniciar ni reanudar a mano.
-- La página de una intención de resultado indica qué le falta a su prueba, y pide la revisión. En esta versión funcionan las pruebas y las revisiones; iniciar una intención de resultado aún no está disponible.
+- **En la Consola de v2.2 puedes escribir, probar y revisar intenciones de resultado (vista previa), pero ninguna puede controlar equipos todavía.**
+- En la pestaña **Límites de resultado** del perfil de dispositivo defines el rango, el tamaño del paso y los tiempos de espera de la prueba. Al guardar solo cambias el borrador. Esto no da permiso para cambiar el dispositivo. Con la vista previa desactivada puedes leer los límites guardados. Si intentas guardar, la pestaña explica por qué no puedes hacerlo.
+- **Operar > Intenciones** muestra las intenciones publicadas, su estado y el progreso de cada prueba. Para crear una, elige un dispositivo y un rango objetivo. Necesitas un perfil publicado con límites de resultado, un grupo publicado que solo contenga ese dispositivo y una configuración actual del dispositivo que incluya el ajuste. La Consola completa la regla con los límites del perfil y muestra el resultado de la comprobación antes de que publiques.
+- Abre una intención para ver sus límites, sus versiones, las decisiones de la prueba y sus motivos. La página indica qué le falta a la prueba. Desde ahí puedes pedir una revisión o retirar la intención.
+- La bandeja de aprobaciones muestra la prueba tal como estaba cuando pediste la revisión. Si al retirarla recibes `WITHDRAWAL_UNCONFIRMED`, automation ya ha retirado la revisión. Repite la retirada para obtener la confirmación de device-management.
 
 ## zh-CN
 
-- **控制台中的结果意图（预览版）。** 设备配置文件新增 **结果意图限制** 选项卡，用于声明平台为使一项读数保持在范围内，可以对一项设置进行多大、多频繁、多缓慢的调整。保存只会更改草稿，声明限制并不允许执行任何操作。在预览功能已关闭的实例上，保存会被拒绝，选项卡会说明原因；已保存的限制仍可查看。
-- 新页面 **运维 > 结果意图** 列出已发布的结果意图、各自所处的阶段以及试运行进度，并可停止所有已启动的结果意图，预览功能关闭时也可以停止。
-- 每个结果意图都有自己的页面，显示其确切限制、试运行的决定及原因、各个版本以及在设备上的运行记录，并可在该页面停用。
-- 创建结果意图时只需选择设备和期望范围，其余内容来自其设备配置文件中的限制，发布之前会先显示检查结果。开始之前，你需要：一个带有结果意图限制的已发布设备配置文件、一个仅包含该设备的已发布分组，以及该设备包含这项设置的当前配置。
-- 结果意图的审阅请求显示在审批收件箱中，并附上申请审阅时的试运行记录。由意图产生的批量变更会注明来源，无法手动启动或恢复。
-- 结果意图的页面会说明试运行还缺少什么，并可申请审阅。此版本支持试运行和审阅，尚不支持启动结果意图。
+- **在 v2.2 控制台中，你可以编写、试运行和审核结果意图（预览版），但这些意图还不能控制设备。**
+- 在设备配置文件的 **结果意图限制** 选项卡中，你可以设置试运行的范围、步长和等待时间。保存只会更新草稿，不会授予更改设备的权限。关闭预览功能后，你仍可查看已保存的限制。如果你尝试保存，选项卡会说明无法保存的原因。
+- **运维 > 结果意图** 列出已发布的意图、各自的状态和试运行进度。创建时，请选择一台设备和目标范围。你需要已发布且带有结果意图限制的设备配置文件、仅包含该设备的已发布分组，以及包含该设置的设备当前配置。控制台会根据配置文件中的限制补全规则，并在发布前显示检查结果。
+- 打开意图即可查看限制、各个版本、试运行的决定及原因。页面会提示试运行还缺少什么。你可以在这里申请审核或停用意图。
+- 审批收件箱会显示你申请审核时保存的试运行记录。如果撤回审核时返回 `WITHDRAWAL_UNCONFIRMED`，说明 automation 已撤回审核。请再次撤回，以获得 device-management 的确认。

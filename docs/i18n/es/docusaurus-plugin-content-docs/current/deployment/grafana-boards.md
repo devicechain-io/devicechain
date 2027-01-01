@@ -24,9 +24,9 @@ Las imágenes de esta página se tomaron en una instancia local de un solo nodo 
 
 [Abra Grafana](./observability.md#acceder-a-grafana) y busca la carpeta
 `devicechain-<instancia>`. Cada instancia tiene su propia carpeta y su propia copia de cada panel,
-con el título `DeviceChain — <nombre> [<instancia>]`. Un panel solo lee los datos de su propia
-instancia: no hay selector de instancia, y los paneles de una instancia no pueden mostrar los de
-otra.
+con el título `DeviceChain — <nombre> [<instancia>]`. No hay selector de instancia.
+El panel Persistence and state
+muestra la base de datos relacional compartida del clúster junto al almacén de eventos de tu instancia.
 
 Todos los paneles tienen en la parte superior un menú **DeviceChain boards** que lista los paneles
 de esta instancia, y el resumen termina con una fila de enlaces a los paneles por etapa. Lo único
@@ -322,8 +322,9 @@ opcionales: en una instancia que no ejecuta uno de ellos, su grupo sigue en el p
 Los cuatro paneles de retraso usan la [alternativa del broker](#backlog-panels).
 
 Alertas que lo respaldan: `ConnectorDispatchRateLimited`, `ReactConnectorEgressShedding` y
-`ReactShedLettersOverBudget`. El grupo de notificaciones no tiene alerta propia; léelo en este
-panel. El de actualizaciones de software tiene cuatro: `UpdateDownloadsNotConfigured`,
+`ReactShedLettersOverBudget`. Cuando se activa la alerta de notificaciones
+`NotificationClearPickupFailing`, búscala en el resumen. El grupo de actualizaciones de software
+tiene cuatro: `UpdateDownloadsNotConfigured`,
 `UpdateReportsMostlyRefused`, `UpdateRolloutStepsFailing` y `UpdateAttemptsGoingUnknown`.
 
 ## Platform {#platform-board}
@@ -344,7 +345,7 @@ debajo.** Es el único panel que trata de los procesos y no del flujo de mensaje
 | Tenant deletion | La misma vista de eliminación que en Persistence, desde el lado de la plataforma. |
 | Limits and safety gates | Compuertas de seguridad desactivadas, tenants medidos con el valor por defecto de la plataforma, asignación compartida en uso, acciones salientes descartadas, y los techos alcanzados por el tráfico de dispositivos y por las llamadas salientes. |
 | AI inference | Llamadas de inferencia por resultado y tokens de modelo usados. |
-| Database pools (unreleased v1.12) | Conexiones en uso frente al límite de cada grupo, saturación del grupo, con qué frecuencia y durante cuánto tiempo esperan los llamantes una conexión, y conexiones cerradas al alcanzar su vida máxima, por servicio y grupo. |
+| Database pools | Conexiones en uso frente al límite de cada grupo, saturación del grupo, con qué frecuencia y durante cuánto tiempo esperan los llamantes una conexión, y conexiones cerradas al alcanzar su vida máxima, por servicio y grupo. |
 
 Alertas que lo respaldan: [`InstanceContainerRestarted`](./observability.md#container-restarts),
 las alertas `Sso*` y de almacén de credenciales, `TenantPurge*`,

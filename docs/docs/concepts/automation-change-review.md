@@ -41,12 +41,12 @@ The platform classifies the draft against the active version.
 | `kind` | What changed |
 | --- | --- |
 | `RULE_CHANGE` | Exactly one rule's definition, enabled flag or group scope changed, and nothing a rule reads or sends changed. This rule is replayed. |
-| `NO_AUTOMATION_CHANGE` | No rule changed and nothing a rule reads or sends changed. No replay runs; the outcome is `NO_AUTOMATION_CHANGE` and can be approved like `PASSED`. Examples include a description-only edit or a decoder edit when no rule is enabled. |
-| `UNREVIEWABLE` | Two or more rules changed, or a metric or command a rule reads or sends changed. The outcome is `INCONCLUSIVE`; `reasons` names each change. Split the work into one rule per review. |
+| `NO_AUTOMATION_CHANGE` | No rule or dependency changed. If any rule is enabled, the decoder and metric validation must also be unchanged. No replay runs; the outcome is `NO_AUTOMATION_CHANGE` and can be approved like `PASSED`. Examples include a description-only edit or a decoder edit when no rule is enabled. |
+| `UNREVIEWABLE` | Two or more rules changed, or a metric or command a rule reads or sends changed. With any rule enabled, changing the decoder or metric validation also makes the change unreviewable. The outcome is `INCONCLUSIVE`; `reasons` names each change. Review one rule at a time, separately from changes to its inputs. |
 
 While any rule in either version is enabled, adding or removing any metric, changing anything other than its labels, or changing the decoder also counts as an automation change, even if no rule names that metric. A measurement event is validated as a whole, and the decoder produces the values rules read.
 
-Other edits appear in `profileChanges` with `automation: false`. Approving acknowledges those edits too. The server finds the changed rule when `ruleToken` is omitted; if supplied, it must name that rule.
+Other edits appear in `profileChanges` with `automation: false`. Approving acknowledges those edits too. For `RULE_CHANGE`, the server finds the changed rule automatically. If you supply `ruleToken`, it must name that rule. For `NO_AUTOMATION_CHANGE`, it can name any rule in the baseline or draft.
 
 ## Outcomes {#outcomes}
 
@@ -75,7 +75,7 @@ A review that cannot prove the draft is safe never passes. Check these causes:
 
 Threshold, duration, and aggregate rules with tumbling or sliding windows can be replayed. Supported actions are raise alarm, send command, HTTP call and publish to a connector.
 
-The following produce `fidelity.status: UNSUPPORTED`, outcome `INCONCLUSIVE`, and no diff: delta-rate, repeating, absence, correlation and connectivity rules; aggregate rules with session or count windows; rules reading device attributes or geofence position; relationship-anchor correlation; group-scoped rules; calculated metrics whose formulas read device constants; and any other action type.
+The following produce `fidelity.status: UNSUPPORTED`, outcome `INCONCLUSIVE`, and no diff: delta-rate, repeating, absence, correlation, connectivity and gate-crossing rules; aggregate rules with session or count windows; rules reading device attributes or geofence position; relationship-anchor correlation; group-scoped rules; calculated metrics whose formulas read device constants; and any other action type.
 
 ## Expectations {#expectations}
 

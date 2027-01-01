@@ -120,7 +120,7 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 `abortBulkChange`、`reverseBulkChange` 和 `resolveAmbiguousBulkChangeLines`，以及它们专用的类型、
 输入、枚举值和错误码，还有最初的 `dcctl bulk-change` 命令（不含 `readiness`、`state` 和 `evidence`）。按默认的两个次版本规则，自 **v1.12** 起受兼容性保障。
 规划、创建、启动、恢复、撤销和裁定需要 `device:write` 和 `fleet:operate`；暂停和中止需要
-`device:write`；读取需要 `device:read`。代理和服务身份以及具有受限范围的成员会被拒绝。
+`device:write`；读取需要 `device:read`。代理和服务身份以及具有受限范围的成员会被拒绝。某些类型的[批量变更](../guides/bulk-changes.md)需要额外权限，有些操作要求你最近通过了第二因素验证。
 
 在 **v1.11** 中，device-management 的意图观测查询进入预览层级：`configurationKeyStateDigest`、`configurationKeyState`、`groupTargetsIntersect`、`previewIntentBulkChange`、`bulkChangeGranteeStanding` 和 `intentBulkChangeReadiness`，以及它们专用的输入和结果类型与拒绝代码。它们供平台的自动化服务内部使用：每个查询只响应主体为该服务的服务令牌，个人、具有受限范围的成员和代理会被拒绝。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。
 
@@ -141,9 +141,9 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。按默认的两个次版本规则，自 **v1.12** 起受兼容性保障。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。
 
-`dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。参阅[读取意图](../guides/intents.md)。
+`dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。这些命令需要 `intent:write`，但执行 `suspend` 时也可以用 `alarm:write` 代替。执行 `preview`、`publish` 和 `rollback` 还需要 `device:read`。执行 `edit` 或不带 `--draft-digest` 的 `publish` 还需要 `intent:read`。范围受限的成员、代理和服务令牌会被拒绝。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。参阅[读取意图](../guides/intents.md)。
 
-在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。参阅[控制保持](../guides/control-holds.md)。
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。当 `enforced` 为 false 时，保持只做记录，不拒绝任何操作。为 true 时，保持会阻止其范围内的共享配置写入和命令，但由人直接执行的操作除外。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。按默认的两个次版本规则，自 **v1.13** 起受兼容性保障。参阅[控制保持](../guides/control-holds.md)。
 
 在 **v1.14** 中，签名批量变更证据加入预览层级：device-management 的 `bulkChangeEvidenceExport`
 查询及其专用类型和代码、证据下载路径和证据文件格式、管理 API 的 `initializeBulkChangeEvidenceIssuer`

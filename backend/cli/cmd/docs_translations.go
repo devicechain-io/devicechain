@@ -55,7 +55,7 @@ CA 和端点固定文件，不提供候选值。它会删除已确认创建的�
 恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。`},
 	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
 	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
-	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},
+	{"Preview. Immutable Secret with exactly three keys: plan (plan digest), request (request ID) and candidate (new password or adoption JSON)", "Vista previa. Secret inmutable con exactamente tres claves: plan (resumen criptográfico del plan), request (ID de la solicitud) y candidate (nueva contraseña o JSON de adopción)", "预览。不可变 Secret 必须正好包含三个键：plan（计划摘要）、request（请求 ID）和 candidate（新密码或接管密钥 JSON）"},
 	{"Preview. Undo an unfinished rotation that has not switched a credential", "Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial", "预览。撤销尚未切换任何凭据的未完成轮换"},
 	{"Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove", "Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar", "预览。名称=dcctl 或 名称=foreign：本次新轮换将退役、但 dcctl 无法证明由其创建的 Secret 在审计日志中的创建者"},
 	{"Preview. Replace signing trust and invalidate all sessions and built-in grants", "Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas", "预览。替换签名信任并使所有会话和内置账号授权失效"},
@@ -266,9 +266,9 @@ the registry.`,
 			"清除会删除用量数据，并从注册表中移除该租户。",
 	},
 	{
-		english: "Approve this dcctl's release for Bootstrap and Upgrade (Preview)",
-		spanish: "Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)",
-		chinese: "批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）",
+		english: "Approve this dcctl's release for Upgrade and AreaChange (Preview)",
+		spanish: "Aprueba la versión de este dcctl para Upgrade y AreaChange (vista previa)",
+		chinese: "批准在 Upgrade 和 AreaChange 中使用此 dcctl 对应的发行版本（预览）",
 	},
 	{
 		english: executorPreviewHelp,
@@ -292,13 +292,13 @@ the registry.`,
 	},
 	{
 		english: "Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
-			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
+			"The executor requires an approved release for Upgrade and AreaChange. In this Preview it cannot run Bootstrap, even with approval. To approve another release, run that release's dcctl. " +
 			"An approval cannot be edited or removed; unenroll and enroll again to start over.",
 		spanish: "Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. " +
-			"El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. " +
+			"El ejecutor exige una versión aprobada para `Upgrade` y `AreaChange`. En esta vista previa, no puede ejecutar `Bootstrap` aunque apruebes la versión. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. " +
 			"Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.",
 		chinese: "批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。" +
-			"执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。" +
+			"执行 `Upgrade` 和 `AreaChange` 需要你先批准发行版本。在此预览版中，即使你批准了发行版本，执行器也无法运行 `Bootstrap`。要批准其他发行版本，请运行该版本的 `dcctl`。" +
 			"批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。",
 	},
 	{

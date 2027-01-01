@@ -43,7 +43,7 @@ A tenant's [**tenant tier**](./tenant-tiers.md) governs which model it actually 
 
 - An operator grants providers/models to **tiers**, and (optionally) to individual tenants.
 - The model in use for a given capability is a **`(tenant, function) → model` assignment** that falls back to the **tier's default**.
-- The server **never infers** a default. A grant is not a default, and there is no "make default" flag. If a tier packages no model, the tenant has **no model**: no menu means no model.
+- In **AI packaging**, an operator can choose a default model for a tier or select **No default**. The default applies only if the tenant has no assignment for that function and the model is on the tenant's menu.
 - An assignment that points **off** the current menu resolves to **NONE**, never a silent substitution.
 
 Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. There are three AI functions: **rule drafting**; **solution drafting** (Preview), which fills in [Set up a solution](../user-guide/setting-up-a-solution.md#describe) from a description; and the [**assistant**](#assistant) (Preview). A tenant without an assignment for a function uses its tier's default. The mechanism generalizes to future functions without changing the contract.
@@ -88,11 +88,11 @@ The assistant answers questions about your tenant in a side panel of the console
 - It never runs in the live [detection and actions](./event-processing.md) path. That path is deterministic CEL, replay-correct for rules with fixed thresholds (see the [replay caveat](../deployment/detection-engine.md#what-a-restart-costs) for attribute-based ones), and model-free.
 - It never sees another tenant's data, and it is not a privileged backdoor. This is distinct from the [MCP surface](./mcp.md), where an AI *agent* operates the platform under a user's own tenant-scoped token.
 - Tenant business data (device names, attribute values) and secrets are not the model's to expose; keys stay write-only in the secret store.
-- **It writes nothing.** A drafted rule is returned for a person to review and save through the ordinary authoring path, under their own token. The drafting call itself persists nothing.
+- **You decide whether to save the rule.** Review the draft and save it through the usual authoring path under your own token. When the service calls a provider, it queues a usage receipt with the tenant, a random ID and a timestamp.
 
 ### Bring-your-own-key is not supported {#bring-your-own-key-is-not-supported-and-will-not-be}
 
-A tenant cannot supply its own provider key, and this will not change. Providers are **instance-level operator configuration**: an operator registers them, holds the keys, and decides which tiers and tenants may use which models. The one per-tenant lever is the consent flag for external inference, and that is not self-service either: a tenant can read it, but only an operator can set it.
+A tenant cannot supply its own provider key, and this will not change. Providers are **instance-level operator configuration**: an operator registers them, holds the keys, and decides which tiers and tenants may use which models. An operator can assign a model to each function for a tenant. The tenant can read its consent flag for external inference, but only an operator can set it.
 
 This is a decision, not a gap. A customer that needs to run on its own key and its own account needs a dedicated instance, which is where every other request for per-tenant infrastructure also lands. A per-tenant key inside a shared instance would be the one piece of that isolation offered without the rest of it.
 

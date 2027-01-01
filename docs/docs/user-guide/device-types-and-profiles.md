@@ -85,15 +85,15 @@ with an ID, a name, a **Category** (a functional class such as thermostat or met
 description.
 
 Select a profile to open it. Its tabs are **Basic**, **Metrics**, **Commands**,
-**Configuration**, **Decoder**, **Detection rules**, **Rule health** and **Versions**. Detection rules and
-rule health are covered in their own chapter.
+**Configuration**, **Decoder**, **Outcome limits**, **Detection rules**, **Rule health**, **Versions**
+and **Change review**. Detection rules and rule health are covered in their own chapter.
 
 ### Drafts and versions
 
-A profile is versioned. Everything you change on its tabs changes a **draft**. Devices do not see
-the draft. They use the profile's **active version**, a frozen copy made when you **publish**. So
-an edit to a metric, a command or a configuration key takes effect on devices only when you
-publish the profile. See [Publishing a version](#publishing-a-version).
+The profile's name and description change as soon as you save them. Edits to metrics, commands
+and configuration keys go into a **draft**. Devices use the profile's **active version**, a frozen
+copy made when you **publish**. Only then do those edits take effect on devices.
+See [Publishing a version](#publishing-a-version).
 
 ### Metrics
 
@@ -128,7 +128,8 @@ Choose **New command** to add one.
 - **Impact**: **Normal**, **Disruptive** or **Destructive**. Disruptive and destructive commands
   wait for the device type's maintenance window. Normal commands are never held.
 - **Parameter schema** (optional): a JSON array describing the command's parameters, each with
-  a `name` and a `dataType`. Leave it blank to declare no parameters; the platform then does not check the parameters a command is sent with. The console builds
+  a `name` and a `dataType`. Leave it blank to declare no parameters. You can then send any valid
+  JSON object as the command payload. The console builds
   the parameter form on a device's Commands tab from this schema.
 
 For LwM2M devices, **Add LwM2M standard commands** declares **Reboot** and

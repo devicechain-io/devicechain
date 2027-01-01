@@ -224,10 +224,50 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusedAsUnserved",
 		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RuleRooms": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about rooms in alarm rules, and the building pages work without it.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomRules": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read, sent only by the building editor after RuleRooms was served. On an older pod's refusal, recognised by exactly the missing field, the kinds of zones it serves tell whether a room is offered, as before.",
+	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RefreshBuildingFrame": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
 		Symbol: "refusedAsUnserved",
 		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomOwner": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "roomOwnerOf",
+		Why:    "A read beside the geofence's own. Any refusal, an older pod's too, leaves the geofence on its page as an ordinary one, and the server still refuses a change of it.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PreviewBuildingPublication": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read, sent only when RuleRooms named a room used in rules. An older pod's refusal, which writeProblem of buildings.ts recognises, reads as an upgrade in progress, and nothing is published.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishBuildingRooms": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only after PreviewBuildingPublication named a changed room. An older pod refuses the unknown argument before anything runs; writeProblem of buildings.ts recognises that, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BindRoomFence": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RetireRoomFence": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingReportedPositions": {
+		Probe:  "frontend/apps/console/src/lib/api/reported-positions.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about reported positions, and the building pages work without it.",
 	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",

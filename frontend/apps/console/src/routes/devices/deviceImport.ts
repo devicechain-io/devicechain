@@ -284,11 +284,18 @@ export class ImportRunError extends Error {
   }
 }
 
-/** Blanks the secret column of a table in place of keeping it after an import. */
+// A row without what a device authenticates with: the secret, and the credential id unless the row
+// says MQTT_BASIC. An access token IS its credential id, so an id of any other or unreadable type
+// counts as one.
+function withoutSecrets(row: string[], mapping: ColumnMapping): string[] {
+  const username = trimmed(cell(row, mapping.credentialType))?.toUpperCase() === 'MQTT_BASIC';
+  return row.map((c, i) => (i === mapping.credentialValue || (i === mapping.credentialId && !username) ? '' : c));
+}
+
+/** Blanks the secrets of a table, access tokens included, in place of keeping them after an import. */
 export function stripSecrets(table: string[][], mapping: ColumnMapping): string[][] {
-  const idx = mapping.credentialValue;
-  if (idx === undefined) return table;
-  return table.map((r) => r.map((c, i) => (i === idx ? '' : c)));
+  if (mapping.credentialValue === undefined && mapping.credentialId === undefined) return table;
+  return table.map((r) => withoutSecrets(r, mapping));
 }
 
 const RESULT_HEADERS = ['row', 'token', 'outcome', 'code', 'message'] as const;
@@ -311,7 +318,7 @@ export const FAILED_OUTCOMES: DeviceImportOutcome[] = ['CONFLICT', 'INVALID', 'R
 /**
  * The rows that did not land, as a file that can be fixed and imported again: the canonical
  * column names, so it maps without help, plus the outcome columns (ignored on re-import).
- * The secret column is never written, in any mode.
+ * The secret column is never written, in any mode, and an access token is left empty.
  */
 export function failedRowsCsv(
   table: string[][],
@@ -324,7 +331,7 @@ export function failedRowsCsv(
   const failed = outcomes.filter((o) => FAILED_OUTCOMES.includes(o.outcome));
   const head = [...fields, 'outcome', 'code', 'message'].map((h) => csvCell(h)).join(',');
   const lines = failed.map((o) => {
-    const src = table[o.row - 1] ?? [];
+    const src = withoutSecrets(table[o.row - 1] ?? [], mapping);
     const cells = fields.map((f) => {
       const own = mapping[f] === undefined ? '' : (src[mapping[f]!] ?? '');
       return csvCell(f === 'deviceTypeToken' && own.trim() === '' ? (fileType ?? '') : own);

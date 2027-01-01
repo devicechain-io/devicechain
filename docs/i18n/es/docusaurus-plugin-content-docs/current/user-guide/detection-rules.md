@@ -56,8 +56,8 @@ Las partes del formulario, de arriba abajo:
 - **Empezar desde un preajuste** rellena el formulario con una alerta habitual. Se describe en la
   sección siguiente.
 - **Tipo de regla** decide qué detecta la regla: Umbral, Duración, Ausencia, Conectividad, Agregado
-  por ventana, Tasa de cambio, Repetición o Correlación de áreas. Cada tipo muestra sus propios
-  campos. La sección de [tipos de condición](../concepts/event-processing.md#condition-types)
+  por ventana, Tasa de cambio, Repetición, Correlación de áreas o **Paso por una puerta (vista previa)**.
+  Para detectar el paso por una puerta necesitas áreas 3D. Cada tipo muestra sus propios campos. La sección de [tipos de condición](../concepts/event-processing.md#condition-types)
   explica cada uno.
 - **Severidad** es opcional salvo que la regla genere una alarma, en cuyo caso la alarma la lleva.
 - **Habilitada** activa o desactiva la regla sin eliminarla.
@@ -73,8 +73,8 @@ Las partes del formulario, de arriba abajo:
   alarma. Las reglas de correlación de áreas no admiten acciones. Una acción **Enviar comando** admite además un
   campo opcional **Caduca tras** (por ejemplo `15m` o `2h`, de un minuto a siete días). Acota cuánto
   tiempo puede esperar el comando al dispositivo, contado desde el momento en que se dispara la regla;
-  déjalo vacío para conservar el valor predeterminado de la plataforma, siete días. Un valor fuera de
-  ese rango, o que no sea una duración, se rechaza al guardar la regla.
+  déjalo vacío para conservar el valor predeterminado de la plataforma, siete días. Puedes guardar una duración
+  no válida en el borrador. Si la regla está habilitada, debes corregirla antes de publicar el perfil.
 
 Mientras escribes, el formulario pregunta al compilador si la regla es válida y muestra la respuesta
 bajo los campos, por ejemplo **La regla compila. ✓** o el error del compilador. Debajo aparecen un

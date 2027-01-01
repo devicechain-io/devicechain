@@ -306,9 +306,9 @@ En la página del despliegue:
   siguen en el despliegue.
 - **Pausar** hace que ningún dispositivo más reciba la orden. Los que ya se están actualizando
   continúan, y **Reanudar** sigue desde donde se detuvo.
-- **Abortar** cancela los dispositivos que aún no recibieron la orden y termina el despliegue. Los que
-  ya se están actualizando terminan; puedes cancelar cualquiera de ellos desde su propia
-  [sección Actualizaciones](#assigning-an-update-to-a-device).
+- **Abortar** termina el despliegue y cancela las actualizaciones aún sin enviar. También cancela las que
+  esperan una ventana de mantenimiento sin respuesta del dispositivo, salvo que otro despliegue activo las necesite.
+  Las demás pueden terminar. Antes de que empiece la instalación, puedes solicitar la cancelación en la [sección Actualizaciones](#assigning-an-update-to-a-device) del dispositivo.
 
 El resumen muestra cuántos dispositivos están pendientes, en curso, correctos, fallidos,
 desconocidos, cancelados y omitidos, y la tabla **Dispositivos** muestra cada uno con su resultado,
@@ -319,8 +319,8 @@ su plaza dentro de **Dispositivos actualizándose a la vez**.
 
 Cuando los dispositivos fallidos y desconocidos alcanzan el **Umbral de fallos**, el despliegue se
 pausa solo. Para continuar, introduce un umbral más alto y elige **Reanudar con este umbral**:
-reanudar nunca pone el recuento a cero. Un despliegue también se pausa solo si su artefacto se retira
-mientras está en curso.
+reanudar nunca pone el recuento a cero. Si se retira el artefacto, el despliegue se pausa la próxima vez
+que haya un puesto libre y otro dispositivo pendiente de actualizar.
 
 Los despliegues necesitan `artifact:read` para verlos y `artifact:write` para crearlos y controlarlos.
 

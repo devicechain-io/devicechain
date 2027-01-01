@@ -26,15 +26,15 @@ El servidor comprueba, haciendo un handshake con su propio puerto MQTT al arranc
 | `dc_broker_mqtt_tls` | `1` mientras el listener MQTT sirve TLS |
 | `dc_broker_info{library_version,build}` | qué binario se está ejecutando |
 
-`BrokerMqttClientAuthLost` salta cuando un listener TLS ha dejado de solicitar certificados, o cuando un pod del broker no exporta `dc_broker_info`, que es el aspecto de la imagen original. Está en el [runbook de alertas](./observability.md). Mientras salta, los dispositivos que se autentican con certificado se rechazan (`no_cert`); los de token y contraseña no.
+`BrokerMqttClientAuthLost` se dispara tras 10 minutos si el listener MQTT usa TLS pero deja de pedir certificados, o si un pod del broker exporta `nats_varz_connections` sin `dc_broker_info`. Consulta el [runbook de alertas](./observability.md). Comprueba el listener antes de dar por hecho que falla la autenticación por certificado. Si deja de pedir certificados, se rechaza a los dispositivos que los usan (`no_cert`). Los que usan token y contraseña pueden seguir conectándose.
 
 ### Volver al broker original {#rollback}
 
-Fija las variables de infraestructura `server_image_repository = "nats"` y `server_image_tag = "2.15.3-alpine"`. Entonces se rechaza a todos los dispositivos con certificado, porque el broker original nunca pide un certificado, y `BrokerMqttClientAuthLost` explica por qué. Nada más se ve afectado.
+En la configuración de OpenTofu de la instancia, define `nats_server_image_repository = "nats"`, `nats_server_image_tag = "2.15.3-alpine"` y `nats_server_image_digest = ""` para quitar cualquier digest fijado. El broker original nunca pide certificados, así que falla la autenticación por certificado.
 
 ## Ajustes {#settings}
 
-El registro en la primera conexión y el anclaje del emisor tienen estos ajustes fijos, que se leen al arrancar device-management, bajo el `config` del área:
+El registro en la primera conexión y el [anclaje del emisor](#issuer-pin) tienen estos ajustes fijos, que se leen al arrancar device-management, bajo el `config` del área:
 
 ```yaml
 functionalAreas:
@@ -53,12 +53,12 @@ functionalAreas:
 | --- | --- |
 | `callout.jitMaxInFlight` | Cuántos registros en la primera conexión atiende a la vez una réplica. El siguiente se rechaza (`jit_busy`) y el dispositivo espera y reintenta. Estos puestos salen del límite propio del callout, así que una oleada de primeras conexiones nunca quita los puestos que necesitan los dispositivos que se reconectan, y un certificado fijado, un token o una contraseña nunca esperan por ellos. |
 | `callout.jitSourceTrusted` | Añade un límite por dirección de cliente, dimensionado por `provisioning.sourceBurst` y `provisioning.sourceEvery`. Actívalo **solo** cuando el Service de MQTT conserve las direcciones de cliente (`externalTrafficPolicy: Local`, o un NodePort de kind). Tras un NAT de origen todos los dispositivos comparten una dirección y una cuota, y los reintentos de un dispositivo rechazarían a toda la flota. Desactivado, los rechazos sostenidos generan alertas en lugar de limitarse por dirección. |
-| `callout.issuerPinDisabled` | Desactiva el [anclaje del emisor](#issuer-pin). Activado por defecto. |
+| `callout.issuerPinDisabled` | Por defecto vale `false`, así que el [anclaje del emisor](#issuer-pin) está activo. Usa `true` para desactivarlo. |
 | `callout.issuerPinRefresh` | Cada cuánto device-management vuelve a aprender los servidores activos del broker. Una lista sin refrescar durante el triple de este valor deja de creerse. |
-| `callout.issuerPinMinRefresh` | El tiempo mínimo entre dos sondeos de servidores, por muchas solicitudes que nombren un servidor que el anclaje no conoce. Es también lo máximo que puede rechazarse a un dispositivo por un servidor del broker que se unió tras el último refresco. |
-| `callout.issuerPinGatherWindow` | Cuánto espera un sondeo a que respondan los servidores. Termina antes si ya han respondido todos. |
+| `callout.issuerPinMinRefresh` | Tiempo mínimo entre sondeos iniciados por solicitudes. Un servidor nuevo puede tardar más en detectarse si un sondeo falla o no recibe su respuesta. |
+| `callout.issuerPinGatherWindow` | Cuánto espera un sondeo las respuestas. Solo termina antes si las respuestas coinciden en un tamaño de clúster mayor que uno y al menos ese número de servidores ha respondido. |
 
-El límite por tenant no es un ajuste de aquí: es el techo de aprovisionamiento del tenant, el mismo que cobra el [autorregistro](../guides/device-self-registration.md), que se gestiona con los demás límites de gobernanza del tenant. Los registros contra un perfil se turnan en ese perfil, a unos 100 a 200 por segundo por perfil entre todas las réplicas, así que una oleada de primeras conexiones de 10.000 dispositivos se registra en uno o dos minutos de reintentos de los dispositivos. La cuota del tenant se cobra por cada intento cuya cadena se verificó, incluso uno rechazado después, así que un dispositivo que reintenta con un certificado rotado la gasta.
+El límite por tenant no es un ajuste de aquí: es el techo de aprovisionamiento del tenant, el mismo que cobra el [autorregistro](../guides/device-self-registration.md), que se gestiona con los demás límites de gobernanza del tenant. Los registros contra un perfil se turnan en ese perfil, a unos 100 a 200 por segundo por perfil entre todas las réplicas, así que una oleada de primeras conexiones de 10.000 dispositivos se registra en uno o dos minutos de reintentos de los dispositivos. Tras verificar la cadena, primero se aplican los límites de origen y de concurrencia. Si alguno rechaza el intento, no se consume cuota del tenant. Si pasa el control de cuota del tenant, cuenta aunque el registro falle después.
 
 Una clave desconocida bajo `callout`, o un valor fuera de rango, detiene el servicio al arrancar.
 
@@ -83,7 +83,7 @@ Una conexión por certificado no necesita ningún secreto del dispositivo: el ce
 
 ## Qué vigilar {#monitoring}
 
-El contador `callout_x509_total{result}` cuenta cada conexión con certificado por resultado, y todos los resultados existen a cero desde el arranque. Los resultados incluyen `ok`, `no_cert`, `chain_invalid`, `anchor_disabled`, `revoked`, `client_id_mismatch`, `unknown_pin`, `issuer_unpinned`, `issuer_pin_pending`, `issuer_pin_unavailable`, `x509_cert_ignored`, `jit_created`, `jit_replayed`, `jit_rate_limited`, `jit_busy`, `jit_ambiguous` y un `jit_<code>` por cada rechazo de registro. `callout_jit_in_flight` son los registros en curso ahora, y `device_trust_anchors_expiring{window="30d"}` es un recuento de toda la instancia de anclas habilitadas que caducan en 30 días.
+El contador `callout_x509_total{result}` cuenta cada conexión con certificado por resultado, y todos los resultados existen a cero desde el arranque. Los resultados incluyen `ok`, `no_cert`, `chain_invalid`, `anchor_disabled`, `revoked`, `client_id_mismatch`, `unknown_pin`, `issuer_unpinned`, `issuer_pin_pending`, `issuer_pin_unavailable`, `x509_cert_ignored`, `jit_created`, `jit_replayed`, `jit_rate_limited`, `jit_busy`, `jit_ambiguous` y un `jit_<code>` por cada rechazo de registro. `callout_issuer_pin_servers` indica cuántos servidores activos del bróker reconoce el anclaje, `callout_issuer_pin_connected` vale `1` mientras esté activa su conexión a la cuenta del sistema y `callout_issuer_pin_refresh_total{result}` cuenta las actualizaciones. `callout_jit_in_flight` son los registros en curso ahora, y `device_trust_anchors_expiring{window="30d"}` es un recuento de toda la instancia de anclas habilitadas que caducan en 30 días.
 
 Las [alertas](./observability.md#certificate-alerts) son `DeviceX509ChainFailuresSustained`, `DeviceX509JitRefusedSustained`, `DeviceX509JitMisconfigured`, `DeviceX509IssuerPinUnavailable`, `DeviceTrustAnchorsExpiringSoon` y, para el broker, `BrokerMqttClientAuthLost`.
 
@@ -107,4 +107,4 @@ La autenticación con certificados está disponible por MQTT. Los
 [límites de los certificados](../concepts/device-certificates.md#not-supported) cubren también
 las restricciones de nombre, las listas de revocación y las comprobaciones OCSP.
 
-Tras desplegar la versión v1.12, un operador puede habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal) en un perfil de aprovisionamiento por certificado. Consulta los [límites de la autenticación por certificado](../concepts/device-certificates.md#not-supported).
+Tras desplegar la versión v1.12, un operador puede habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal) en un perfil de aprovisionamiento por certificado.

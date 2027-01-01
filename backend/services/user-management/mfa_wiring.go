@@ -103,8 +103,8 @@ func newMfaMetrics(ms *core.Microservice) identity.MfaMetrics {
 	m.challenges = ms.NewCounter("mfa_challenges_total",
 		"Password sign-ins held for their second factor (a correct password of an enrolled account).")
 	m.identityLocks = ms.NewCounter("mfa_identity_locks_total",
-		"Attempts that armed an account's identity-wide authenticator lock. Any increase is evidence that "+
-			"the account's password is in use by someone failing its second factor.")
+		"Attempts that locked the account's authenticator at sign-in or session step-up. "+
+			"Check for password or session misuse.")
 	for _, method := range mfaMethods {
 		for _, result := range mfaResults {
 			m.verifications.WithLabelValues(method, result)

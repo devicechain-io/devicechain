@@ -157,10 +157,10 @@ instance has run `--drop-legacy-ingress`. A cluster whose instances use differen
 
 ## The certificate gate {#ingress-cutover-cert-gate}
 
-A Gateway with no certificate answers `https` with the controller's default certificate, so the move checks the Gateway's certificate at four points. The checks apply when the instance terminates TLS and the cluster has cert-manager; `--no-tls` skips them. A Gateway whose Secret you supply yourself (it carries no cert-manager issuer annotation and no `kubernetes.io/tls-acme: "true"`) has nothing to wait for and passes.
+A Gateway with no certificate may answer `https` with the controller's default certificate. With `--no-tls` there is no HTTPS certificate to check. If you supply the Gateway's Secret yourself (no cert-manager issuer annotation and no `kubernetes.io/tls-acme: "true"`), `--drop-legacy-ingress` skips the wait for a Certificate. It still checks that the Secret exists and contains nonempty `tls.crt` and `tls.key` entries.
 
 - **During the window,** `dcctl upgrade` waits 30 seconds for the certificate, then **warns and continues**. The Ingress objects still serve the host, and many issuers can only issue the Gateway's certificate once DNS points at Traefik.
-- **`dcctl upgrade --drop-legacy-ingress`** refuses, before it renders or changes anything, unless the Gateway's cert-manager Certificate is `Ready` and controlled by the Gateway. It also refuses when the instance has no Gateway yet. Move DNS first so the certificate can be issued, check `kubectl -n dci-<instance> get certificate`, and run the command again.
+- **`dcctl upgrade --drop-legacy-ingress`** stops before rendering or changing anything if the Gateway is missing. If cert-manager manages the certificate, the Gateway must own the Certificate and it must be `Ready`. Move DNS first so the certificate can be issued, check `kubectl -n dci-<instance> get certificate`, and run the command again.
 - **`dcctl install --remove-legacy-ingress`** checks the Gateway of every instance on the cluster, and names each one whose certificate is not `Ready`. Removing `ingress-nginx` does not change how those instances are served; the check keeps a broken Gateway certificate from going unnoticed until nothing else serves the host.
 - **An upgrade that leaves an instance on the Gateway alone** waits up to five minutes, and fails with the reason. The services are already up when it fails.
 

@@ -29,7 +29,7 @@ dcctl [command]
 * [dcctl broker](#dcctl-broker)	 - Message broker operations
 * [dcctl bulk-change](#dcctl-bulk-change)	 - Plan, run and inspect device bulk changes
 * [dcctl config-schema](#dcctl-config-schema)	 - Print this release's instance configuration JSON Schema
-* [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
+* [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect dead letters for failed, refused or unconfirmed work
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
 * [dcctl device](#dcctl-device)	 - Act as a device
 * [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
@@ -78,7 +78,7 @@ written at CLIENT or SERVER scope is valid, reads back, and matches nothing in B
 a dynamic group; pass --scope only for an attribute that is not a facet value.
 
 SHARED is also the scope a device reads its configuration from. Writing or removing a SHARED
-attribute on a device whose profile declares that key as configuration creates a new
+attribute on a device whose profile declares that key as configuration can create a new
 configuration revision for the device, whether or not you meant it as a facet value.
 
 The server authorizes every call as the identity you sign in with. This command checks no
@@ -373,7 +373,7 @@ dcctl bootstrap <provider> <instance> [flags]
       --kube-context string                         build the instance on the cluster this context reaches, prepared with 'dcctl install --kube-context'
       --lwm2m-identities string                     path to a JSON file of LwM2M DTLS credentials to provision: [{identity, psk(base64) or certificateSha256(hex), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
       --mqtt-device-uplinks[=true|false]            let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
-      --mqtt-exposure string                        how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
+      --mqtt-exposure string                        how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install local --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default. An upgrade keeps the recorded mode if you omit this flag. The broker terminates TLS itself and plaintext MQTT is never exposed. For gateway or loadbalancer, set --mqtt-host unless 'dcctl upgrade' can reuse the recorded host. Omit --mqtt-host with none
       --mqtt-fail-closed[=true|false]               make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
       --mqtt-host string                            the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)
       --no-escrow[=true|false]                      do NOT escrow the secret-store root key. The key then exists only inside the cluster: losing the cluster makes every stored secret permanently unreadable, even from a database backup, because no DeviceChain backup contains etcd. For throwaway instances only; implied by --dev
@@ -427,7 +427,7 @@ Operate on the message broker an instance runs on.
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl broker facts](#dcctl-broker-facts)	 - List the deletion facts the platform announced
-* [dcctl broker permissions](#dcctl-broker-permissions)	 - Print the broker permissions every platform login is held to
+* [dcctl broker permissions](#dcctl-broker-permissions)	 - Print broker permissions for service, administrator and system logins
 * [dcctl broker rebalance](#dcctl-broker-rebalance)	 - Even out which message broker server leads which streams and consumers
 * [dcctl broker reconcile](#dcctl-broker-reconcile)	 - Create and reconcile the instance's message broker streams and buckets
 
@@ -481,15 +481,15 @@ dcctl broker facts <instance> [flags]
 
 ## dcctl broker permissions {#dcctl-broker-permissions}
 
-Print the broker permissions every platform login is held to
+Print broker permissions for service, administrator and system logins
 
 ### Synopsis
 
-Print the message broker permissions of every platform login, as JSON.
+Print broker permissions for service, administrator and system logins as JSON.
 
-An instance dcctl installs never needs this: dcctl generates the same document at install and
-upgrade time and gives it to the broker. It exists for an installation that runs the chart
-WITHOUT dcctl and brings its own broker, which has to hold each service to the same grants.
+dcctl gives the broker its permissions at install and upgrade time. Those permissions can
+include extra logins such as dc_observer, which this command omits. Use this command if you run
+the chart WITHOUT dcctl and bring your own broker. Give each service the same grants.
 
 The document is generated from the same declarations the services are held to (which streams and
 buckets each area writes, reads and administers, and under which consumer names), so it cannot
@@ -502,10 +502,9 @@ drift from what a service does. Its shape is:
 where each \<permissions> is a nats-server permissions block (publish and subscribe allow and deny
 lists, and allow_responses). Merge each block into the user of the same name in the broker's APP
 account (and dc_sys's into the system account). Usernames are dc-\<area>-g\<generation> for an area's
-own login and dc-broker-admin-g\<generation> for the broker administrator. There is no shared login:
-every area presents its own. An installation that was upgraded from a release that had one, and has
-not been through the upgrade that retires it, passes --with-shared-login to keep the transitional
-dc_service block until then.
+own login and dc-broker-admin-g\<generation> for the broker administrator. Only areas that
+need a broker login get a permissions block. If you upgraded from a release with a shared login,
+pass --with-shared-login to keep the transitional dc_service block until the upgrade that retires it.
 
 --profile (or --enable-area) limits the output to the areas that installation deploys. A login with
 no block must not be created: nats-server reads a user with no permissions as unrestricted.
@@ -529,10 +528,10 @@ dcctl broker permissions [flags]
 
 ```
       --device-state-affinity[=true|false]   include the broker grants for device-state affinity
-      --enable-area stringArray              also include this area's login on top of --profile; repeat for more
+      --enable-area stringArray              add this area to --profile. Only areas with broker logins get permissions blocks. Repeat for more
       --failed-event-replay[=true|false]     include the dedicated broker grants for failed-event replay (they do not switch replay on: that is dcctl upgrade --failed-event-replay)
   -h, --help[=true|false]                    help for permissions
-      --instance-id string                   the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
+      --instance-id string                   the instance id the services run under (their DC_INSTANCE_ID); it is part of instance-specific subject and stream names (required)
       --profile string                       limit the output to the areas of this deployment profile (default: every area)
       --resolved-event-shard-groups int      include grants for this many resolved-event shard groups (default: unsharded)
       --with-shared-login[=true|false]       also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it
@@ -621,8 +620,9 @@ before every install and upgrade. This runs that same Job on demand, for recover
 
 The Job is the one the instance's last install or upgrade ran, read back from its Helm release, so
 it uses the same image, the same areas and the same broker login. It is idempotent: on a broker that
-already matches it changes nothing. The Job's log is printed. When it fails, the Job is left in the
-instance's namespace to read and the command exits non-zero.
+already matches it changes nothing. If dcctl can read the newest pod's log, it prints the last
+400 lines or the whole log if shorter. On failure the Job stays in the instance's namespace
+for you to inspect and the command exits non-zero.
 
 A new ceiling is applied here too, on inbound-events, resolved-events and the device capture stream
 included, so a runway set with --values takes effect on a running instance through this. Lowering one of
@@ -690,7 +690,7 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 * [dcctl bulk-change readiness](#dcctl-bulk-change-readiness)	 - Report whether this instance can run bulk changes
 * [dcctl bulk-change resolve](#dcctl-bulk-change-resolve)	 - Resolve ambiguous lines of a bulk change as confirmed or failed
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Resume a paused bulk change within its approved contract
-* [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview or create the reversal of a DISPATCHED or ABORTED bulk change
+* [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview or create the reversal of a DISPATCHED or ABORTED config.set bulk change
 * [dcctl bulk-change start](#dcctl-bulk-change-start)	 - Start a reviewed READY bulk change
 * [dcctl bulk-change state](#dcctl-bulk-change-state)	 - Count the devices of a snapshot or a group by their state
 * [dcctl bulk-change status](#dcctl-bulk-change-status)	 - Inspect dispatch and evidence for a bulk change
@@ -703,7 +703,7 @@ Abort a bulk change
 
 Abort a bulk change.
 
-Pause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error.
+Pause stops new reservations until resume. Abort cancels planned lines permanently. Reserved OTA assignments can still post after a pause or abort. Posted lines keep settling. A fence timeout is reported as an error.
 
 ```
 dcctl bulk-change abort TOKEN [flags]
@@ -742,8 +742,8 @@ Crea un cambio masivo en dispositivos.
 
 Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
-The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
-Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
+The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. When you create a bulk change, the server refuses a reused token if the kind, intent, set of devices or safety limits differ. Changing only --name returns the original bulk change.
+Planning writes nothing and does not check for token reuse. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
 
 ```
 dcctl bulk-change create [flags]
@@ -1008,7 +1008,7 @@ Pause a bulk change
 
 Pause a bulk change.
 
-Pause stops new posts until resume. Abort cancels unposted lines permanently; posted lines keep settling. A fence timeout is reported as an error.
+Pause stops new reservations until resume. Abort cancels planned lines permanently. Reserved OTA assignments can still post after a pause or abort. Posted lines keep settling. A fence timeout is reported as an error.
 
 ```
 dcctl bulk-change pause TOKEN [flags]
@@ -1047,8 +1047,8 @@ Planifica un cambio masivo en dispositivos.
 
 Para `--kind config.set`, indica `--key` junto con `--value` y `--type`, o con `--unset`. Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo, su tipo y un valor que no esté vacío ni contenga solo espacios.
 Targets are repeated --device tokens or a UTF-8 --devices-file with one token per nonempty line.
-The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. Reusing the token with a changed request is refused.
-Planning writes nothing. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
+The default token is SHA-256 of tenant, exact file bytes (or the ordered JSON array of --device values), kind and canonical intent, concatenated in that order. When you create a bulk change, the server refuses a reused token if the kind, intent, set of devices or safety limits differ. Changing only --name returns the original bulk change.
+Planning writes nothing and does not check for token reuse. Creating freezes a READY bulk change; review its contract and present the server's contractDigest to start it.
 
 ```
 dcctl bulk-change plan [flags]
@@ -1225,16 +1225,17 @@ dcctl bulk-change resume TOKEN [flags]
 
 ## dcctl bulk-change reverse {#dcctl-bulk-change-reverse}
 
-Preview or create the reversal of a DISPATCHED or ABORTED bulk change
+Preview or create the reversal of a DISPATCHED or ABORTED config.set bulk change
 
 ### Synopsis
 
-Preview or create the reversal of a DISPATCHED or ABORTED bulk change.
+Preview or create the reversal of a DISPATCHED or ABORTED config.set bulk change.
 
+The server must still have the original lines. You cannot reverse a reversal or a snapshot bulk change.
 A reversal is a new bulk change that puts back, line by line, the value each device held before the original.
-Without --create nothing is written: the server reports how many lines would be reversed, how many changed after the original was applied, how many were erased, already reversed or never applied, and the digests.
+Without --create nothing is written: the server reports how many lines are eligible for reversal, how many of those show later changes to the key, how many were erased, already reversed or never applied, and the digests.
 With --create the reversal is created in READY; review its contract and start it like any bulk change.
-A line whose value changed after the original is refused with CHANGED_SINCE unless --override-changed (every selected line) or --override-ordinals overrides it. Creating with an override needs a second factor verified within the last five minutes: when the server asks for a fresher one, the command signs in again and asks for a new authenticator code (a recovery code does not count).
+The server checks again before posting. It refuses a line with CHANGED_SINCE after any later write to that key, even with the same value. It also refuses the line if a configuration revision added or removed the key or changed its type or value. Use --override-changed for every selected line or --override-ordinals for specific lines to bypass this check. Creating with an override needs a second factor verified within the last five minutes: when the server asks for a fresher one, the command signs in again and asks for a new authenticator code (a recovery code does not count).
 Repeating --create with the same --token and the same request returns the first reversal.
 
 ```
@@ -1251,8 +1252,8 @@ dcctl bulk-change reverse TOKEN [flags]
       --name string                     Display name; defaults to the reversal token
       --ordinals ints                   Positions of the original's lines to reverse, starting at 1; default: every applied line
   -o, --output string                   Output format: table or json (default "table")
-      --override-changed[=true|false]   Apply every selected line even where the value changed after the original; needs a recent second factor
-      --override-ordinals ints          Apply these lines even where the value changed after the original; needs a recent second factor
+      --override-changed[=true|false]   Override CHANGED_SINCE for every selected line. Needs a recent second factor
+      --override-ordinals ints          Override CHANGED_SINCE for these lines. Needs a recent second factor
       --settle-deadline string          Evidence deadline: duration such as 24h or integer seconds, from 60s to 168h (default "24h")
       --token string                    Token of the reversal, unique within the tenant (required)
 ```
@@ -1443,20 +1444,19 @@ dcctl config-schema [flags]
 
 ## dcctl dead-letters {#dcctl-dead-letters}
 
-Inspect work the platform accepted and then gave up on
+Inspect dead letters for failed, refused or unconfirmed work
 
 ### Synopsis
 
-Inspect work the platform accepted and then gave up on.
+Inspect dead letters for failed, refused or unconfirmed work.
 
-Four consumers record a dead letter when they have retried a message to its delivery
-cap and it still cannot be completed: a detection whose actions could not be
-dispatched, an alarm that reached nobody, a device's answer that could not be
-recorded against its command, and an alarm edge that could not be applied.
+Dead letters cover detection actions, alarm notifications, device replies to commands,
+connector dispatches, device events, commands and control-plane updates. The platform
+can refuse work before the delivery cap. A no-outcome record means deliveries ran
+out without confirmation. The work may have succeeded.
 
-NOTHING REPLAYS THESE. The record exists so a failure is visible and diagnosable
-instead of being a log line nobody read; the consequences of the failure itself stand
-either way. An alarm that was not raised was not raised.
+NOTHING REPLAYS THESE. The record helps you diagnose the problem. The consequences
+of a failure still stand. An alarm that was not raised was not raised.
 
 This reads the operator plane and authenticates as an identity, not as a tenant.
 
@@ -1528,7 +1528,7 @@ dcctl dead-letters list [flags]
 
 ### SEE ALSO
 
-* [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
+* [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect dead letters for failed, refused or unconfirmed work
 
 ## dcctl destroy {#dcctl-destroy}
 
@@ -1726,14 +1726,15 @@ present the same credential and a registration whose answer was lost is recognis
 not refused as a second device. An existing file is reused, never overwritten. The platform keeps
 only a digest of the credential, so the file is the only copy: keep it with the device.
 
-The credential is the MQTT username "\<tenant>:\<credential>" with no password. It is printed
-once, on the run that registered the device; running the command again prints the device's
-details (outcome REPLAYED) and not the credential.
+The credential is the MQTT username "\<tenant>:\<credential>" with no password. The command
+prints it only if this run created the material file and the outcome is not REPLAYED.
+Otherwise it prints the device's details and points you to the file.
 
-It follows the endpoint's client contract. On 429 and 503 it waits the Retry-After the platform
-names plus a random jitter of up to 100% of it. A network error or a 5xx the platform may
-recover from backs off from 1 second to 5 minutes with full jitter. Refusals that need a person
-(400, 401, 403, 404, 409, 413, 422, 501, a misconfigured profile) are not retried.
+It follows the endpoint's client contract. On 429 and 503 it uses Retry-After if it gives a
+positive whole number of seconds. It caps the base wait at 5 minutes, then adds up to 100%
+random jitter. Otherwise it uses the same backoff as for a network error or a recoverable 5xx, from
+1 second to 5 minutes with full jitter. Refusals that need a person (400, 401, 403, 404, 409,
+413, 422, 501, a misconfigured profile) are not retried.
 
 The provision secret is read from --secret, from --secret-file, or from the environment
 variable DCCTL_PROVISION_SECRET. Give at most one of the two flags (both is an error); either
@@ -1767,7 +1768,7 @@ dcctl device register [flags]
       --external-id string                the device's serial number or other external id (required)
   -h, --help[=true|false]                 help for register
       --insecure-plaintext[=true|false]   send the request over plaintext http, secret included; for a local test cluster only
-  -i, --instance string                   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+  -i, --instance string                   instance id: use the host declared on the cluster unless you give --server. Registration uses HTTPS unless you set --insecure-plaintext
       --key string                        the provisioning profile's provision key (required)
       --material-file string              file the device's credential is saved to before it is sent, and read back on a re-run (required)
       --max-attempts int                  give up after this many sends (0 keeps trying until --timeout) (default 10)
@@ -1839,31 +1840,32 @@ removes what the release never owned, in this order:
 
 ```
   1. the area's retained failed migration Jobs and their pods;
-  2. the area's database login. This step is guarded: the login is checked to be the exact
-     login dcctl made for this area (named <instance>_<area>, created by dcctl's provisioner,
-     with nothing more than the right to connect), it is switched to NOLOGIN, its own sessions
-     are ended (one that will not end stops the command), and then — if it owns any object
-     at all — the command refuses, names the objects, and drops nothing. Only a login that
-     owns nothing is dropped, after each privilege it was granted in the instance's database
-     has been revoked; no statement the command sends can drop a table;
-  3. the area's four Secrets: its mint credential, its database login, and its runtime and
-     migration configuration documents. Only a Secret this instance's dcctl wrote is
-     deleted; any other is refused.
+  2. the area's database login. dcctl checks that its provisioner created the login
+     named <instance>_<area> and checks its roles and privileges. The login can have both
+     permission to connect and grants from the migration Job. If it owns anything, dcctl
+     refuses to drop it. The precheck reports object counts by database.
+     dcctl then switches the login to NOLOGIN and ends its sessions (one that will not
+     end stops the command). If the final check finds any objects it owns, dcctl names up
+     to ten and drops nothing. It drops only a login that owns nothing, after revoking
+     every privilege it was granted in the instance's database. No statement the command
+     sends can drop a table;
+  3. automation's five Secrets, if present: its mint credential, database login, runtime and
+     migration configuration documents and intent-event cursor key. Only a Secret this
+     instance's dcctl wrote is deleted; any other is refused.
 ```
 
 The area's schema and rows are never touched. Enabling the area again ('dcctl enable-area')
-creates a new login and new credentials, and the same data is there.
+restores login access and recreates missing credentials. The same data is there.
 
 A refusal made before the first change (a Secret dcctl did not write, a login that owns
-something) leaves the instance exactly as it was. A refusal made after the area left the
-release leaves it off and everything it held in place, says what the run had already
-changed (the login is NOLOGIN by then, which enabling the area again undoes), and is
-finished by running the command again once the cause is dealt with. So is a run that was
-interrupted. Asking for an area that is already off, with nothing left behind, changes
-nothing: the command first checks that the cluster really no longer runs the area, and if
-it still does, takes it out of the release as an ordinary run would. After a database
-restore, 'dcctl upgrade' recreates the area's login and Secrets if the area is still
-enabled.
+something) leaves the instance exactly as it was. If cleanup stops after the area leaves
+the release, the area stays off and its data stays in place. Check the changes the run
+reports. The login may still allow connections, be set to NOLOGIN or already be gone.
+Fix the cause and run the command again to finish cleanup. Rerun an interrupted command
+too. Asking for an area that is already off, with nothing left behind, changes nothing.
+The command first checks that the cluster really no longer runs the area, and if it still
+does, takes it out of the release as an ordinary run would. After a database restore,
+'dcctl upgrade' recreates the area's login and Secrets if the area is still enabled.
 
 It does not move the instance's version. It refuses when this dcctl belongs to a different
 release than the instance's services; upgrade the instance first. An area that is part of the
@@ -1892,7 +1894,7 @@ dcctl disable-area <provider> <instance> <area> [flags]
 
 ```
       --dry-run[=true|false]   print what would happen without changing anything
-      --escrow-file string     where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
+      --escrow-file string     where this instance's root-key escrow artifact lives (default: recorded path, otherwise ~/.devicechain/escrow/<instance>-rootkey.escrow). dcctl checks the header against the running key. Set DCCTL_ESCROW_PASSPHRASE to verify the key inside or create a missing file
   -h, --help[=true|false]      help for disable-area
       --kube-context string    kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
 ```
@@ -1914,7 +1916,7 @@ document, and holds no broker credential; each of those is a fact about objects 
 This reads the cluster. It opens no database connection and presents no credential, and its one
 network probe is an anonymous client against the broker, which must be refused.
 
-Each check is pass, fail or unknown:
+Checks report pass, fail or unknown. The migration check can also report not-retained.
 
 ```
   db-secret         the area's database Secret exists and names a login of its own, not the instance owner's
@@ -1940,20 +1942,23 @@ Each check is pass, fail or unknown:
                     passes; a probe that could not decide is unknown. Only the client listener is probed
 ```
 
-An existing instance that does not declare the area prints one line and exits 0.
+If the instance does not declare the area, dcctl prints a heading and a note (a JSON report
+with --json) and exits 0, or 1 with --expect-fail.
 A missing instance or an instance whose existence cannot be established is an error.
 serving-pods ignores terminating and completed pods and requires at least one Ready serving pod.
-config-wiring and runtime-load read every pod still running, a terminating one included, so neither
-passes during a rolling upgrade until the pods of the previous release are gone. runtime-load
-recognises the image only with the dcctl of the release the instance runs ('dcctl version' prints
+config-wiring and runtime-load check every live pod, including terminating pods. During a rolling
+upgrade, config-wiring can pass while old pods still mount the right documents. runtime-load
+reports unknown if any live pod runs another release's image.
+It recognises the image only with the dcctl of the release the instance runs ('dcctl version' prints
 the digest it recognises); a pass shows the loader and the document wired to it, not a record of the
 bytes a process read.
 
-Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown.
-privileges is always unknown, so a healthy instance exits 2, by design: the unknowns are listed
-rather than assumed, and no run of this command exits 0 on an instance that declares the area.
-A failure to read the cluster is an error, never a verdict. --json prints the report as JSON, the only
-thing written to stdout.
+By default, the command exits 1 if any check fails, 2 if none fails and some are unknown,
+and 0 otherwise. A not-retained migration does not affect the exit status. With the area
+declared, privileges is always unknown, so a healthy instance exits 2 by design. The report
+lists the unknowns. Only a successful --expect-fail can give you 0 with the area declared.
+Failure to establish that the instance exists is an error. Later read failures can leave
+individual checks unknown. With --json, only the JSON report goes to stdout.
 
 --expect-fail CHECK is the negative control: it exits 0 only when the run exits 1, CHECK is the check
 that failed, and every other check holds its healthy baseline. Another fault elsewhere, or an exit of
@@ -1966,7 +1971,7 @@ dcctl doctor [flags]
 ### Examples
 
 ```
-  # exits 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown
+  # exits 1 if any check fails, 2 if none fails and some are unknown, 0 otherwise
   dcctl doctor --instance default
   dcctl doctor --instance default --kube-context prod --json
   # the negative control: exits 0 only when broker-anonymous alone fails
@@ -2012,9 +2017,10 @@ the instance is already on, and waits for every area to be ready. The next
 It does not move the instance's version. It refuses when this dcctl belongs to a
 different release than the instance's services, because it would apply this
 release's chart and infrastructure configuration under the old images; upgrade
-the instance first. It needs 'tofu' on PATH and this
-machine's state for the instance. The only credential it creates is an
-area-bound area's own mint credential (automation's), in a Secret of its own.
+the instance first. It needs 'tofu' on PATH and this machine's state for
+the instance. It can create a database login and store its password in a Secret
+for each area that needs one. Automation also gets its own mint credential in a
+separate Secret.
 
 Asking for an area the instance already runs is not an error. When every area
 named is already declared and the instance's last run ended Ready, nothing is
@@ -2028,10 +2034,10 @@ versioning policy, which also covers opting in to the automation area and using
 its automationInfo query. Intent promotion review and activation remain in
 Preview. Intent activation is unavailable in v2.0.
 
-To take an area out again, see 'dcctl disable-area'. It is limited to the areas
-that keep their data in a schema of their own. Automation is the only area
-that meets this condition today. Every other area stays, because it may hold data,
-and removing it would leave that data with nothing serving it.
+To take an area out again, see 'dcctl disable-area'. Only automation can be
+disabled today. It has its own database login and mint credential and keeps its
+data in its own schema. Every other area stays, because it may hold data, and
+removing it would leave that data with nothing serving it.
 
 ```
 dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
@@ -2054,7 +2060,7 @@ dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
 
 ```
       --dry-run[=true|false]   print what would happen without changing anything
-      --escrow-file string     where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
+      --escrow-file string     where this instance's root-key escrow artifact lives (default: recorded path, otherwise ~/.devicechain/escrow/<instance>-rootkey.escrow). dcctl checks the header against the running key. Set DCCTL_ESCROW_PASSPHRASE to verify the key inside or create a missing file
   -h, --help[=true|false]      help for enable-area
       --kube-context string    kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
 ```
@@ -2101,12 +2107,12 @@ List the events the platform refused or could not store
 List the events the platform refused or could not store for a tenant, newest first:
 the answer to "why isn't my device's data showing up".
 
-Each record names the reason, the device token the SENDER claimed (a claim, not proof
-the device exists) and the platform's error. Narrow with --reason, --device, --since and
---until. Reading is bounded by --limit: when more records match than were fetched, the
-output says so rather than letting a truncated list read as a complete one. The server
-reads at most 31 days back; an older --since is treated as 31 days ago. Durations have no
-day unit, so 31 days is 744h.
+Each record names the reason and the platform's error. When available, it also shows
+the device token the SENDER claimed. The claim does not prove the device exists.
+Narrow with --reason, --device, --since and --until. Reading is bounded by --limit:
+when more records match than were fetched, the output says so rather than letting a
+truncated list read as a complete one. The server reads at most 31 days back; an older
+--since is treated as 31 days ago. Durations have no day unit, so 31 days is 744h.
 
 With --provenance, show the recorded principal kind and target device. Records without
 provenance show unknown.
@@ -2390,17 +2396,17 @@ Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecuci�
 ### SEE ALSO
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
-* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
+* [dcctl executor releases allow](#dcctl-executor-releases-allow)	 - Aprueba la versión de este dcctl para Upgrade y AreaChange (vista previa)
 
 ## dcctl executor releases allow {#dcctl-executor-releases-allow}
 
-Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
+Aprueba la versión de este dcctl para Upgrade y AreaChange (vista previa)
 
 ### Synopsis
 
 Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
-Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.
+Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. El ejecutor exige una versión aprobada para `Upgrade` y `AreaChange`. En esta vista previa, no puede ejecutar `Bootstrap` aunque apruebes la versión. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.
 
 ```
 dcctl executor releases allow [flags]
@@ -2927,10 +2933,10 @@ Después de provider uninstall, usa un ID nuevo y los archivos originales de cus
 Después de la restauración sin conexión, reutiliza el ID de restore. Omite --temporary-file en ambos casos.
 La instalación verifica el estado conservado en privado y exige iniciar sesión de nuevo.
 
-Exit status: 0 when the console is published and verified, 20 when the private
-workloads are ready and the first operator has to enroll and be finalized, 1 for
-every other result. With status 20 the only line on standard output is
-"provider-install-outcome: awaiting-enrollment".
+Exit status: 0 when the dry run succeeds or the console is published and verified,
+20 when the private workloads are ready and the first operator has to enroll and
+be finalized, 1 for every other result. With status 20 the only line on standard
+output is "provider-install-outcome: awaiting-enrollment".
 
 For a Helm-managed provider, keep using helm upgrade with your provider values file.
 See https://docs.devicechain.io/deployment/fleet-manager#rerun
@@ -3322,7 +3328,7 @@ dcctl fleet-manager provider rotate [flags]
       --abort[=true|false]              Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial
       --builtin-ca string               Vista previa. Ruta al paquete de CA del emisor integrado
       --candidate-file string           Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
-      --candidate-secret string         Vista previa. Secret inmutable con plan, request y candidate
+      --candidate-secret string         Vista previa. Secret inmutable con exactamente tres claves: plan (resumen criptográfico del plan), request (ID de la solicitud) y candidate (nueva contraseña o JSON de adopción)
       --compromised[=true|false]        Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas
       --confirm-origin stringToString   Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar (default [])
       --console-ca string               Vista previa. Ruta al paquete de CA independiente de la consola
@@ -6447,7 +6453,7 @@ dcctl upgrade <provider> <instance> [flags]
       --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
       --lwm2m-identities string                   path to a JSON file of LwM2M DTLS credentials to provision: [{identity, psk(base64) or certificateSha256(hex), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
       --mqtt-device-uplinks[=true|false]          let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
-      --mqtt-exposure string                      how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
+      --mqtt-exposure string                      how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install local --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default. An upgrade keeps the recorded mode if you omit this flag. The broker terminates TLS itself and plaintext MQTT is never exposed. For gateway or loadbalancer, set --mqtt-host unless 'dcctl upgrade' can reuse the recorded host. Omit --mqtt-host with none
       --mqtt-fail-closed[=true|false]             make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
       --mqtt-host string                          the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)
       --registry string                           image registry to pull from (default: ghcr.io/devicechain-io)

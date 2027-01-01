@@ -18,7 +18,7 @@ title: 以服务形式运营 DeviceChain
 | 接纳租户 | **租户 → 列表**，然后 **身份 → 列表** | [创建租户](../user-guide/administering-the-instance.md#creating-a-tenant) |
 | 调整其服务 | 租户页面 | [租户的设置](../user-guide/administering-the-instance.md#a-tenants-settings) |
 | 报告其使用情况 | `dcctl usage export` | 见下文[导出使用情况](#exporting-usage) |
-| 结束其服务 | 租户页面，然后 **租户 → 删除记录** | [租户删除](./tenant-deletion.md) |
+| 结束其服务 | 租户页面，然后 **租户 → 租户删除记录** | [租户删除](./tenant-deletion.md) |
 
 以超级用户身份登录即可进入这些界面。登录后会直接进入管理控制台，无需选择租户。
 
@@ -174,10 +174,10 @@ tenant,tier,day,eventsIngested,devicesActive,devicesPeak,devicesAvg,complete
 
 ### 跟踪删除进度 {#following-a-deletion}
 
-租户的 **删除** 选项卡以及 **租户 → 删除记录** 会显示删除正在等待什么，以及每个存储系统的状态；参见[删除租户](../user-guide/administering-the-instance.md#deleting-a-tenant)。关闭客户账户时，有两个里程碑很重要：
+租户的 **删除** 选项卡以及 **租户 → 租户删除记录** 会显示删除正在等待什么，以及每个存储系统的状态；参见[删除租户](../user-guide/administering-the-instance.md#deleting-a-tenant)。关闭客户账户时，有两个里程碑很重要：
 
 - **已清除**（*erased*）：每个存储系统都已报告已清空，并在静默窗口（默认五分钟）内保持清空。令牌仍被保留。
-- **已完成**（*complete*）：删除已经结束，令牌永久停用。该记录保留在 **租户 → 删除记录** 中，可通过 **已完成** 筛选。
+- **已完成**（*complete*）：删除已经结束，令牌永久停用。该记录保留在 **租户 → 租户删除记录** 中，可通过 **已完成** 筛选。
 
 同样的检查也可以在命令行中运行，除非达到目标，否则以非零状态退出：
 

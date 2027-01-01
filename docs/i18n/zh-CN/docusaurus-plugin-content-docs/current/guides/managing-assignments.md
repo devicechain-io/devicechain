@@ -39,7 +39,7 @@ title: 管理设备分配
 
 ## 分配设备（GraphQL） {#assign-a-device-graphql}
 
-分配是保留类型 **`assigned`** 的关系边。这是内置的被跟踪类型，每个租户首次使用时会自动创建。通过批量变更创建，使用 `(type, token)` 寻址源和目标：
+分配是保留类型 **`assigned`** 的关系边。这是内置的被跟踪类型，每个租户首次使用时会自动创建。通过批量变更创建，使用 `(type, token)` 寻址源和目标。请为每次分配生成新的 UUID，替换示例中的 `3f1c…`。
 
 ```graphql
 mutation {

@@ -79,7 +79,7 @@ The presence source is shown wherever it changes what a reading means:
 
 ## Why the distinction matters {#why-the-distinction-matters}
 
-Inferred presence is convenient but laggy and ambiguous. "Offline" only means "hasn't spoken recently", which is slow to notice a real disconnect and blind for devices that report on a long interval. Asserted presence is immediate and unambiguous: a disconnect is a disconnect the instant the transport reports it. That is what you want for anything you will alarm or act on.
+Inferred presence is convenient but laggy and ambiguous. "Offline" only means "hasn't spoken recently", which is slow to notice a real disconnect and blind for devices that report on a long interval. Asserted presence uses transport signals. With `infrastructure.nats.mqttFailClosed` enabled, the MQTT listener normally holds a `Protocol Violation` disconnect for 30 seconds. If the device reconnects in that time, the new session supersedes the disconnect.
 
 Because the mode is an explicit per-device flag, a device on a connectionless transport keeps its familiar timeout behavior, a device on a presence-aware transport gets the authoritative signal, and the two never interfere.
 
