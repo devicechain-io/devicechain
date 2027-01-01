@@ -5,16 +5,20 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
 type ParquetExport struct {
+	action        string
 	TenantId      string `gorm:"primaryKey;size:128"`
 	Token         string
 	Enabled       bool
 	CoverageStart time.Time
 	Revision      int64
 	Incarnation   time.Time
+	Delivery      string
+	Generation    int64 // enrollment revision, pinned by the job and its runs
 }
 
 type ParquetMarker struct {
@@ -29,5 +33,15 @@ type ParquetMarker struct {
 func (ParquetMarker) AuditExempt() bool { return true }
 
 var (
-	ErrParquetCapture = errors.New("Parquet capture triggers missing, disabled or outdated")
+	ErrParquetDisabled = errors.New("Parquet export disabled")
+	ErrParquetCapture  = errors.New("Parquet capture triggers missing, disabled or outdated")
+	ErrParquetRevision = errors.New("stale Parquet export revision or tenant incarnation")
 )
+
+func (e ParquetExport) AuditLabel() string {
+	action := e.Delivery
+	if e.action != "" {
+		action = e.action
+	}
+	return fmt.Sprintf("%s revision=%d enrollment=%d", action, e.Revision, e.Generation)
+}
