@@ -404,28 +404,27 @@ deliberately tells you nothing.
 
 ## LwM2M operations {#lwm2m-what-an-operator-must-know}
 
-DeviceChain requests **SenML-JSON** by default. It takes named, finite numeric readings from a
-valid pack and skips other records. A client can register and accept commands even if it refuses
-the Observe request.
+**Only SenML-JSON telemetry is decoded.** Notifications in any other content format are counted and
+discarded. The practical consequence is not obvious from the standard:
+
+:::warning A conformant LwM2M 1.0-only client gets presence and commands but no telemetry
+SenML arrived in LwM2M 1.1. A 1.0-only device registers, holds its session, drives presence and
+accepts Read/Write/Execute commands — and **never produces a single measurement**. Nothing fails
+loudly. Check **`observe_establish_refused_total`**, not
+`notify_unknown_content_format_total`. See [LwM2M 1.0-only clients](#lwm2m-10-only-clients).
+:::
 
 ### LwM2M 1.0-only clients {#lwm2m-10-only-clients}
 
-**TLV temperature telemetry (Preview)** is off by default. For a sensor that supports OMA TLV,
-set `previewTelemetryFormat: "tlv"` on its entry in the service's `security.identities[]`.
-The service accepts only `tlv` when the field is set. The current `dcctl --lwm2m-identities`
-file parser rejects this field. Use the service configuration directly.
+A device that only speaks LwM2M 1.0 will register, hold its session, drive presence correctly and
+accept Read/Write/Execute commands, and never produce a single measurement. Nothing fails loudly; the
+readings never appear.
 
-Upgrade every ingest replica before adding the field. Remove it before starting an older binary.
-After a restart the device must register again. Check for an initial reading and a changed value
-under `/3303/{instance}/5700`.
-
-- DeviceChain requests OMA TLV (11542) for Temperature instances on registration and reconnect.
-  It reads Sensor Value (5700) as a float and stamps the receipt time. Other instances still
-  request SenML-JSON. A SenML-JSON response is accepted on either observation.
-- Each CoAP body on that identity's sessions is limited to 64 KiB, including registration and
-  notifications. The transport drops oversized blocks, so a sender may see a timeout.
-- A refused Observe (for example, `4.06 Not Acceptable`), a failed exchange or a one-shot answer
-  increments `observe_establish_refused_total`. A refusal can leave the device with no notifications.
+The metric to check is **`observe_establish_refused_total`**. DeviceChain asks for SenML-JSON on the
+Observe itself, so a conformant 1.0-only client refuses the Observe with `4.06 Not Acceptable` and
+then never sends a notification at all. That refusal is counted here, and is this counter's dominant
+cause. `notify_unknown_content_format_total` stays at **zero** for that device, because it counts the
+*other* case: a device that does notify, in a content format this adapter cannot decode.
 
 ### Observation limits {#observation-limits}
 
@@ -1137,10 +1136,10 @@ Prefix: `devicechain_lwm2mingest_`.
 | `registrations_total` / `registration_updates_total` | Devices arriving and keeping their sessions alive. |
 | `registration_expiries_total` | Registrations that lapsed rather than deregistering — devices that vanished. |
 | `handshake_failures_total` / `auth_errors_total` | Devices failing DTLS, and identities that are not provisioned. |
-| `observe_establish_refused_total` | Refused or failed Observe requests and responses without an ongoing observation. |
-| `notify_unknown_content_format_total` | A missing or unsupported Content-Format for this observation. |
-| `notify_decode_failures_total` | Unreadable or malformed payloads. A malformed TLV body loses all its readings. |
-| `notify_records_non_numeric_total` / `notify_records_non_finite_total` / `notify_records_unnamed_total` | The first counts SenML records without a numeric value and TLV leaves outside the supported table. The others count non-finite values and empty names in SenML. |
+| `observe_establish_refused_total` | An Observe the device refused or that otherwise failed. **The 1.0-only client symptom** — such a client answers the SenML Observe with `4.06` and never notifies. |
+| `notify_unknown_content_format_total` | Telemetry arriving in a format that is not decoded — a device that *does* notify, undecodably. Zero for a 1.0-only client. |
+| `notify_decode_failures_total` | Malformed payloads. |
+| `notify_records_non_numeric_total` / `notify_records_non_finite_total` / `notify_records_unnamed_total` | Readings a Notify carried that produced no measurement. **Non-numeric is normal** — a boolean or string IPSO reading is a device working correctly, and this counter is what tells that apart from a device that has gone quiet, which otherwise looks identical from here. The other two are firmware faults: a value that resolved to infinity or NaN, and a reading with no resource path. |
 | `observation_overflow_total` | A registration exceeding the 32-observation cap. Some of its resources are not observed. |
 | `telemetry_too_old_dropped_total` | Readings dropped because their time is more than 366 days before the adapter received them; the rest of their Notify is stored. The service logs a warning naming the device. |
 | `ingest_messages_shed_total` / `ingest_samples_shed_total` | A tenant over its ingest ceiling, in Notify messages and in readings. |
