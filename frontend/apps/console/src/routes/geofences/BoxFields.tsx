@@ -8,6 +8,7 @@ import { NumberField } from '@/components/ui/number-field';
 import { BOX_NUMBERS, boxComplete, boxOutline, samePlacement, toBoxDocument, type BoxDraft, type BoxNumber, type Placement } from './box';
 import { FrameField, useLocalFrames } from './FrameField';
 import { FenceMap, type FenceMapProps } from './FenceMap';
+import '@/i18n/lazy/entities';
 
 const ANY_STEP = 'any';
 

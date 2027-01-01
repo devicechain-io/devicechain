@@ -59,6 +59,20 @@ export default defineConfig(({ mode }) => {
       // The building file reader stays in files of its own, however small: inlined, it would be
       // downloaded with the page that offers the import, before anyone chooses a file.
       assetsInlineLimit: (file) => (/[\\/]routes[\\/]buildings[\\/]ifc[\\/]/.test(file) ? false : undefined),
+      // The shared components the pages use. Left to itself the bundler writes each one the first
+      // download does not hold as a file of its own, and each compresses alone: about 20 kB of the
+      // total budget. `start` claims the first download's modules first, so `parts` cannot pull a
+      // lazy one into it.
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'start', tags: ['$initial'], priority: 2 },
+              { name: 'parts', test: /src[\\/]components[\\/]/, minShareCount: 3, priority: 1 },
+            ],
+          },
+        },
+      },
     },
     // The console is a browser app, so its unit tests default to a DOM
     // environment: anything touching window/localStorage (the i18n config and

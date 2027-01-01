@@ -20,6 +20,7 @@ import { RecordCell } from '@/components/ui/record-cell';
 import { getDeviceNames } from '@/lib/api/device-management';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listAssignedDevices, type AssignmentTargetType } from '@/lib/api/relationships';
+import '@/i18n/lazy/entities';
 
 const pageSize = 50;
 

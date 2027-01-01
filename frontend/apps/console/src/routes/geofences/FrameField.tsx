@@ -6,6 +6,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { listLocalFrames, type LocalFrame } from '@/lib/api/local-frames';
 import { useQuery } from '@/lib/hooks/use-query';
+import '@/i18n/lazy/entities';
 
 export const useLocalFrames = () => useQuery(() => listLocalFrames({ pageNumber: 1, pageSize: 1000 }), []);
 
