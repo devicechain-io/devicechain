@@ -149,11 +149,8 @@ func helmInstall(ctx context.Context, st *State) error {
 	releaseNamespace := helmReleaseNamespace
 	releaseName := helmReleaseNameFor(st.Instance)
 
-	settings := cli.New()
-	settings.KubeContext = st.KubeContext
-	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(settings.RESTClientGetter(), releaseNamespace, "secret",
-		func(string, ...interface{}) {}); err != nil {
+	actionConfig, err := helmActionConfig(st.KubeContext)
+	if err != nil {
 		return err
 	}
 
@@ -162,10 +159,6 @@ func helmInstall(ctx context.Context, st *State) error {
 	// carries is an INPUT to that computation — see carryForwardFromRelease.
 	var previous map[string]interface{}
 	if st.Evolving {
-		// Before Helm's first read: see helmActionConfig.
-		if _, err := RestConfig(st.KubeContext); err != nil {
-			return err
-		}
 		if previous, err = previousReleaseValues(actionConfig, releaseName); err != nil {
 			return err
 		}
@@ -1405,6 +1398,7 @@ func helmActionConfig(kubeContext string) (*action.Configuration, error) {
 		func(string, ...interface{}) {}); err != nil {
 		return nil, err
 	}
+	storeSlimReleases(cfg)
 	return cfg, nil
 }
 
