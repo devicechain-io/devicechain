@@ -45,7 +45,7 @@ func specJSONFields(t *testing.T) []string {
 func TestInstanceSpecIsAClosedList(t *testing.T) {
 	want := []string{
 		"brokerMaxConnections", "cluster", "cnpg", "compact", "extraFunctionalAreas", "grafanaSSO", "ha",
-		"host", "imageRegistry", "imageVersion", "managed", "monitoring", "mqttDeviceUplinks", "mqttExposure", "mqttFailClosed", "mqttHost", "objectStore", "profile",
+		"host", "imageRegistry", "imageVersion", "managed", "monitoring", "mqttDeviceUplinks", "mqttExposure", "mqttFailClosed", "mqttHost", "mqttWebSocket", "objectStore", "profile",
 		"provider", "recovery", "restored", "restoredAt", "shardGroups", "sharding", "size", "tls", "trustedProxies", "trustedProxiesExplicit",
 	}
 	got := specJSONFields(t)

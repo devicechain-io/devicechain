@@ -32,6 +32,7 @@ var (
 	upgradeFailedReplayChoice *bool
 	upgradeTrustedProxies     []string
 	upgradeMQTTExposure       string
+	upgradeMQTTWebSocket      bool
 	upgradeMQTTHost           string
 	// upgradeDevAllowEgress is --dev-allow-egress; upgradeDevAllowEgressList its parsed form.
 	upgradeDevAllowEgress     []string
@@ -109,6 +110,7 @@ func upgradeOptions(instance string, mqttFailClosed, mqttDeviceUplinks *bool, va
 			MqttFailClosed:    mqttFailClosed,
 			MqttDeviceUplinks: mqttDeviceUplinks,
 			TrustedProxies:    upgradeTrustedProxies,
+
 			MQTTExposure:      upgradeMQTTExposure,
 			MQTTHost:          upgradeMQTTHost,
 			DevAllowEgress:    upgradeDevAllowEgressList,
@@ -376,6 +378,7 @@ this flag or close the exposure first with --mqtt-exposure none.
 		}
 		upgradeFailedReplayChoice = bootstrap.MqttDeviceUplinksFromFlag(cmd.Flags().Changed("failed-event-replay"), upgradeFailedReplay)
 		opts := upgradeOptions(args[1], mqttFailClosed, mqttDeviceUplinksFlag(cmd.Flags().Changed, upgradeMqttDeviceUplinks), valuesOverlay)
+		opts.MQTTWebSocket = mqttGatewayFlag(cmd.Flags().Changed("mqtt-websocket"), upgradeMQTTWebSocket)
 		return bootstrap.Upgrade(cmd.Context(), provider, opts)
 	},
 	SilenceUsage: true,
@@ -405,6 +408,7 @@ func init() {
 	upgradeCmd.Flags().IntVar(&upgradeEventStoreMaxWAL, "event-store-max-wal-mib", 0, eventStoreMaxWALUsage)
 	upgradeCmd.Flags().StringVar(&upgradeEventStoreCheckpoint, "event-store-checkpoint-timeout", "", eventStoreCheckpointUsage)
 	upgradeCmd.Flags().StringVar(&upgradeMQTTExposure, "mqtt-exposure", "", mqttExposureUsage)
+	upgradeCmd.Flags().BoolVar(&upgradeMQTTWebSocket, "mqtt-websocket", false, mqttWebSocketUsage)
 	upgradeCmd.Flags().StringVar(&upgradeMQTTHost, "mqtt-host", "", mqttHostUsage)
 	upgradeCmd.Flags().StringSliceVar(&upgradeDevAllowEgress, "dev-allow-egress", nil, devAllowEgressUsage)
 	upgradeCmd.Flags().StringVar(&upgradeIngressController, "ingress-controller", "", ingressControllerUsage)

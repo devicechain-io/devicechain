@@ -24,7 +24,7 @@ exit: 0
 
 -- stderr (0 bytes) --
 
--- engine (1731 bytes) --
+-- engine (1758 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -45,6 +45,7 @@ exit: 0
     "EnableAreas": null,
     "MqttFailClosed": null,
     "MqttDeviceUplinks": null,
+    "MQTTWebSocket": null,
     "Size": "",
     "Sharding": "",
     "MQTTExposure": "",

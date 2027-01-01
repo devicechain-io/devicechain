@@ -143,6 +143,11 @@ func (in *InstanceSpec) DeepCopyInto(out *InstanceSpec) {
 		in, out := &in.RestoredAt, &out.RestoredAt
 		*out = (*in).DeepCopy()
 	}
+	if in.MQTTWebSocket != nil {
+		in, out := &in.MQTTWebSocket, &out.MQTTWebSocket
+		*out = new(bool)
+		**out = **in
+	}
 	if in.MQTTDeviceUplinks != nil {
 		in, out := &in.MQTTDeviceUplinks, &out.MQTTDeviceUplinks
 		*out = new(bool)

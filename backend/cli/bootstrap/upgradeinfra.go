@@ -1032,6 +1032,7 @@ type planReview struct {
 // operatorInputs says where an instance-root variable's value comes from, for the
 // judgements that depend on whether an operator chose it.
 type operatorInputs struct {
+	webSocketOff bool
 	// declared: the operator states it in a variables file OpenTofu loads on its own, or
 	// in TF_VAR_<name> (statedByOperator).
 	declared func(string) bool
@@ -1090,6 +1091,10 @@ func reviewUpgradePlan(instance string, plan *tfjson.Plan, in operatorInputs) (p
 		switch {
 		case a.NoOp() || a.Read():
 			continue
+		case in.webSocketOff && len(a) == 1 && a[0] == tfjson.ActionDelete &&
+			(rc.Address == "module.nats.kubernetes_service_v1.mqtt_websocket[0]" ||
+				rc.Address == "module.nats.kubernetes_network_policy_v1.mqtt_websocket[0]"):
+			out.Changes = append(out.Changes, plannedChange{rc.Address, "delete"})
 		case actionsDelete(a):
 			// terraform_data guards hold nothing: their replacement is a re-evaluation.
 			if rc.Type == "terraform_data" {
@@ -1797,8 +1802,9 @@ func planGated(ctx context.Context, tf upgradeTofu, rootdir string, vars []strin
 		return nil, fmt.Errorf("reading instance %q's infrastructure plan: %w", instance, err)
 	}
 	review, err := reviewUpgradePlan(instance, plan, operatorInputs{
-		declared: func(name string) bool { return statedByOperator(rootdir, name) },
-		passed:   func(name string) bool { return passedIn(vars, name) },
+		webSocketOff: slices.Contains(vars, "nats_mqtt_websocket=false"),
+		declared:     func(name string) bool { return statedByOperator(rootdir, name) },
+		passed:       func(name string) bool { return passedIn(vars, name) },
 	})
 	if err != nil {
 		return nil, err

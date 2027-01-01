@@ -179,6 +179,9 @@ func hydrateUpgradeState(
 	if err := settleFrontEnd(ctx, st); err != nil {
 		return nil, err
 	}
+	if err := checkMQTTWebSocket(st); err != nil {
+		return nil, err
+	}
 	// 🔴 JUDGED ON EVERY UPGRADE THAT LEAVES MQTT EXPOSED, not only the one that turns it on: a
 	// later change to the front end (--ingress-controller nginx would strand a gateway-mode route)
 	// or a Traefik that lost its 8883 entrypoint must stop the run here, before the broker
@@ -354,7 +357,7 @@ func planAnnotationsOf(annotations map[string]string) map[string]string {
 type planSettings struct {
 	HA, Compact, Monitoring, CNPG, GrafanaSSO, TLS, TrustedProxiesExplicit bool
 	Size, Sharding, Host, MQTTExposure, MQTTHost                           string
-	MQTTDeviceUplinks, MQTTFailClosed                                      *bool
+	MQTTDeviceUplinks, MQTTFailClosed, MQTTWebSocket                       *bool
 	BrokerMaxConnections                                                   int32
 	TrustedProxies                                                         []string
 	ObjectStore                                                            *dcv1beta1.ObjectStoreSpec
@@ -366,7 +369,7 @@ func planSettingsOf(s dcv1beta1.InstanceSpec) planSettings {
 		HA: c.HA, Compact: c.Compact, Monitoring: c.Monitoring, CNPG: c.CNPG, GrafanaSSO: c.GrafanaSSO, TLS: c.TLS,
 		TrustedProxiesExplicit: c.TrustedProxiesExplicit,
 		Size:                   c.Size, Sharding: c.Sharding, Host: c.Host, MQTTExposure: c.MQTTExposure, MQTTHost: c.MQTTHost,
-		MQTTDeviceUplinks: c.MQTTDeviceUplinks, MQTTFailClosed: c.MQTTFailClosed,
+		MQTTDeviceUplinks: c.MQTTDeviceUplinks, MQTTFailClosed: c.MQTTFailClosed, MQTTWebSocket: c.MQTTWebSocket,
 		BrokerMaxConnections: c.BrokerMaxConnections, TrustedProxies: c.TrustedProxies, ObjectStore: c.ObjectStore,
 	}
 }
@@ -567,6 +570,9 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// stays on the platform default. A flag overrides it, and is marked for recording below
 	// (recordUpgradedVersion) so the NEXT flagless upgrade keeps it. Judged against the area set
 	// the instance will have, here, while nothing has been written.
+	if err := settleMQTTWebSocket(st, opts.MQTTWebSocket, opts.SkipInfrastructure); err != nil {
+		return err
+	}
 	st.MqttDeviceUplinksGiven = opts.MqttDeviceUplinks != nil
 	if opts.MqttDeviceUplinks != nil {
 		st.MqttDeviceUplinksChange = !sameBoolPtr(st.MqttDeviceUplinks, opts.MqttDeviceUplinks)

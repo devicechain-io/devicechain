@@ -1,5 +1,5 @@
 command: dcctl bootstrap
-flags: 47
+flags: 48
 
 --allow-legacy-db-removal
   type: bool
@@ -101,6 +101,12 @@ flags: 47
   type: string
   default: ""
   usage: the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)
+
+--mqtt-websocket
+  type: bool
+  default: "false"
+  no-value default: "true"
+  usage: serve MQTT over WebSocket at wss://HOST/mqtt (Preview). Requires an HTTPS Gateway and a full DNS name. Off by default. Omit to keep the recorded choice or use =false to turn it off. Changes require infrastructure
 
 --no-escrow
   type: bool

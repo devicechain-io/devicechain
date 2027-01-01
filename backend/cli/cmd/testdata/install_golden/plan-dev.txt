@@ -6,7 +6,7 @@ dev mode: --build --yes
 
 -- stderr (0 bytes) --
 
--- engine (1714 bytes) --
+-- engine (1741 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -27,6 +27,7 @@ dev mode: --build --yes
     "EnableAreas": null,
     "MqttFailClosed": null,
     "MqttDeviceUplinks": null,
+    "MQTTWebSocket": null,
     "Size": "",
     "Sharding": "",
     "MQTTExposure": "",
