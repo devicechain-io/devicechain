@@ -173,6 +173,8 @@ func TestEquipmentNeedsTheSiteAndThePlatform(t *testing.T) {
 			require.Equal(t, map[string]string{"t": "12.5"}, event.Payload.Entries[0].Measurements)
 
 			// A write error closes the spool. Once it is open again the same plan is read on.
+			// Not while an ack is on its way: closing would wait for its timeout.
+			waitUntil(t, 5*time.Second, func() bool { return a.ackedCount.Load() > 0 && a.inflight.Load() == 0 })
 			gateway, before := a.uplink.config, time.Now()
 			fault := errors.New("no space left on device")
 			a.writeFault.Store(&fault)
