@@ -29,7 +29,7 @@ import { mayEditBuildings } from './BuildingsPage';
 import { FloorButtons, FloorFields } from './FloorFields';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, groundOf } from './floor-selection';
-import { withEquipment, wrongEquipment, type Equipment, type Pipe } from './equipment';
+import { withEquipment, withPipes, wrongEquipment, type Equipment, type Pipe } from './equipment';
 import { PictureImport } from './PictureImport';
 import { PlaceDevices } from './PlaceDevices';
 import { PlaceEquipment } from './PlaceEquipment';
@@ -427,7 +427,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           <TabsContent value="equipment">
             {picker}
             {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
-            <PlaceEquipment key={floor.key} {...paper} plan={plan} floor={floor} refused={lost} ask={ask} onChange={(next) => setWork((now) => withEquipment(now, next))} />
+            <PlaceEquipment key={floor.key} {...paper} plan={plan} floor={floor} refused={lost} ask={ask} onChange={(next) => setWork((now) => withEquipment(now, next))} onPipes={(next) => setWork((now) => withPipes(now, next))} />
           </TabsContent>
         )}
         <TabsContent value="devices">
