@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -35,12 +34,10 @@ type wsBroker struct {
 }
 
 // Both modules pin the same nats-server. Plaintext on loopback models the
-// hop after TLS termination. Preview adds MQTT_WS only to the test JWT.
-func startWSBroker(t *testing.T, preview bool, ttl time.Duration, limit int) *wsBroker {
+// hop after TLS termination.
+func startWSBroker(t *testing.T, ttl time.Duration, limit int) *wsBroker {
 	t.Helper()
 	creds, err := GenerateCredentials()
-	require.NoError(t, err)
-	key, err := nkeys.FromSeed([]byte(creds.IssuerSeed))
 	require.NoError(t, err)
 	srv, port := mqttPermissionBroker(t, fmt.Sprintf(`
 max_connections: %d
@@ -86,23 +83,14 @@ authorization {
 		if req.ClientInformation.Type == "mqtt" && !messaging.DeviceClientIDMatches(req.ClientInformation.MQTT, id) {
 			return "", nil
 		}
-		token, err := SignDeviceUserJWT(creds.IssuerSeed, req.UserNkey, denyInstance, denyTenant, denyDevice, time.Now(), ttl)
-		if err != nil || !preview {
-			return token, err
-		}
-		user, err := jwt.DecodeUserClaims(token)
-		if err != nil {
-			return "", err
-		}
-		user.AllowedConnectionTypes.Add(jwt.ConnectionTypeMqttWS)
-		return user.Encode(key)
+		return SignDeviceUserJWT(creds.IssuerSeed, req.UserNkey, denyInstance, denyTenant, denyDevice, time.Now(), ttl)
 	})
 	return b
 }
 
-func previewWSBroker(t *testing.T) *wsBroker {
+func newWSBroker(t *testing.T) *wsBroker {
 	t.Helper()
-	return startWSBroker(t, true, time.Hour, 100)
+	return startWSBroker(t, time.Hour, 100)
 }
 
 func (b *wsBroker) options(url string) *mqtt.ClientOptions {
@@ -124,18 +112,12 @@ func (b *wsBroker) checkCallout(t *testing.T, kind, id string) {
 	}
 }
 
-// The callout sees "mqtt" on both listeners. The JWT check is finer:
-// today's MQTT-only grant works on TCP and is refused on /mqtt.
+// Both listeners report "mqtt" to the callout and must accept the same signed grant.
 func TestMQTTWebSocketGrant(t *testing.T) {
-	current := startWSBroker(t, false, time.Hour, 100)
-	tcp, _ := dctest.ConnectPersistentMQTT(t, current.options(current.tcp))
-	current.checkCallout(t, "mqtt", current.id)
+	b := newWSBroker(t)
+	tcp, _ := dctest.ConnectPersistentMQTT(t, b.options(b.tcp))
+	b.checkCallout(t, "mqtt", b.id)
 	tcp.Disconnect(250)
-	err := mqtt.WaitTokenTimeout(mqtt.NewClient(current.options(current.ws)).Connect(), downlinkWait)
-	current.checkCallout(t, "mqtt", current.id)
-	require.ErrorIs(t, err, packets.ErrorRefusedNotAuthorised)
-
-	b := previewWSBroker(t)
 	dctest.ConnectPersistentMQTT(t, b.options(b.ws))
 	b.checkCallout(t, "mqtt", b.id)
 }
@@ -144,7 +126,7 @@ func TestMQTTWebSocketGrant(t *testing.T) {
 // must reach native WebSocket authorization and fail there, even though
 // this responder signs a grant for the device credentials on every path.
 func TestDeviceGrantRejectsPlainWebSocket(t *testing.T) {
-	b := previewWSBroker(t)
+	b := newWSBroker(t)
 	dctest.ConnectPersistentMQTT(t, b.options(b.ws))
 	b.checkCallout(t, "mqtt", b.id)
 	for _, path := range []string{"/", "/other", "/mqtt/"} {
@@ -160,7 +142,7 @@ func TestDeviceGrantRejectsPlainWebSocket(t *testing.T) {
 }
 
 func TestMQTTWebSocketCredentialBoundary(t *testing.T) {
-	b := previewWSBroker(t)
+	b := newWSBroker(t)
 	wrongID, err := messaging.DeviceClientID(denyInstance, "other", denyDevice)
 	require.NoError(t, err)
 	c := mqtt.NewClient(b.options(b.ws).SetClientID(wrongID))
@@ -179,7 +161,7 @@ func TestMQTTWebSocketCredentialBoundary(t *testing.T) {
 }
 
 func TestMQTTWebSocketOrigin(t *testing.T) {
-	b := previewWSBroker(t)
+	b := newWSBroker(t)
 	withOrigin := func(origin string) *mqtt.ClientOptions {
 		return b.options(b.ws).SetHTTPHeaders(http.Header{"Origin": {origin}})
 	}
@@ -194,7 +176,7 @@ func TestMQTTWebSocketOrigin(t *testing.T) {
 }
 
 func TestMQTTWebSocketTenantGrants(t *testing.T) {
-	b := previewWSBroker(t)
+	b := newWSBroker(t)
 	observer := serviceConn(t, b.Server)
 	events, err := observer.SubscribeSync(messaging.DeviceEventsWildcard(denyInstance))
 	require.NoError(t, err)
@@ -219,7 +201,7 @@ func TestMQTTWebSocketTenantGrants(t *testing.T) {
 }
 
 func TestMQTTWebSocketResume(t *testing.T) {
-	b := previewWSBroker(t)
+	b := newWSBroker(t)
 	subject := messaging.DeviceScopedSubject(denyInstance, denyTenant, messaging.SubjectDeviceCommands, denyDevice)
 	topic := messaging.SubjectToMqttTopic(subject)
 	tcp, resumed := dctest.ConnectPersistentMQTT(t, b.options(b.tcp))
@@ -266,7 +248,7 @@ func TestMQTTWebSocketPresence(t *testing.T) {
 		{natsserver.AuthenticationExpired, 3 * time.Second},
 	} {
 		t.Run(tc.reason.String(), func(t *testing.T) {
-			b := startWSBroker(t, true, tc.ttl, 100)
+			b := startWSBroker(t, tc.ttl, 100)
 			sys := dialSys(t, b.Server).nc
 			up, err := sys.SubscribeSync(SysConnectSubject)
 			require.NoError(t, err)
@@ -333,7 +315,7 @@ func TestMQTTWebSocketPresence(t *testing.T) {
 
 func TestMQTTWebSocketSharedLimit(t *testing.T) {
 	// One responder and two device sessions fill this server.
-	b := startWSBroker(t, true, time.Hour, 3)
+	b := startWSBroker(t, time.Hour, 3)
 	tcp, _ := dctest.ConnectPersistentMQTT(t, b.options(b.tcp))
 	ws, _ := dctest.ConnectPersistentMQTT(t, b.options(b.ws).SetClientID(b.id+":browser"))
 	require.Equal(t, 3, b.NumClients())

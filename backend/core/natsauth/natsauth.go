@@ -607,11 +607,10 @@ func SignDeviceUserJWT(issuerSeed, userNkey, instanceId, tenant, deviceToken str
 		return "", err
 	}
 	uc.Permissions = perms
-	// Pin the credential to the MQTT connection type: the device plane is MQTT, so
-	// a device credential must not be usable to open a raw NATS connection (which
-	// would let it subscribe to the shared MqttDeliverySubject and read other
-	// tenants' QoS-1 deliveries). The MQTT gateway path is unaffected.
-	uc.AllowedConnectionTypes.Add(jwt.ConnectionTypeMqtt)
+	// Both MQTT transports need the shared MqttDeliverySubject. Allowing
+	// native NATS (including WEBSOCKET) would expose other tenants' deliveries.
+	// MQTT_WS only takes effect on brokers with a WebSocket listener.
+	uc.AllowedConnectionTypes.Add(jwt.ConnectionTypeMqtt, jwt.ConnectionTypeMqttWS)
 	// Only Expires honors the injected clock; jwt.Encode stamps IssuedAt itself.
 	uc.Expires = now.Add(ttl).Unix()
 	return uc.Encode(akp)
