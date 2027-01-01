@@ -303,10 +303,21 @@ func (n *PolicyNotifier) appendPagedDeliveries(policyToken string, rules []model
 }
 
 // pagedTargets is the identity of the deliveries that went out, for the state row.
-func pagedTargets(ds []delivery) []model.PagedTarget {
+func pagedTargets(ds []delivery, plan ...delivery) []model.PagedTarget {
+	var rules []uint
+	for _, d := range plan {
+		rules = append(rules, d.ruleID)
+	}
 	out := make([]model.PagedTarget, 0, len(ds))
 	for _, d := range ds {
-		out = append(out, model.PagedTarget{ChannelID: d.channel.ID, Channel: d.channel.Token, Recipients: d.recipients})
+		target := model.PagedTarget{ChannelID: d.channel.ID, Channel: d.channel.Token, Recipients: d.recipients}
+		if d.smsPage != "" {
+			target.SMSPages = map[string][]uint{d.smsPage: rules}
+			for _, step := range d.covered {
+				target.SMSPages[step.PageKey()] = nil
+			}
+		}
+		out = append(out, target)
 	}
 	return out
 }
