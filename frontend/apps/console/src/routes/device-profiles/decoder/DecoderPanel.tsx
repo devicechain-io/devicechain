@@ -18,9 +18,9 @@
 // stored sample need device:write. A read-only caller gets the editor disabled (one <fieldset>)
 // and no save, clear or sample controls.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2 } from 'lucide-react';
+import { FileInput, Plus, Trash2 } from 'lucide-react';
 import { hasAuthority, errorCode } from '@devicechain/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,6 +36,7 @@ import { Notice } from '@/components/ui/notice';
 import { useAuth } from '@/auth/AuthProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
+import { lazyRetry } from '@/lib/lazyRetry';
 import { listMetricDefinitions } from '@/lib/api/device-management';
 import {
   clearProfileDecoder,
@@ -59,6 +60,7 @@ import {
   newId,
   parseDocument,
   pathsIn,
+  undeclaredKeys,
   type EditorState,
   type InputKind,
   type VectorState,
@@ -66,6 +68,8 @@ import {
 import '@/i18n/lazy/deviceProfiles';
 
 const DEVICE_WRITE = 'device:write';
+
+const ImportDecoderDialog = lazyRetry(() => import('./ImportDecoderDialog'));
 
 /** How the draft stands against the decoder in the active published version. */
 export type DraftStatus = 'none' | 'matches' | 'differs' | 'unpublished' | 'draftCleared';
@@ -181,6 +185,8 @@ function DecoderEditor(props: {
   const [run, setRun] = useState<TestRun | null>(null);
   const [vectorRun, setVectorRun] = useState<{ text: string; outcomes: VectorOutcome[]; compileError: string | null } | null>(null);
   const [sampleRequest, setSampleRequest] = useState<{ id: string; n: number } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState(false);
   const testRef = useRef<HTMLDivElement>(null);
   const alertRef = useRef<HTMLDivElement>(null);
 
@@ -258,6 +264,7 @@ function DecoderEditor(props: {
       await clearProfileDecoder(profileToken);
       setSaved(null);
       setSt(emptyState());
+      setImported(false);
       setDirty(false);
       setRun(null);
       toast(t('decCleared'));
@@ -267,6 +274,17 @@ function DecoderEditor(props: {
       setBusy(false);
     }
   }
+
+  // Fills the form and nothing more: saving stays the person's own step.
+  const takeImport = (next: EditorState) => {
+    edit(next);
+    setImported(true);
+    setRun(null);
+    setImporting(false);
+    toast(t('decImport.done'));
+  };
+  const holdsWork = st.lets.length > 0 || st.vectors.length > 0 || st.sections.some((s) => s.rows.length > 0);
+  const missing = imported ? undeclaredKeys(st, metrics) : [];
 
   const header = (
     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -284,6 +302,11 @@ function DecoderEditor(props: {
       </div>
       {canWrite && (
         <div className="flex flex-wrap gap-2">
+          {!(parsed && !parsed.ok) && (
+            <Button variant="outline" onClick={() => setImporting(true)} disabled={busy}>
+              <FileInput size={14} /> {t('decImport.open')}
+            </Button>
+          )}
           <Button onClick={save} loading={busy} disabled={busy || !dirty || !built.text}>
             {t('decSave')}
           </Button>
@@ -338,6 +361,12 @@ function DecoderEditor(props: {
             </Notice>
           )}
         </div>
+
+        {missing.length > 0 && (
+          <Notice role="status" data-testid="missing-metrics">
+            {t('decImport.missing', { keys: missing.join(', ') })}
+          </Notice>
+        )}
 
         {issueCount > 0 && (
           <p className="text-sm text-muted-foreground" data-testid="issue-count">
@@ -452,6 +481,11 @@ function DecoderEditor(props: {
       <div className="lg:sticky lg:top-4 lg:self-start">
         <FunctionReference />
       </div>
+      {importing && (
+        <Suspense fallback={null}>
+          <ImportDecoderDialog metrics={metrics} replaces={holdsWork} onImport={takeImport} onClose={() => setImporting(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }
