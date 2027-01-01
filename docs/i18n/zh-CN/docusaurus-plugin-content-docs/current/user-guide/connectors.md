@@ -52,7 +52,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="connector-config" alt="Facilities event broker 连接器的 Configuration 选项卡：Name、Description、只读的 Type（MQTT）、包含一个 8883 端口 mqtts 地址的 Broker URLs、Topic 为 acme/building-ops/alarms，以及 QoS 设为 2（恰好一次）。" />
 
-编辑字段后点击**保存草稿**。如果还有未保存的修改，控制台会在按钮旁显示**未保存的更改**。规则继续使用最近发布的配置。如果凭据的目标不变，替换或清除凭据会在保存时立即生效。
+编辑字段后点击 **Save draft**（保存草稿）。如果还有未保存的修改，控制台会在按钮旁显示 **Unsaved changes**（未保存的更改）。规则继续使用最近发布的配置。如果凭据的目标不变，替换或清除凭据会在保存时立即生效。
 
 ## 版本 {#versions}
 

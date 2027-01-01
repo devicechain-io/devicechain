@@ -35,7 +35,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 地图 {#map}
 
-**地图** 设置此租户的地理围栏编辑器和仪表板地图组件所用的地图瓦片，以及新建地理围栏时地图打开的位置。
+**Map** 设置此租户的地理围栏编辑器和仪表板地图组件所用的地图瓦片，以及新建地理围栏时地图打开的位置。
 
 <GuideShot id="settings-basemap" alt="Map 页面。在 Tile source 下有设置为 Custom… 的 Provider 列表、Tile URL template 字段、Attribution 字段，以及一行写着 Inheriting the instance default: https://tile.openstreetmap.org/{z}/{x}/{y}.png。一条提示警告称瓦片 URL 中的 API 密钥不是机密。在 Default view 下是空的 Latitude、Longitude 和 Zoom 字段。" />
 
@@ -57,7 +57,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 语言 {#language}
 
-**语言** 设置控制台为本租户中尚未自行选择语言的成员打开时所用的语言。
+**Language** 设置控制台为本租户中尚未自行选择语言的成员打开时所用的语言。
 
 <GuideShot id="settings-locale" alt="Language 页面。Default language 提供 Inherit（已选中）、English、Español、Deutsch 和简体中文。一条说明指出这是默认值，而非强制覆盖，下方是“Save language”按钮。" />
 

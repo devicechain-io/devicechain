@@ -13,7 +13,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 主页 {#the-home-page}
 
-登录后，主页会按姓名问候你。如果你拥有整个租户的 `device:read` 权限，主页会显示租户的**设备**总数。如果你拥有整个租户的 `state:read` 权限，还会显示**在线**和**离线**的设备数量。从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，会显示每种严重程度的活动告警数量。选择任一数字即可打开对应列表。
+登录后，主页会按姓名问候你。如果你拥有整个租户的 `device:read` 权限，主页会显示租户的 **Devices**（设备）总数。如果你拥有整个租户的 `state:read` 权限，还会显示 **Online**（在线）和 **Offline**（离线）的设备数量。从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，会显示每种严重程度的活动告警数量。选择任一数字即可打开对应列表。
 
 数字下方依次是 **Active alarms**（活动告警）、**Recent disconnects**（近期断开连接）、**Dashboards**（仪表板）、**Bulk changes in progress**（进行中的批量变更）和 **Update rollouts**（更新发布）面板。你只会看到自己的角色有权读取的面板。
 

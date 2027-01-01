@@ -60,7 +60,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中打开 **Devices**，再打开 **Device Profiles**（设备配置文件）。列表显示每个配置文件的名称和 ID、类别、使用它的设备类型数量、描述和创建日期。**New device profile**（新建设备配置文件）用于创建配置文件，需要填写 ID、名称、**Category**（类别，即功能分类，如恒温器或电表）和描述。
 
-选择配置文件即可打开它。它有以下选项卡：**基本信息**、**指标**、**命令**、**配置**、**解码器**、**结果意图限制**、**检测规则**、**规则健康状况**、**版本**和**变更审阅**。检测规则和规则健康状况见单独的章节。
+选择配置文件即可打开它。它有以下选项卡：**Basic**、**Metrics**、**Commands**、**Configuration**、**Decoder**（解码器）、**Outcome limits**（结果意图限制）、**Detection rules**（检测规则）、**Rule health**（规则健康状况）、**Versions** 和 **Change review**（变更审阅）。检测规则和规则健康状况见单独的章节。
 
 ### 草稿与版本 {#drafts-and-versions}
 
@@ -95,7 +95,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Command key**（命令键）：设备接受的命令，例如 `set_point`。
 - **ID**、**Name** 和 **Description**。
 - **Impact**（影响级别）：**Normal**（普通）、**Disruptive**（有中断）或 **Destructive**（破坏性）。有中断和破坏性的命令要等待设备类型的维护窗口。普通命令永远不会被暂扣。
-- **参数模式**（可选）：描述命令参数的 JSON 数组，每个参数带有 `name` 和 `dataType`。不声明参数时可留空；命令载荷仍须是有效的 JSON 对象，键名不限。控制台会据此模式为设备的**命令**选项卡构建参数表单。
+- **Parameter schema**（参数模式，可选）：描述命令参数的 JSON 数组，每个参数带有 `name` 和 `dataType`。不声明参数时可留空；命令载荷仍须是有效的 JSON 对象，键名不限。控制台会据此模式为设备的 Commands 选项卡构建参数表单。
 
 对于 LwM2M 设备，**Add LwM2M standard commands**（添加 LwM2M 标准命令）会把 **Reboot**（重启）和 **Read device information**（读取设备信息）声明为具名命令，这样发送时无需输入对象路径。已声明的命令保持不变。
 
