@@ -177,7 +177,7 @@ Schema 表达不了的内容：
 | `entries[].heading` | string | 否 | 自真北起顺时针的度数 | 0 到 360（不含 360）；359.99995 及以上会被拒绝 |
 | `entries[].occurredTime` | string，RFC 3339 | 否 | 该定位点的时刻 | |
 
-位置条目中的名称 `local` 已保留，用于表示[局部坐标系](../concepts/geofencing.md#local-frames)中的位置。目前它与任何未知成员一样会被忽略；请勿用它存放您自己的数据。
+位置条目中的名称 `local` 已保留，用于表示[局部坐标系](../concepts/geofencing.md#local-frames)中的位置。目前它与任何未知成员一样会被忽略；请勿用它存放你自己的数据。
 
 #### Alert {#alert-payload}
 

@@ -408,25 +408,25 @@ declarados. Renueva `DC_TOKEN` con el paso 3 si ha caducado.
 
 ### Generar tu primera alarma {#first-alarm}
 
-1. En **Devices → Device Profiles**, crea un perfil con ID `temp-probe-profile`, nombre
-   **Temperature probe profile** y categoría **sensor**. En **Metrics**, añade una métrica con ID
+1. En **Dispositivos → Perfiles de dispositivo**, crea un perfil con ID `temp-probe-profile`, nombre
+   **Temperature probe profile** y categoría **sensor**. En **Métricas**, añade una métrica con ID
    y clave `temperature`, tipo de dato **Double** y unidad `Cel`.
-2. En **Devices → Device Types**, abre `temp-probe`. En **Profile**, adjunta `temp-probe-profile`.
+2. En **Dispositivos → Tipos de dispositivo**, abre `temp-probe`. En **Perfil**, adjunta `temp-probe-profile`.
    Consulta [Tipos de dispositivo y perfiles](../user-guide/device-types-and-profiles.md).
-3. En **Detection Rules** del perfil, elige **New detection rule → Form**. Indica el ID
-   `temperature-high`, nombre **Temperature high**, tipo **Threshold**, severidad **Warning** y
-   **Enabled**. Configura la condición `temperature > 25` y añade una acción **Raise alarm** con
-   clave de alarma `temperature-high`. Guarda la regla y elige **Publish** en **Versions**. Un
+3. En **Reglas de detección** del perfil, elige **Nueva regla de detección → Formulario**. Indica el ID
+   `temperature-high`, nombre **Temperature high**, tipo **Umbral**, severidad **Advertencia** y
+   **Habilitada**. Configura la condición `temperature > 25` y añade una acción **Generar alarma** con
+   clave de alarma `temperature-high`. Guarda la regla y elige **Publicar** en **Versiones**. Un
    borrador guardado no se ejecuta. Consulta [Reglas de detección](../user-guide/detection-rules.md).
 4. Repite la petición HTTP del paso 6 con `"temperature":"30.0"`; la redirección de puerto del
-   paso 5 debe seguir en marcha. En **Monitor → Alarms**, busca
+   paso 5 debe seguir en marcha. En **Supervisión → Alarmas**, busca
    la alarma activa de `sensor-001`. Envía `"temperature":"21.5"` para resolverla. Envía estas lecturas
    nuevas después de publicar; las anteriores no se reproducen automáticamente.
 
 ### Enviar tu primer comando {#first-command}
 
-1. En **Commands** del mismo perfil, añade un comando con ID y clave `identify`, nombre
-   **Identify**, impacto **Normal** y sin esquema de parámetros. Vuelve a **Publish** el perfil.
+1. En **Comandos** del mismo perfil, añade un comando con ID y clave `identify`, nombre
+   **Identify**, impacto **Normal** y sin esquema de parámetros. Pulsa **Publicar** de nuevo en el perfil.
 2. El `curl` HTTP del paso 6 no recibe comandos. Antes de enviar uno, sigue
    [Recibir comandos](../guides/connecting-a-device.md#receiving-commands) para iniciar un suscriptor
    MQTT (instala los clientes Mosquitto y usa la CA de la instancia como indica esa guía).
@@ -446,9 +446,9 @@ curl -s -X POST http://localhost/api/command-delivery/graphql \
    para publicar `success: true` en `devicechain/sim-demo/command-responses/sensor-001`, con las
    mismas credenciales MQTT, otro sufijo de id de cliente y los valores reales de `token` y
    `dispatchNonce` del sobre. Esto confirma la prueba; no actúa ningún dispositivo físico.
-5. En **Commands** de `sensor-001`, comprueba que `first-identify` alcanza **SUCCESSFUL**.
-   Sin respuesta permanece **SENT** hasta agotar el plazo; sin conexión receptora puede permanecer
-   **HELD**. [Enviar un comando](../guides/sending-commands.md) explica rechazos, consultas y
+5. En **Comandos** de `sensor-001`, comprueba que `first-identify` alcanza **Exitoso**.
+   Sin respuesta permanece **Enviado** hasta agotar el plazo; sin conexión receptora puede permanecer
+   **Retenido**. [Enviar un comando](../guides/sending-commands.md) explica rechazos, consultas y
    cancelación. Para repetir la prueba como un comando nuevo, elige otro token de comando.
 
 ## Adónde ir después {#where-to-go-next}
@@ -479,7 +479,7 @@ curl -s -X POST http://localhost/api/command-delivery/graphql \
   reglas de detección, así que no genera alarmas. Para un escenario que sí las genera, crea una
   segunda simulación con `dcctl sim create building --manifest buildingpulse` y ejecútala con
   `dcctl sim run building`: doce termostatos cuya temperatura sube por encima de 30 y vuelve a bajar,
-  lo que genera y resuelve alarmas `bp-over-temp` en **Monitor → Alarms** del inquilino
+  lo que genera y resuelve alarmas `bp-over-temp` en **Supervisión → Alarmas** del inquilino
   `sim-building`. Inicia sesión como `building@sim.devicechain.local`, con el `simPassword` de
   `~/.devicechain/sims/building.json`, para verlas.
 

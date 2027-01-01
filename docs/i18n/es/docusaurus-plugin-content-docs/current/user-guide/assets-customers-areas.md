@@ -149,8 +149,8 @@ facetas, Explorar y los grupos dinámicos se tratan en
 
 ## Tipos
 
-Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra la columna Apariencia
-(la insignia con la que se dibuja el tipo), el ID, una descripción y la fecha de creación.
+Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra el nombre
+(en la insignia con la que se representa el tipo), el ID debajo, una descripción y la fecha de creación.
 
 <GuideShot id="area-types-list" alt="La lista Tipos de área con un tipo, Building, de ID bp-building. Arriba a la derecha está el botón Nuevo tipo de área." />
 

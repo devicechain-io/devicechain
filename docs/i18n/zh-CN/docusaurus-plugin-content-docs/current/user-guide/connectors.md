@@ -38,7 +38,7 @@ import GuideShot from '@site/src/components/GuideShot';
 | AWS SNS | **Region**（区域）、**Topic ARN**（主题 ARN）、**Access key ID**（访问密钥 ID）、必填的 **Secret access key**（秘密访问密钥），以及可选的 **Endpoint override**（端点覆盖）。 |
 | AWS SQS | **Region**、**Queue URL**（队列 URL）、**Access key ID**、必填的 **Secret access key**，以及可选的 **Endpoint override**。 |
 
-密码或密钥是连接器的**凭据**。它是只写的：一旦保存，控制台只会告诉你已配置凭据，不会再次显示它。要更改它，点击 **Replace**（替换）并输入新值；要移除它，点击 **Clear**（清除），在保存之前可以用 **Undo**（撤消）撤回 Clear。当类型要求必须有凭据时不提供 **Clear**：AWS 始终如此，Kafka 在启用 SASL 时如此。
+密码或密钥是连接器的**凭据**。它是只写的：一旦保存，控制台只会告诉你已配置凭据，不会再次显示它。要更改它，点击 **Replace**（替换）并输入新值；要移除它，点击 **Clear**（清除），在保存之前可以用 **Undo**（撤销）撤回 Clear。当类型要求必须有凭据时不提供 **Clear**：AWS 始终如此，Kafka 在启用 SASL 时如此。如果更改了消息代理的 URL 或其他凭据目标，请在保存前选择 **Replace** 并重新输入凭据。
 
 已知限制：为新目标重新提供的凭据也会被当前已发布的版本使用，直到新草稿发布，因此请尽快发布。
 
@@ -68,4 +68,4 @@ import GuideShot from '@site/src/components/GuideShot';
 - [出站连接器](/concepts/outbound-connectors)：publish 与 Webhook 动作、投递、目的地和管控。
 - [事件处理](/concepts/event-processing)：通过连接器发布的规则。
 
-如果连接器持有已存储凭据，更改类型或凭据目标时必须在同一请求中发送 `secret`；省略时将返回 `SECRET_RESUPPLY_REQUIRED`。请重新提供凭据，或使用 `secret: null` 删除凭据。使用 `dcctl product apply` 更改目标前，请设置清单中的凭据句柄。主题、QoS 和身份字段的编辑会保留凭据。
+如果连接器持有已存储凭据，更改类型或凭据目标时必须在同一请求中发送 `secret`；省略时将返回 `SECRET_RESUPPLY_REQUIRED`。请重新提供凭据，或使用 `secret: null` 删除凭据。使用 `dcctl product apply` 更改目标前，请设置清单中的凭据句柄。只编辑主题、QoS 或身份字段时，凭据会保留。

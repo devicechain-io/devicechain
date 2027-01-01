@@ -30,7 +30,7 @@ La lista muestra el nombre, el ID y el tipo de remitente de cada integración, l
 dispositivo a los que puede llegar, cuándo falló por última vez la autenticación de una petición suya y
 su estado. Tres insignias piden atención:
 
-- **Deshabilitada**: la integración no acepta datos.
+- **Desactivada**: la integración no acepta datos.
 - **Token rechazado**: una petición de esta integración ha fallado en la autenticación. Comprueba el
   token que presenta el remitente.
 - **N sin decodificar**: llegaron envíos de los que no se podían sacar lecturas. Consulta
@@ -51,17 +51,17 @@ decodificado al que quieras dar una unidad. Después elige **Nueva integración*
   diga el remitente. Elige al menos uno.
 - **Identificador del dispositivo** (servidores de red): cómo nombra el remitente un dispositivo, por su
   **DevEUI** o, en The Things Stack, por su **Id de dispositivo** en el servidor de red.
-- **Guardar métricas de enlace**: guarda la intensidad de señal, la relación señal/ruido y el número de
+- **Guardar métricas del enlace**: guarda la intensidad de señal, la relación señal/ruido y el número de
   pasarelas junto a cada envío decodificado.
 - **Aceptando datos**: desactívalo para dejar de resolver dispositivos por esta integración de
   inmediato.
 
 Para un remitente genérico aparece una sección **Dónde están los datos**:
 
-- **Nombre del esquema de identificadores**: el nombre bajo el que se guardan en los dispositivos los
+- **Nombre del esquema de identificador**: el nombre bajo el que se guardan en los dispositivos los
   identificadores del remitente, como el alias `custom.<nombre>`. Usa minúsculas, dígitos, guion y guion
   bajo.
-- **El identificador procede de**: **Cabecera**, **Campo del cuerpo** o **Parámetro de consulta**. Un
+- **El identificador viene de**: **Cabecera**, **Campo del cuerpo** o **Parámetro de consulta**. Un
   cuerpo binario no tiene campos, así que en **Binario genérico** es una cabecera o un parámetro de
   consulta.
 - **Ubicación del identificador**: el nombre de la cabecera (como `X-Device-Id`), un puntero JSON al
@@ -92,7 +92,7 @@ página:
 
 - Pon **Payload encoding** en **JSON**. Una integración Protobuf se rechaza con un mensaje que nombra
   el ajuste.
-- Introduce la **Event endpoint URL** de la página. ChirpStack añade él mismo el tipo de evento a la
+- Introduce la **URL del endpoint de eventos** de la página. ChirpStack añade él mismo el tipo de evento a la
   URL; solo se leen los envíos ascendentes y los demás eventos se confirman y se ignoran.
 - Añade la cabecera `Authorization` con el valor `Bearer <token de portador>`.
 - Configura un **códec** en el perfil de dispositivo de ChirpStack, o publica un **Decodificador**
@@ -102,7 +102,7 @@ página:
 ### The Things Stack v3 {#the-things-stack}
 
 En The Things Stack, abre la aplicación, añade un **Custom webhook** con formato JSON e introduce la
-**Base URL** y la cabecera `Authorization` de la página. Habilita el mensaje de envío ascendente en una
+**URL base** y la cabecera `Authorization` de la página. Habilita el mensaje de envío ascendente en una
 de las rutas que enumera la página. Los mensajes en cualquier otra ruta se confirman y se ignoran.
 Configura un **payload formatter** en la aplicación o el dispositivo, o publica un **Decodificador**
 en el perfil de DeviceChain para leer la trama sin procesar. Sin ninguno de los dos, el envío se
@@ -128,8 +128,8 @@ alojado.
 
 Un mensaje nombra un dispositivo como lo conoce el remitente, no como lo conoce DeviceChain. Un **alias**
 de dispositivo registra ese nombre en el dispositivo. Abre el formulario del dispositivo y usa el campo
-**Alias**: elige **Añadir alias**, selecciona **DevEUI LoRaWAN**, **Id de dispositivo del servidor de
-red** o **Esquema personalizado** y escribe el valor. Un dispositivo tiene hasta ocho alias, un valor por
+**Alias**: elige **Añadir alias**, selecciona **DevEUI de LoRaWAN**, **Id de dispositivo del servidor de
+red** o **Esquema propio** y escribe el valor. Un dispositivo tiene hasta ocho alias, un valor por
 esquema, y un esquema con su valor solo puede pertenecer a un dispositivo del inquilino. El DevEUI se
 normaliza al guardarlo, así que da igual mayúsculas o minúsculas.
 
@@ -141,7 +141,7 @@ describen por completo en
 
 ## Dispositivos no registrados vistos {#unregistered}
 
-No hace falta crear antes los dispositivos. En la página de la integración, **Dispositivos sin registrar
+No hace falta crear antes los dispositivos. En la página de la integración, **Dispositivos no registrados
 vistos** enumera los identificadores que recibió la integración y que ningún dispositivo de su ámbito
 tiene, con su esquema, el identificador, cuántas veces se vio y cuándo fue la última vez. Junto a cada
 uno, **Crear un dispositivo con este alias** abre el formulario del dispositivo con el alias rellenado;
