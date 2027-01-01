@@ -89,8 +89,9 @@ func TestParquetValuesSchema(t *testing.T) {
 func TestParquetExportNeedsEveryPodAtV23(t *testing.T) {
 	for running, refused := range map[string]bool{"v2.2.0": true, "v2.3.0": false} {
 		typed := fake.NewSimpleClientset(skipAreaPod("event-management", "event-management", "event-management:"+running, corev1.PodRunning))
-		err := precheckSwitchReleases(t.Context(), typed, parquetExportState(t))
-		if (err != nil) != refused || (refused && !strings.Contains(err.Error(), parquetExportValue)) {
+		st := &State{Instance: "i", ValuesOverlay: parquetExportState(t).ValuesOverlay}
+		err := precheckSwitchReleases(t.Context(), typed, st)
+		if (err != nil) != refused || (refused && !strings.Contains(err.Error(), "one still runs v2.2.0")) {
 			t.Errorf("pods at %s: got %v, want refused=%v", running, err, refused)
 		}
 	}
