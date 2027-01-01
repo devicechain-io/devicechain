@@ -65,7 +65,7 @@ A pre-provisioned mode, for fleets that provision themselves, arrives with self-
 
 ### How secrets are handled {#secrets}
 
-`credentialValue` is **write-only**. It is stored only as a keyed digest, exactly as when you register a credential on its own, and it appears in no outcome, no message, no log line and no results file. The **failed rows** file never contains a secret column, so a corrected file needs its secrets added back from your own source. In the console the secrets are held in the page only while the import runs and are cleared when it ends. The file itself remains your responsibility.
+`credentialValue` is **write-only**. It is stored only as a keyed digest, exactly as when you register a credential on its own, and it appears in no outcome, no message, no log line and no results file. The **failed rows** file contains neither passwords nor access tokens, so add them back from your own source before you import it again. In the console the secrets are held in the page only while the import runs and are cleared when it ends. The file itself remains your responsibility.
 
 On a re-run, a row whose device and credential id already exist is `EXISTS`; the secret is **not compared**, so a changed password in a re-run changes nothing. To rotate a password, use the credential's own update.
 
