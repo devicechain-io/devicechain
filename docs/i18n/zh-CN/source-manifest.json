@@ -248,7 +248,7 @@
     },
     "guides/connecting-a-device.md": {
       "sourceSha256": "d718f0789087530817b30650cf3c44b44eb9b777a75f9c53dea4ba9f169f6bb3",
-      "translationSha256": "06863bba8ba34942693f4ca5356ddfe04e577d16cba7daab9d446130d9be23e8"
+      "translationSha256": "c4dd0b613fa189bb8ab58049f496ca6443c9190ac322bd159f4d15a92cc77d3c"
     },
     "guides/control-holds.md": {
       "sourceSha256": "d7a8d206eabb9cc28b4d32ef37c27ed05cb30c6ab87ca0b4a74b766d17614915",
@@ -272,7 +272,7 @@
     },
     "guides/importing-devices.md": {
       "sourceSha256": "ff9d68287f17955327c0897047466ae789a12fef18f3449d002d46a1add3009a",
-      "translationSha256": "c1a2662d0bab62c098b25d058e6c8bcb00cb4ba4b4622750d58595c49a6d1773"
+      "translationSha256": "2b589f7e5fd9fbd1c1a6f719bb1664168907c7890fbaf5032468c5e83d93919e"
     },
     "guides/inbound-integrations.md": {
       "sourceSha256": "aaacbfb79612f49ccd910865a0e92db210eefc030dea188384355b64190d7e32",
