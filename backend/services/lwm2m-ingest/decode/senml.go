@@ -98,7 +98,7 @@ func Samples(cf message.MediaType, payload []byte, now func() time.Time) ([]adap
 	}
 }
 
-// senmlRecord is one SenML-JSON record (RFC 8428 §5). Every optional numeric field is a
+// senmlRecord is one SenML record (RFC 8428). Every optional numeric field is a
 // pointer so an absent field is distinguishable from a present zero — a present bt=0 means
 // something different from an omitted bt, and a present v=0 is a real measurement.
 type senmlRecord struct {
@@ -115,19 +115,22 @@ type senmlRecord struct {
 	Time        *float64 `json:"t"`
 }
 
-// decodeSenmlJSON resolves a SenML-JSON pack into numeric samples. Base fields
+func decodeSenmlJSON(payload []byte, now func() time.Time) ([]adapter.Sample, Skips, error) {
+	var records []senmlRecord
+	if err := json.Unmarshal(payload, &records); err != nil {
+		return nil, Skips{}, err
+	}
+	return resolveSenML(records, now)
+}
+
+// resolveSenML resolves a SenML pack into numeric samples. Base fields
 // (bn/bt/bv/bver) are STICKY per RFC 8428 §4.1: a base field applies to its own record and
 // every record after it until another record sets that same base field — so they are carried
 // forward, not read only from record 0. A record whose base version is not the one we decode
 // rejects the pack whole, wherever in the pack it sits: every record is examined. Non-numeric
 // records (vb/vs/vd), sum-only records (s with no v),
 // and records resolving to a non-finite value or an empty name are skipped, never emitted.
-func decodeSenmlJSON(payload []byte, now func() time.Time) ([]adapter.Sample, Skips, error) {
-	var records []senmlRecord
-	if err := json.Unmarshal(payload, &records); err != nil {
-		return nil, Skips{}, err
-	}
-
+func resolveSenML(records []senmlRecord, now func() time.Time) ([]adapter.Sample, Skips, error) {
 	var (
 		baseName    string
 		baseTime    float64
