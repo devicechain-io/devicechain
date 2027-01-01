@@ -68,7 +68,7 @@ document, and holds no broker credential; each of those is a fact about objects 
 This reads the cluster. It opens no database connection and presents no credential, and its one
 network probe is an anonymous client against the broker, which must be refused.
 
-Each check is pass, fail or unknown:
+Checks report pass, fail or unknown. The migration check can also report not-retained.
 
   db-secret         the area's database Secret exists and names a login of its own, not the instance owner's
   migration         the migration Job completed (pass) or failed (fail). A successful Job is removed once it
@@ -92,25 +92,28 @@ Each check is pass, fail or unknown:
   broker-anonymous  the broker refuses a client presenting no credential. Only the broker's own refusal
                     passes; a probe that could not decide is unknown. Only the client listener is probed
 
-An existing instance that does not declare the area prints one line and exits 0.
+If the instance does not declare the area, dcctl prints a heading and a note (a JSON report
+with --json) and exits 0, or 1 with --expect-fail.
 A missing instance or an instance whose existence cannot be established is an error.
 serving-pods ignores terminating and completed pods and requires at least one Ready serving pod.
-config-wiring and runtime-load read every pod still running, a terminating one included, so neither
-passes during a rolling upgrade until the pods of the previous release are gone. runtime-load
-recognises the image only with the dcctl of the release the instance runs ('dcctl version' prints
+config-wiring and runtime-load check every live pod, including terminating pods. During a rolling
+upgrade, config-wiring can pass while old pods still mount the right documents. runtime-load
+reports unknown if any live pod runs another release's image.
+It recognises the image only with the dcctl of the release the instance runs ('dcctl version' prints
 the digest it recognises); a pass shows the loader and the document wired to it, not a record of the
 bytes a process read.
 
-Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown.
-privileges is always unknown, so a healthy instance exits 2, by design: the unknowns are listed
-rather than assumed, and no run of this command exits 0 on an instance that declares the area.
-A failure to read the cluster is an error, never a verdict. --json prints the report as JSON, the only
-thing written to stdout.
+By default, the command exits 1 if any check fails, 2 if none fails and some are unknown,
+and 0 otherwise. A not-retained migration does not affect the exit status. With the area
+declared, privileges is always unknown, so a healthy instance exits 2 by design. The report
+lists the unknowns. Only a successful --expect-fail can give you 0 with the area declared.
+Failure to establish that the instance exists is an error. Later read failures can leave
+individual checks unknown. With --json, only the JSON report goes to stdout.
 
 --expect-fail CHECK is the negative control: it exits 0 only when the run exits 1, CHECK is the check
 that failed, and every other check holds its healthy baseline. Another fault elsewhere, or an exit of
 2, does not satisfy it.`,
-	Example: `  # exits 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown
+	Example: `  # exits 1 if any check fails, 2 if none fails and some are unknown, 0 otherwise
   dcctl doctor --instance default
   dcctl doctor --instance default --kube-context prod --json
   # the negative control: exits 0 only when broker-anonymous alone fails

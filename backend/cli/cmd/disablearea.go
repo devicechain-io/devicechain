@@ -37,30 +37,31 @@ Deployment and migration Job and user-management's mount of the area's credentia
 removes what the release never owned, in this order:
 
   1. the area's retained failed migration Jobs and their pods;
-  2. the area's database login. This step is guarded: the login is checked to be the exact
-     login dcctl made for this area (named <instance>_<area>, created by dcctl's provisioner,
-     with nothing more than the right to connect), it is switched to NOLOGIN, its own sessions
-     are ended (one that will not end stops the command), and then — if it owns any object
-     at all — the command refuses, names the objects, and drops nothing. Only a login that
-     owns nothing is dropped, after each privilege it was granted in the instance's database
-     has been revoked; no statement the command sends can drop a table;
-  3. the area's four Secrets: its mint credential, its database login, and its runtime and
-     migration configuration documents. Only a Secret this instance's dcctl wrote is
-     deleted; any other is refused.
+  2. the area's database login. dcctl checks that its provisioner created the login
+     named <instance>_<area> and checks its roles and privileges. The login can have both
+     permission to connect and grants from the migration Job. If it owns anything, dcctl
+     refuses to drop it. The precheck reports object counts by database.
+     dcctl then switches the login to NOLOGIN and ends its sessions (one that will not
+     end stops the command). If the final check finds any objects it owns, dcctl names up
+     to ten and drops nothing. It drops only a login that owns nothing, after revoking
+     every privilege it was granted in the instance's database. No statement the command
+     sends can drop a table;
+  3. automation's five Secrets, if present: its mint credential, database login, runtime and
+     migration configuration documents and intent-event cursor key. Only a Secret this
+     instance's dcctl wrote is deleted; any other is refused.
 
 The area's schema and rows are never touched. Enabling the area again ('dcctl enable-area')
-creates a new login and new credentials, and the same data is there.
+restores login access and recreates missing credentials. The same data is there.
 
 A refusal made before the first change (a Secret dcctl did not write, a login that owns
-something) leaves the instance exactly as it was. A refusal made after the area left the
-release leaves it off and everything it held in place, says what the run had already
-changed (the login is NOLOGIN by then, which enabling the area again undoes), and is
-finished by running the command again once the cause is dealt with. So is a run that was
-interrupted. Asking for an area that is already off, with nothing left behind, changes
-nothing: the command first checks that the cluster really no longer runs the area, and if
-it still does, takes it out of the release as an ordinary run would. After a database
-restore, 'dcctl upgrade' recreates the area's login and Secrets if the area is still
-enabled.
+something) leaves the instance exactly as it was. If cleanup stops after the area leaves
+the release, the area stays off and its data stays in place. Check the changes the run
+reports. The login may still allow connections, be set to NOLOGIN or already be gone.
+Fix the cause and run the command again to finish cleanup. Rerun an interrupted command
+too. Asking for an area that is already off, with nothing left behind, changes nothing.
+The command first checks that the cluster really no longer runs the area, and if it still
+does, takes it out of the release as an ordinary run would. After a database restore,
+'dcctl upgrade' recreates the area's login and Secrets if the area is still enabled.
 
 It does not move the instance's version. It refuses when this dcctl belongs to a different
 release than the instance's services; upgrade the instance first. An area that is part of the
@@ -105,7 +106,7 @@ It needs 'tofu' on PATH and this machine's state for the instance.`,
 func init() {
 	disableAreaCmd.Flags().StringVar(&disableAreaKubeContext, "kube-context", "", "kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)")
 	disableAreaCmd.Flags().BoolVar(&disableAreaDryRun, "dry-run", false, "print what would happen without changing anything")
-	disableAreaCmd.Flags().StringVar(&disableAreaEscrowFile, "escrow-file", "", "where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on")
+	disableAreaCmd.Flags().StringVar(&disableAreaEscrowFile, "escrow-file", "", "where this instance's root-key escrow artifact lives (default: recorded path, otherwise ~/.devicechain/escrow/<instance>-rootkey.escrow). dcctl checks the header against the running key. Set DCCTL_ESCROW_PASSPHRASE to verify the key inside or create a missing file")
 
 	rootCmd.AddCommand(disableAreaCmd)
 }
