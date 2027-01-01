@@ -67,14 +67,15 @@ present the same credential and a registration whose answer was lost is recognis
 not refused as a second device. An existing file is reused, never overwritten. The platform keeps
 only a digest of the credential, so the file is the only copy: keep it with the device.
 
-The credential is the MQTT username "<tenant>:<credential>" with no password. It is printed
-once, on the run that registered the device; running the command again prints the device's
-details (outcome REPLAYED) and not the credential.
+The credential is the MQTT username "<tenant>:<credential>" with no password. The command
+prints it only if this run created the material file and the outcome is not REPLAYED.
+Otherwise it prints the device's details and points you to the file.
 
-It follows the endpoint's client contract. On 429 and 503 it waits the Retry-After the platform
-names plus a random jitter of up to 100% of it. A network error or a 5xx the platform may
-recover from backs off from 1 second to 5 minutes with full jitter. Refusals that need a person
-(400, 401, 403, 404, 409, 413, 422, 501, a misconfigured profile) are not retried.
+It follows the endpoint's client contract. On 429 and 503 it uses Retry-After if it gives a
+positive whole number of seconds. It caps the base wait at 5 minutes, then adds up to 100%
+random jitter. Otherwise it uses the same backoff as for a network error or a recoverable 5xx, from
+1 second to 5 minutes with full jitter. Refusals that need a person (400, 401, 403, 404, 409,
+413, 422, 501, a misconfigured profile) are not retried.
 
 The provision secret is read from --secret, from --secret-file, or from the environment
 variable ` + provisionSecretEnv + `. Give at most one of the two flags (both is an error); either
@@ -108,6 +109,7 @@ the other commands.`,
 	fl := c.Flags()
 	fl.StringVarP(&f.server, "server", "s", "localhost", "instance host for platform API calls")
 	addInstanceTargetFlags(c)
+	c.PersistentFlags().Lookup("instance").Usage = "instance id: use the host declared on the cluster unless you give --server. Registration uses HTTPS unless you set --insecure-plaintext"
 	fl.BoolVar(&f.insecure, "insecure-plaintext", false, "send the request over plaintext http, secret included; for a local test cluster only")
 	fl.StringVarP(&f.tenant, "tenant", "t", "", "tenant the device registers into (required)")
 	fl.StringVar(&f.key, "key", "", "the provisioning profile's provision key (required)")

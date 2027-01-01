@@ -49,12 +49,12 @@ var brokerCmd = &cobra.Command{
 // brokerPermissionsCmd prints the broker permissions dcctl generates.
 var brokerPermissionsCmd = &cobra.Command{
 	Use:   "permissions",
-	Short: "Print the broker permissions every platform login is held to",
-	Long: `Print the message broker permissions of every platform login, as JSON.
+	Short: "Print broker permissions for service, administrator and system logins",
+	Long: `Print broker permissions for service, administrator and system logins as JSON.
 
-An instance dcctl installs never needs this: dcctl generates the same document at install and
-upgrade time and gives it to the broker. It exists for an installation that runs the chart
-WITHOUT dcctl and brings its own broker, which has to hold each service to the same grants.
+dcctl gives the broker its permissions at install and upgrade time. Those permissions can
+include extra logins such as dc_observer, which this command omits. Use this command if you run
+the chart WITHOUT dcctl and bring your own broker. Give each service the same grants.
 
 The document is generated from the same declarations the services are held to (which streams and
 buckets each area writes, reads and administers, and under which consumer names), so it cannot
@@ -65,10 +65,9 @@ drift from what a service does. Its shape is:
 where each <permissions> is a nats-server permissions block (publish and subscribe allow and deny
 lists, and allow_responses). Merge each block into the user of the same name in the broker's APP
 account (and dc_sys's into the system account). Usernames are dc-<area>-g<generation> for an area's
-own login and dc-broker-admin-g<generation> for the broker administrator. There is no shared login:
-every area presents its own. An installation that was upgraded from a release that had one, and has
-not been through the upgrade that retires it, passes --with-shared-login to keep the transitional
-dc_service block until then.
+own login and dc-broker-admin-g<generation> for the broker administrator. Only areas that
+need a broker login get a permissions block. If you upgraded from a release with a shared login,
+pass --with-shared-login to keep the transitional dc_service block until the upgrade that retires it.
 
 --profile (or --enable-area) limits the output to the areas that installation deploys. A login with
 no block must not be created: nats-server reads a user with no permissions as unrestricted.
@@ -100,8 +99,9 @@ before every install and upgrade. This runs that same Job on demand, for recover
 
 The Job is the one the instance's last install or upgrade ran, read back from its Helm release, so
 it uses the same image, the same areas and the same broker login. It is idempotent: on a broker that
-already matches it changes nothing. The Job's log is printed. When it fails, the Job is left in the
-instance's namespace to read and the command exits non-zero.
+already matches it changes nothing. If dcctl can read the newest pod's log, it prints the last
+400 lines or the whole log if shorter. On failure the Job stays in the instance's namespace
+for you to inspect and the command exits non-zero.
 
 A new ceiling is applied here too, on inbound-events, resolved-events and the device capture stream
 included, so a runway set with --values takes effect on a running instance through this. Lowering one of
@@ -214,9 +214,9 @@ func init() {
 	brokerReconcileCmd.Flags().StringVar(&brokerReconcileKubeContext, "kube-context", "", "kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)")
 	brokerReconcileCmd.Flags().BoolVar(&brokerReconcileAllowShrink, "allow-ceiling-shrink", false, "allow lowering the ceiling of inbound-events, resolved-events or the device capture stream below what it holds, which discards its oldest messages (unread ones included) at once")
 	brokerCmd.AddCommand(brokerReconcileCmd)
-	brokerPermissionsCmd.Flags().StringVar(&brokerPermissionsInstance, "instance-id", "", "the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)")
+	brokerPermissionsCmd.Flags().StringVar(&brokerPermissionsInstance, "instance-id", "", "the instance id the services run under (their DC_INSTANCE_ID); it is part of instance-specific subject and stream names (required)")
 	brokerPermissionsCmd.Flags().StringVar(&brokerPermissionsProfile, "profile", "", "limit the output to the areas of this deployment profile (default: every area)")
-	brokerPermissionsCmd.Flags().StringArrayVar(&brokerPermissionsAreas, "enable-area", nil, "also include this area's login on top of --profile; repeat for more")
+	brokerPermissionsCmd.Flags().StringArrayVar(&brokerPermissionsAreas, "enable-area", nil, "add this area to --profile. Only areas with broker logins get permissions blocks. Repeat for more")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsShared, "with-shared-login", false, "also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsReplay, "failed-event-replay", false, "include the dedicated broker grants for failed-event replay (they do not switch replay on: that is dcctl upgrade --failed-event-replay)")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsAffinity, "device-state-affinity", false, "include the broker grants for device-state affinity")
