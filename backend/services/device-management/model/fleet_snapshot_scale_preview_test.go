@@ -202,7 +202,110 @@ func TestSnapshotScaleCensusRefusesAnyOtherWriter(t *testing.T) {
 // A finished predecessor runs nothing and must not hold activation closed forever.
 func TestSnapshotScaleCensusIgnoresFinishedPods(t *testing.T) {
 	old := SnapshotScalePod{UID: "old", Image: "ghcr.io/devicechain-io/device-management:v1.16.0", Finished: true}
-	require.True(t, snapshotScaleClean("self", []SnapshotScalePod{scalePod("self"), old}))
+	c, _ := newScaleCensus()
+	require.True(t, c.clean([]SnapshotScalePod{scalePod("self"), old}))
+}
+
+func TestBuildingsAloneKeepsBulkChangesClosed(t *testing.T) {
+	var api Api
+	pod := scalePod("self")
+	pod.OptedIn, pod.Buildings = false, true
+	pods := []SnapshotScalePod{pod}
+	api.EnableBuildingCensus("self", func(context.Context) ([]SnapshotScalePod, error) { return pods, nil })
+	c, clock := newScaleCensus()
+	api.buildingCensus.now = c.now
+	ctx := context.Background()
+	require.False(t, api.ConfirmBuildingWrite(ctx))
+	settle(t, api.buildingCensus, clock, pods)
+	require.True(t, api.ConfirmBuildingWrite(ctx))
+	require.False(t, api.SnapshotScalePreview())
+	require.False(t, api.fleetDriver.scale)
+	require.False(t, api.FleetScalePacing())
+	require.Equal(t, FleetSnapshotCapabilities(), api.SnapshotCapabilities())
+	api.WithdrawSnapshotScale()
+	require.False(t, api.ConfirmBuildingWrite(ctx))
+}
+
+func TestBuildingWriteRequiresFreshInventory(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		peer SnapshotScalePod
+		lag  time.Duration
+	}{
+		{"old image", SnapshotScalePod{UID: "old", Image: "dm:old", ImageID: "dm@sha256:old", Buildings: true}, 0},
+		{"bulk only", scalePod("peer"), 0},
+		{"stale read", SnapshotScalePod{}, snapshotScaleReadBound + time.Nanosecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var api Api
+			c, clock := newScaleCensus()
+			self := scalePod("self")
+			self.Buildings = true
+			pods := []SnapshotScalePod{self}
+			var delay time.Duration
+			inventory := func(context.Context) ([]SnapshotScalePod, error) {
+				clock.advance(delay)
+				return pods, nil
+			}
+			api.EnableBuildingCensus("self", inventory)
+			api.buildingCensus.now = c.now
+			settle(t, api.buildingCensus, clock, pods)
+			require.True(t, api.ConfirmBuildingWrite(ctx))
+
+			// The periodic lease is still live. The write must read again.
+			if tc.peer.UID != "" {
+				pods = append(pods, tc.peer)
+			}
+			delay = tc.lag
+			require.False(t, api.ConfirmBuildingWrite(ctx), "a settled lease cannot excuse a mixed or slow list")
+			if tc.peer.UID != "" {
+				pods = pods[:1]
+				require.False(t, api.ConfirmBuildingWrite(ctx), "mixed writers must settle again")
+			}
+			delay = 0
+			clock.advance(snapshotScaleLease)
+			require.False(t, api.ConfirmBuildingWrite(ctx), "a fresh list cannot revive an expired lease")
+		})
+	}
+}
+
+func TestWriterCensusSharesReadButChecksEachOptIn(t *testing.T) {
+	var api Api
+	self, peer := scalePod("self"), scalePod("peer")
+	self.Buildings = true
+	pods := []SnapshotScalePod{self, peer}
+	reads := 0
+	inventory := func(context.Context) ([]SnapshotScalePod, error) {
+		reads++
+		return pods, nil
+	}
+	api.EnableSnapshotScalePreview("self", inventory)
+	api.EnableBuildingCensus("self", inventory)
+	c, clock := newScaleCensus()
+	api.snapshotScale.now, api.buildingCensus.now = c.now, c.now
+	ctx := context.Background()
+	pass := func() {
+		before := reads
+		require.NoError(t, api.RunSnapshotScaleCensus(ctx))
+		require.Equal(t, before+1, reads)
+		clock.advance(SnapshotScaleCensusPeriod)
+	}
+	for range snapshotScaleSettle/SnapshotScaleCensusPeriod + 1 {
+		pass()
+	}
+	require.True(t, api.SnapshotCapabilities().StartActivated)
+	require.False(t, api.ConfirmBuildingWrite(ctx))
+	pods[1].Buildings = true
+	for range snapshotScaleSettle/SnapshotScaleCensusPeriod + 1 {
+		pass()
+	}
+	require.True(t, api.ConfirmBuildingWrite(ctx))
+	require.True(t, api.SnapshotCapabilities().StartActivated)
+	pods[1].OptedIn = false
+	pass()
+	require.True(t, api.ConfirmBuildingWrite(ctx))
+	require.False(t, api.SnapshotCapabilities().StartActivated)
 }
 
 // Without the opt-in nothing changes: the legacy cap, activation closed. With it, only

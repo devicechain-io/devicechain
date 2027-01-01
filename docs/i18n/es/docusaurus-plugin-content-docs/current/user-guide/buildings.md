@@ -402,7 +402,7 @@ defecto:
 
 | Ajuste | Qué hace |
 |---|---|
-| `buildingsPreview.enabled` | Ofrece planos de edificios con una planta y sus imágenes. También necesita `fleetSnapshotScalePreview.enabled`; sin él, la actualización se rechaza. |
+| `buildingsPreview.enabled` | Ofrece planos de edificios con una planta y sus imágenes. Antes de aceptar cambios, el servicio comprueba los pods de device-management. |
 | `buildingsPreview.v2Writes` | Permite además guardar y publicar planos con varias plantas. Necesita `buildingsPreview.enabled`. |
 | `buildingsPreview.v3Writes` | Permite además guardar y publicar planos con equipos. Necesita `buildingsPreview.v2Writes`. |
 | `buildingsPreview.roomFences` | Permite además [usar salas en reglas de alarma](#room-alarms). Necesita `buildingsPreview.v3Writes`, también para planos sin equipos, y `zones3dPreview.enabled`; sin ellos, la actualización se rechaza. |
@@ -415,9 +415,7 @@ Antes de empezar:
   [almacén de objetos de la instancia](../deployment/bootstrap.md#object-store). Sin él no se puede guardar
   ninguna imagen, y un plano sin imagen no se puede publicar. Un almacén en un volumen `ReadWriteOnce`
   necesita en un solo nodo todos los pods que lo usan, y device-management pasa a ser uno de ellos.
-- **Ten en cuenta qué hace el interruptor de los cambios masivos.** `fleetSnapshotScalePreview.enabled` abre también una vista
-  previa de los [cambios masivos](../guides/bulk-changes.md). Los edificios lo necesitan porque comprueba que
-  todos los pods de device-management ejecutan la misma imagen.
+- **Comprueba los permisos de los pods.** Al activar los edificios, device-management obtiene permiso para listar los pods del espacio de nombres de la instancia. Para aceptar cambios, todos los pods de device-management deben ejecutar la misma imagen con los edificios activados. La vista previa de [cambios masivos por instantánea](../guides/bulk-changes.md) tiene su propio interruptor, `fleetSnapshotScalePreview.enabled`.
 
 Después:
 
@@ -425,8 +423,6 @@ Después:
    `dcctl upgrade <provider> <instance> --values tuning.yaml`. El archivo sustituye al que diste antes.
 
    ```yaml title="tuning.yaml"
-   fleetSnapshotScalePreview:
-     enabled: true
    buildingsPreview:
      enabled: true
    ```

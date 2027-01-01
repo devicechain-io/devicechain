@@ -78,7 +78,7 @@ son `https://<tu-host>/api/<area>/graphql`:
 
 El **reconocimiento delegado de alarmas (vista previa)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Usa `previewDelegatedAlarmAck` y pasa los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulta tus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
 
-Para activar la vista previa de edificios, pasa a `dcctl` con `--values` los valores del chart `buildingsPreview.enabled: true` y `fleetSnapshotScalePreview.enabled: true`.
+Para activar la vista previa de edificios, pasa a `dcctl` con `--values` el valor del chart `buildingsPreview.enabled: true`.
 `buildingView` requiere `device:read` y solo devuelve las salas y los dispositivos que puedes ver. Los contornos se expresan en metros con respecto a cada sala. Sin permiso para leer posiciones de instalación, cada posición es nula y `positionWithheld` es verdadero.
 `buildingReportedPositions` recibe hasta 100 tokens de dispositivo y omite los dispositivos que no puedes ver. Requiere `location:read` además de `device:read`.
 Ambas consultas devuelven `null` si la vista previa está desactivada o no puedes ver ninguna sala.
