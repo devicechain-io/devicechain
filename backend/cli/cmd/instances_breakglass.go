@@ -39,23 +39,25 @@ superuser who lost the phone and the recovery codes has no one the admin API cou
 
 It does not talk to the admin API and needs no sign-in. It runs the service's own binary inside a
 ready user-management pod of the instance (` + "`dc-user-management break-glass mfa-reset`" + `), so it needs the
-cluster credentials to exec into that pod (pods/exec in the instance namespace), and nothing else. The
-reset is the store code the service itself runs; this command carries no SQL.
+cluster credentials to list pods and exec into that pod (pods/exec in the instance namespace).
+For the seed superuser, it also needs permission to get the password Secret and patch it if present.
+The reset is the store code the service itself runs. This command carries no SQL.
 
 The password is ALWAYS replaced, because this route has no caller to vouch for: removing the factor
 alone would hand the account to whoever holds the old password. dcctl generates the new password
 itself, sends it to the pod on stdin and prints it ONCE, here. For automation, or to choose the
-password yourself, use --password-stdin: the first line of stdin is the password, and nothing is
-printed. If the identity is the instance's seed superuser, dcctl also updates the password key of the
-instance Secret that dcctl sim, the probes and a bootstrap re-run read (only that key), and warns
-loudly if it cannot, since the reset has already happened by then.
+password yourself, use --password-stdin with --yes. dcctl reads the first line of stdin and
+prints status without echoing the password. For the instance's seed superuser, dcctl also updates
+only the password key of the instance Secret that dcctl sim, the probes and a bootstrap re-run read.
+If the Secret is missing, dcctl skips it but still reports an update. If reading or patching it
+fails, dcctl warns loudly because the reset has already happened.
 
 It refuses an identity that holds no system role. Reset anyone else through the admin API
 (resetIdentityMfa), where the log names the operator who did it. The reset is recorded as mfa_reset
 by "break-glass:pod-exec".`,
 	Example: `  dcctl instances break-glass mfa-reset --instance acme --email superuser@devicechain.local
   dcctl instances break-glass mfa-reset superuser@devicechain.local --instance acme --kube-context prod
-  # choose the password yourself: the first line of stdin, and nothing is printed
+  # read the password from the first line of stdin and print status without the password
   dcctl instances break-glass mfa-reset --instance acme --email superuser@devicechain.local --password-stdin --yes`,
 	Args:         cobra.MaximumNArgs(1),
 	RunE:         runBreakGlassMfaReset,
@@ -68,7 +70,7 @@ func init() {
 	instancesBreakGlassMfaResetCmd.Flags().StringVar(&breakGlassKubeContext, "kube-context", "",
 		"kube context of the cluster the instance runs in (default: the one recorded for the instance, else the current one)")
 	instancesBreakGlassMfaResetCmd.Flags().BoolVar(&breakGlassPasswordStdin, "password-stdin", false,
-		"read the new password as one line from stdin instead of generating one")
+		"read the new password from the first line of stdin (requires --yes)")
 	instancesBreakGlassMfaResetCmd.Flags().BoolVarP(&breakGlassAssumeYes, "yes", "y", false, "skip the confirmation prompt")
 	instancesBreakGlassCmd.AddCommand(instancesBreakGlassMfaResetCmd)
 	instancesCmd.AddCommand(instancesBreakGlassCmd)

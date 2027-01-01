@@ -48,11 +48,12 @@ and complete=true does not describe them.
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
 If purge has started for any selected tenant before or during collection, the export fails.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
+An error exits with status 1 and preserves an existing output file.
+Verification errors leave stdout empty. A write error can leave partial output on stdout.
 Export billing history before tenant purge. Purge erases usage and removes the tenant from
 the registry.`,
-		Example: `  dcctl usage export --from 2026-11-01 --to 2026-11-30 --email ops@example.com --password <password>
-  dcctl usage export --tenant acme --from 2026-11-01 --to 2026-11-30 --format json --output usage.json --email ops@example.com --password <password>`,
+		Example: `  dcctl usage export --from 2026-11-01 --to 2026-11-30 --email ops@example.com --password '<password>'
+  dcctl usage export --tenant acme --from 2026-11-01 --to 2026-11-30 --format json --output usage.json --email ops@example.com --password '<password>'`,
 		Args:         cobra.NoArgs,
 		RunE:         runUsageExport,
 		SilenceUsage: true,

@@ -52,7 +52,12 @@ func TestOperatorHelp(t *testing.T) {
 		{
 			name: "usage export purge",
 			cmd:  exportCmd,
-			want: []string{"If purge has started for any selected tenant before or during collection, the export fails", "leaves stdout empty, and preserves an existing output file"},
+			want: []string{
+				"If purge has started for any selected tenant before or during collection, the export fails",
+				"An error exits with status 1 and preserves an existing output file",
+				"Verification errors leave stdout empty",
+				"A write error can leave partial output on stdout",
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,6 +231,7 @@ func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
 			"Para `--kind facets.set`, indica la clave de una faceta declarada del dispositivo",
 			"Tipo de cambio: config.set, o facets.set (vista previa) (obligatorio)",
 			"el resultado puede omitir esos eventos incluso si `complete=true`",
+			"Si falla la escritura en stdout, puedes recibir una exportación parcial",
 		},
 		"zh-CN": {
 			"如果 CRD 从创建起就使用 `v1` 存储，`dcctl install` 写入的检查点即可提供该证明。",
@@ -234,6 +240,7 @@ func TestReferenceDocumentsStorageRewriteBulkChangesAndUsage(t *testing.T) {
 			"使用 `--kind facets.set` 时，请提供已声明的设备分面键",
 			"变更类型：config.set，或 facets.set（预览）（必填）",
 			"即使 `complete=true`，结果仍可能遗漏这些事件",
+			"写入 stdout 失败时，你可能只会收到部分导出数据",
 		},
 	}
 	for _, page := range referencePages {
