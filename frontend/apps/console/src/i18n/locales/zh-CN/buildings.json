@@ -48,6 +48,8 @@
   "zoomOut": "缩小",
   "zoomAll": "显示整张图片",
   "view": "视图",
+  "unmarked_one": "另有 {{count}} 台有告警的设备在此处没有标记。请在列表中查看。",
+  "unmarked_other": "另有 {{count}} 台有告警的设备在此处没有标记。请在列表中查看。",
   "place": "右 {{right}} 米，前 {{ahead}} 米",
   "placePixels": "距左侧 {{right}} 像素，距底部 {{ahead}} 像素",
   "corners": "角点",

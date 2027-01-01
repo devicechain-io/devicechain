@@ -48,6 +48,8 @@
   "zoomOut": "Zoom out",
   "zoomAll": "Show the whole picture",
   "view": "View",
+  "unmarked_one": "{{count}} more device with an alarm has no marker here. The list has it.",
+  "unmarked_other": "{{count}} more devices with an alarm have no marker here. The list has them all.",
   "place": "{{right}} m right, {{ahead}} m ahead",
   "placePixels": "{{right}} pixels from the left, {{ahead}} from the bottom",
   "corners": "Corners",
