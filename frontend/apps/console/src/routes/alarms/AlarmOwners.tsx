@@ -4,6 +4,7 @@
 import '@/i18n/lazy/alarmOwners';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChevronsUpDown } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
@@ -15,6 +16,7 @@ import { ownerCandidates } from '@/lib/api/alarm-directory';
 import { readOwners, changeOwner, type Assignment, type AlarmOwnerFilter, type AlarmOwnerTarget } from '@/lib/api/alarm-owners';
 import type { Alarm } from '@/lib/api/alarms';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
+import { cn } from '@/lib/utils';
 
 export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'data' | 'current' | 'error'>, reload?: () => void) {
   const { claims } = useAuth();
@@ -62,7 +64,7 @@ export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'd
     },
     writable: !!list.current && !!query.current?.access?.canWrite && !busy,
     assignable: members && !!page?.access?.canReadMembers,
-    members, session, page, writer, submit,
+    members, session, page, loading: query.loading, writer, submit,
   };
 }
 
@@ -87,12 +89,12 @@ export function OwnerCell({ owners, token }: { owners: Owners; token: string }) 
     ? a.ownerName || (a.owner && t('identifier', { reference: a.owner }))
     : a.mine ? label : null;
   const write = (target: AlarmOwnerTarget) => owners.submit(token, a, target);
-  return <div className="w-44 space-y-1 wrap-anywhere">
+  return <div className="w-36 wrap-anywhere">
     <div>{label}</div>
     {down ? <p className="text-xs text-muted-foreground">{t('directory')}</p> :
       owners.writer && owners.page?.access?.canWrite && a.cycleId && (assigned || a.state === 'NOBODY') &&
-      <div className="flex flex-wrap gap-1" key={JSON.stringify([token, a.cycleId, a.revision])}>
-        {!assigned && <Button size="sm" variant="outline" disabled={!owners.writable}
+      <div className="flex flex-wrap gap-x-3" key={JSON.stringify([token, a.cycleId, a.revision])}>
+        {!assigned && <Button size="sm" variant="link" className="px-0 sm:h-7" disabled={!owners.writable}
           onClick={() => write({ self: true })}>{t('take')}</Button>}
         {owners.assignable && (!assigned || owner) && <OwnerDialog assignment={a} owner={owner} disabled={!owners.writable} write={write} />}
         {assigned && <OwnerDialog assignment={a} owner={owner} disabled={!owners.writable} write={write} release />}
@@ -123,7 +125,7 @@ function OwnerDialog({ assignment, owner, disabled, write, release }: ActionProp
     write(target);
   }
   return <Dialog open={open} onOpenChange={toggle}>
-    <DialogTrigger asChild><Button variant="outline" size="sm" disabled={disabled}>{action}</Button></DialogTrigger>
+    <DialogTrigger asChild><Button variant="link" size="sm" className="px-0 sm:h-7" disabled={disabled}>{action}</Button></DialogTrigger>
     {open && <DialogContent className="wrap-anywhere">
       <DialogTitle className="pe-6 font-semibold">{choice || release ? t('change') : action}</DialogTitle>
       {release || choice ? <>
@@ -168,8 +170,9 @@ export function OwnerFilter({ choice, change, members }: {
     setOpen(next);
   }}>
     <DialogTrigger asChild>
-      <Button variant="outline" className="h-9 max-w-full max-sm:min-h-10 sm:max-w-72" aria-label={`${t('column')} · ${label}`}>
-        <span className="truncate">{t('column')} · {label}</span>
+      <Button variant="outline" className="h-9 max-w-full justify-between px-3 font-normal max-sm:min-h-10 sm:max-w-72" aria-label={`${t('column')} · ${label}`}>
+        <span className={cn('truncate', !choice && 'text-muted-foreground')}>{t('column')} · {label}</span>
+        <ChevronsUpDown className="size-3.5! opacity-50" aria-hidden />
       </Button>
     </DialogTrigger>
     {open && <DialogContent className="wrap-anywhere">

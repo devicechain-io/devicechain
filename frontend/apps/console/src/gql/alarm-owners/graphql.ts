@@ -61,7 +61,7 @@ export type AlarmOwnerHistoryQueryVariables = Exact<{
 }>;
 
 
-export type AlarmOwnerHistoryQuery = { alarmAssignmentHistory: { endCursor: string | null, hasMore: boolean, results: Array<{ cycleId: string, revision: string, changedAt: string, actor: string, previousOwner: string | null, newOwner: string | null }> } };
+export type AlarmOwnerHistoryQuery = { alarmAssignmentHistory: { endCursor: string | null, hasMore: boolean, results: Array<{ cycleId: string, revision: string, changedAt: string, actor: string | null, previousOwner: string | null, newOwner: string | null }> } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String

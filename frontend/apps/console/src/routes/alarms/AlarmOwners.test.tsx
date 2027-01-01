@@ -429,3 +429,24 @@ it('stops a maintenance export at a refusal on page two without downloading', as
   expect(downloadCsv).not.toHaveBeenCalled();
   expect(reads()).toHaveLength(0);
 });
+
+it('keeps the filter and the column in place while the next rows are probed', async () => {
+  filtered.mockResolvedValue(page([{ ...alarm, token: 'b' }]));
+  show();
+  await filter('Mine');
+  await waitFor(() => expect(filtered).toHaveBeenCalled());
+  await screen.findByText('overheat');
+  const answer = h.gql.getMockImplementation()!;
+  let finish = () => {};
+  h.gql.mockImplementation((area, doc, vars) => String(doc).includes('query AlarmAssignments')
+    ? new Promise(resolve => { finish = () => resolve(answer(area, doc, vars)); }) : answer(area, doc, vars));
+  await click('Owner · Mine');
+  await click('All');
+  await waitFor(() => expect(reads()).toHaveLength(2));
+  await screen.findByText('overheat');
+  expect(button('Owner · All')).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: /Owner/ })).toBeTruthy();
+  expect(screen.queryByText('Nobody')).toBeNull();
+  await act(async () => finish());
+  await screen.findByText('Nobody');
+});

@@ -332,12 +332,13 @@ export default function AlarmsPage() {
   const owners = useAlarmOwners(results, list, reload);
   // An owner filter can return zero rows. Keep the control available to clear
   // it even when there are no active tokens left to probe, or a later pod refuses.
+  // A probe under way keeps the column and the control from blinking on every page.
   const [probed, setProbed] = useState<typeof owners.session>();
   useEffect(() => {
     if (owners.page) setProbed(owners.session);
   }, [owners.page, owners.session]);
   const supported = !!owners.page || (probed === owners.session &&
-    (!!owner || !results.some(row => row.state === 'ACTIVE')));
+    (!!owner || owners.loading || !results.some(row => row.state === 'ACTIVE')));
   const namesOf = useAlarmNames(results.map((a) => a.token), data);
   const unitOf = useMetricUnits(results.map((a) => (a.originatorType.toLowerCase() === 'device' ? a.originatorToken : null)));
   const selectable = results.filter(canAcknowledge);
@@ -509,7 +510,7 @@ export default function AlarmsPage() {
                   </DataTableCell>
                   {supported && <DataTableCell>
                     <OwnerCell owners={owners} token={a.token} />
-                    <Button variant="link" size="sm" className="px-0" onClick={() => setDrawer({
+                    <Button variant="link" size="sm" className="px-0 sm:h-7" onClick={() => setDrawer({
                       token: a.token, label: alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName }),
                     })}>{t('alarmOwners:history')}</Button>
                   </DataTableCell>}
@@ -520,13 +521,13 @@ export default function AlarmsPage() {
                         the one the device's profile declares for the metric, when it can be read. */}
                     {formatAlarmValue(a.lastValue, unitOf(a.originatorToken, a.metricKey))}
                   </DataTableCell>
-                  <DataTableCell className="whitespace-nowrap text-muted-foreground">
+                  <DataTableCell className={cn('text-muted-foreground', !supported && 'whitespace-nowrap')}>
                     {formatTime(a.raisedTime)}
                   </DataTableCell>
                   {canWrite && (
                     <DataTableCell className="text-right">
                       {a.state === 'ACTIVE' ? (
-                        <div className="flex justify-end gap-2">
+                        <div className={cn('flex justify-end gap-2', supported && 'flex-wrap')}>
                           {!a.acknowledged && (
                             <Button
                               variant="outline"
