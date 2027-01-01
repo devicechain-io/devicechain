@@ -37,7 +37,7 @@ function report(over: Partial<BoardReport> = {}): BoardReport {
     owner: OWNER, permissionExpiresAt: new Date(Date.now() + 90 * DAY).toISOString(),
     recipients: [{ email: OWNER, stopped: false }, { email: OTHER, stopped: false }],
     cron: '0 7 * * 1', timeZone: 'Europe/Madrid', windowDays: 7, nextSendAt: '2026-12-28T06:00:00Z',
-    pausedAt: null, pauseReason: null, canManage: true, ...over,
+    pausedAt: null, pauseReason: null, canManage: true, attachCsv: false, ...over,
   };
 }
 
@@ -64,6 +64,7 @@ beforeEach(() => {
     if (operation in answers) return answers[operation];
     switch (operation) {
       case 'BoardReports': return { boardReports: { enabled, ...page(reports) } };
+      case 'BoardReportsBeforeCsv': return { boardReports: { enabled, ...page(reports.map(({ attachCsv: _, ...rest }) => rest)) } };
       case 'Dashboards': return { dashboards: page([
         { token: 'plant', name: 'Plant', publishedVersion: 3 }, { token: 'draft', name: 'Draft board', publishedVersion: null },
       ]) };
@@ -265,4 +266,83 @@ it('asks for neither channels nor members when the role may not list them', asyn
   fireEvent.change(screen.getByLabelText('Mail channel'), { target: { value: 'mail' } });
   expect(of('NotificationChannelRegistry')).toEqual([]);
   expect(of('Members')).toEqual([]);
+});
+
+const csvBox = () => screen.getByRole('checkbox', { name: 'Attach CSV files (Preview)' });
+const openReport = async () => fireEvent.click(await screen.findByRole('button', { name: /^Weekly plant/ }));
+const saveChanges = () => fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+it('opens an existing report without CSV files as not ticked, and shows no CSV mark', async () => {
+  show();
+  await openReport();
+  expect((await screen.findByRole('checkbox', { name: 'Attach CSV files (Preview)' })).getAttribute('aria-checked')).toBe('false');
+  expect(screen.queryByText('CSV files')).toBeNull();
+});
+
+it('marks a report with CSV files beside its schedule, and keeps the consent when its recipients change', async () => {
+  reports = [report({ attachCsv: true })];
+  show();
+  const cell = (await screen.findByText('Monday at 07:00 (Europe/Madrid)')).closest('td')!;
+  within(cell).getByText('CSV files');
+  await openReport();
+  fireEvent.click(await screen.findByRole('button', { name: `Remove ${OTHER}` }));
+  expect(csvBox().getAttribute('aria-checked')).toBe('true');
+  saveChanges();
+  await waitFor(() => expect(of('SaveBoardReport')).toHaveLength(1));
+  expect(of('SaveBoardReport')[0].request).toMatchObject({ recipients: [OWNER], attachCsv: true });
+});
+
+it('sends attachCsv only when the box is ticked', async () => {
+  reports = [report({ attachCsv: true })];
+  show();
+  await openReport();
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Attach CSV files (Preview)' }));
+  saveChanges();
+  await waitFor(() => expect(of('SaveBoardReport')).toHaveLength(1));
+  expect(Object.keys(of('SaveBoardReport')[0].request)).not.toContain('attachCsv');
+});
+
+it('sends attachCsv when the box is ticked on a report that did not have it', async () => {
+  show();
+  await openReport();
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Attach CSV files (Preview)' }));
+  saveChanges();
+  await waitFor(() => expect(of('SaveBoardReport')).toHaveLength(1));
+  expect(of('SaveBoardReport')[0].request.attachCsv).toBe(true);
+});
+
+/** Answers as a service from before CSV files: it refuses every document or variable naming attachCsv. */
+function olderService() {
+  const answer = h.gql.getMockImplementation()!;
+  h.gql.mockImplementation(async (area: string, document: unknown, variables: Record<string, any>) => {
+    const refusal = String(document).includes('attachCsv')
+      ? 'Cannot query field "attachCsv" on type "BoardReport".'
+      : variables?.request && 'attachCsv' in variables.request
+        ? 'Field "attachCsv" is not defined by type "BoardReportSaveRequest".'
+        : null;
+    if (refusal) throw new GraphQLRequestError(refusal, 200, [{ message: refusal }]);
+    return answer(area, document, variables);
+  });
+}
+
+it('lists and saves against a service from before CSV files, and offers none', async () => {
+  olderService();
+  show();
+  await openReport();
+  await screen.findByText(/Saving now turns CSV files off/);
+  expect(screen.queryByRole('checkbox', { name: 'Attach CSV files (Preview)' })).toBeNull();
+  saveChanges();
+  await waitFor(() => expect(h.toast).toHaveBeenCalledWith('“Weekly plant” was saved.'));
+  expect(of('BoardReportsBeforeCsv')).not.toEqual([]);
+});
+
+it('says to try after the upgrade when a ticked save reaches an older service', async () => {
+  reports = [report({ attachCsv: true })];
+  show();
+  await openReport();
+  await screen.findByRole('checkbox', { name: 'Attach CSV files (Preview)' });
+  olderService();
+  saveChanges();
+  await screen.findByText(/after the upgrade/i);
+  expect(h.toast).not.toHaveBeenCalled();
 });

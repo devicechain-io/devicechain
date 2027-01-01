@@ -62,7 +62,14 @@ export type BoardReportsQueryVariables = Exact<{
 }>;
 
 
-export type BoardReportsQuery = { boardReports: { enabled: boolean, results: Array<{ token: string, name: string, updatedAt: string | null, dashboardToken: string, channelToken: string | null, owner: string, permissionExpiresAt: string, cron: string, timeZone: string, windowDays: number, nextSendAt: string | null, pausedAt: string | null, pauseReason: string | null, canManage: boolean, recipients: Array<{ email: string, stopped: boolean }> }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type BoardReportsQuery = { boardReports: { enabled: boolean, results: Array<{ token: string, name: string, updatedAt: string | null, dashboardToken: string, channelToken: string | null, owner: string, permissionExpiresAt: string, cron: string, timeZone: string, windowDays: number, nextSendAt: string | null, pausedAt: string | null, pauseReason: string | null, canManage: boolean, attachCsv: boolean, recipients: Array<{ email: string, stopped: boolean }> }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type BoardReportsBeforeCsvQueryVariables = Exact<{
+  criteria: BoardReportSearchCriteria;
+}>;
+
+
+export type BoardReportsBeforeCsvQuery = { boardReports: { enabled: boolean, results: Array<{ token: string, name: string, updatedAt: string | null, dashboardToken: string, channelToken: string | null, owner: string, permissionExpiresAt: string, cron: string, timeZone: string, windowDays: number, nextSendAt: string | null, pausedAt: string | null, pauseReason: string | null, canManage: boolean, recipients: Array<{ email: string, stopped: boolean }> }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type BoardReportRunsQueryVariables = Exact<{
   criteria: BoardReportRunSearchCriteria;
@@ -149,6 +156,7 @@ export const BoardReportsDocument = new TypedDocumentString(`
       pausedAt
       pauseReason
       canManage
+      attachCsv
     }
     pagination {
       pageStart
@@ -158,6 +166,38 @@ export const BoardReportsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<BoardReportsQuery, BoardReportsQueryVariables>;
+export const BoardReportsBeforeCsvDocument = new TypedDocumentString(`
+    query BoardReportsBeforeCsv($criteria: BoardReportSearchCriteria!) {
+  boardReports(criteria: $criteria) {
+    enabled
+    results {
+      token
+      name
+      updatedAt
+      dashboardToken
+      channelToken
+      owner
+      permissionExpiresAt
+      recipients {
+        email
+        stopped
+      }
+      cron
+      timeZone
+      windowDays
+      nextSendAt
+      pausedAt
+      pauseReason
+      canManage
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BoardReportsBeforeCsvQuery, BoardReportsBeforeCsvQueryVariables>;
 export const BoardReportRunsDocument = new TypedDocumentString(`
     query BoardReportRuns($criteria: BoardReportRunSearchCriteria!) {
   boardReportRuns(criteria: $criteria) {

@@ -199,6 +199,7 @@ export default function BoardReportsPage() {
         {open?.view === 'form' && (
           <ReportForm
             report={open.report}
+            csvOffered={data?.csvOffered ?? false}
             onDone={(name) => {
               toast(t('savedToast', { name }));
               setOpen(null);
@@ -240,7 +241,12 @@ export default function BoardReportsPage() {
                     </DataTableCell>
                     <DataTableCell className="font-mono text-xs text-muted-foreground">{report.dashboardToken}</DataTableCell>
                     <DataTableCell className="text-muted-foreground" data-shot-pii>{report.owner}</DataTableCell>
-                    <DataTableCell className="text-muted-foreground"><ScheduleText report={report} /></DataTableCell>
+                    <DataTableCell className="text-muted-foreground">
+                      <ScheduleText report={report} />
+                      {report.attachCsv && (
+                        <Badge variant="secondary" className="ml-1.5" tooltip={t('csvBadgeHint')}>{t('csvBadge')}</Badge>
+                      )}
+                    </DataTableCell>
                     <DataTableCell className="text-muted-foreground">
                       {report.nextSendAt ? formatTime(report.nextSendAt) : '—'}
                     </DataTableCell>
