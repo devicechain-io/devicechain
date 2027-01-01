@@ -13,8 +13,8 @@ import type { Page } from '@playwright/test';
 export interface Recipe {
   /** Stable kebab-case id: the image name (`{id}.{locale}.webp`) and the manifest key. */
   id: string;
-  /** Which signed-in identity shoots it: `tenant` (hero tenant admin), `widgets` (the widgetlab tenant's admin, dashboards chapter), `campus` and `site` (the campuspulse and sitepulse tenants' admins, for the boards only they publish), `superuser` (skipped, loudly, without $DC_ADMIN_PASSWORD), `none` (the sign-in screens: the real form, no storage state), or `dash` (the /dash viewer, signed in as the widgetlab admin through its own form). */
-  session: 'tenant' | 'superuser' | 'widgets' | 'campus' | 'site' | 'none' | 'dash';
+  /** Which signed-in identity shoots it: `tenant` (hero tenant admin), `widgets` (the widgetlab tenant's admin, dashboards chapter), `hq` (a second buildingpulse tenant that holds what the switched-off features need, seed-features.ts), `campus` and `site` (the campuspulse and sitepulse tenants' admins, for the boards only they publish), `superuser` (skipped, loudly, without $DC_ADMIN_PASSWORD), `none` (the sign-in screens: the real form, no storage state), or `dash` (the /dash viewer, signed in as the widgetlab admin through its own form). */
+  session: 'tenant' | 'superuser' | 'widgets' | 'campus' | 'site' | 'hq' | 'none' | 'dash';
   /** Which app's source carries the anchors: the console (default) or the /dash viewer (frontend/apps/dashboard/src). */
   app?: 'console' | 'dash';
   /** A taller (or wider) frame than the default 1440x900, for a screen that does not fit it. Same for every locale. */
@@ -934,7 +934,7 @@ export const recipes: Recipe[] = [
     setup: async (page) => {
       await page.locator('[data-shot="new-button"]').click();
       await page.locator('#gf-name').fill('Loading bay 2');
-      await page.locator(`${DRAWER} [data-shot-option]`).last().click(); // drawn on the map, or a box
+      await page.locator(`${DRAWER} [data-shot-option]`).nth(1).click(); // in order: drawn on the map, a box, any zone kinds
       await page.locator('#gf-box-frame').click();
       await page.locator('[data-shot="combobox-option"][data-shot-value="loading-dock"]').click();
       for (const [key, value] of [['x', '12'], ['y', '20'], ['z', '2'], ['heading', '0'], ['depth', '18'], ['width', '10'], ['height', '4']]) {
@@ -1332,5 +1332,128 @@ export const recipes: Recipe[] = [
     },
     anchor: 'html.dark [data-shot="dash-view"]',
     sources: ['App.tsx'],
+  },
+
+  // The whole campus water board: the flow diagram, the heat map and the table together.
+  {
+    id: 'dashboards-campus-water',
+    session: 'campus',
+    route: '/dashboards/cp-water',
+    viewport: { width: 1440, height: 1600 },
+    setup: async (page) => {
+      await page.locator('[data-widget="water-balance"] g[data-flow]').nth(9).waitFor({ state: 'attached', timeout: 60_000 });
+      await page.locator('[data-widget="water-heat"] tbody tr').nth(7).waitFor({ state: 'attached', timeout: 60_000 });
+      await page.waitForTimeout(6000); // the drawings settle with no signal of their own
+    },
+    // No clip: the board takes the whole window (its full-page layout), so the viewport is the board.
+    anchor: '[data-shot="dashboard-edit"]',
+    sources: ['routes/dashboards/editor/DashboardWorkspace.tsx'],
+  },
+
+  // ---- Features that are off by default: seed-features.ts, tenant `hq` ----------------------------
+  {
+    id: 'buildings-plan',
+    session: 'hq',
+    route: '/buildings/northwind-hq',
+    viewport: { width: 1440, height: 1000 },
+    setup: async (page) => {
+      await page.locator('[data-shot-option="stack"]').waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(6000); // the floor picture and the readings
+    },
+    anchor: '[data-shot-option="stack"]',
+    sources: ['routes/buildings/stack/PlanViews.tsx'],
+  },
+  {
+    id: 'buildings-stacked',
+    session: 'hq',
+    route: '/buildings/northwind-hq',
+    viewport: { width: 1440, height: 1000 },
+    setup: async (page) => {
+      await page.locator('[data-shot-option="stack"]').click();
+      await page.waitForTimeout(8000); // the scene loads, then the readings
+    },
+    anchor: '[data-shot-option="stack"]',
+    sources: ['routes/buildings/stack/PlanViews.tsx'],
+  },
+  {
+    id: 'buildings-equipment',
+    session: 'hq',
+    route: '/buildings/northwind-hq/edit',
+    viewport: { width: 1440, height: 1100 },
+    setup: async (page) => {
+      await page.locator('[data-shot-tab="equipment"]').click();
+      await page.waitForTimeout(5000);
+    },
+    anchor: '[data-shot-tab="equipment"]',
+    sources: ['routes/buildings/BuildingEditorPage.tsx', 'components/ui/tabs.tsx'],
+  },
+  {
+    // The file is the one seed-features.ts exported from the thermostat profile. Nothing is added.
+    id: 'solution-import-compare',
+    session: 'hq',
+    route: '/solution-setup/import',
+    viewport: { width: 1440, height: 2300 },
+    setup: async (page) => {
+      await page.locator('[data-shot="page"] input[type="file"]').setInputFiles('.run/comfort-alarms.json');
+      await page.locator('[data-shot="page"] [data-shot="combobox"]').first().click();
+      await page.locator('[data-shot="combobox-option"][data-shot-value="rtu-profile"]').click();
+      await page.waitForTimeout(3000); // the readings of the file are matched to the profile's
+      await page.locator('[data-shot="page"] button').last().click();
+      await page.locator('li[data-testid]').nth(1).waitFor({ timeout: 60_000 });
+      await page.waitForTimeout(2000);
+    },
+    anchor: '[data-shot="page"]',
+    clip: '[data-shot="page"]',
+  },
+  {
+    // Typed and tried, never saved.
+    ...resourceTab('profile-formula-average', PROFILE_ROUTE, 'metrics', PROFILE, {
+      then: async (page) => {
+        await page.locator('[data-shot="definition-add"]').click();
+        await page.locator('[data-shot="drawer"] [data-shot-option="calculated"]').click();
+        await page.locator('#m-key').fill('temperature_15m');
+        await page.locator('#m-name').fill('Temperature, 15-minute average');
+        await page.locator('#m-unit').fill('Cel');
+        await page.locator('#m-expression').fill('window.avg(temperature, "15m")');
+        await page.locator('#m-history-device').fill('bp-therm-001');
+        await page.locator('[data-testid="formula-history"] button').last().click();
+        await page.locator('[data-testid="formula-history-result"]').waitFor({ timeout: 60_000 });
+        await page.locator('[data-testid="formula-history-result"]').scrollIntoViewIfNeeded();
+      },
+      anchor: '[data-testid="formula-history-result"]',
+      sources: [PROFILE, 'routes/device-profiles/DefinitionsPanel.tsx', 'routes/device-profiles/DefinitionForms.tsx', 'routes/device-profiles/FormulaHistory.tsx'],
+    }),
+    session: 'hq',
+    viewport: { width: 1440, height: 1500 },
+  },
+  {
+    id: 'outcome-intent-trial',
+    session: 'hq',
+    route: '/outcome-intents/ahu-201-supply-air',
+    viewport: { width: 1440, height: 1500 },
+    setup: async (page) => {
+      await page.waitForTimeout(3000);
+    },
+    anchor: '[data-shot="page"]',
+    clip: '[data-shot="page"]',
+  },
+  {
+    id: 'geofences-heat-map',
+    session: 'hq',
+    route: '/geofences/loading-yard',
+    viewport: { width: 1440, height: 1700 },
+    setup: async (page) => {
+      await page.locator('[data-shot-tab="heat"]').click();
+      for (const device of ['forklift-1', 'forklift-2', 'forklift-3']) {
+        await page.locator('#heat-device').click();
+        await page.locator(`[data-shot="combobox-option"][data-shot-value="${device}"]`).click();
+      }
+      await page.locator('xpath=//*[@id="heat-cell"]/following::button[1]').click();
+      await page.locator('[data-testid="heat-result"]').waitFor({ timeout: 60_000 });
+      await page.waitForTimeout(2000);
+    },
+    anchor: '[data-testid="heat-result"]',
+    clip: '[data-shot="page"]',
+    sources: ['routes/geofences/resource.tsx', 'routes/geofences/zones/HeatResult.tsx'],
   },
 ];

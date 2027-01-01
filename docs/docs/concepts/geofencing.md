@@ -175,6 +175,8 @@ Saving one is off until an operator sets `zones3dPreview.enabled: true` in the i
 
 While the 3D zones preview is on, you can open **Heat map (Preview)** on a geofence if you have tenant-wide `location:read` access. It shows how long up to eight devices spent in each square of the frame.
 
+<GuideShot id="geofences-heat-map" alt="The Heat map (Preview) tab of the geofence Loading yard. A form holds the local frame, three forklifts, the time from and to, the area, the heights and the square side. Below, a grid colored by the time spent in each square, the time counted and left out, a legend, and a table of the squares with the longest time first." />
+
 ## Spherical containment {#the-maths-is-spherical}
 
 Containment is computed on a sphere, not on a flat map, and that is not a refinement. Treating longitude and latitude as `x` and `y` gives wrong answers in two places real fences sit:

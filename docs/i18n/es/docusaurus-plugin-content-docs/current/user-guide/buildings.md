@@ -3,6 +3,8 @@ title: Edificios
 sidebar_position: 10.5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Edificios
 
 Un **plano de edificio** es un dibujo a escala de las plantas de un edificio, con tus dispositivos donde
@@ -53,6 +55,8 @@ altura y una precisión vertical que quepa dentro de una sola planta. Si no, el 
 dice por qué. La página consulta como máximo 500 dispositivos, primero los del plano, y avisa cuando otros quedan
 fuera. Para ver las posiciones comunicadas necesitas `location:read`.
 
+<GuideShot id="buildings-plan" alt="El edificio Northwind headquarters con su planta baja como plano en 2D sobre la imagen del plano. Las salas con una alarma activa están sombreadas, cada dispositivo está marcado con una lectura y la sala de máquinas muestra un tanque, una bomba, una válvula y un ventilador unidos por tuberías. Junto al plano, Salas y dispositivos enumera las alarmas activas y después cada sala con sus dispositivos y lecturas." />
+
 ## Vista en 2D, apilada y en 3D {#stacked}
 
 Los botones sobre el dibujo cambian la vista. La planta, la sala y el dispositivo que elegiste se mantienen.
@@ -68,6 +72,8 @@ Arrastra para girar el edificio y haz clic en una planta, una sala o un disposit
 teclas se indican debajo de la imagen. Si un edificio tiene más alarmas que marcadores admite la vista,
 una línea debajo de la imagen dice cuántas faltan; la lista siempre las tiene todas. Las vistas en 3D
 necesitan un navegador con WebGL 2. Sin él, se mantiene el plano en 2D.
+
+<GuideShot id="buildings-stacked" alt="El mismo edificio en la vista Plantas apiladas: la primera planta y la planta baja dibujadas separadas en 3D, marcadores de alarma con sus lecturas en las salas con alarma y el tanque, la bomba y el ventilador en la sala de máquinas." />
 
 ## Crear un edificio {#create}
 
@@ -268,6 +274,8 @@ vinculas a dispositivos. Los planos con equipos tienen para eso su propio interr
 plantas y desactivado por defecto. Mientras está desactivado, un plano con equipos no se puede guardar ni
 publicar; si ya estaba publicado, se sigue viendo. Para ver o cambiar un borrador así también necesitas
 `location:installed:read` o `location:read`.
+
+<GuideShot id="buildings-equipment" alt="La pestaña Equipos del editor de edificios. Unos botones colocan una bomba, un ventilador, una válvula, un tanque o una tubería. El plano muestra en la sala de máquinas un tanque, una bomba de circulación, una válvula de suministro y un extractor, con dos tuberías con flechas de dirección, y una lista a la derecha nombra cada equipo y tubería." />
 
 ## Un edificio en un panel {#dashboard}
 

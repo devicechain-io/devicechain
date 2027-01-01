@@ -34,12 +34,13 @@ export default async function globalSetup() {
   console.log('tenant session minted');
 
   // The dashboards chapter's tenants: widgetlab, and the two demos whose boards carry the widgets
-  // it lacks. Absent handshake = no sim created yet; the recipes that need it then fail loudly
+  // it lacks; and the tenant that seed-features.ts fills. Absent handshake = no sim created yet; the recipes that need it then fail loudly
   // (capture.spec) instead of shooting the wrong tenant.
   const others = {
     widgets: process.env.GUIDE_WIDGETS_SIM ?? 'widgets',
     campus: process.env.GUIDE_CAMPUS_SIM ?? 'campus',
     site: process.env.GUIDE_SITE_SIM ?? 'site',
+    hq: process.env.GUIDE_FEATURES_SIM ?? 'hq',
   };
   for (const [session, name] of Object.entries(others)) {
     rmSync(`${AUTH_DIR}/${session}.json`, { force: true });

@@ -86,6 +86,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 如果在你比较之后有人更改了设备配置文件，则不会添加任何内容，你会看到新的结果。如果添加规则时连接中断，请选择**重新发送**：规则绝不会被重复添加。
 
+<GuideShot id="solution-import-compare" alt="导入告警规则并与此设备配置文件比较之后。文件中的每个读数都对应到配置文件的一个读数。第一条规则与配置文件中已有的规则并排显示，不同的限值以粗体标出：文件中为 30 C，配置文件中为 35 C。每条规则都显示测试时的表现，并带有加入草稿的按钮。" />
+
 ## 通过 API {#api}
 
 该页面使用两个同样为 Preview 的操作。event-processing API 上的 `compileSolution` 把配方转换为设备包并测试其告警，device-management API 上的 `stageSolutionDevices` 创建该设备包。如果响应丢失，请使用相同的 `requestId` 和相同的设备包再次发送 `stageSolutionDevices`：它会返回第一次调用所创建的内容。
