@@ -139,6 +139,13 @@ func TestStartSweeperAndRolloutDriverRegisterPassOutcomes(t *testing.T) {
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() == "devicechain_updatemanagement_update_downloads_total" {
+			require.Contains(t, family.GetHelp(), "device_disabled")
+			require.Contains(t, family.GetHelp(), "error")
+			require.Contains(t, family.GetHelp(), "wrong artifact")
+		}
+	}
 	for _, task := range []string{"deadline_sweep", "deletion_sweep", "rollout_driver", "window_offers"} {
 		name := "devicechain_updatemanagement_" + task + "_passes_total"
 		outcomes := map[string]float64{}

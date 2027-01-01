@@ -6,9 +6,9 @@ title: Verifying releases
 # Verifying releases {#verifying-releases}
 
 The release workflow **signs** container images and Helm charts. It signs a statement of how each
-was made (build provenance) and a list of what each image contains (an SBOM). A final release can go
-out even if the workflow's own verification failed, so check the signatures and attestations of the
-digests you plan to deploy. You need no key. Checking provenance requires a GitHub sign-in.
+was made (build provenance) and a list of what each image contains (an SBOM). Check the signatures
+and attestations of the digests you plan to deploy. You need no key. Checking provenance requires a
+GitHub sign-in.
 
 | What | Where it lives | What it tells you |
 | --- | --- | --- |
