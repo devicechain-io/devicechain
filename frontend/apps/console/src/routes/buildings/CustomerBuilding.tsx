@@ -26,6 +26,8 @@ import { settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor
 import { inBatches, useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
 import { PlanView } from './PlanView';
+import { useReported } from './reported';
+import { ReportedList } from './ReportedList';
 import { RoomDeviceList } from './RoomDeviceList';
 
 /** A failure is an answer too: useQuery keeps the last data over a failed read, and those rooms may be revoked. */
@@ -42,7 +44,7 @@ export function CustomerBuilding({ token }: { token: string }) {
   const view = data && 'view' in data && data.view?.floors.length ? data.view : null;
   return (
     <PageShell title={view?.name ?? token} titleAdornment={<>{view && <CopyToken value={token} />}<Badge variant="secondary">{t('preview')}</Badge></>}>
-      {view ? <Rooms view={view} session={session} />
+      {view ? <Rooms token={token} view={view} session={session} />
         : !data || ('failed' in data && loading) ? <LoadingState />
           : 'failed' in data ? <ErrorState description={data.failed || t('viewFailed')} onRetry={refetch} />
             : <EmptyState description={t('notAvailable')} />}
@@ -59,12 +61,12 @@ function useAreaNames({ floors }: BuildingView, session: Session): AreaNames | n
   return useMemo(() => data && new Map(data.map((area) => [area.token, recordName(area)])), [data]);
 }
 
-function Rooms({ view, session }: { view: BuildingView; session: Session }) {
+function Rooms({ token, view, session }: { token: string; view: BuildingView; session: Session }) {
   const areas = useAreaNames(view, session);
-  return areas ? <Floors view={view} areas={areas} session={session} /> : <LoadingState />;
+  return areas ? <Floors token={token} view={view} areas={areas} session={session} /> : <LoadingState />;
 }
 
-function Floors({ view, areas, session }: { view: BuildingView; areas: AreaNames; session: Session }) {
+function Floors({ token, view, areas, session }: { token: string; view: BuildingView; areas: AreaNames; session: Session }) {
   const { t } = useTranslation('buildings');
   const floors = useMemo(() => floorsOf(view, areas, { floor: (number) => t('viewFloor', { number }), room: (number) => t('roomNumber', { number }) }), [view, areas, t]);
   const placements = useMemo(() => placementsOf(view), [view]);
@@ -76,6 +78,8 @@ function Floors({ view, areas, session }: { view: BuildingView; areas: AreaNames
   const names = useDeviceNames({ floors: [], placements });
   // The units of the readings are only given to someone who may read every device.
   const live = usePlanDevices({ placements, names, chosen, several, session, units: false });
+  // What was read stays no longer than the access it was read with is known to last.
+  const reported = useReported({ building: token, version: view.version, floors, first: placements, names, session, keep: false });
   const drawings = useRef<HTMLDivElement>(null);
 
   function chooseInList(next: FloorSelection) {
@@ -100,6 +104,7 @@ function Floors({ view, areas, session }: { view: BuildingView; areas: AreaNames
                     rooms={[room]}
                     label={room.name}
                     devices={live.devices.filter((device) => device.room === room.key)}
+                    reported={reported?.seen.filter((device) => device.room === room.key)}
                     picture={null}
                     backdrop={null}
                     chosen={chosen}
@@ -114,6 +119,7 @@ function Floors({ view, areas, session }: { view: BuildingView; areas: AreaNames
         <div className="min-w-0 lg:row-span-2">
           <RoomDeviceList floors={floors} devices={live.devices} chosen={chosen} onChoose={chooseInList} />
         </div>
+        {reported && <ReportedList reported={reported} floors={floors} />}
       </div>
     </div>
   );
