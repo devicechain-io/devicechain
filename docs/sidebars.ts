@@ -158,6 +158,7 @@ const sidebars: SidebarsConfig = {
         // Organization
         'user-guide/assets-customers-areas',
         'user-guide/geofences',
+        'user-guide/buildings',
         'user-guide/groups-facets-browse',
         // Access
         'user-guide/members-roles-and-customer-users',
