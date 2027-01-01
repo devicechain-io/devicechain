@@ -21,7 +21,7 @@ func TestParquetRestoreSecretIsolation(t *testing.T) {
 	_, tail, found := strings.Cut(parquetRestoreSQL, "DELETE FROM ")
 	require.True(t, found)
 	statement, _, _ := strings.Cut(tail, ";")
-	require.NoError(t, db.Exec("DELETE FROM " + statement).Error)
+	require.NoError(t, db.Exec("DELETE FROM "+statement).Error)
 	var survivors []string
 	require.NoError(t, db.Raw(`SELECT tenant_id || ':' || name FROM "event-management".secrets ORDER BY 1`).Scan(&survivors).Error)
 	require.Equal(t, []string{":parquet/d/42", "a:other", "b:parquet/d/42"}, survivors)

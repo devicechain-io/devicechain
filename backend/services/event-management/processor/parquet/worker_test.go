@@ -387,7 +387,7 @@ func TestWorkerStopJoins(t *testing.T) {
 		<-started
 		done := make(chan struct{})
 		go func() {
-			w.StopAndJoin(t.Context())
+			w.Stop(t.Context())
 			close(done)
 		}()
 		synctest.Wait()

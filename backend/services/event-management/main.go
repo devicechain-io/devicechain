@@ -872,7 +872,7 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		if err := ParquetMetrics.Stop(ctx); err != nil {
 			return err
 		}
-		if err := ParquetWorker.StopAndJoin(ctx); err != nil {
+		if err := ParquetWorker.Stop(ctx); err != nil {
 			return err
 		}
 	}

@@ -18,7 +18,7 @@ func testTurn(t *testing.T) *Turn {
 	ctx, cancel := turnContext(t.Context())
 	t.Cleanup(cancel)
 	turn := pod.turn(ctx, "a")
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(250 * time.Millisecond) // sleep-ok: every caller runs in a synctest bubble, on its fake clock
 	return turn
 }
 

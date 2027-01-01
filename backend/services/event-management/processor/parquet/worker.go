@@ -60,10 +60,6 @@ func NewWorker(ms *core.Microservice, api *model.Api, pressure func() bool, host
 	return w
 }
 
-func (w *Worker) StopAndJoin(ctx context.Context) error {
-	return w.Stop(ctx)
-}
-
 // retryStep waits two minutes, plus jitter, after every failed turn.
 const retryStep = 2
 
