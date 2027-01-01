@@ -25,6 +25,7 @@ export interface SeenDevice {
   room: string;
   /** In metres of the plan. */
   point: { x: number; y: number };
+  /** Horizontal error radius in metres, including for an old position in the list. */
   accuracy: number | null;
   fixTime: string;
   age: string;
@@ -77,12 +78,13 @@ export function useReported({ building, version, floors, first, names, session, 
     const called = (answer?.devices ?? []).map((device) => ({ ...device, name: device.name ?? names.get(device.token) ?? null }));
     for (const { token, name, version: of, status, room, position, accuracy, fixTime } of called.sort((a, b) => (a.name ?? a.token).localeCompare(b.name ?? b.token))) {
       const place = rooms.get(room ?? '');
-      const age = fixTime && formatAge(Math.max(0, Math.floor((now - Date.parse(fixTime)) / 1000)));
+      const elapsed = fixTime ? now - Date.parse(fixTime) : NaN;
+      const age = Number.isFinite(elapsed) ? formatAge(Math.max(0, Math.floor(elapsed / 1000))) : null;
       // A time in the future has no age.
       if (status !== 'PLACED') unplaced.push({ token, name, status, fixTime, age: status === 'INVALID_FIX' ? null : age });
       // The answer may be about a plan that is newer than the one shown, or older: the last one stays while the next is read.
       else if (of !== version || !place || !room || !position || !fixTime || !age) unplaced.push({ token, name, status: 'UNKNOWN', fixTime, age });
-      else seen.push({ token, name, number: seen.length + 1, floor: place.floor, room, point: { x: place.x + position.x, y: place.y + position.y }, accuracy, fixTime, age, old: now - Date.parse(fixTime) > FRESH_MS });
+      else seen.push({ token, name, number: seen.length + 1, floor: place.floor, room, point: { x: place.x + position.x, y: place.y + position.y }, accuracy, fixTime, age, old: elapsed > FRESH_MS });
     }
     return { seen, unplaced };
   }, [answer, floors, names, now, version]);

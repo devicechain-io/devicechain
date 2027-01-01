@@ -877,6 +877,9 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
     await serve(page, baseURL!, theme, width, language, { PublishedBuilding: () => tower(), ...moving([['truck-1', 'plant', 11, 9, 20, 0.4], ['truck-2', 'battery', 3, 3, 130, 1.5], ['cart-7', 'store', 12, 2, 420, 0.8], ['cart-8', 'f1-store', 4, 4, 45, 0.5]]) });
     await page.goto(PLAN);
     await expect(page.locator('[data-reported]')).toHaveCount(3);
+    await expect(page.locator('[data-accuracy]')).toHaveCount(2);
+    await expect(page.locator('[data-accuracy="truck-1"]')).toBeAttached();
+    await expect(page.locator('[data-accuracy="truck-2"]')).toBeAttached();
     await expect(page.locator('[data-reported-mark=old]')).toHaveCount(2); // On the plan and in the list.
     await expect(page.locator('main image')).toBeVisible();
     // However long the name is, its age is inside the label.
@@ -889,10 +892,44 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
     await page.clock.setFixedTime(NOW);
     await asCustomer(page, baseURL!, theme, width, language, customerView(), moving([['truck-1', 'plant', 11, 9, 20, 0.4], ['cart-7', 'store', 12, 2, 420, 0.8]], true));
     await expect(page.locator('[data-reported]')).toHaveCount(2);
+    await expect(page.locator('[data-accuracy]')).toHaveCount(1);
+    await expect(page.locator('[data-accuracy="truck-1"]')).toBeAttached();
     await fullPageShot(page, shots, `reported-customer-${mine}`);
     expect(await faults(page)).toEqual([]);
   });
 }
+
+test('clicks on the accuracy circle reach the room, including in forced colours', async ({ page, baseURL }) => {
+  await page.clock.setFixedTime(NOW);
+  await serve(page, baseURL!, 'light', 1440, 'en', moving([['truck-2', 'battery', 3, 3, 20, 1.5]]));
+  await page.goto(PLAN);
+  const room = page.getByRole('button', { name: /^Battery room/ });
+  const ring = page.locator('[data-accuracy="truck-2"]');
+  await expect(ring).toBeVisible();
+  await expect(room).toHaveAttribute('aria-pressed', 'false');
+
+  for (const forcedColors of ['none', 'active'] as const) {
+    await page.emulateMedia({ forcedColors });
+    await ring.scrollIntoViewIfNeeded();
+    // Hit the stroke itself, where the dashed line starts. A synthetic click
+    // dispatched directly to the room would bypass browser hit testing.
+    const edge = await ring.evaluate((layer) => {
+      const [under, over] = layer.querySelectorAll('circle');
+      const box = over.getBoundingClientRect();
+      return {
+        x: box.right, y: box.top + box.height / 2,
+        background: getComputedStyle(under).stroke,
+        foreground: getComputedStyle(over).stroke,
+        hit: document.elementFromPoint(box.right, box.top + box.height / 2)?.getAttribute('data-room'),
+      };
+    });
+    expect(edge.foreground).not.toBe('none');
+    expect(edge.foreground).not.toBe(edge.background);
+    expect(edge.hit).toBe('Battery room');
+    await page.mouse.click(edge.x, edge.y);
+    await expect(room).toHaveAttribute('aria-pressed', String(forcedColors === 'none'));
+  }
+});
 
 test('a customer picks a floor, a room and a device with the keyboard at 390 px', async ({ page, baseURL }) => {
   await asCustomer(page, baseURL!, 'light', 390, 'en', customerView());

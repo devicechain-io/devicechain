@@ -14,7 +14,7 @@ import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { DeviceMark } from './DeviceMark';
 import type { SeenDevice } from './reported';
-import { ReportedMark } from './ReportedMark';
+import { ReportedAccuracy, ReportedMark } from './ReportedMark';
 import { equipmentAt, footprint, isDrawable, pipeAt } from './equipment';
 import type { FloorSelection } from './floor-selection';
 import { hasRoute, pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
@@ -153,6 +153,9 @@ export function PlanView({ rooms, label: heading, devices, reported = NONE, equi
           <Room key={room.key} room={room.name} corners={points} name={undefined} over={picture !== null}
             chosen={chosen.room === room.key} alarm={devices.some((d) => d.room === room.key && d.state === 'alarm')}
             onChoose={(event) => onPress(event, room.key)} />
+        ))}
+        {seen.map(({ device, left, top }) => (
+          <ReportedAccuracy key={`accuracy ${device.token}`} device={device} left={left} top={top} pixelsPerMetre={pixelsPerMetre} />
         ))}
         {runs.map((run) => <PipeRun key={run.pipe.key} {...run} sign={signs.get(run.pipe.key)} chosen={run.pipe.key === chosen.equipment} reach={REACH} onPress={onEquipment && onPress} />)}
         {bodies.map((one) => <Footprint key={one.body.key} {...one} spot={symbols.get(one.body.key)} chosen={one.body.key === chosen.equipment} />)}
