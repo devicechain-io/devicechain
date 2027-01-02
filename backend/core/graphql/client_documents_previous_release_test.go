@@ -125,6 +125,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
 	},
+	"frontend/apps/console/src/gql/assistant/graphql.ts#AskAssistant": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#AssistantStatus": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#SetAssistantEnabled": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
 	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeIntents": {
 		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
 		Symbol: "servedAfterUpgrade",
@@ -328,6 +343,9 @@ func undefinedInputFields(fields string) []string {
 
 // outcomeSkew is why every operation of an outcome intent may meet an older pod.
 const outcomeSkew = "Outcome intents are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says that it is available after the upgrade; nothing ran on the older pod."
+
+// assistantSkew is why every operation of the Console assistant may meet an older pod.
+const assistantSkew = "The Console assistant is new in this release and an older pod serves none of its operations. servedAfterUpgrade recognises that refusal: the button stays hidden, and a question or a switch that meets such a pod says that it is available after the upgrade. Nothing ran on the older pod."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).
