@@ -22,6 +22,8 @@ var switchReleases = []switchRelease{
 	// Older pods drop time-window averages without a trace.
 	{liveAveragesValue, "v2.2.0"},
 	{"alarmOwnersPreview.enabled", "v2.3.0"}, // both device-management and user-management
+	// Every ai-inference pod must know the assistant before one of them answers.
+	{"consoleAssistantPreview.enabled", "v2.3.0"},
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.

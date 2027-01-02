@@ -1404,6 +1404,13 @@ outcomeIntentsPreview:
 automationPackagesPreview:
   enabled: false
 
+# Preview. Offer the read-only Console assistant to tenants. Off, no assistant question reaches a
+# model. On, a tenant administrator must still turn it on for the tenant, and the tenant needs a
+# model and the external AI consent. Turn it on in an upgrade of its own, after every ai-inference
+# and user-management pod runs v2.3 or later.
+consoleAssistantPreview:
+  enabled: false
+
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
 # accepted commands) for a provider to collect. On, event-management runs under a dedicated
 # ServiceAccount that may only get and patch 62 ConfigMaps, dc-<instance.id>-usage-00 to -61,
@@ -2710,6 +2717,9 @@ functionalAreas:
     # "unlimited" setting: 0 means UNSET here (as it does for every tunable above) and takes
     # the default, while a negative value fails startup — neither disables metering.
     config: {}
+      # assistantAllowedDestinations: [] # Preview, assistant only. A self-hosted model on a private IPv4 address
+      #                                  # needs its exact /32 here (/128 for IPv6). Webhooks have a separate list.
+      #                                  # The assistant uses plain HTTP only to an address listed here.
       # inferenceTimeoutMs: 40000        # per-call ceiling on one outbound provider call (max 120000). The console's
       #                                  # rule-drafting door bounds a WHOLE draft at 50s, inside the 60s request edge,
       #                                  # so values above ~50000 cannot be reached from the console: the draft reports

@@ -9,7 +9,7 @@ You can author a detection rule in DeviceChain three ways: a typed **form**, a v
 All three doors lower to the **same structured rule schema** and pass through the **same compiler**. The AI is one more front door onto a single, deterministic back end. It is never a second engine, and it is never part of the live event path.
 
 :::note Status
-**Available today:** an opt-in `ai-inference` service (in the `full` deployment profile); an operator-registered **AI provider** registry with write-only key handles; the natural-language **"Describe"** door on the device-profile rule authoring surface, backed by the `draftDetectionRuleFromText` mutation; per-tenant opt-in consent; and per-tenant AI rate limiting with spend metrics.
+**Available today:** an opt-in `ai-inference` service (in the `full` deployment profile); an operator-registered **AI provider** registry with write-only key handles; the natural-language **"Describe"** door on the device-profile rule authoring surface, backed by the `draftDetectionRuleFromText` mutation; per-tenant opt-in consent; and per-tenant AI rate limiting with spend metrics. A read-only [assistant](#assistant) that answers questions in the console is in Preview and off by default.
 
 **Planned:** a durable per-tenant AI **spend budget** (a hard cost ceiling — rate limiting and spend observability ship today). This repository is the source of truth for what currently builds.
 :::
@@ -46,14 +46,40 @@ A tenant's [**tenant tier**](./tenant-tiers.md) governs which model it actually 
 - In **AI packaging**, an operator can choose a default model for a tier or select **No default**. The default applies only if the tenant has no assignment for that function and the model is on the tenant's menu.
 - An assignment that points **off** the current menu resolves to **NONE**, never a silent substitution.
 
-Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. There are two AI functions: **rule drafting**, and **solution drafting** (Preview), which fills in [Set up a solution](../user-guide/setting-up-a-solution.md#describe) from a description. A tenant without an assignment for a function uses its tier's default. The mechanism generalizes to future functions without changing the contract.
+Users do **not** pick a model per task. Model choice is operator configuration, set once per function on the tenant's settings, not a parameter on any request. There are three AI functions: **rule drafting**; **solution drafting** (Preview), which fills in [Set up a solution](../user-guide/setting-up-a-solution.md#describe) from a description; and the [**assistant**](#assistant) (Preview). A tenant without an assignment for a function uses its tier's default. The mechanism generalizes to future functions without changing the contract.
 
 ## In the console {#where-it-lives-in-the-console}
 
 - **Describe door** — on the device profile's detection-rule authoring surface, alongside the form builder and the automation canvas. It is offered when you **create** a new rule; you edit an existing rule in the form or on the canvas. Type a description, review the drafted rule in the form, and save it into the profile's draft. It runs once you publish the profile.
+- **Assistant** (Preview) — the **Assistant** button in the top bar, once it is [turned on](#assistant).
 - **AI providers** — `/admin/ai-providers` (admin plane): register providers, set keys, test connectivity.
 - **AI packaging** — the cross-tier grant matrix that maps which models each tier may use.
 - **Per-tenant model** — set on the tenant detail page, per function, from the tier-derived menu.
+
+## The assistant (Preview) {#assistant}
+
+The assistant answers questions about your tenant in a side panel of the console, such as *"which alarms are active?"* or *"how is the device pump-1?"*. It changes nothing and proposes nothing.
+
+**What it can look up:** one device with its connection, latest readings and active alarms; devices by a part of their name or ID, or by type; active alarms; and detection rules as drafted. It cannot yet answer "which devices are offline?", and it has no history, trends or advice. Each question stands alone.
+
+**What leaves the tenant:** the model provider receives your question, including anything you type into it, plus the console language and fixed instructions. It only chooses what to look up; what the platform then reads with your own permissions is never sent to it.
+
+**How to read an answer:**
+
+- **Unknown.** means that something could not be read, because you lack the permission or a service did not answer. It never means "none".
+- An icon beside a text says **May come from a device** or **From tenant configuration**. Such text is shown as plain text, and nothing in it becomes a link.
+- An answer does not say whether anybody was notified of an alarm or whether a rule runs.
+
+**Turning it on** takes all of these:
+
+1. The optional `ai-inference` service is deployed, and an operator sets `consoleAssistantPreview.enabled` for the instance.
+2. The tenant has a usable model for the assistant, which can be its tier's default, and an operator has turned on external AI for the tenant.
+3. A tenant administrator with `ai:assistant-policy` turns on **Members can use the assistant** under **Access → Sign-in security**.
+4. The member has `ai:assistant`, and access to the whole tenant. Members limited to some customers cannot use it in this version.
+
+**Limits:** the members of a tenant can together ask 100 questions a day, counted from 00:00 UTC. A question counts once it is accepted, even if no answer comes back. The tenant's rate per minute is shared with rule and solution drafting.
+
+**What is kept:** questions and answers stay in the browser tab. They are cleared when you sign out, change tenant, reload the page or do not use the assistant for 15 minutes. For an accepted question the platform tries to record who asked, when it ended and the outcome, never the question or the answer. An hourly cleanup removes these records after 30 days and the tenant's daily totals after 35 days. What your model provider keeps is up to your agreement with it.
 
 ## Limits and boundaries {#limits-and-boundaries}
 
@@ -79,7 +105,7 @@ This is a decision, not a gap. A customer that needs to run on its own key and i
   - The provider entity is designed to accept other kinds, but other kinds are refused at write until their implementation lands, rather than accepted and left inert.
 - **The repair loop is bounded.** A candidate the compiler rejects is fed back with the compiler's own error a fixed, small number of times. If no candidate compiles by then, the draft comes back unsuccessful, with the compiler's reasons and the model's last attempt so you can see what it tried. The loop never loosens the compiler to make a draft fit.
 - **Every tenant call is capped server-side**: prompt size, output length, timeout, and a per-tenant request rate. None of these is caller-supplied, and none of them is unlimited.
-- **A fixed list of functions.** Rule drafting and solution drafting (Preview) are the only two, and the server decides which one a call uses. A caller cannot choose its own function, because choosing a function would be choosing an entitlement.
+- **A fixed list of functions.** Rule drafting, solution drafting (Preview) and the assistant (Preview) are the only three, and the server decides which one a call uses. A caller cannot choose its own function, because choosing a function would be choosing an entitlement.
 
 ### Exception: provider connectivity tests {#one-deliberate-exception-to-the-consent-gate}
 

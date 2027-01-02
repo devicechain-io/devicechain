@@ -167,6 +167,8 @@ var tunableValues = []string{
 	// Preview: alarm rules may be exported as a file and applied to another profile.
 	"automationPackagesPreview.enabled",
 	"outcomeIntentsPreview.enabled",
+	// Preview: tenants may turn on the read-only Console assistant. It reaches ai-inference alone.
+	"consoleAssistantPreview.enabled",
 	// Preview: a device's configuration may travel through its gateway. Off by default: every
 	// device-management pod must run a release that has it before the first gateway asks.
 	"gatewayConfigPreview.enabled",

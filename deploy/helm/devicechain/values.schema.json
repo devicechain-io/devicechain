@@ -778,6 +778,17 @@
         }
       }
     },
+    "consoleAssistantPreview": {
+      "type": "object",
+      "description": "Preview opt-in for the Console assistant.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Offer the Console assistant to tenants. A tenant administrator also turns it on, and the tenant needs a model and external AI consent. Turn it on in an upgrade of its own, after every ai-inference pod runs v2.3 or later. If ai-inference's extraEnv already sets DC_ASSISTANT_PREVIEW, that entry takes precedence."
+        }
+      }
+    },
     "gatewayConfigPreview": {
       "type": "object",
       "description": "Preview opt-in for device configuration through a gateway.",
