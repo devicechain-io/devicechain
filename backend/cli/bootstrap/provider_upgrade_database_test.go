@@ -85,10 +85,11 @@ func TestProviderUpgradeLedger(t *testing.T) {
 		require.ErrorIs(t, err, errProviderDB)
 	})
 
-	// v2.1.0 and v2.2.0 require the same chain, including the provider-only
-	// identity tail. A hole in either ledger must fail before any owner migration.
-	t.Run("v2.1.0", func(t *testing.T) {
-		pair, err := qualifiedProviderPairs.source("v2.1.0", providerImages{operator: fleetImage{Tag: "v2.2.0"}})
+	// v2.2.0 holds the target's chain, including the provider-only identity tail, without what
+	// was added since. Exactly that ledger may migrate; a hole in it must fail before any owner
+	// migration, and a new migration that is not recorded fails the count.
+	t.Run("v2.2.0", func(t *testing.T) {
+		pair, err := qualifiedProviderPairs.source("v2.2.0", providerImages{operator: fleetImage{Tag: "v2.3.0"}})
 		require.NoError(t, err)
 		for i, c := range []struct {
 			area  string
@@ -97,17 +98,25 @@ func TestProviderUpgradeLedger(t *testing.T) {
 		}{{providerdb.Area, 53, []string{"20270601000151", "20270601000201", "20270406000000"}},
 			{"fleet", 14, []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111"}}} {
 			m := (&providerConnection{area: c.area}).migrationManager(providerSecrets{})
-			var ids []string
+			added := pair.schemas[i].added
+			var all, ids []string
 			for _, step := range m.Migrations {
-				ids = append(ids, step.ID)
+				all = append(all, step.ID)
+				if !slices.Contains(added, step.ID) {
+					ids = append(ids, step.ID)
+				}
 			}
+			require.Len(t, all, len(ids)+len(added), "%s: a recorded migration is not in the chain", c.area)
 			require.Len(t, ids, c.count, c.area)
 			require.Equal(t, c.tail, ids[len(ids)-len(c.tail):], c.area)
-			r := rollout("v2.1.0", fresh, pair.schemas[i])
-			r.img.operator.Tag = "v2.2.0"
-			ready, err := r.upgradeLedger(m, i, holds(ids, m.RuntimeGrants))
+			r := rollout("v2.2.0", fresh, pair.schemas[i])
+			r.img.operator.Tag = "v2.3.0"
+			ready, err := r.upgradeLedger(m, i, holds(all, m.RuntimeGrants))
 			require.NoError(t, err)
 			require.True(t, ready)
+			ready, err = r.upgradeLedger(m, i, holds(ids, m.RuntimeGrants))
+			require.NoError(t, err)
+			require.Equal(t, len(added) == 0, ready, "%s: the v2.2.0 ledger", c.area)
 			for j, id := range ids {
 				incomplete := slices.Delete(slices.Clone(ids), j, j+1)
 				ready, err := r.upgradeLedger(m, i, holds(incomplete, m.RuntimeGrants))
