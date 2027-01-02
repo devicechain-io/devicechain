@@ -150,7 +150,7 @@ var tunableValues = []string{
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
 	// Preview: building models and floor pictures. Off by default. On, device-management also uses
-	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
+	// the instance object store and lists pods to check building writers before changes.
 	"buildingsPreview.enabled",
 	"buildingsPreview.v2Writes",
 	"buildingsPreview.v3Writes",

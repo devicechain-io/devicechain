@@ -18,11 +18,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/incluster"
 )
 
-// SnapshotScaleCensus is nil unless this replica opted in (model.EnvSnapshotScalePreview).
+// SnapshotScaleCensus is nil unless buildings or snapshot bulk changes need it.
 var SnapshotScaleCensus *core.PeriodicTask
 
 // snapshotScaleMount is where the chart projects the census's own credential
-// (fleetSnapshotScalePreview): a token for a ServiceAccount that may only list pods, the
+// for either preview: a token for a ServiceAccount that may only list pods, the
 // cluster CA and the namespace.
 const snapshotScaleMount = "/var/run/devicechain/snapshot-scale"
 
@@ -34,16 +34,27 @@ func configureSnapshotScalePreview(api *model.Api, getenv func(string) string) e
 	if err := api.ConfigureFleetStriping(getenv); err != nil {
 		return err
 	}
-	enabled, err := model.SnapshotScalePreviewEnabled(getenv)
-	if err != nil || !enabled {
+	bulk, err := model.SnapshotScalePreviewEnabled(getenv)
+	if err != nil {
 		return err
 	}
-	api.EnableSnapshotScalePreview(getenv("DC_POD_UID"), inClusterSnapshotScaleInventory(getenv, snapshotScaleMount))
+	buildings, err := model.BuildingsPreviewEnabled(getenv)
+	if err != nil || (!bulk && !buildings) {
+		return err
+	}
+	self := getenv("DC_POD_UID")
+	inventory := inClusterSnapshotScaleInventory(getenv, snapshotScaleMount)
+	if bulk {
+		api.EnableSnapshotScalePreview(self, inventory)
+	}
+	if buildings {
+		api.EnableBuildingCensus(self, inventory)
+	}
 	return nil
 }
 
 func initSnapshotScaleCensus() error {
-	if !Api.SnapshotScalePreview() {
+	if !Api.WriterCensusEnabled() {
 		return nil
 	}
 	SnapshotScaleCensus = core.NewPeriodicTask(Microservice.FunctionalArea, "fleet-snapshot-scale-census",
@@ -124,19 +135,22 @@ func scalePods(pods []scalePod) []model.SnapshotScalePod {
 // no containers, which can never be clean).
 func scaleContainer(p scalePod, running []scaleContainerSpec, statuses []scaleContainerStatus, at int) model.SnapshotScalePod {
 	var image, name string
-	var optedIn bool
+	var optedIn, buildings bool
 	if at >= 0 {
 		c := running[at]
 		image, name = c.Image, c.Name
 		// The chart sets the opt-in as a literal value. Anything else (absent,
 		// "false", a reference the census cannot read) counts as not opted in.
 		for _, e := range c.Env {
-			if e.Name == model.EnvSnapshotScalePreview {
+			switch e.Name {
+			case model.EnvSnapshotScalePreview:
 				optedIn = e.Value == "true"
+			case model.EnvBuildingsPreview:
+				buildings = e.Value == "true"
 			}
 		}
 	}
-	pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image, OptedIn: optedIn,
+	pod := model.SnapshotScalePod{UID: p.Metadata.UID, Image: image, OptedIn: optedIn, Buildings: buildings,
 		Finished: p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed"}
 	for _, s := range statuses {
 		if s.Name == name {

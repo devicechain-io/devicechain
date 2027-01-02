@@ -458,7 +458,7 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 
 {{- /* Enrolment needs the optional census AND its dcctl-supplied image pins. */}}
 {{- define "devicechain.ownerAccount" -}}
-{{- if and (eq .area "device-management") ((.root.Values.fleetSnapshotScalePreview | default dict).enabled) -}}
+{{- if and (eq .area "device-management") (include "devicechain.writerCensus" .root) -}}
 {{- include "devicechain.snapshotScaleCensusName" .root -}}
 {{- else -}}
 {{- printf "dc-%s-owner-%s" .root.Values.instance.id .area -}}
@@ -471,6 +471,13 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 
 {{- define "devicechain.usageReportsName" -}}
 {{- printf "dc-%s-usage" .Values.instance.id -}}
+{{- end -}}
+
+{{- /* Either preview needs the pod list. Only the bulk switch opts in to snapshot scale. */ -}}
+{{- define "devicechain.writerCensus" -}}
+{{- if or (.Values.fleetSnapshotScalePreview | default dict).enabled (include "devicechain.buildingsPreview" .) -}}
+true
+{{- end -}}
 {{- end -}}
 
 {{- define "devicechain.snapshotScaleCensusName" -}}
@@ -2493,9 +2500,7 @@ area audiences. */ -}}
 {{- end -}}
 
 {{/*
-"true" when buildings are switched on (buildingsPreview.enabled), else empty. A building write is
-taken only while the pod census of fleetSnapshotScalePreview finds every device-management pod on
-one image, so with that switch off every write would be refused: refuse to render instead.
+"true" when buildings are switched on (buildingsPreview.enabled), else empty.
 */}}
 {{- define "devicechain.buildingsPreview" -}}
 {{- if and (.Values.buildingsPreview | default dict).v2Writes (not (.Values.buildingsPreview | default dict).enabled) -}}
@@ -2513,9 +2518,6 @@ one image, so with that switch off every write would be refused: refuse to rende
 {{- end -}}
 {{- end -}}
 {{- if (.Values.buildingsPreview | default dict).enabled -}}
-{{- if not (.Values.fleetSnapshotScalePreview | default dict).enabled -}}
-{{- fail "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled: building changes and floor picture uploads are accepted only while that switch's pod census finds every device-management pod on one image. Turn fleetSnapshotScalePreview.enabled on too, or leave buildingsPreview.enabled off." -}}
-{{- end -}}
 true
 {{- end -}}
 {{- end -}}
