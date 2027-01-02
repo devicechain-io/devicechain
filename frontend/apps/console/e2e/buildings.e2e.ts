@@ -112,6 +112,11 @@ const ruled: typeof answers = {
   GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D', 'PRISM_3D'] }),
   GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
 };
+/** The device profiles a rule made from a room can go to. */
+const roomProfiles: typeof answers = {
+  ...ruled,
+  DeviceProfiles: () => ({ deviceProfiles: pages([{ id: '1', token: 'badges', name: 'Staff badges', description: null, category: null, activeVersion: 1, deviceTypeCount: 1, metadata: null, location: null, createdAt: building.updatedAt }]) }),
+};
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
@@ -292,6 +297,14 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: 'Publish' }).click();
   }, says: /6 devices lose their place/ },
   { name: 'rules-rooms', over: ruled, go: (page) => edit(page, 'Rooms'), says: /Usable in rules/ },
+  { name: 'rules-create', over: roomProfiles, go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: 'Create rule for Store' }).click();
+    await page.getByRole('button', { name: /Choose a profile/ }).click();
+    await page.getByText('Staff badges').click();
+    await page.getByRole('button', { name: 'Create rule', exact: true }).click();
+    await expect(page.getByLabel(/^Alarm key/)).toHaveValue(inRules[0][2]);
+  }, says: /publish the device profile/ },
   { name: 'rules-use', over: ruled, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Use Battery room in rules' }).click(); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /in alarm rules\?/ },
   { name: 'rules-publish', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => { await reviewed(page); await page.getByRole('checkbox', { name: /Store/ }).click(); }, says: /2 rooms used in alarm rules/ },
   { name: 'rules-stale', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => {
@@ -408,6 +421,16 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 }
 
 // The other languages where they are longest.
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a geofence leads to its room, ${width} ${theme}`, async ({ page, baseURL }) => {
+  if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
+  await serve(page, baseURL!, theme, width, 'en', { ...ruled, GeoFenceKinds: flatOnly });
+  await page.goto(`/geofences/${inRules[0][2]}`);
+  await page.getByRole('link', { name: 'Open the building' }).click();
+  await expect(page).toHaveURL(new RegExp(`juniper-house\\?fence=${inRules[0][2]}$`));
+  await expect(page.getByRole('button', { name: /^Store/, pressed: true }).first()).toBeVisible();
+  await fullPageShot(page, shots, `geofence-room-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+});
 for (const width of [1440, 390]) test(`a sample value in de, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'dark', width, 'de', { BuildingDraft: linked, ...motors });
   await page.goto(`${PLAN}/edit`);

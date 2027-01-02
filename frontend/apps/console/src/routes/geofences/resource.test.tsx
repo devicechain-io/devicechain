@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ answers: {} as Record<string, () => unknown>, asked: [] as string[] }));
 vi.mock('@devicechain/client', async (original) => ({
   ...(await original<typeof import('@devicechain/client')>()),
-  gql: async (_area: string, doc: unknown) => {
+  gql: async (_area: string, doc: unknown, _variables: unknown, session?: { ownsSession?: () => boolean }) => {
+    if (session?.ownsSession?.() === false) throw new Error('another session');
     const operation = /(?:query|mutation) (\w+)/.exec(String(doc))![1];
     h.asked.push(operation);
     return h.answers[operation]();
@@ -91,6 +92,18 @@ describe('the owner of a geofence', () => {
     h.answers.RoomOwner = answer;
     expect(await load(token)).toMatchObject({ id: '1', owner: null });
     expect(h.asked).toContain('RoomOwner');
+  });
+
+  it('is not asked for under the tenant that was switched to meanwhile', async () => {
+    let answer = (_: unknown) => {};
+    h.answers.BuildingsOn = () => new Promise((resolve) => { answer = resolve; });
+    const loading = load(token).catch(() => null);
+    await vi.waitFor(() => expect(h.asked).toContain('BuildingsOn'));
+    // As the wait for the module does: the switch comes after the page opened and before the question.
+    answer({ buildingsByToken: [] });
+    invalidateTenantSession();
+    await loading;
+    expect(h.asked).not.toContain('RoomOwner');
   });
 
   it('does not hide that the geofence itself could not be read', async () => {

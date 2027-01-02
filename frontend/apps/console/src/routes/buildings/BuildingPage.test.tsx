@@ -269,6 +269,47 @@ it('a building with one floor has no picker, no floor headings and no list of al
   expect(rows.getAllByRole('region').map((part) => part.getAttribute('aria-label'))).toEqual(['Plant room', 'Cold store', 'Needs a place']);
 });
 
+const FENCE = 'room-1234567890abcdef';
+/** What the server says of the rooms used in rules, with the version it says it of. */
+const fenced = (roomKey: string, fenceToken = FENCE, publishedVersion = plan().building.publishedVersion) => () => ({
+  publishedBuilding: { building: { publishedVersion }, floors: [], roomFences: [{ roomKey, roomName: 'Library', fenceToken }] },
+});
+
+it('opens at the renamed room upstairs of a geofence, even when another room has its old name', async () => {
+  const tower = towerPlan();
+  tower.floors[0].rooms[0].name = 'Library';
+  tower.floors[1].rooms[0].name = 'Office';
+  live(tower);
+  on.RuleRooms = fenced('office');
+  show(`/buildings/hq?fence=${FENCE}`);
+  const rows = await list();
+  await waitFor(() => expect(floorShown()).toMatch(/^1/));
+  expect(rows.getByRole('button', { name: /^Library/, pressed: true })).toBeTruthy();
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  expect(floorShown()).toMatch(/^B1/);
+});
+
+it.each([
+  ['was removed', fenced('removed')],
+  ['gave its key to a later room with a geofence of its own', fenced('cold', 'room-fedcba0987654321')],
+  ['cannot be looked up, as on an older server', () => refused('GRAPHQL_VALIDATION_FAILED')],
+])('a room that %s leaves the plan open with no other room selected', async (_why, answer) => {
+  on.RuleRooms = answer;
+  show(`/buildings/hq?fence=${FENCE}`);
+  const rows = await list();
+  expect(await screen.findByText('This room cannot be shown on the published plan.')).toBeTruthy();
+  expect(rows.queryByRole('button', { pressed: true })).toBeNull();
+});
+
+it('an answer about another version than the one on screen selects nothing', async () => {
+  on.RuleRooms = fenced(plan().floors[0].rooms[0].key, FENCE, plan().building.publishedVersion! + 1);
+  show(`/buildings/hq?fence=${FENCE}`);
+  const rows = await list();
+  await waitFor(() => expect(sent).toContain('RuleRooms'));
+  await act(async () => { await new Promise((done) => { setTimeout(done, 20); }); });
+  expect(rows.queryByRole('button', { pressed: true })).toBeNull();
+});
+
 it('opens on the ground floor, with the floors from the basement up whatever order they were drawn in', async () => {
   const rows = await inTower();
   expect(floors().getAllByRole('radio').map((radio) => radio.dataset.shotOption)).toEqual(['b', 'g', 'up']);

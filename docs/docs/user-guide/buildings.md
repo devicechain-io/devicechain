@@ -250,6 +250,9 @@ If you do not see the list described here, publish the plan first, or see [Switc
 | in the room | `geo.inFence("room-0123456789abcdef")` |
 | anywhere else, also on another floor or outside the building | `!geo.inFence("room-0123456789abcdef")` |
 
+**Create rule** beside the room does the first of these for you: choose the device profile, and the form opens
+with the condition and the alarm key filled in. Save the rule, then publish the profile.
+
 Such a rule can only raise alarms. A rule that also sends a command or calls another system is refused.
 
 The page of the geofence says *This geofence belongs to*, with the room, the floor and the building. You cannot

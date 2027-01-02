@@ -21,10 +21,9 @@ export type FloorPicture = NonNullable<BuildingFloor['picture']>;
 
 /** The session this was called in: a request of an earlier one is neither sent nor answered. */
 export type Session = Required<Pick<RequestOptions, 'ownsSession' | 'signal'>>;
-export function thisSession(): Session {
-  const signal = tenantSessionSignal();
-  return { signal, ownsSession: () => !signal.aborted };
-}
+export const thisSession = (): Session => sessionOf(tenantSessionSignal());
+/** For a caller that noted its session before this module was loaded. */
+export const sessionOf = (signal: AbortSignal): Session => ({ signal, ownsSession: () => !signal.aborted });
 
 const BUILDINGS = graphql(`
   query Buildings($criteria: PaginationInput!) {
