@@ -5,6 +5,7 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -40,4 +41,18 @@ func TestParquetExpiredSlot(t *testing.T) {
 	got, err := a.Claim("two")
 	require.NoError(t, err)
 	require.Nil(t, got, "takeover needs a free slot too")
+}
+
+func TestParquetEndlessTenantYields(t *testing.T) {
+	db := claimDB(t)
+	a := seedClaim(t, db, "a", 1, 2, 3)
+	seedClaim(t, db, "b", 1)
+	run := firstClaim(t, a)
+	require.NoError(t, a.Renew(run))
+	var stored ParquetRun
+	require.NoError(t, db.First(&stored).Error)
+	require.True(t, stored.LeaseUntil.Equal(run.LeaseUntil), "heartbeat extended the turn")
+	next, err := (ParquetClaims{DB: db}).Due(run.LeaseUntil.Add(time.Second), 2)
+	require.NoError(t, err)
+	require.Equal(t, []string{"b", "a"}, next)
 }
