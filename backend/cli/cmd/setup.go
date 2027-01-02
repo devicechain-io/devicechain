@@ -309,10 +309,8 @@ func setupInstanceScreens(t setupTarget) *installtui.BootstrapScreens {
 			},
 			Escrow: installtui.EscrowSeed{
 				Mode: installtui.EscrowWrite, Passphrase: escrowPassphraseSource(),
-				DefaultPath: defaultEscrowPathFor,
-				// The engine's own path rule, and its refusal to overwrite an artifact,
-				// said here first: a path the run would refuse is never approved.
-				ValidatePath: escrowPathRule(true),
+				DefaultPath:  defaultEscrowPathFor,
+				ValidatePath: escrowPathRule,
 			},
 		},
 		Handover: &installtui.Handover{Target: t.label() + " (" + t.shape() + ")", Continue: setupContinueCommand(t, nil)},

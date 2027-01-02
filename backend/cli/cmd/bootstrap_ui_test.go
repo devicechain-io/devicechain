@@ -355,7 +355,7 @@ func TestAProgressOnlyBootstrapHasNoPlanOfItsOwn(t *testing.T) {
 // 🔴 A PATH THE ESCROW SCREEN ACCEPTS IS ONE THE RUN ACCEPTS. Both journeys check it with
 // the bootstrap's own rule: inside the instance's state directory (which destroy deletes)
 // is refused before the approval, so setup can never exit 4 over a path that changed
-// nothing. Setup, which builds a new instance, still refuses an existing file as well.
+// nothing. Neither refuses a file already there: the run asks for its passphrase.
 func TestTheEscrowScreensUseTheEnginesPathRule(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -369,8 +369,9 @@ func TestTheEscrowScreensUseTheEnginesPathRule(t *testing.T) {
 	if err := setupRule("acme", inside); err == nil || !strings.Contains(err.Error(), "dcctl destroy") {
 		t.Fatalf("setup accepted an escrow path inside the instance's state directory: %v", err)
 	}
-	if err := setupRule("acme", existing); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("setup accepted an existing escrow file: %v", err)
+	// A file left by a destroyed or half-built instance: the run asks for its passphrase.
+	if err := setupRule("acme", existing); err != nil {
+		t.Fatalf("setup refused an existing escrow file the run would open: %v", err)
 	}
 	if err := setupRule("acme", filepath.Join(home, "escrow", "acme.escrow")); err != nil {
 		t.Fatalf("setup refused a good path: %v", err)
@@ -379,7 +380,7 @@ func TestTheEscrowScreensUseTheEnginesPathRule(t *testing.T) {
 	if err := setupRule("beta", inside); err != nil {
 		t.Fatalf("another instance's state directory was refused for beta: %v", err)
 	}
-	bootstrapRule := escrowPathRule(false)
+	bootstrapRule := escrowPathRule
 	if err := bootstrapRule("acme", inside); err == nil || !strings.Contains(err.Error(), "dcctl destroy") {
 		t.Fatalf("bootstrap accepted an escrow path inside the instance's state directory: %v", err)
 	}
@@ -387,6 +388,9 @@ func TestTheEscrowScreensUseTheEnginesPathRule(t *testing.T) {
 	// refuse it, exactly as the plain bootstrap does not.
 	if err := bootstrapRule("acme", existing); err != nil {
 		t.Fatalf("bootstrap refused an existing artifact a re-run would check: %v", err)
+	}
+	if raw, err := os.ReadFile(existing); err != nil || string(raw) != "x" {
+		t.Fatalf("checking a path changed the file there: %q, %v", raw, err)
 	}
 }
 
