@@ -24,5 +24,13 @@
   "member": "Elige un miembro…",
   "activeOnly": "El filtro de responsable se aplica a las alarmas activas.",
   "pick": "Elige un miembro para filtrar las alarmas.",
-  "filterFailed": "No se pudo filtrar por responsable. Inténtalo de nuevo o selecciona Todas."
+  "filterFailed": "No se pudo filtrar por responsable. Inténtalo de nuevo o selecciona Todas.",
+  "history": "Historial de responsables",
+  "historyFailed": "No se pudo cargar el historial de responsables.",
+  "noChanges": "No se han registrado cambios de responsable.",
+  "handoff": "Responsable anterior: {{from}}. Nuevo responsable: {{to}}.",
+  "by": "Cambio realizado por {{actor}} · {{time}}",
+  "anonymous": "un miembro",
+  "someone": "Alguien",
+  "more": "Cargar más"
 }
