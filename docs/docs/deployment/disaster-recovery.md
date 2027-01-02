@@ -17,10 +17,10 @@ separate operations, not one:
 
 | | **Core data** (PostgreSQL) | **Event data** (TimescaleDB) |
 |---|---|---|
-| What | Tenants, identities, devices, profiles, detection rules, dashboards, connectors, last-known state — **and every stored secret** | Measurements, event history, rollups |
+| What | Tenants, identities, devices, profiles, detection rules, dashboards, connectors, last-known state and core service secrets | Measurements, event history, rollups and encrypted Parquet destination credentials |
 | Size | Megabytes; it grows with your fleet's *configuration* | The volume tier; it grows with time |
 | Losing it | The instance cannot be rebuilt | History is gone; the instance still runs |
-| Needs the root key | **Yes** | No |
+| Needs the root key | **Yes** | No. Bootstrap deletes saved Parquet credentials |
 
 This split is not a policy imposed on one database; it is how the platform already stores things:
 
@@ -58,8 +58,9 @@ Plan around two consequences:
   backfills history into it. An instance missing its event data is degraded (empty history
   widgets), not down, so the two halves can carry genuinely different recovery-time targets.
 
-The root key gates the core-data half only. Event data holds no ciphertext, so a TimescaleDB
-restore needs nothing from this page. Everything below is about core data.
+You can read measurements without the root key. TimescaleDB also stores the bucket credentials
+for [Parquet export](./parquet-export.md#restore), encrypted under the instance root key.
+On restore, bootstrap deletes the saved Parquet credentials. Save and test them again before starting a new export.
 
 ## Why the root key needs its own procedure {#root-key}
 
@@ -255,7 +256,7 @@ That refusal is the last line of defence, not the first. It can only speak for a
 escrow artifact still exists. An instance bootstrapped with `--no-escrow` has no second copy of its
 key anywhere, and nothing can open those rows again.
 
-`--restore-tsdb-from` is optional and independent. The event store keeps its own timeline on
+`--restore-tsdb-from` is optional. The event store keeps its own timeline on
 purpose: rewinding telemetry to yesterday does not mean the control plane should be rewound with
 it, and step 3 does not depend on it. It takes `--restore-tsdb-at` for a point in time, the same
 way. Every instance's event store archives under a path of its own, so read the path off the
@@ -268,13 +269,12 @@ bootstrap it again with `--restore-tsdb-from` (and `--restore-tsdb-at`), **witho
 `--restore-root-key`**.
 
 This rebuilds the instance with an empty control plane. The destroy also drops the instance's
-database on the shared relational store, so its tenants, devices, users and stored secrets are
-deleted and are not restored; only its event history comes back. To bring both back, recover the
-whole cluster as described above.
+database on the shared relational store, so its tenants, devices, users and core secrets are
+deleted. The event backup can still contain encrypted Parquet credentials. To recover both
+stores with their original key, recover the whole cluster as described above.
 
-Because that database is gone, there is nothing for an escrowed key to open, so bootstrap refuses
-`--restore-root-key` here and the rebuilt instance mints a new root key. Move the instance's old
-escrow artifact aside first, since bootstrap will not overwrite one (see
+With the relational database gone, bootstrap refuses `--restore-root-key` and mints a new root
+key. Move the instance's old escrow artifact aside first, since bootstrap will not overwrite one (see
 [`--restore-root-key`](./bootstrap.md#useful-flags)), and keep it: it is still the only key to the
 relational backups taken before the destroy (see [After `dcctl destroy`](#after-destroy)).
 
@@ -508,8 +508,8 @@ recreated instance starts with an empty control plane.
 Four kinds of stored data depend on the key:
 
 - **Every secret the instance stores.** Each is sealed under the root key: outbound-connector
-  credentials, the SMTP passwords and webhook secrets of notification channels, AI provider keys
-  and single sign-on client secrets.
+  credentials, the SMTP passwords and webhook secrets of notification channels, Parquet bucket
+  credentials, AI provider keys and single sign-on client secrets.
 - **The token-signing key.** `user-management` seals it under the root key too, so without the key
   no one can sign in.
 - **Device MQTT password digests.** The key that digests device MQTT passwords is derived from the
@@ -530,8 +530,9 @@ Dashboards can be exported from the console and imported into the new instance, 
 imported from a CSV file ([Importing devices](../guides/importing-devices.md)). Everything else
 is created again.
 
-Event history can be carried across. The event store holds no ciphertext, so its backups do not
-need the root key. Destroy with `--keep-backups` and bootstrap with `--restore-tsdb-from`, as in
+You can carry event history across a key change. Bootstrap deletes the restored Parquet bucket credentials before services start. [Save and test new credentials](./parquet-export.md#restore) before exporting again.
+
+Destroy with `--keep-backups` and bootstrap with `--restore-tsdb-from`, as in
 [Recovering an instance](#recover). History is stored against tenant and device tokens. Reconcile the registry and retirement history
 before recreating the original tenants and devices at their former addresses. Keep retired tokens
 reserved and assign fresh tokens to replacement tenants. Telemetry of a tenant you
@@ -556,9 +557,10 @@ If you think the root key may have been exposed:
    database can test guesses against its digest offline. A long random password survives that; a
    short one does not, so give such devices new passwords.
 5. Rotate the credentials the old instance stored, at the system that issued them: SMTP passwords
-   and webhook secrets, the broker and cloud credentials used by outbound connectors, AI provider
-   keys and single sign-on client secrets. Anyone holding the old root key and a copy of the old
-   database could read them, so enter new ones in the new instance. Firmware signing keys are not
+   and webhook secrets, the broker and cloud credentials used by outbound connectors, Parquet
+   bucket credentials, AI provider keys and single sign-on client secrets. Anyone holding the old
+   root key and a copy of the database that stored a credential could read it. Enter the new
+   credentials when you configure each service. Firmware signing keys are not
    on this list: the instance holds only their public halves.
 
 Anyone who holds an escrow artifact and its passphrase holds that instance's root key, so store the

@@ -18,10 +18,10 @@ restáuralos como dos operaciones separadas, no como una:
 
 | | **Datos de núcleo** (PostgreSQL) | **Datos de eventos** (TimescaleDB) |
 |---|---|---|
-| Qué | Inquilinos, identidades, dispositivos, perfiles, reglas de detección, cuadros de mando, conectores, último estado conocido — **y todos los secretos almacenados** | Mediciones, histórico de eventos, agregados |
+| Qué | Inquilinos, identidades, dispositivos, perfiles, reglas de detección, cuadros de mando, conectores, último estado conocido y secretos de los servicios del núcleo | Mediciones, histórico de eventos, agregados y credenciales cifradas de los destinos de Parquet |
 | Tamaño | Megabytes; crece con la *configuración* de tu flota | El nivel de volumen; crece con el tiempo |
 | Perderlos | La instancia no se puede reconstruir | Se pierde el histórico; la instancia sigue funcionando |
-| Necesita la clave raíz | **Sí** | No |
+| Necesita la clave raíz | **Sí** | No. El arranque inicial borra las credenciales de Parquet |
 
 Esta división no es una política impuesta sobre una única base de datos: es como la plataforma ya
 almacena las cosas.
@@ -66,9 +66,10 @@ Planifica en torno a dos consecuencias:
   no caída, de modo que las dos mitades pueden tener objetivos de tiempo de recuperación
   genuinamente distintos.
 
-La clave raíz solo condiciona la mitad de núcleo. Los datos de eventos no contienen texto cifrado,
-así que una restauración de TimescaleDB no necesita nada de esta página. Todo lo que sigue trata
-de los datos de núcleo.
+Puedes leer las mediciones sin la clave raíz. TimescaleDB también guarda las credenciales del
+bucket de [exportación a Parquet](./parquet-export.md#restore), cifradas con la clave raíz de la
+instancia. Conserva el artefacto de depósito correspondiente aunque desactives los envíos.
+Al restaurar, bootstrap borra las credenciales de Parquet. Vuelve a guardarlas y prueba la conexión antes de iniciar otra exportación.
 
 ## Por qué la clave raíz necesita su propio procedimiento {#root-key}
 
@@ -273,7 +274,7 @@ Esa negativa es la última línea de defensa, no la primera. Solo puede hablar p
 cuyo artefacto de depósito siga existiendo. Una instancia arrancada con `--no-escrow` no tiene
 ninguna segunda copia de su clave en ninguna parte, y nada puede volver a abrir esas filas.
 
-`--restore-tsdb-from` es opcional e independiente. El almacén de eventos mantiene su propia línea
+`--restore-tsdb-from` es opcional. El almacén de eventos mantiene su propia línea
 de tiempo a propósito: rebobinar la telemetría hasta ayer no significa que el plano de control deba
 rebobinarse con ella, y el paso 3 no depende de ello. Admite `--restore-tsdb-at` para un punto en
 el tiempo, de la misma forma. El almacén de eventos de cada instancia archiva bajo una ruta propia,
@@ -288,12 +289,12 @@ ejemplo, hasta un momento anterior a un borrado por error—, destruye la instan
 
 Esto reconstruye la instancia con un plano de control vacío. El destroy también elimina la base de
 datos de la instancia en el almacén relacional compartido, así que sus inquilinos, dispositivos,
-usuarios y secretos almacenados se borran y no se restauran; solo vuelve su historial de eventos.
-Para recuperar ambos, recupera el clúster completo como se describe arriba.
+usuarios y secretos del núcleo se borran. La copia de eventos puede conservar las credenciales
+cifradas de Parquet. Para recuperar ambos almacenes con la clave original, recupera el clúster
+completo como se describe arriba.
 
-Como esa base de datos ya no existe, no hay nada que una clave depositada pueda abrir, así que el
-arranque inicial rechaza `--restore-root-key` en este caso y la instancia reconstruida genera una
-clave raíz nueva. Aparta antes el artefacto de depósito antiguo de la instancia, porque el arranque
+Al faltar la base de datos relacional, el arranque inicial rechaza `--restore-root-key` y genera
+una clave raíz nueva. Aparta antes el artefacto de depósito antiguo de la instancia, porque el arranque
 inicial no sobrescribe ninguno (consulta [`--restore-root-key`](./bootstrap.md#useful-flags)), y
 consérvalo: sigue siendo la única clave de las copias de seguridad relacionales tomadas antes del
 destroy (consulta [Después de `dcctl destroy`](#after-destroy)).
@@ -537,7 +538,8 @@ Cuatro tipos de datos guardados dependen de la clave:
 
 - **Todos los secretos que guarda la instancia.** Cada uno está sellado bajo la clave raíz:
   credenciales de los conectores de salida, contraseñas SMTP y secretos de webhook de los canales de
-  notificación, claves de proveedores de IA y secretos de cliente del inicio de sesión único.
+  notificación, credenciales del bucket de Parquet, claves de proveedores de IA y secretos de
+  cliente del inicio de sesión único.
 - **La clave de firma de tokens.** `user-management` también la sella bajo la clave raíz, así que
   sin la clave nadie puede iniciar sesión.
 - **Los resúmenes de las contraseñas MQTT de los dispositivos.** La clave con la que se calculan esos
@@ -561,8 +563,9 @@ desde la consola e importar en la instancia nueva, y los dispositivos se pueden 
 archivo CSV ([Importar dispositivos](../guides/importing-devices.md)). Todo lo demás se vuelve a
 crear.
 
-El historial de eventos sí se puede trasladar. El almacén de eventos no contiene texto cifrado, así
-que sus copias de seguridad no necesitan la clave raíz. Destruye con `--keep-backups` y ejecuta
+Puedes conservar el historial de eventos al cambiar de clave. El arranque inicial elimina las credenciales restauradas del bucket de Parquet antes de iniciar los servicios. [Guarda y prueba las nuevas credenciales](./parquet-export.md#restore) antes de volver a exportar.
+
+Destruye la instancia con `--keep-backups` y ejecuta
 bootstrap con `--restore-tsdb-from`, como en [Recuperar una instancia](#recover). El historial se
 guarda asociado a los tokens de tenant y de dispositivo. Antes de volver a crear los tenants y
 dispositivos originales con sus direcciones anteriores, concilia el registro y el historial de
@@ -593,9 +596,10 @@ Si crees que la clave raíz pudo quedar expuesta:
    dispositivos.
 5. Rota las credenciales que guardaba la instancia anterior, en el sistema que las emitió:
    contraseñas SMTP y secretos de webhook, las credenciales de brokers y de nube que usan los
-   conectores de salida, claves de proveedores de IA y secretos de cliente del inicio de sesión
-   único. Quien tenga la clave raíz anterior y una copia de la base de datos anterior podría leerlas,
-   así que introduce otras nuevas en la instancia nueva. Las claves de firma de firmware no están en
+   conectores de salida, credenciales del bucket de Parquet, claves de proveedores de IA y secretos
+   de cliente del inicio de sesión único. Quien tenga la clave raíz anterior y una copia de la base
+   de datos correspondiente podría leerlas. Introduce las credenciales nuevas cuando configures cada
+   servicio. Las claves de firma de firmware no están en
    esta lista: la instancia solo guarda su mitad pública.
 
 Quien tenga un artefacto de depósito y su frase de contraseña tiene la clave raíz de esa instancia,

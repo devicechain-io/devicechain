@@ -10,6 +10,54 @@ S3-compatible bucket. The schedule uses UTC. Choose delivery on the hour or dail
 Coverage starts when you start the tenant export. It includes every measurement stored from then on.
 Earlier history stays out. A late reading stored today counts even if it occurred last month.
 
+## What it costs to store readings {#write-cost}
+
+If you’ve never enabled export on the instance, writes have no extra cost. The first time you enable
+export, DeviceChain installs a database component that tracks readings for export. If you turn export
+off again, that component stays installed.
+
+We measured the impact on one machine without a replica. With export enabled on the instance,
+writes for a tenant that didn’t export were about 3–4% slower. With 50 other tenants exporting,
+they were about 6% slower.
+
+For a tenant that exported, writes were slowest when one connection wrote nonstop. They were
+about 9–12% slower. With the default of ten writers per replica, the slowdown stayed under 10%.
+At light load, each insert took about 0.3 ms longer. Throughput stayed the same.
+
+With batches, the database wrote up to about 6% more log data (WAL) per reading.
+With one reading per insert for an exporting tenant, it wrote about 39% more per reading.
+
+## Enable export on the instance {#enable}
+
+First upgrade every event-management pod to a release that supports Parquet. Leave the new settings
+out during that upgrade. Then run a separate upgrade with these [instance values](./tuning-an-instance.md).
+List at least one exact HTTPS host. Include the port if the endpoint specifies one.
+
+```yaml
+functionalAreas:
+  event-management:
+    parquetExport:
+      enabled: true
+      hosts: [storage.example, storage.example:9443]
+```
+
+Setting `enabled` back to `false` stops delivery once the rollout finishes. Saved settings, credentials
+and history stay. Active and paused exports still track new readings in the database. Retention still applies.
+
+## Prepare the bucket {#bucket}
+
+As tenant administrator, provide the HTTPS endpoint, region, bucket, access key ID and secret key.
+Use an approved endpoint such as `https://storage.example:9443`. The store must support S3 path-style
+requests. Reserve the generated `exports/<destinationId>/` prefix for DeviceChain.
+
+Allow conditional creation (`PutObject` with `If-None-Match: *`) and reads (`GetObject`) under that
+prefix. Allow bucket listing (`ListBucket`) within it. The connection test creates an object under
+`_probe/` and reads it immediately. It tries to replace it with another conditional write.
+It checks that the store refuses the write, returns the original bytes and lists the object.
+
+You cannot read the saved credential back. To rotate it, keep the endpoint, region and bucket.
+Save the new key pair and test again. A successful test of the current key is required to start.
+
 ## Read a complete export {#files}
 
 Start with the manifest. **Never select Parquet files by a pattern.** A file can appear before the
@@ -89,6 +137,32 @@ keep them where they are. If one is missing, delivery goes on hold.
 A new export does not know what an earlier one published. When you combine exports of one tenant, use
 the pair `(occurred_time, payload_id)` to count each reading once.
 
+## Pause, resume or stop {#pause}
+
+Pause keeps collecting readings and suspends delivery. Resume sends the pending readings that
+still exist. Retention can remove readings during a pause.
+
+Stop ends collection immediately. The export sends what remains and then closes. A new start
+uses a new folder. Readings stored between stop and the next start fall outside both exports.
+
+## Resolve a held run {#hold}
+
+If a run shows `HOLD`, check `holdReason`, the conflicting object and the source readings.
+Use the latest `expected` from `parquetExport` for each `setParquetExport` call.
+
+- After fixing the cause, use `RESUME` to retry the same run. This also works while an export is stopping. A persistent problem puts it back on hold.
+- To discard pending deliveries, use `ABANDON` in `ACTIVE`, `PAUSED` or `DRAINING`. Capture stops immediately. Published files and receipts stay. After a timeout, retry if the state is `RESTORE_HOLD`. Once closed, use `ENABLE` for new readings.
+
+## Check for missing readings {#gaps}
+
+Check `missing` in each manifest. Each non-null entry in `gaps` gives the earliest and latest
+times of a group stored together, then the counts expected, newly written, previously published and
+missing. The final code `1` means the source readings were gone. The interval covers the whole
+group. It cannot tell you which readings disappeared, their exact times or why they disappeared.
+
+Keep readings for longer than the delivery interval plus the longest outage or pause you expect.
+A late reading may already be close to expiry when it arrives.
+
 ## Restore a backup {#restore}
 
 For the first recovery bootstrap, use the `dcctl` from the release that supports Parquet export.
@@ -137,3 +211,7 @@ If you can load only the readings:
 
 5. Save and test the destination, then use `ENABLE` to start a new export. It covers only readings
    stored from that point on, not the history you loaded.
+
+## Delete a tenant {#delete}
+
+Files already written stay in the customer's bucket. The customer owns them and decides when to delete them.

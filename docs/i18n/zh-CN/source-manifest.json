@@ -135,8 +135,8 @@
       "translationSha256": "a20e24f932c0c4fae98ed155322685b272446e2c3b27baca61c6b9a47c3c8faa"
     },
     "deployment/disaster-recovery.md": {
-      "sourceSha256": "02c662a1264ba1c323c8fd741d47bbbddd33e3e62b5940faa9147871d71fbc9f",
-      "translationSha256": "b9e2dea2a944580e7725c3eb47f6769f1251dbdce968261468e30011eb6a0b02"
+      "sourceSha256": "0a21c4162654f657402831f7811c7df731df4e193f285efdda3990fc440b9d15",
+      "translationSha256": "7db1e9084dec5cf3276472e42100e3dc8a11d28dce4fa3dc21bbd4c7572d36a3"
     },
     "deployment/edge-services.md": {
       "sourceSha256": "16fead0ac238a28acbdc2a90abc501b4cc2b66ee182427449576fb3bee303343",
@@ -179,8 +179,8 @@
       "translationSha256": "2da19e4540437499165d4d1706e87e796672578cea1077623c70e87dd3f8d874"
     },
     "deployment/parquet-export.md": {
-      "sourceSha256": "2b4cdea63e50e785948f052e4132434980995cfcb383105cd4a9dfd0309913ab",
-      "translationSha256": "f9adc09a0fba9c51f9653aa1db6782e7d81308b1ef58e816e8557ad94e1ef4ff"
+      "sourceSha256": "9b9f1c5ac7a1a066c4c9dbd9fb799b7f39081d2fc076a5fedf7401bfe72e586c",
+      "translationSha256": "3ee0576ab80b7dab04c7cd0de232aa66c4b22a5267bacab27d40d5185229562d"
     },
     "deployment/production-hardening.md": {
       "sourceSha256": "5c6f6feed56b07cc9202ad1c0b5216560129655f826e38eb48f784f74f7951c3",

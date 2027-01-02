@@ -88,6 +88,8 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `functionalAreas.user-management.serviceTokenCeilingMode` | `enforce`（默认）或 `observe`：user-management 对超出调用方上限的共享密钥服务令牌请求是仅记录还是拒绝（区域绑定签发始终拒绝；见 [生产环境加固](./production-hardening.md#service-token-ceiling)）。仅适用于 user-management |
 | `functionalAreas.user-management.unscopedClientCredentials` | 供 v1.18 user-management Pod 使用的过渡设置。设为 `enforce` 可在滚动升级期间拒绝指定资源却未提供作用域的请求。v2.0 Pod 始终以 `invalid_scope` 拒绝此类请求。更早版本的 Pod 会忽略此设置。Chart 仅在 user-management 的此路径接受 `observe` 和 `enforce`。 |
 | `functionalAreas.device-management.evidenceSpoolMiB` | 签名的批量变更证据下载在其中暂存的临时卷大小，单位 MiB（288 到 65536，默认 320）。仅适用于 device-management |
+| `functionalAreas.event-management.parquetExport.enabled` | [Parquet 导出](./parquet-export.md)（预览版），默认关闭。等所有 event-management Pod 都支持后，再单独升级一次以启用导出。 |
+| `functionalAreas.event-management.parquetExport.hosts` | 填写完整的 HTTPS 主机名，可附带端口。启用时至少填写一个。省略协议、路径和通配符。默认为 `[]`。 |
 | `functionalAreas.dashboard-management.shareLinks.tenants` | 允许使用仪表板公开分享链接的租户令牌列表。为空（默认）时保持关闭。仅在升级到引入该功能的版本已在所有 Pod 上完成后再开启。仅适用于 dashboard-management |
 | `functionalAreas.dashboard-management.shareLinks.epoch` | 分享链接的密钥纪元，由 1 到 16 个 `0-9` 和 `a-z` 字符组成，需加引号。为空（默认）等同于 `"1"`。设置新值会使此前签发的所有链接失效，这是[恢复备份后](../user-guide/dashboards.md#public-dashboard-share-links)要执行的步骤。仅限 dashboard-management |
 | `functionalAreas.<area>.profiler.enabled`、`.blockRate`、`.mutexFraction` | 诊断用的性能分析监听器，默认关闭（见 [可观测性](./observability.md)）。其 `address` 不可调整 |
