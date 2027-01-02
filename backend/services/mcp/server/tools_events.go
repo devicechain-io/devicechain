@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -270,21 +271,7 @@ type AlarmUntrusted struct {
 }
 
 // alarmRaw is the shape device-management returns.
-type alarmRaw struct {
-	Token            string   `json:"token"`
-	OriginatorToken  string   `json:"originatorToken"`
-	OriginatorID     string   `json:"originatorId"`
-	AlarmKey         string   `json:"alarmKey"`
-	MetricKey        string   `json:"metricKey"`
-	State            string   `json:"state"`
-	Severity         string   `json:"severity"`
-	Acknowledged     bool     `json:"acknowledged"`
-	RaisedTime       string   `json:"raisedTime"`
-	ClearedTime      string   `json:"clearedTime"`
-	AcknowledgedTime string   `json:"acknowledgedTime"`
-	AcknowledgedBy   string   `json:"acknowledgedBy"`
-	LastValue        *float64 `json:"lastValue"`
-}
+type alarmRaw = callerread.Alarm
 
 func newAlarmSummaries(raw []alarmRaw) []AlarmSummary {
 	out := make([]AlarmSummary, 0, len(raw))
@@ -306,8 +293,6 @@ func newAlarmSummaries(raw []alarmRaw) []AlarmSummary {
 	return out
 }
 
-const alarmFields = `token originatorToken originatorId alarmKey metricKey state severity acknowledged raisedTime clearedTime acknowledgedTime acknowledgedBy lastValue`
-
 type ListAlarmsInput struct {
 	OriginatorToken string `json:"originatorToken,omitempty" jsonschema:"optional device token to filter alarms to one device"`
 	State           string `json:"state,omitempty" jsonschema:"optional alarm state filter: one of ACTIVE, CLEARED (an active alarm is 'ACTIVE', not 'RAISED')"`
@@ -324,12 +309,7 @@ type ListAlarmsOutput struct {
 	TotalRecords           int            `json:"totalRecords"`
 }
 
-var listAlarmsQuery = newDocument("device-management", `query ListAlarms($criteria: AlarmSearchCriteria!) {
-  alarms(criteria: $criteria) {
-    results { `+alarmFields+` }
-    pagination { totalRecords }
-  }
-}`)
+var listAlarmsQuery = newDocument("device-management", callerread.AlarmList)
 
 // ListAlarms lists alarms in the caller's tenant with optional filters (paged).
 func (t *Tools) ListAlarms(ctx context.Context, req *mcp.CallToolRequest, in ListAlarmsInput) (*mcp.CallToolResult, ListAlarmsOutput, error) {
@@ -352,14 +332,7 @@ func (t *Tools) ListAlarms(ctx context.Context, req *mcp.CallToolRequest, in Lis
 		criteria["acknowledged"] = *in.Acknowledged
 	}
 
-	var resp struct {
-		Alarms struct {
-			Results    []alarmRaw `json:"results"`
-			Pagination struct {
-				TotalRecords int `json:"totalRecords"`
-			} `json:"pagination"`
-		} `json:"alarms"`
-	}
+	var resp callerread.AlarmListData
 	if err := t.gql.Query(ctx, listAlarmsQuery, token, map[string]any{"criteria": criteria}, &resp); err != nil {
 		return nil, ListAlarmsOutput{}, err
 	}
@@ -378,7 +351,7 @@ type GetAlarmOutput struct {
 }
 
 var getAlarmQuery = newDocument("device-management", `query GetAlarm($tokens: [String!]!) {
-  alarmsByToken(tokens: $tokens) { `+alarmFields+` }
+  alarmsByToken(tokens: $tokens) { `+callerread.AlarmFields+` }
 }`)
 
 // GetAlarm resolves alarms by token.

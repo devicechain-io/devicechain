@@ -9,9 +9,8 @@ import (
 )
 
 var peerWiringAllowedURLs = map[string]bool{
-	"backend/core/callerread/callerread.go":  true, // moved here from the MCP server; it only sends a caller's own token
-	"backend/core/config/endpoint.go":        true,
-	"backend/services/mcp/server/graphql.go": true,
+	"backend/core/callerread/callerread.go": true, // moved here from the MCP server; it only sends a caller's own token
+	"backend/core/config/endpoint.go":       true,
 }
 
 func TestPeerWiringAllowlist(t *testing.T) {
