@@ -139,3 +139,17 @@ func TestDiagnosticClockAfterLockPostgres(t *testing.T) {
 	require.NoError(t, tx.Commit().Error)
 	require.ErrorIs(t, <-done, errDiagnosticStale)
 }
+
+func TestDiagnosticPutExcludesDeletionPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	write := func(*gorm.DB) error {
+		err := f.api.WithDiagnosticObject(f.ctx, f.tenant, func(*gorm.DB) error {
+			t.Fatal("deletion overtook a pending Put")
+			return nil
+		})
+		require.ErrorIs(t, err, core.ErrPassSkipped)
+		return nil
+	}
+	require.NoError(t, f.api.WithDiagnosticObject(f.ctx, f.tenant, write))
+	require.NoError(t, f.api.WithDiagnosticObject(f.ctx, f.tenant, func(*gorm.DB) error { return nil }))
+}

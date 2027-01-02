@@ -26,6 +26,14 @@ func diagnosticQuotaFixture(t *testing.T) (*Api, *gorm.DB, uint) {
 	return api, db, device.ID
 }
 
+func reserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a DiagnosticAttempt) error {
+	kp, err := secrets.NewInstanceKeyProvider(make([]byte, 32))
+	if err != nil {
+		return err
+	}
+	return ReserveDiagnostic(db, r, &a, secrets.NewStore(db, kp))
+}
+
 func diagnosticInput(id uint, key string) (DiagnosticRequest, DiagnosticAttempt) {
 	size, digest := int64(10), strings.Repeat("a", 64)
 	r := DiagnosticRequest{DeviceID: id, RequestID: key, RetryID: key, Kind: "crash", SizeBytes: &size,
@@ -49,8 +57,8 @@ func TestDiagnosticPendingDeletionKeepsCharge(t *testing.T) {
 	var job DiagnosticDeletion
 	require.NoError(t, db.Take(&job).Error)
 	require.EqualValues(t, 38, job.ChargedBytes)
-	require.NoError(t, confirmDiagnosticDeletion(db, job))
-	require.Error(t, confirmDiagnosticDeletion(db, job))
+	require.NoError(t, ConfirmDiagnosticDeletion(db, job))
+	require.Error(t, ConfirmDiagnosticDeletion(db, job))
 	require.NoError(t, reserveDiagnostic(db, next, b))
 }
 
@@ -90,8 +98,6 @@ func TestDiagnosticDeviceErasure(t *testing.T) {
 		api, db, id := diagnosticQuotaFixture(t)
 		r, a := diagnosticInput(id, "erase")
 		require.NoError(t, reserveDiagnostic(db, r, a))
-		require.NoError(t, db.Create(&secrets.Secret{Scope: string(secrets.ScopeTenant), Name: a.SecretName,
-			Ciphertext: []byte("fixture"), Nonce: []byte("fixture"), WrappedDEK: []byte("fixture")}).Error)
 		if legacy {
 			require.NoError(t, db.Unscoped().Delete(&Device{}, id).Error)
 			require.NoError(t, reconcileDiagnosticDevice(db))

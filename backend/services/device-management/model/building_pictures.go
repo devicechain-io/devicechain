@@ -127,7 +127,11 @@ func (d *PictureTarget) ref(p BuildingPicture) blob.Ref {
 }
 
 func (d PictureStorage) pictureRef(tenant string, p BuildingPicture) blob.Ref {
-	k := pictureKey(tenant, p)
+	return d.ObjectRef(pictureKey(tenant, p))
+}
+
+// ObjectRef pins the configured namespace before an upload can start.
+func (d PictureStorage) ObjectRef(k blob.Key) blob.Ref {
 	return blob.Ref{Backend: d.Backend, Key: strings.Join([]string{d.Instance, k.Tenant, k.Purpose, k.ID}, "/")}
 }
 

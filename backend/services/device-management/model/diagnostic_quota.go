@@ -4,6 +4,8 @@
 package model
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"reflect"
 	"time"
@@ -80,9 +82,9 @@ func diagnosticTx(db *gorm.DB, epoch time.Time, device uint, run func(*gorm.DB, 
 	}, readCommittedTx(db)...)
 }
 
-// reserveDiagnostic takes server-generated storage identities before body IO.
+// ReserveDiagnostic takes server-generated storage identities before body IO.
 // A released request can only be retried with a new attempt and the same content.
-func reserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a DiagnosticAttempt) error {
+func ReserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a *DiagnosticAttempt, keys secrets.SecretStore) error {
 	if r.DeviceID == 0 || r.RequestID == "" || r.RetryID == "" || r.SHA256 == nil || len(*r.SHA256) != 64 ||
 		r.SizeBytes == nil || *r.SizeBytes <= 0 || a.AttemptID == "" || a.ObjectRef == "" || a.SecretName == "" ||
 		(r.Kind != "log" && r.Kind != "crash") || *r.SizeBytes > 8<<20 || (r.Kind == "log" && *r.SizeBytes > 1<<20) {
@@ -139,7 +141,7 @@ func reserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a DiagnosticAttempt) er
 		if req.ExpiresAt.Before(until) {
 			until = req.ExpiresAt
 		}
-		attempt := a
+		attempt := *a
 		attempt.TenantId, attempt.TenantEpoch = q.TenantId, q.TenantEpoch
 		attempt.DeviceID, attempt.UnitGeneration, attempt.RequestID = req.DeviceID, req.UnitGeneration, req.RequestID
 		attempt.CreatedAt, attempt.LeaseUntil, attempt.ChargedBytes = now, &until, charge
@@ -156,10 +158,46 @@ func reserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a DiagnosticAttempt) er
 		if err := tx.Create(&attempt).Error; err != nil {
 			return err
 		}
+		store, err := secrets.BindTx(keys, tx)
+		if err != nil {
+			return err
+		}
+		var key [32]byte
+		rand.Read(key[:])
+		defer clear(key[:])
+		created, err := secrets.CreateIfAbsent(tx.Statement.Context, store, attempt.SecretRef(), key[:])
+		if err != nil {
+			return err
+		}
+		if !created {
+			return errDiagnosticStale
+		}
+		*a = attempt
 		q.ChargedFiles++
 		q.ChargedBytes += charge
 		return tx.Model(q).Select("charged_files", "charged_bytes").Updates(q).Error
 	})
+}
+
+func (a DiagnosticAttempt) SecretRef() secrets.SecretRef {
+	return secrets.SecretRef{Scope: secrets.ScopeTenant, Tenant: a.TenantId, Name: a.SecretName}
+}
+
+// WithDiagnosticObject excludes deletion during Put across replicas. Recheck
+// the lease on the pinned session before writing. No transaction spans I/O.
+func (api *Api) WithDiagnosticObject(ctx context.Context, id string, run func(*gorm.DB) error) error {
+	if api.RDB.Database.Dialector.Name() == "sqlite" {
+		return run(api.RDB.DB(ctx))
+	}
+	return api.RDB.SingletonPassSession(ctx, "diagnostics/"+id, run)
+}
+
+func (a DiagnosticAttempt) Confirm(db *gorm.DB) error {
+	return finishDiagnostic(db, a, confirmDiagnostic)
+}
+
+func (a DiagnosticAttempt) Release(db *gorm.DB) error {
+	return finishDiagnostic(db, a, releaseDiagnostic)
 }
 
 type diagnosticAction int
@@ -215,9 +253,8 @@ func finishDiagnostic(db *gorm.DB, a DiagnosticAttempt, action diagnosticAction)
 }
 
 func queueDiagnosticDeletion(tx *gorm.DB, a DiagnosticAttempt, now time.Time) error {
-	ref := secrets.SecretRef{Scope: secrets.ScopeTenant, Tenant: a.TenantId, Name: a.SecretName}
 	// Hard deletion needs no key provider and joins the caller's transaction.
-	if err := secrets.NewStore(tx, nil).Delete(tx.Statement.Context, ref); err != nil {
+	if err := secrets.NewStore(tx, nil).Delete(tx.Statement.Context, a.SecretRef()); err != nil {
 		return err
 	}
 	job := DiagnosticDeletion{TenantId: a.TenantId, TenantEpoch: a.TenantEpoch, AttemptID: a.AttemptID,
@@ -229,7 +266,7 @@ func queueDiagnosticDeletion(tx *gorm.DB, a DiagnosticAttempt, now time.Time) er
 }
 
 // Only the storage worker, after confirming exact-object deletion, may refund.
-func confirmDiagnosticDeletion(db *gorm.DB, job DiagnosticDeletion) error {
+func ConfirmDiagnosticDeletion(db *gorm.DB, job DiagnosticDeletion) error {
 	return diagnosticTx(db, job.TenantEpoch, 0, func(tx *gorm.DB, q *DiagnosticQuota, now time.Time) error {
 		if job.TenantId != q.TenantId {
 			return errDiagnosticStale
