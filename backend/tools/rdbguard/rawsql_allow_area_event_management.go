@@ -6,6 +6,12 @@ package rdbguard
 var rawAllowEventManagement = rawAreaAllowList{
 	sql: []siteEntry{
 		{
+			Path: "backend/services/event-management/internal/grouphistory/readings.go", Func: "scanReadings", Count: 1,
+			Why: "binds the authorized context tenant on measurement_events and requires the same tenant_id, " +
+				"event_id and device token on events with the current registry ID. Only roster placeholders vary. " +
+				"TestReadingsTenantJoin exercises a colliding event ID in another tenant",
+		},
+		{
 			Path: "backend/services/event-management/model/parquet_capture.go", Func: "requireParquetCapture", Count: 1,
 			Why: "reads the trigger catalog of the measurements table; touches no rows of it",
 		},

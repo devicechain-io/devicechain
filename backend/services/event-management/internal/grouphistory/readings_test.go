@@ -1,0 +1,186 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package grouphistory
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func readingStore(t *testing.T) *rdb.RdbManager {
+	t.Helper()
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.Exec(`CREATE TABLE events (
+		tenant_id text, event_id blob, device_token text, device_incarnation bigint,
+		occurred_time datetime, event_type integer, processed_time datetime)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE measurement_events (
+		tenant_id text, event_id blob, device_token text, payload_id blob, occurred_time datetime,
+		event_type integer, name text, unit text, data_type text, value real, text_value text)`).Error)
+	return &rdb.RdbManager{Database: db}
+}
+
+func historyGrid() fleetseries.Grid {
+	// Thursday midnight is a default weekly chunk boundary.
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	return fleetseries.Grid{From: at, To: at.Add(5 * time.Minute), Interval: 5 * time.Minute,
+		MaxAge: 10 * time.Minute, Name: "power", Unit: "kW"}
+}
+
+func parent(t *testing.T, db *gorm.DB, tenant, token string, id byte, incarnation int64) {
+	t.Helper()
+	at := historyGrid().To.Add(14 * 24 * time.Hour)
+	require.NoError(t, db.Exec(`INSERT INTO events
+		(tenant_id, device_token, event_id, device_incarnation, occurred_time, event_type, processed_time)
+		VALUES (?, ?, ?, ?, ?, 1, ?)`, tenant, token, []byte{id}, incarnation, at, at).Error)
+}
+
+func payload(t *testing.T, db *gorm.DB, tenant, token string, event, id byte, at time.Time, value any) {
+	t.Helper()
+	require.NoError(t, db.Exec(`INSERT INTO measurement_events
+		(tenant_id, device_token, event_id, payload_id, occurred_time, event_type, name, unit, data_type, value)
+		VALUES (?, ?, ?, ?, ?, 1, 'power', 'kW', 'DOUBLE', ?)`, tenant, token, []byte{event}, []byte{id}, at, value).Error)
+}
+
+func TestReadingsTenantJoin(t *testing.T) {
+	checkTenantJoin(t, readingStore(t))
+}
+
+func checkTenantJoin(t *testing.T, manager *rdb.RdbManager) {
+	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
+	g := historyGrid()
+	// The other tenant can prove an orphan in ours if the parent join
+	// loses tenant equality. Its own measurement must also stay out.
+	parent(t, db, "other", "meter", 1, 7)
+	payload(t, db, "sample", "meter", 1, 1, g.To, 80)
+	payload(t, db, "other", "meter", 1, 2, g.To, 90)
+	parent(t, db, "sample", "meter", 2, 7)
+	payload(t, db, "sample", "meter", 2, 3, g.To, 10)
+	payload(t, db, "other", "meter", 2, 4, g.To, 99)
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, g)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, []byte{3}, got[0].PayloadID)
+}
+
+func TestReadingsRecreatedDevice(t *testing.T) {
+	checkRecreatedDevice(t, readingStore(t))
+}
+
+func checkRecreatedDevice(t *testing.T, manager *rdb.RdbManager) {
+	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
+	g := historyGrid()
+	// Zero is legacy, 6 is deleted, 7 is current. Another device in
+	// the same roster cannot lend its ID to the old meter.
+	for i, id := range []int64{0, 6, 7, 8} {
+		parent(t, db, "sample", "meter", byte(i), id)
+		payload(t, db, "sample", "meter", byte(i), byte(i), g.To, i)
+	}
+	parent(t, db, "sample", "other-device", 4, 7)
+	payload(t, db, "sample", "meter", 4, 4, g.To, 4)
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7, "idle": 8}, g)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, uint64(7), got[0].DeviceID)
+	require.Equal(t, []byte{2}, got[0].PayloadID)
+}
+
+func TestReadingsExpiryAndTies(t *testing.T) {
+	checkHistoryGrid(t, readingStore(t))
+}
+
+func checkHistoryGrid(t *testing.T, manager *rdb.RdbManager) {
+	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
+	g := historyGrid()
+	start := g.To.Add(-g.MaxAge)
+	parent(t, db, "sample", "left", 1, 7)
+	parent(t, db, "sample", "right", 2, 8)
+	payload(t, db, "sample", "left", 1, 1, start.Add(-time.Microsecond), 99)
+	payload(t, db, "sample", "left", 1, 2, start, 12)
+	payload(t, db, "sample", "right", 2, 3, start.Add(time.Microsecond), 5)
+	payload(t, db, "sample", "right", 2, 5, g.To, 7.5)
+	payload(t, db, "sample", "right", 2, 4, g.To, 6)
+	payload(t, db, "sample", "right", 2, 7, g.To.Add(time.Microsecond), 99)
+	payload(t, db, "sample", "right", 2, 8, g.To, 99)
+	require.NoError(t, db.Exec("UPDATE measurement_events SET name = 'other' WHERE payload_id = ?", []byte{8}).Error)
+
+	got, err := Readings(viewer(t), manager, map[string]uint64{"left": 7, "right": 8}, g)
+	require.NoError(t, err)
+	require.Len(t, got, 4)
+	want := map[byte]float64{2: 12, 3: 5, 4: 6, 5: 7.5}
+	for _, r := range got {
+		require.Equal(t, want[r.PayloadID[0]], *r.Value)
+		delete(want, r.PayloadID[0])
+	}
+	require.Empty(t, want)
+	points, err := fleetseries.Calculate([]uint64{7, 8}, got, g)
+	require.NoError(t, err)
+	require.Equal(t, 1, points[0].Stale)
+	require.Equal(t, 1, points[0].Count)
+	require.Equal(t, 7.5, points[0].Stats.Sum)
+}
+
+func TestReadingsIncompatibleValues(t *testing.T) {
+	manager := readingStore(t)
+	db := manager.Database
+	g := historyGrid()
+	parent(t, db, "sample", "meter", 1, 7)
+	payload(t, db, "sample", "meter", 1, 1, g.To, 5)
+	for _, update := range []string{"text_value = 'five'", "value = NULL", "unit = NULL", "data_type = NULL"} {
+		require.NoError(t, db.Exec("UPDATE measurement_events SET "+update).Error)
+		got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, g)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		_, err = fleetseries.Calculate([]uint64{7}, got, g)
+		require.Error(t, err, update)
+		require.NoError(t, db.Exec("UPDATE measurement_events SET value = 5, text_value = NULL, unit = ?, data_type = 'DOUBLE'", g.Unit).Error)
+	}
+}
+
+func TestReadingsCandidateLimit(t *testing.T) {
+	manager := readingStore(t)
+	db := manager.Database
+	g := historyGrid()
+	// Even orphaned rows count. Only one row in this scan is verifiable.
+	parent(t, db, "sample", "meter", 1, 7)
+	payload(t, db, "sample", "meter", 1, 1, g.To, 5)
+	require.NoError(t, db.Exec(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO measurement_events (tenant_id, device_token, event_id, payload_id, occurred_time, name)
+		SELECT 'sample', 'meter', x'02', CAST(i AS blob), ?, 'power' FROM n`, fleetseries.MaxReadings, g.To).Error)
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, g)
+	refusal, ok := limit.As(err)
+	require.True(t, ok, "expected candidate refusal, got %v", err)
+	require.Equal(t, fleetseries.MaxReadings+1, refusal.Got)
+	require.Nil(t, got)
+}
+
+func TestReadingsRefuseBeforeScan(t *testing.T) {
+	manager := readingStore(t)
+	ctx := viewer(t)
+	members := map[string]uint64{"meter": 7}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := Readings(cancelled, manager, members, historyGrid())
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = Readings(t.Context(), manager, members, historyGrid())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	for _, invalid := range []context.Context{core.WithSystemContext(ctx), core.WithTenant(ctx, "other")} {
+		_, err := Readings(invalid, manager, members, historyGrid())
+		require.ErrorIs(t, err, auth.ErrForbidden)
+	}
+	for _, roster := range []map[string]uint64{nil, {"meter": 0}, {"meter": 1, "second": 1}} {
+		_, err := Readings(ctx, manager, roster, historyGrid())
+		require.ErrorIs(t, err, ErrUnverified)
+	}
+}

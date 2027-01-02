@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -18,7 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 )
 
-const MaxMembers = 1000
+const MaxMembers = fleetseries.MaxMembers
 
 var (
 	ErrTooLarge   = fmt.Errorf("group exceeds %d devices", MaxMembers)
@@ -50,19 +51,28 @@ const rosterQuery = `query GroupRoster($target: FleetMeasurementMembersTargetInp
 	fleetMeasurementMembers(target: $target, cap: $cap) { token id }
 }`
 
-// Members returns the complete current device token -> registry ID mapping.
-// The same identities apply throughout the requested history range.
-func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, error) {
+// Raw SQL bypasses model scoping. Require the same tenant-wide viewer on
+// both sides of the roster / event store boundary.
+func historyTenant(ctx context.Context) (string, error) {
 	if err := auth.Authorize(ctx, auth.EventRead); err != nil {
-		return nil, err
+		return "", err
 	}
 	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
-		return nil, err
+		return "", err
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) || claims.Tenant != tenant || !auth.IsAlarmOwnerSession(claims) {
-		return nil, auth.ErrForbidden
+		return "", auth.ErrForbidden
+	}
+	return tenant, nil
+}
+
+// Members returns the complete current device token -> registry ID mapping.
+// The same identities apply throughout the requested history range.
+func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, error) {
+	if _, err := historyTenant(ctx); err != nil {
+		return nil, err
 	}
 	bearer, ok := auth.BearerFromContext(ctx)
 	if !ok {
