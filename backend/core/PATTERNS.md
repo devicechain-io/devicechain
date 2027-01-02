@@ -15,6 +15,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
 | call the Kubernetes API from a service with a projected ServiceAccount token | `incluster.Open`, `incluster.Cluster.Do` | `backend/core/incluster` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
+| check whether a token could represent a signed-in alarm operator | `auth.IsAlarmOwnerSession` | `backend/core/auth` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | compare or store an email address, or match its domain | `emailaddr.Canonical`, `emailaddr.NormalizeDomain`, `emailaddr.Domain` | `backend/core/emailaddr` |
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
@@ -64,6 +65,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/cli/bootstrap/declarationcas.go updateInstanceMetadata(...) wrapping retryInstanceCAS(ctx, instanceCAS{...})
 - **Not for:** writes to anything other than the Instance
 - **Tags:** dcctl, instance, compare and set, resourceVersion, retry on conflict
+
+### check whether a token could represent a signed-in alarm operator
+
+- **Use:** `auth.IsAlarmOwnerSession` (`backend/core/auth`)
+- **Replaces:** separate token, agent, service account, session and superuser checks in each service
+- **Example:** backend/services/user-management/identity/alarm_owners.go auth.IsAlarmOwnerSession(c)
+- **Not for:** proving live session standing or granting alarm access
 
 ### read a stored dashboard definition in Go
 
