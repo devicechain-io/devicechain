@@ -151,6 +151,8 @@ github.com/devicechain-io/dc-broker/nats-server TestTLSThroughputBench # Opt-in 
 github.com/devicechain-io/dc-device-management/processor TestCalloutThrottlesPasswordConnectsAgainstARealBroker # Timing guard: on a host slower than the backoff delay the connect lands after it and nothing is measured; failing would make the test flaky.
 github.com/devicechain-io/dc-microservice/rdb TestPageSliceTotalsAndEndpointsSaturate # On 32-bit hosts a 3,000,000,000-element slice does not fit the platform int.
 github.com/devicechain-io/dc-event-management/model TestIntegrationDeviceReadsKeepOneGeneration # Requires the TimescaleDB fixture supplied by hack/integration-tests.sh.
+github.com/devicechain-io/dc-event-management/model TestIntegrationParquetRestoreSeed # One half of a dump and restore check: DC_PQ_RESTORE_SEED names the database a script dumps.
+github.com/devicechain-io/dc-event-management/model TestIntegrationParquetRestoreStart # One half of a dump and restore check: DC_PQ_RESTORE_START names a database restored by a script.
 github.com/devicechain-io/dc-event-management/processor TestANewRelationshipRedeliveryIsStoredOnceOnPostgres # Opt-in DC_IT_PGPORT/DC_IT_PGHOST Postgres suite; hack/integration-tests.sh exports both and runs it.
 github.com/devicechain-io/dc-event-management/processor TestPostgresSweepAnchorPinning # Requires the PostgreSQL endpoint supplied by hack/integration-tests.sh.
 github.com/devicechain-io/dc-event-management/processor TestUsageSweepKeepsAll24HoursAfterDowntime # Requires the TimescaleDB fixture supplied by hack/integration-tests.sh.
