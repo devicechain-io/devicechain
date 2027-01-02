@@ -41,6 +41,9 @@ baja las peticiones de los servicios de la plataforma y del broker de mensajes a
 memoria cada uno, y deja sus límites como están. No instala monitorización ni copias de seguridad de
 las bases de datos.
 
+En una instancia local compacta en marcha de la versión 2.2.0, `kubectl describe node` mostró estas
+mismas peticiones. El nodo entero, con el propio Kubernetes, pedía unas 1,6 CPU y 1,75 GiB.
+
 ## Una instancia estándar {#standard}
 
 Es una instancia con el perfil `default`, sin `--compact` ni `--ha`. `dcctl` pide unas 6,4 CPU para
@@ -95,7 +98,8 @@ Volúmenes reclamados para una instancia en un clúster que no es local:
 De los 188 GiB del clúster estándar, 160 GiB son el almacén de copias. No se reclama si envías las
 copias a un almacenamiento de objetos tuyo con `--backup-credentials-file`; en ese caso pagas ese
 almacenamiento. En un clúster local de kind, los volúmenes usan el disco de tu máquina y no están
-limitados a estos tamaños.
+limitados a estos tamaños. Una instancia local reclama además un volumen de 5 GiB para los archivos
+subidos, así que una compacta reclama 14 GiB en total.
 
 ## Alta disponibilidad {#high-availability}
 

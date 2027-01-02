@@ -191,8 +191,8 @@
       "translationSha256": "b5f15c54aa769d6fb0c0431d6132ae0d154bf697021421ea1e42757085865695"
     },
     "deployment/running-costs.md": {
-      "sourceSha256": "2139c36c20f9e3c64fedb8c571d2c874867d4d6c40b6f5faf2c0c4bf4fffacde",
-      "translationSha256": "1db35c460b5fd3828dafeef3aba3c50872170dfb4806ea79ed799f10723bbff4"
+      "sourceSha256": "4034d54de4226151c4b36d85b1996ff88fe56adb4c14fa8acf8aee9c954869a7",
+      "translationSha256": "3829d1b7c9cdfc96d8d1f148b7db77490f4f513b7bdf24320d8f9ac43e5c1cc2"
     },
     "deployment/security-control-mapping.md": {
       "sourceSha256": "6e915fce28dbf9f81763607be53419bed8017e24af946e6a418e0bc2c9589025",
@@ -391,8 +391,8 @@
       "translationSha256": "22d43804951b6fbb431b22c74ecc9728bb16b2e904219e242c123568c69ca9af"
     },
     "quickstart/first-alarm.md": {
-      "sourceSha256": "9c1359688955a3043a397da2877b13bfb5fe4b7d6611d3528d688e84a10d6bcb",
-      "translationSha256": "f75324700c18b63abc547188de76f2f4561b92f7e8399c1ae49ee763e59a8300"
+      "sourceSha256": "61c143b5912780a659331d2b81d98ef5a5b3f6e958beb830226ecd45955b4189",
+      "translationSha256": "69f667191c41d402a9d9df35d86d1ce983b052b5c3a2aa729df79c22405d11c8"
     },
     "quickstart/first-device.md": {
       "sourceSha256": "993495dcff4930a4d951320f7696fbae60150b6d80897c545dbedf336d93e40e",

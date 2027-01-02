@@ -39,6 +39,9 @@ A request is what the scheduler reserves, not what a process uses. Compact lower
 the platform's services and of the message broker to 25m of CPU and 64Mi of memory each, and leaves
 their limits as they are. It installs no monitoring and no database backups.
 
+On a running compact local instance of version 2.2.0, `kubectl describe node` showed these same
+requests. The whole node, with Kubernetes itself, requested about 1.6 CPUs and 1.75 GiB.
+
 ## A standard instance {#standard}
 
 This is one instance with the `default` profile, without `--compact` or `--ha`. `dcctl` asks for
@@ -92,7 +95,8 @@ Volume claims for one instance on a cluster that is not local:
 
 Of the standard cluster's 188 GiB, 160 GiB is the backup store. It is not claimed if you send backups
 to object storage of your own with `--backup-credentials-file`; you pay for that storage instead.
-On a local kind cluster, the volumes use your machine's disk and are not limited to these sizes.
+On a local kind cluster, the volumes use your machine's disk and are not limited to these sizes. A local instance also claims a
+5 GiB volume for uploaded files, so a compact one claims 14 GiB in total.
 
 ## High availability {#high-availability}
 

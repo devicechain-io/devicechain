@@ -30,14 +30,20 @@ dcctl install local --compact
 dcctl bootstrap local devicechain --host localhost --no-tls
 ```
 
-`--compact` deja la instancia lo bastante pequeña para un portátil. Si prefieres que te guíen por las
-opciones en pantalla, `dcctl setup local --compact` ejecuta los dos pasos, y en la pantalla de la
-instancia pones `localhost` como host. Consulta
-[Interfaz de terminal de instalación](../deployment/install-terminal-ui.md).
+`--compact` deja la instancia lo bastante pequeña para un portátil.
 
-El bootstrap te pide una frase de contraseña que protege la clave raíz de la instancia. Guárdala. Al
-terminar imprime la dirección de la consola, `http://localhost/`, el superusuario
+El primer comando abre la [interfaz de terminal de instalación](../deployment/install-terminal-ui.md).
+Usa `Tab` para moverte entre sus botones y `Enter` para elegir uno. Elige **Continue** en cada
+pantalla, después **Approve and install** y pulsa `y`. Cuando diga que la instalación ha terminado
+bien, pulsa `Enter` para salir.
+
+El segundo comando imprime su progreso como texto. Pide dos veces una frase de contraseña que protege
+la clave raíz de la instancia. Guárdala. Al terminar imprime la dirección de la consola, `http://localhost/`, el superusuario
 `superuser@devicechain.local` y una contraseña que solo muestra ahí.
+
+Si prefieres que te guíen también al crear la instancia, ejecuta `dcctl setup local --compact` en
+lugar de los dos comandos. En su pantalla de instancia, pon **Name** en `devicechain` y **Host** en
+`localhost`.
 
 **Si un comando se detiene antes de tiempo,** ejecuta `dcctl preflight local`. Indica qué falta o qué
 puerto está ocupado. Para volver a leer la contraseña:
@@ -59,8 +65,8 @@ dispositivos propios, así que creas un inquilino y una persona que trabaje en �
    **Contraseña** tuyos, deja vacío **Roles de sistema** y elige **Crear identidad**.
 4. En la página de la identidad, en **Membresías**, pon **Añadir a inquilino** en tu inquilino y
    **Roles** en **Tenant Administrator**. Elige **Añadir membresía**.
-5. Abre el menú bajo tu nombre, elige **Cerrar sesión** e inicia sesión con el nuevo correo y la
-   nueva contraseña.
+5. Abre el menú de tu cuenta al pie de la barra lateral, elige **Cerrar sesión** e inicia sesión con el
+   nuevo correo y la nueva contraseña.
 
 Ahora ves la página **Inicio** del inquilino, con la lista **Primeros pasos**.
 
@@ -71,7 +77,8 @@ como superusuario y añade la membresía.
 :::tip Míralo funcionar primero
 Mientras el inquilino no tenga dispositivos, Inicio ofrece una
 [demostración en vivo](../user-guide/console-at-a-glance.md#live-demo) con doce sensores simulados y
-una alarma. Elige **Eliminar datos de demostración** cuando hayas visto suficiente y continúa aquí.
+una alarma. Elige **Eliminar datos de demostración** cuando hayas visto suficiente, confirma y continúa
+aquí.
 :::
 
 ## 3. Configura una solución {#3-set-up-a-solution}
@@ -103,15 +110,15 @@ Una regla de alarma solo se ejecuta después de publicar su perfil.
 2. Abre la pestaña **Versiones** y elige **Publicar**. En el panel **Publicar perfil**, elige
    **Publicar** otra vez.
 
-Ves **Versión 1 publicada**.
+Ves **Versión 1 publicada**, y la pestaña muestra **Versión activa: 1**.
 
 ## 5. Añade un dispositivo {#5-add-a-device}
 
 1. Abre **Dispositivos → Dispositivos** y elige **Nuevo dispositivo**.
 2. Pon **Tipo de dispositivo** en **Cámara frigorífica** y **Nombre** en `Fridge 1`. Apunta el **ID**
    que se rellena solo. Crea el dispositivo.
-3. Abre el dispositivo y su pestaña **Conexión**. En **Credenciales**, deja el tipo
-   **Token de acceso**, elige **Generar** y después **Agregar credencial**.
+3. Abre el dispositivo y su pestaña **Conexión**, y despliega la sección **Credenciales**. Deja el
+   tipo **Token de acceso**, elige **Generar** y después **Agregar credencial**.
 4. Copia el token. La consola lo muestra una sola vez.
 
 **Si pierdes el token,** define uno nuevo en el mismo lugar.
@@ -125,8 +132,8 @@ esto en marcha en su propio terminal:
 kubectl -n dci-devicechain port-forward svc/event-sources 8081:8081
 ```
 
-En la pestaña **Conexión** del dispositivo, busca **Enviar datos**, elige **HTTP** y copia el
-comando. En él:
+En la pestaña **Conexión** del dispositivo, despliega la sección **Enviar datos**, elige **HTTP** y
+copia el comando. En él:
 
 - sustituye `<ingest-host>` por `localhost`;
 - sustituye `<instance-id>` por `devicechain`;
@@ -141,15 +148,16 @@ curl -i -X POST 'http://localhost:8081/devicechain/<tenant-id>/events' \
   -d '{"device":"<device-id>","eventType":"Measurement","credentialType":"ACCESS_TOKEN","credentialId":"<access-token>","payload":{"entries":[{"measurements":{"battery":"90","temperature":"4"}}]}}'
 ```
 
-Ejecútalo en otro terminal. Ves `202 Accepted`. En la página del dispositivo, la pestaña
-**Lecturas y eventos** muestra los dos valores, y el dispositivo está **En línea**.
+Ejecútalo en otro terminal. Ves `202 Accepted`. Vuelve a cargar la página del dispositivo. El
+dispositivo está **En línea**, su pestaña **Resumen** muestra los dos valores en **Lecturas actuales**
+y su pestaña **Lecturas y eventos** lista una medición.
 
 | Lo que ves | Qué hacer |
 | --- | --- |
-| Conexión rechazada en el puerto 8081 | Inicia el reenvío de puerto de arriba. |
+| `curl: (7)`: no se pudo conectar al puerto 8081 | Inicia el reenvío de puerto de arriba. |
 | `404` | El ID de la instancia en la dirección es incorrecto. Es `devicechain`. |
-| `401` | El token o el ID del inquilino son incorrectos. Copia el comando otra vez y define un token nuevo si hace falta. |
-| `202` pero sin lectura | Consulta [Por qué no aparecen los datos de mi dispositivo](../guides/why-isnt-my-data-showing-up.md). |
+| `401` | El token, el ID del inquilino o el ID del dispositivo son incorrectos. Copia el comando otra vez y define un token nuevo si hace falta. |
+| `202` pero sin lectura | Abre **Supervisión → Fallos de ingesta**. Una lectura rechazada, como un valor que no es un número, puede tardar un par de minutos en aparecer ahí. Consulta también [Por qué no aparecen los datos de mi dispositivo](../guides/why-isnt-my-data-showing-up.md). |
 
 ## 7. Ve la lectura en un panel {#7-see-the-dashboard}
 
@@ -194,6 +202,6 @@ dcctl destroy local devicechain
 kind delete cluster --name devicechain
 ```
 
-El primer comando elimina la instancia y todos sus datos. El segundo elimina el clúster local. Antes
-de volver a hacer bootstrap con el mismo nombre, aparta el archivo de custodia de la clave raíz que
+El primer comando te pide confirmar con `y` y elimina la instancia y todos sus datos. El segundo
+elimina el clúster local. Antes de volver a hacer bootstrap con el mismo nombre, aparta el archivo de custodia de la clave raíz que
 `destroy` indica.

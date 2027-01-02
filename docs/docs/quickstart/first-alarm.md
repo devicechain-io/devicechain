@@ -30,13 +30,18 @@ dcctl install local --compact
 dcctl bootstrap local devicechain --host localhost --no-tls
 ```
 
-`--compact` makes the instance small enough for a laptop. If you prefer to be guided through the
-choices on screen, `dcctl setup local --compact` runs both steps, and you set the instance's host to
-`localhost` on its instance screen. See [Install terminal UI](../deployment/install-terminal-ui.md).
+`--compact` makes the instance small enough for a laptop.
 
-The bootstrap asks for a passphrase that protects the instance's root key. Keep it. At the end it
-prints the console address, `http://localhost/`, the superuser `superuser@devicechain.local` and a
+The first command opens the [install terminal UI](../deployment/install-terminal-ui.md). Use `Tab`
+to move between its buttons and `Enter` to choose one. Choose **Continue** on each screen, then
+**Approve and install**, and press `y`. When it says the install succeeded, press `Enter` to leave.
+
+The second command prints its progress as text. It asks twice for a passphrase that protects the
+instance's root key. Keep it. At the end it prints the console address, `http://localhost/`, the superuser `superuser@devicechain.local` and a
 password that it shows only here.
+
+If you prefer to be guided through the instance too, run `dcctl setup local --compact` in place of
+both commands. On its instance screen, set **Name** to `devicechain` and **Host** to `localhost`.
 
 **If a command stops early,** run `dcctl preflight local`. It names what is missing or which port is
 taken. To read the password again:
@@ -58,7 +63,8 @@ own, so you create a tenant and a person to work in it.
    your own, leave **System roles** empty, and choose **Create identity**.
 4. On the identity's page, under **Memberships**, set **Add to tenant** to your tenant and **Roles**
    to **Tenant Administrator**. Choose **Add membership**.
-5. Open the menu under your name, choose **Sign out**, and sign in with the new email and password.
+5. Open your account menu at the bottom of the sidebar, choose **Sign out**, and sign in with the new
+   email and password.
 
 You now see the tenant's **Home** page, with a **Get started** checklist.
 
@@ -68,7 +74,7 @@ account has no tenant access,** step 4 did not run: sign in as the superuser and
 :::tip See it move first
 While the tenant has no devices, Home offers a
 [live demo](../user-guide/console-at-a-glance.md#live-demo) with twelve simulated sensors and an
-alarm. Choose **Remove demo data** when you have seen enough, then carry on here.
+alarm. Choose **Remove demo data** when you have seen enough, confirm, then carry on here.
 :::
 
 ## 3. Set up a solution {#3-set-up-a-solution}
@@ -99,14 +105,14 @@ An alarm rule runs only after you publish its profile.
 2. Open the **Versions** tab and choose **Publish**. In the **Publish profile** panel, choose
    **Publish** again.
 
-You see **Published version 1**.
+You see **Published version 1**, and the tab shows **Active version: 1**.
 
 ## 5. Add a device {#5-add-a-device}
 
 1. Open **Devices → Devices** and choose **New device**.
 2. Set **Device type** to **Cold room** and **Name** to `Fridge 1`. Note the **ID** that is filled
    in. Choose **Create device**.
-3. Open the device, then its **Connection** tab. Under **Credentials**, keep the type
+3. Open the device, then its **Connection** tab, and open the **Credentials** section. Keep the type
    **Access token**, choose **Generate**, then **Add credential**.
 4. Copy the token. The console shows it only once.
 
@@ -121,7 +127,8 @@ leave this running in its own terminal:
 kubectl -n dci-devicechain port-forward svc/event-sources 8081:8081
 ```
 
-On the device's **Connection** tab, find **Send data**, choose **HTTP** and copy the command. In it:
+On the device's **Connection** tab, open the **Send data** section, choose **HTTP** and copy the
+command. In it:
 
 - replace `<ingest-host>` with `localhost`;
 - replace `<instance-id>` with `devicechain`;
@@ -136,15 +143,16 @@ curl -i -X POST 'http://localhost:8081/devicechain/<tenant-id>/events' \
   -d '{"device":"<device-id>","eventType":"Measurement","credentialType":"ACCESS_TOKEN","credentialId":"<access-token>","payload":{"entries":[{"measurements":{"battery":"90","temperature":"4"}}]}}'
 ```
 
-Run it in another terminal. You see `202 Accepted`. On the device's page, the
-**Readings and events** tab shows the two values, and the device is **Online**.
+Run it in another terminal. You see `202 Accepted`. Reload the device's page. The device is
+**Online**, its **Overview** tab shows the two values under **Current readings**, and its **Readings
+and events** tab lists a measurement.
 
 | What you see | What to do |
 | --- | --- |
-| Connection refused on port 8081 | Start the port-forward above. |
+| `curl: (7)`: could not connect to port 8081 | Start the port-forward above. |
 | `404` | The instance ID in the address is wrong. It is `devicechain`. |
-| `401` | The token or the tenant ID is wrong. Copy the command again and set a new token if needed. |
-| `202` but no reading | See [Why isn't my device's data showing up](../guides/why-isnt-my-data-showing-up.md). |
+| `401` | The token, the tenant ID or the device ID is wrong. Copy the command again and set a new token if needed. |
+| `202` but no reading | Open **Monitor → Ingest failures**. A refused reading, such as a value that is not a number, can take a couple of minutes to appear there. See also [Why isn't my device's data showing up](../guides/why-isnt-my-data-showing-up.md). |
 
 ## 7. See the reading on a dashboard {#7-see-the-dashboard}
 
@@ -189,6 +197,7 @@ dcctl destroy local devicechain
 kind delete cluster --name devicechain
 ```
 
-The first command removes the instance and all its data. The second removes the local cluster.
+The first command asks you to confirm with `y`, then removes the instance and all its data. The
+second removes the local cluster.
 Before you bootstrap again under the same name, move aside the root-key escrow file that `destroy`
 names.

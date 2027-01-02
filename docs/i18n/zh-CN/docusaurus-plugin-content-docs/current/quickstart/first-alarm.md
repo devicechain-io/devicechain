@@ -24,9 +24,13 @@ dcctl install local --compact
 dcctl bootstrap local devicechain --host localhost --no-tls
 ```
 
-`--compact` 让实例小到能在笔记本电脑上运行。如果你希望在屏幕上按引导做选择，`dcctl setup local --compact` 会依次执行这两步，你在实例页面上把主机设为 `localhost` 即可。请参阅[安装终端界面](../deployment/install-terminal-ui.md)。
+`--compact` 让实例小到能在笔记本电脑上运行。
 
-bootstrap 会要求你输入一个口令，用来保护实例的根密钥。请妥善保存。结束时它会打印控制台地址 `http://localhost/`、超级用户 `superuser@devicechain.local`，以及只在此处显示一次的密码。
+第一条命令会打开[安装终端界面](../deployment/install-terminal-ui.md)。用 `Tab` 在按钮之间移动，用 `Enter` 选择。在每个页面选择 **Continue**，然后选择 **Approve and install**，再按 `y`。当它提示安装成功后，按 `Enter` 退出。
+
+第二条命令以文本形式打印进度。它会两次要求你输入一个口令，用来保护实例的根密钥。请妥善保存。结束时它会打印控制台地址 `http://localhost/`、超级用户 `superuser@devicechain.local`，以及只在此处显示一次的密码。
+
+如果你希望创建实例时也有引导，可以用 `dcctl setup local --compact` 代替这两条命令。在它的实例页面上，把 **Name** 设为 `devicechain`，把 **Host** 设为 `localhost`。
 
 **如果某条命令提前停止**，请运行 `dcctl preflight local`。它会指出缺少什么或哪个端口被占用。要再次查看密码：
 
@@ -42,14 +46,14 @@ kubectl -n dci-devicechain get secret dci-devicechain-superuser -o jsonpath='{.d
 2. 打开**租户 → 列表**，点击**新建租户**。填写**名称**（例如 `My site`），选择 **Silver** 层级，点击**创建租户**。
 3. 打开**身份 → 列表**，点击**新建身份**。填写你自己的**电子邮件**和**密码**，**系统角色**留空，点击**创建身份**。
 4. 在该身份页面的**成员资格**下，把**添加到租户**设为你的租户，把**角色**设为 **Tenant Administrator**，点击**添加成员资格**。
-5. 打开你名字下方的菜单，点击**退出登录**，再用新的邮件和密码登录。
+5. 打开侧边栏底部的账户菜单，点击**退出登录**，再用新的邮件和密码登录。
 
 现在你看到的是租户的**首页**，上面有**开始使用**清单。
 
 **如果又进入了管理员控制台**，说明你用超级用户登录了。**如果页面提示该账号还没有任何租户的访问权限**，说明第 4 步没有完成：请用超级用户登录并添加成员资格。
 
 :::tip 先看它跑起来
-当租户中还没有设备时，首页提供一个[实时演示](../user-guide/console-at-a-glance.md#live-demo)，包含十二个模拟传感器和一条告警。看够了就点击**移除演示数据**，然后回到这里继续。
+当租户中还没有设备时，首页提供一个[实时演示](../user-guide/console-at-a-glance.md#live-demo)，包含十二个模拟传感器和一条告警。看够了就点击**移除演示数据**并确认，然后回到这里继续。
 :::
 
 ## 3. 设置解决方案 {#3-set-up-a-solution}
@@ -74,13 +78,13 @@ kubectl -n dci-devicechain get secret dci-devicechain-superuser -o jsonpath='{.d
 1. 点击**发布设备配置，使告警开始生效**。
 2. 打开**版本**标签页，点击**发布**。在**发布配置文件**面板中再次点击**发布**。
 
-你会看到**已发布版本 1**。
+你会看到**已发布版本 1**，标签页中显示**当前版本：1**。
 
 ## 5. 添加设备 {#5-add-a-device}
 
 1. 打开**设备 → 设备**，点击**新建设备**。
 2. 把**设备类型**设为**冷库**，**名称**设为 `Fridge 1`。记下自动填好的 **ID**，然后创建设备。
-3. 打开该设备，进入**连接设置**标签页。在**凭据**中保持类型为**访问令牌**，点击**生成**，再点击**添加凭据**。
+3. 打开该设备，进入**连接设置**标签页，展开**凭据**部分。保持类型为**访问令牌**，点击**生成**，再点击**添加凭据**。
 4. 复制令牌。控制台只显示这一次。
 
 **如果令牌丢失**，在同一位置设置一个新的即可。
@@ -93,7 +97,7 @@ kubectl -n dci-devicechain get secret dci-devicechain-superuser -o jsonpath='{.d
 kubectl -n dci-devicechain port-forward svc/event-sources 8081:8081
 ```
 
-在设备的**连接设置**标签页中找到**发送数据**，选择 **HTTP**，复制命令。然后：
+在设备的**连接设置**标签页中展开**发送数据**部分，选择 **HTTP**，复制命令。然后：
 
 - 把 `<ingest-host>` 换成 `localhost`；
 - 把 `<instance-id>` 换成 `devicechain`；
@@ -108,14 +112,14 @@ curl -i -X POST 'http://localhost:8081/devicechain/<tenant-id>/events' \
   -d '{"device":"<device-id>","eventType":"Measurement","credentialType":"ACCESS_TOKEN","credentialId":"<access-token>","payload":{"entries":[{"measurements":{"battery":"90","temperature":"4"}}]}}'
 ```
 
-在另一个终端中运行它。你会看到 `202 Accepted`。在设备页面的**读数和事件**标签页中可以看到这两个值，设备状态为**在线**。
+在另一个终端中运行它。你会看到 `202 Accepted`。重新加载设备页面。设备状态为**在线**，**概览**标签页在**当前读数**下显示这两个值，**读数和事件**标签页列出一条测量记录。
 
 | 你看到的情况 | 处理办法 |
 | --- | --- |
-| 8081 端口连接被拒绝 | 启动上面的端口转发。 |
+| `curl: (7)`：无法连接 8081 端口 | 启动上面的端口转发。 |
 | `404` | 地址中的实例 ID 不对。应为 `devicechain`。 |
-| `401` | 令牌或租户 ID 不对。重新复制命令，必要时设置新的令牌。 |
-| `202` 但没有读数 | 请参阅[为什么看不到我的设备数据](../guides/why-isnt-my-data-showing-up.md)。 |
+| `401` | 令牌、租户 ID 或设备 ID 不对。重新复制命令，必要时设置新的令牌。 |
+| `202` 但没有读数 | 打开**监控 → 数据接收失败**。被拒绝的读数（例如不是数字的值）可能要过几分钟才会出现在那里。另请参阅[为什么看不到我的设备数据](../guides/why-isnt-my-data-showing-up.md)。 |
 
 ## 7. 在仪表板上查看读数 {#7-see-the-dashboard}
 
@@ -151,4 +155,4 @@ dcctl destroy local devicechain
 kind delete cluster --name devicechain
 ```
 
-第一条命令删除实例及其全部数据，第二条删除本地集群。在用同一名称再次 bootstrap 之前，请先移走 `destroy` 指出的根密钥托管文件。
+第一条命令会要求你用 `y` 确认，然后删除实例及其全部数据；第二条删除本地集群。在用同一名称再次 bootstrap 之前，请先移走 `destroy` 指出的根密钥托管文件。
