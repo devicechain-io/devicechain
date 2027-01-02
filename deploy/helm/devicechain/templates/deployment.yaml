@@ -409,6 +409,10 @@ spec:
             - name: DC_ASSISTANT_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "user-management") (($root.Values.consoleAssistantProposalsPreview | default dict).enabled) }}
+            - name: DC_ASSISTANT_PROPOSALS
+              value: "true"
+            {{- end }}
             {{- if and $outcomes (has $area (list "automation" "device-management")) }}
             - name: DC_OUTCOME_INTENTS_PREVIEW
               value: "true"

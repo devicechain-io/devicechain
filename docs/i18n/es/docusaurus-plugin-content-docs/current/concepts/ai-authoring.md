@@ -58,7 +58,7 @@ Los usuarios **no** eligen un modelo por tarea. La elección de modelo es config
 
 ## El asistente (vista previa) {#assistant}
 
-El asistente responde preguntas sobre tu inquilino en un panel lateral de la consola, como *"¿qué alarmas están activas?"* o *"¿cómo está el dispositivo pump-1?"*. No cambia nada ni propone nada.
+El asistente responde preguntas sobre tu inquilino en un panel lateral de la consola, como *"¿qué alarmas están activas?"* o *"¿cómo está el dispositivo pump-1?"*. No cambia nada. Si un operador lo permite, puedes [proponer reconocer una alarma](#assistant-propose) desde una respuesta, y otra persona decide.
 
 **Qué puede consultar:** un dispositivo con su conexión, sus últimas lecturas y sus alarmas activas; dispositivos por una parte del nombre o del ID, o por tipo; alarmas activas; y reglas de detección tal como están en borrador. Todavía no puede responder a "¿qué dispositivos están desconectados?", y no tiene historial, tendencias ni consejos. Cada pregunta es independiente.
 
@@ -80,6 +80,23 @@ El asistente responde preguntas sobre tu inquilino en un panel lateral de la con
 **Límites:** los miembros de un inquilino pueden hacer entre todos 100 preguntas al día, contadas desde las 00:00 UTC. Una pregunta cuenta en cuanto se acepta, aunque no llegue respuesta. La tasa por minuto del inquilino se comparte con la redacción de reglas y de soluciones.
 
 **Qué se conserva:** las preguntas y respuestas se quedan en la pestaña del navegador. Se borran al cerrar sesión, cambiar de inquilino, recargar la página o pasar 15 minutos sin usar el asistente. De cada pregunta aceptada, la plataforma intenta registrar quién preguntó, cuándo terminó y el resultado, nunca la pregunta ni la respuesta. Una limpieza cada hora elimina estos registros a los 30 días y los totales diarios del inquilino a los 35 días. Lo que conserva tu proveedor del modelo depende de tu acuerdo con él.
+
+### Proponer reconocer una alarma {#assistant-propose}
+
+Una alarma activa de una respuesta que nadie ha reconocido puede llevar un botón **Proponer reconocerla**. Este vuelve a comprobar la alarma y muestra la alarma, su dispositivo, cuándo se activó, su severidad y cuántas aprobaciones hacen falta. No se guarda nada hasta que seleccionas **Proponer**.
+
+- **Solo es una propuesta.** Queda pendiente en **Aprobaciones**, y otra persona debe aprobarla. Nunca puedes aprobar lo que propusiste mediante el asistente, ni siquiera donde la política de agentes permite confirmar las propuestas de los agentes propios.
+- **Qué hace la aprobación:** la alarma se reconoce y su escalado se detiene. Lo que la causó puede seguir activo.
+- **Si se pierde la respuesta,** selecciona **Intentar de nuevo**. Se envía la misma propuesta, así que nunca habrá una segunda.
+- **Si la alarma cambió después de la comprobación,** la propuesta no se acepta. Compruébala de nuevo.
+
+El proveedor del modelo no recibe nada de esto: ni el clic, ni la alarma, ni el nombre del dispositivo.
+
+**Para activarlo** hace falta, además del propio asistente:
+
+1. Un operador configura `consoleAssistantProposalsPreview.enabled`, en una actualización independiente y solo cuando todos los pods de user-management y device-management ejecuten una versión que lo incluya. Hasta entonces las propuestas siguen desactivadas y las respuestas funcionan.
+2. Las acciones de agentes están activadas en la instancia y en el inquilino, y la política de agentes publicada del inquilino permite reconocer alarmas al cliente `devicechain-console-assistant`.
+3. El miembro tiene `alarm:read` y `alarm:write` además de `ai:assistant`, y otra persona puede aprobar.
 
 ## Límites y fronteras {#limits-and-boundaries}
 

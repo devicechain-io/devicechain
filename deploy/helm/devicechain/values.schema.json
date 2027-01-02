@@ -789,6 +789,17 @@
         }
       }
     },
+    "consoleAssistantProposalsPreview": {
+      "type": "object",
+      "description": "Preview opt-in for alarm proposals from the Console assistant.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Let a member propose acknowledging an alarm from an answer of the Console assistant, for another person to approve. Keep it off until every user-management and device-management pod runs a release that has it, and turn it on in an upgrade of its own. If user-management's extraEnv already sets DC_ASSISTANT_PROPOSALS, that entry takes precedence."
+        }
+      }
+    },
     "gatewayConfigPreview": {
       "type": "object",
       "description": "Preview opt-in for device configuration through a gateway.",
