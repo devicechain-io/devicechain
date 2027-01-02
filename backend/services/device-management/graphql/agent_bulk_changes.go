@@ -6,7 +6,6 @@ package graphql
 import (
 	"context"
 
-	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -33,7 +32,7 @@ type AgentBulkChangeProposalInput struct {
 func (r *SchemaResolver) ProposeBulkChange(ctx context.Context, args struct {
 	Input AgentBulkChangeProposalInput
 }) (*AgentBulkChangeProposalOutcomeResolver, error) {
-	proposer, err := actiongate.AuthorizeProposer(ctx, auth.BulkChangePropose)
+	proposer, err := authorizeProposal(ctx, auth.BulkChangePropose, nil)
 	if err != nil {
 		return nil, err
 	}

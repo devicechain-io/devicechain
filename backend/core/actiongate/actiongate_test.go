@@ -277,6 +277,20 @@ func TestRecordApprovalIsCompareAndSet(t *testing.T) {
 	require.Error(t, err, "missing approvals are an error, never an empty list")
 }
 
+// Even a permissive answer from a draining pod must not authorize the effect.
+func TestAssistantCommitRejectsSelfApproval(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	c := personClaims(now)
+	a := Approver{Principal: c.Username, Sid: "second", Claims: c, Amr: c.Amr, MfaTime: &now}
+	approvals := []Approval{{Sub: a.Principal, Sid: a.Sid, Amr: a.Amr, MfaTime: &now, At: now}}
+	d := ExecutionDecision{Verdict: VerdictApprove, ValidApprovers: []string{a.Principal}, RequiredApprovals: 1,
+		AllowSelfConfirm: true, StepUp: auth.StepUp{MaxAge: time.Minute}}
+	r := Record{ProposerSub: a.Principal, ProposerClient: auth.ConsoleAssistantClientID, ExpiresAt: now.Add(time.Minute)}
+	require.ErrorIs(t, r.CheckFinal(d, a, approvals, 1, now), ErrSelfApproval)
+	r.ProposerClient = "agent-desktop"
+	require.NoError(t, r.CheckFinal(d, a, approvals, 1, now))
+}
+
 // Every counted approval is re-validated; the proposer never counts toward two approvals.
 func TestTallyRevalidatesEveryApprover(t *testing.T) {
 	now := time.Now()

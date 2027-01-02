@@ -470,13 +470,22 @@ func grantAuthorities(authorities []string, su, scoped bool, scope string) ([]st
 	return out, nil
 }
 
+// excludedApprover resolves the human behind the assistant grant in the decision
+// snapshot. A new membership or sign-in still belongs to the same identity.
+func (m *Manager) excludedApprover(ctx context.Context, client, principal string) (*iam.Identity, error) {
+	if client != auth.ConsoleAssistantClientID {
+		return nil, nil
+	}
+	return m.iam.IdentityByEmail(ctx, principal)
+}
+
 // eligibleApprovers counts the members of tenant who could approve: an enabled membership of an
 // enabled identity WITH AN ACTIVE SECOND FACTOR (approval needs a step-up, so a person who cannot
 // present one cannot approve), UNSCOPED (a customer- or group-scoped member covers only part of the tenant, and
 // a count cannot know the targets, so it is not counted), holding one of roles and every raw
 // authority in need (directly or through "*"). It may undercount, never overcount: an approval verdict
 // is refused when it needs more approvers than this.
-func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []string, need []auth.Authority) (int, error) {
+func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []string, need []auth.Authority, exclude *iam.Identity) (int, error) {
 	if len(roles) == 0 {
 		return 0, nil
 	}
@@ -488,7 +497,7 @@ func (m *Manager) eligibleApprovers(ctx context.Context, tenant string, roles []
 	var candidates []uint
 	for i := range ms {
 		mem := &ms[i]
-		if !mem.Enabled || mem.IsScoped() {
+		if (exclude != nil && mem.IdentityID == exclude.ID) || !mem.Enabled || mem.IsScoped() {
 			continue
 		}
 		inRole := false
@@ -583,6 +592,9 @@ func (m *Manager) AgentActuationDecision(ctx context.Context, claims *auth.Claim
 	if !holdsProposalAuthority(claims) {
 		return agentpolicy.Decision{}, fmt.Errorf("%w: agentActuationDecision answers only an agent's token", auth.ErrForbidden)
 	}
+	if claims.ClientId == auth.ConsoleAssistantClientID && req.Kind != agentpolicy.KindAlarmAck {
+		return agentpolicy.Decision{}, auth.ErrForbidden
+	}
 	var result agentpolicy.Decision
 	err := m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
 		req.Client = claims.ClientId
@@ -609,7 +621,11 @@ func (m *Manager) AgentActuationDecision(ctx context.Context, claims *auth.Claim
 		}
 		st.EligibleApprovers = 0
 		if need, ok := kindSource[req.Kind]; ok && doc.Approvers != nil {
-			if st.EligibleApprovers, err = m.eligibleApprovers(ctx, claims.Tenant, doc.Approvers.Roles, need); err != nil {
+			exclude, err := m.excludedApprover(ctx, req.Client, claims.Username)
+			if err != nil {
+				return err
+			}
+			if st.EligibleApprovers, err = m.eligibleApprovers(ctx, claims.Tenant, doc.Approvers.Roles, need, exclude); err != nil {
 				return err
 			}
 		}
