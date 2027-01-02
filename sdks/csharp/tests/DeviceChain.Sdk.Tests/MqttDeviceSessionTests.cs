@@ -533,6 +533,10 @@ public class MqttDeviceSessionTests
         first.DropConnection(new Exception("broker went away"));
         await Task.Delay(1200);
 
+        // Stop the loop before counting. Disposal waits for an attempt in progress, so the two
+        // counters are final; read while it still runs, an attempt can finish between the reads.
+        await session.DisposeAsync();
+
         // One backed-off loop over ~1.2s at 50→200ms with jitter is a handful of attempts. A
         // multiplying implementation reaches the hundreds or thousands.
         var attempts = factory.FailedAttempts;
