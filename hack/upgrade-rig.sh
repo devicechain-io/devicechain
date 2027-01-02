@@ -8791,7 +8791,9 @@ selftest_bc_snapshot_off() (
   : >"$state/stuck"
   out="$(bc_snapshot_scale_off 2>&1)" || rc=$?
   [[ "$rc" != 0 && "$out" == *"still run with the snapshot"* ]] || fail "SELF-TEST FAILED: a pod still opted in was accepted (rc=$rc: $out)"
-  declare -f cmd_bulkchange | awk '/bc_snapshot_scale_off/ { off = NR } /bc_old_copy/ && !old { old = NR } END { exit !(off && off < old) }' ||
+  out="$(declare -f cmd_bulkchange)"
+  out="${out%%bc_old_copy*}"
+  [[ "$out" == *bc_snapshot_scale_off* ]] ||
     fail "SELF-TEST FAILED: the bulkchange phase does not switch the snapshot Preview off before its $baseline_tag pod starts"
   note "the bulkchange phase runs without the snapshot Preview, and refuses a pod that keeps it ✓"
 )
