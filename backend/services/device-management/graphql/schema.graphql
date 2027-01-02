@@ -2603,6 +2603,33 @@ input AlarmOwnerFilter {
     """Preview: may change in a minor release. Membership reference from user-management. Requires member:read.""" member: String
 }
 
+"""Preview: may change in a minor release. Choose one action."""
+input AlarmOwnerTarget {
+    """Preview: may change in a minor release. True takes a vacant alarm.""" self: Boolean
+    """Preview: may change in a minor release. Hand off to this membership reference. Requires member:read.""" member: String
+    """Preview: may change in a minor release. True removes the current owner.""" release: Boolean
+}
+
+"""Preview: may change in a minor release. One recorded change of owner."""
+type AlarmAssignmentChange {
+    """Preview: may change in a minor release. Retained alarm cycle.""" cycleId: String!
+    """Preview: may change in a minor release. Decimal revision after this change.""" revision: String!
+    """Preview: may change in a minor release. Time of the change.""" changedAt: String!
+    """Preview: may change in a minor release. Membership reference of the operator with member:read.""" actor: String
+    """Preview: may change in a minor release. Current operator name with member:read.""" actorName: String
+    """Preview: may change in a minor release. Former membership reference with member:read.""" previousOwner: String
+    """Preview: may change in a minor release. Current name of the former owner with member:read.""" previousOwnerName: String
+    """Preview: may change in a minor release. Recipient membership reference with member:read, null on release.""" newOwner: String
+    """Preview: may change in a minor release. Current recipient name with member:read.""" newOwnerName: String
+}
+
+"""Preview: may change in a minor release. One page of retained changes."""
+type AlarmAssignmentHistoryPage {
+    """Preview: may change in a minor release. Newest changes first.""" results: [AlarmAssignmentChange!]!
+    """Preview: may change in a minor release. Pass this cursor as after for the next page.""" endCursor: String
+    """Preview: may change in a minor release. True when older changes remain.""" hasMore: Boolean!
+}
+
 """
 A raised alarm, the operational alarm object. A DETECT rule whose condition holds raises it; there
 is at most one live alarm per originator and alarm key, so a repeated crossing is folded into the
@@ -8956,6 +8983,12 @@ type Query {
         """
         after: String
     ): AlarmSearchResults!
+    """Preview: may change in a minor release. Read retained handoffs with a tenant-wide alarm:read session."""
+    alarmAssignmentHistory(
+        """Preview: may change in a minor release. Alarm token.""" token: String!
+        """Preview: may change in a minor release. Cursor from the preceding page.""" after: String
+        """Preview: may change in a minor release. Page size, capped at 50.""" first: Int
+    ): AlarmAssignmentHistoryPage!
     """
     Lists alarm disposition labels, newest labelled cycle first: every labelled cycle, including
     those before an alarm's current one. It is the read a backtest scores a rule against.
@@ -10564,6 +10597,13 @@ type Mutation {
     clearAlarm(
         """Token of the alarm to clear."""
         token: String!
+    ): Alarm!
+    """Preview: may change in a minor release. Change the owner with alarm:write. Refresh on a stale revision."""
+    setAlarmOwner(
+        """Preview: may change in a minor release. Alarm token.""" token: String!
+        """Preview: may change in a minor release. Cycle from assignment.""" cycleId: String!
+        """Preview: may change in a minor release. Decimal revision from assignment.""" expectedRevision: String!
+        """Preview: may change in a minor release. Take, hand off or release.""" target: AlarmOwnerTarget!
     ): Alarm!
     """
     Labels the CURRENT cycle of an alarm with an operator's verdict (see AlarmDisposition) and

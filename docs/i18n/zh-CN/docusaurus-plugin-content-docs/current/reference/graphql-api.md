@@ -70,7 +70,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 `device-management` 的**委派告警确认（Preview）**允许你为单个客户提议确认告警。先调用 `previewDelegatedAlarmAck`，再将相同的输入、返回的摘要和唯一的请求 ID 传给 `submitDelegatedAlarmAck`。使用 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。另一人通过 `delegatedAlarmAckForReview` 审核后，调用 `approveDelegatedAlarmAck` 或 `rejectDelegatedAlarmAck`。只有批准后才会确认告警。
 
-**告警负责人（预览）。** 需要有权访问整个租户且具备 `alarm:read` 权限的个人会话。在 `user-management` 中，`alarmOwnerSession` 返回你的成员身份和权限。具备 `member:read` 权限后，可用 `alarmOwnerCandidates` 浏览候选人，用 `alarmOwnerMembers` 按输入顺序解析成员引用。即使页面为空，也要检查 `hasMore`。同时具备上述权限和 `alarm:write` 时，可用 `alarmOwnerTarget` 复核所选成员。查询失败时，成员资格未知。同一预览还包括 device-management 的 `assignment` 字段和 `owner` 筛选条件。
+**告警负责人（预览）。** 需要有权访问整个租户且具备 `alarm:read` 权限的个人会话。在 `user-management` 中，`alarmOwnerSession` 返回你的成员身份和权限。具备 `member:read` 权限后，可用 `alarmOwnerCandidates` 浏览候选人，用 `alarmOwnerMembers` 按输入顺序解析成员引用。即使页面为空，也要检查 `hasMore`。同时具备上述权限和 `alarm:write` 时，可用 `alarmOwnerTarget` 复核所选成员。查询失败时，成员资格未知。同一预览还包括 device-management 的 `assignment` 字段、`owner` 筛选条件、`alarmAssignmentHistory` 和 `setAlarmOwner`。
 
 要启用建筑预览，请通过 `dcctl` 的 `--values` 传入 chart 值 `buildingsPreview.enabled: true` 和 `fleetSnapshotScalePreview.enabled: true`。
 `buildingView` 需要 `device:read` 权限，仅返回你可见的房间和设备。房间轮廓使用各房间内的局部坐标，单位为米。如果你无权读取安装位置，每个设备的位置均为 null，`positionWithheld` 为 true。
