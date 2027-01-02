@@ -118,15 +118,22 @@ def check_pair(pair, before, after):
     check(max(total for _, _, total in pair) < 60, "missed next refresh")
 
 
-def limits(request, end):
-    # Probe each bound separately so an unrelated error cannot satisfy the gate.
-    for change, reason in [
+def over_limits(end, dense, large):
+    # The range must divide into whole steps, or its alignment is refused before its age.
+    closed = end//900*900
+    return [
         (dict(start=stamp(end-121*60)), "limit exceeded for points: 121 requested, at most 120 allowed"),
         (dict(age=901), "maximum age must be positive and at most 15 minutes"),
         (dict(group=large), "group exceeds 1000 devices"),
         (dict(name=dense), "limit exceeded for candidate readings: 250001 requested, at most 250000 allowed"),
-        (dict(start=stamp(end-86400), step=900), "fleet history requires closed endpoints and retained readings"),
-    ]:
+        (dict(start=stamp(closed-86400), end=stamp(closed), step=900),
+         "fleet history requires closed endpoints and retained readings"),
+    ]
+
+
+def limits(request, end):
+    # Probe each bound separately so an unrelated error cannot satisfy the gate.
+    for change, reason in over_limits(end, dense, large):
         sent = time.perf_counter()
         reply = post(SERIES, {**request, **change})
         judge(reply, time.perf_counter()-sent, end, reason)
@@ -183,6 +190,10 @@ def self_test():
         except ValueError:
             continue
         raise ValueError("accepted bad evidence")
+    for minute in range(2*86400, 2*86400+900, 60):
+        old = over_limits(minute, "dense", "large")[-1][0]
+        check(all(int(dt.datetime.fromisoformat(old[k].replace("Z", "+00:00")).timestamp()) % old["step"] == 0
+                  for k in ("start", "end")), "the retention probe would be refused for its alignment")
     points[0]["expected"] = 999
     try:
         judge(good, .3, end)
