@@ -7,13 +7,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import './i18n/config';
 import { SharedDashboard } from './SharedDashboard';
 
-vi.mock('./SharedWidget', () => ({ SharedWidget: () => null }));
-
 let preset: string | undefined;
+let widgetType: string;
 const asked: unknown[] = [];
 
 beforeEach(() => {
   asked.length = 0;
+  widgetType = 'timeseries-chart';
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
     const { id, variables } = JSON.parse(init.body);
@@ -22,13 +22,20 @@ beforeEach(() => {
       series: [{ id: 'flow', available: true }],
       payload: {
         schemaVersion: 1, title: 'Plant', columns: 4, breakpoints: {}, preset,
-        widgets: [{ id: 'chart', type: 'timeseries-chart', layout: { base: { col: 0, row: 0, cols: 4, rows: 2 } }, series: ['flow'], options: {} }],
+        widgets: [{ id: 'chart', type: widgetType, layout: { base: { col: 0, row: 0, cols: 4, rows: 2 } }, series: ['flow'], options: {} }],
       },
     };
     return { ok: true, status: 200, json: async () => ({ data: { [id]: data } }) };
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it('shows an unavailable message on a shared link without reading any series', async () => {
+  widgetType = 'devicechain/fleet-history';
+  render(<SharedDashboard credential="fixture" />);
+  expect(await screen.findByText(/fleet history is unavailable/i)).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
 it.each([
   ['DAY', 'DAY', 'Last 24 hours'],

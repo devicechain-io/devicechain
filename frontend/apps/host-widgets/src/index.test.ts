@@ -16,7 +16,7 @@ describe('the host composition', () => {
     const registry = hostWidgetRegistry();
     expect(registry.list().map((d) => d.descriptor.id)).toEqual([
       ...WIDGET_TYPES, 'devicechain/markdown', 'devicechain/event-log', 'devicechain/histogram', 'devicechain/calendar-heatmap',
-      'devicechain/fleet-heatmap', 'devicechain/correlation-chart', 'devicechain/flow-diagram',
+      'devicechain/fleet-heatmap', 'devicechain/correlation-chart', 'devicechain/flow-diagram', 'devicechain/fleet-history',
       'devicechain/alarm-timeline', 'devicechain/presence-transitions',
     ]);
     expect(hostWidgetRegistry()).toBe(registry);
@@ -46,6 +46,15 @@ describe('the host composition', () => {
 
 describe('what the catalog changes about parsing', () => {
   const tank = { ...ACME_TANK_WIDGET_JSON, layout: box };
+
+  it('preserves the group and exact unit on save and shows a placeholder to an older host', () => {
+    const type = 'devicechain/fleet-history';
+    const options = { groupToken: 'north', measurement: 'power', unit: 'W', stat: 'sum', interval: '300', maxAgeSeconds: 300 };
+    const raw = board([{ id: 'history', type, widget: { version: '1.0.0', optionsVersion: 1 }, layout: box, options }]);
+    const saved = parseDashboardDefinition(raw, { catalog: hostWidgetCatalog() });
+    expect(saved.widgets[0]).toMatchObject({ type, options });
+    expect(parseDashboardDefinition(raw).widgets[0].type).toBe(UNKNOWN_WIDGET_TYPE);
+  });
 
   it('an installed extension parses as itself with the catalog, and as a placeholder without it', () => {
     const registry = createHostWidgetRegistry([acmeTankWidget]);

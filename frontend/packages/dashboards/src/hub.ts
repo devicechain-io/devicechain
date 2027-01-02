@@ -40,6 +40,7 @@ import { readLocationHistory, type LocationHistory } from './internal/location-h
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
 import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
 import type { BuildingRead } from './building';
+import type { FleetHistory, FleetHistoryRequest } from './fleet-history';
 import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -432,6 +433,8 @@ export interface WidgetDataSource {
    * their own authorization each time. `signal` ends its requests. A source without live data omits it.
    */
   readBuilding?(token: string, options?: { signal?: AbortSignal }): Promise<BuildingRead>;
+  /** Preview. Only a live, signed-in board provides this read. Null means unavailable. */
+  readFleetHistory?(request: FleetHistoryRequest): Promise<FleetHistory | null>;
   // Whether a widget's bound entity still exists. Optimistic + async: a widget renders
   // from its stream immediately, and this resolves separately — only a device selector
   // (or a slot bound to a device) whose token no longer resolves reports false, so the
@@ -817,6 +820,12 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory> {
     return this.seedLimiter(() => readLocationHistory(deviceToken, bounds));
+  }
+
+  /** Preview: may change in a minor release. */
+  readFleetHistory(request: FleetHistoryRequest) {
+    const generation = getAuthSessionGeneration();
+    return import('./fleet-history').then((reader) => reader.readFleetHistory(request, generation));
   }
 
   /** Preview: may change in a minor release. */

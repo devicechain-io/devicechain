@@ -5,7 +5,9 @@ import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { WIDGET_TYPES } from '@devicechain/dashboards';
+import * as dashboards from '@devicechain/dashboards';
+import { createHostWidgetRegistry } from '@devicechain/host-widgets';
+import { fleetHistoryWidget } from '@devicechain/widgets/distribution';
 import { createBuiltinWidgetRegistry } from '@devicechain/widgets';
 
 // What is offered where buildings are off is in lib/buildings-here.test.tsx.
@@ -14,7 +16,7 @@ vi.mock('@/lib/buildings-here', () => ({ useBuildingsHere: () => 'on' }));
 import { AddWidgetMenu } from './AddWidgetMenu';
 import { TANK_ID, registryWithTank } from './testExtension';
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 // Radix menus open on pointerdown, not click.
 function open() {
@@ -26,11 +28,23 @@ function open() {
 }
 
 describe('the add-widget menu', () => {
+  it.each([false, true])('offers Preview only when the tenant server accepts it (%s)', async (available) => {
+    const check = vi.spyOn(dashboards, 'fleetHistoryAvailable').mockResolvedValue(available);
+    const registry = createHostWidgetRegistry([fleetHistoryWidget]);
+    render(<AddWidgetMenu registry={registry} onAdd={vi.fn()} />);
+    open();
+    await screen.findByTestId('add-widget-gauge');
+    expect(check).toHaveBeenCalled();
+    const id = 'add-widget-' + fleetHistoryWidget.descriptor.id;
+    if (available) expect(await screen.findByTestId(id)).toBeTruthy();
+    else expect(screen.queryByTestId(id)).toBeNull();
+  });
+
   it('lists every descriptor the registry holds, by title rather than by id', async () => {
     const registry = createBuiltinWidgetRegistry();
     render(<AddWidgetMenu registry={registry} onAdd={vi.fn()} />);
     open();
-    expect(registry.list().map((d) => d.descriptor.id)).toEqual([...WIDGET_TYPES]);
+    expect(registry.list().map((d) => d.descriptor.id)).toEqual([...dashboards.WIDGET_TYPES]);
     for (const { descriptor } of registry.list()) {
       const item = await screen.findByTestId(`add-widget-${descriptor.id}`);
       // The console's English catalog words every built-in title; it equals the descriptor's

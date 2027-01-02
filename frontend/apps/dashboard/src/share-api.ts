@@ -13,7 +13,8 @@ export type SharePreset = 'HOUR' | 'SIX_HOURS' | 'DAY';
 
 export type ShareWidget = {
   id: string;
-  type: 'label' | 'latest-card' | 'gauge' | 'timeseries-chart';
+  // Only for the unavailable placeholder if a newer publisher sends this type.
+  type: 'label' | 'latest-card' | 'gauge' | 'timeseries-chart' | 'devicechain/fleet-history';
   layout: Record<string, Box> & { base: Box };
   series: string[];
   pushState?: string;
@@ -153,7 +154,7 @@ export async function readSharedBoard(
   const latestIds = new Set<string>();
   const historyIds = new Set<string>();
   for (const widget of widgets) {
-    if (widget.type === 'label') continue;
+    if (widget.type === 'label' || widget.type === 'devicechain/fleet-history') continue;
     const ids = widget.type === 'timeseries-chart' ? historyIds : latestIds;
     for (const id of widget.series) {
       if (available.has(id)) ids.add(id);

@@ -7,7 +7,7 @@
 import { isForbiddenError } from '@devicechain/client';
 import type { AlarmRow, BuildingRead, MeasurementSample, WidgetDataSource } from '@devicechain/dashboards';
 import { useWidgetTimeRange } from '@devicechain/widget-sdk';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { FloorSelection } from './building/floor-selection';
 import { alarmsByFloor, deviceState, devicesToRead, rank, type DeviceState, type placementsOf } from './building/room-view';
@@ -15,18 +15,6 @@ import { REFRESH_MS, useDeviceReadings, useVisible } from './building/use-readin
 
 /** Enough for a fleet: a device past these may have an alarm that is not shown, which the widget says. */
 const ALARMS = 1000;
-
-const none = () => () => {};
-const zero = () => 0;
-let viewers = 0;
-
-/** A number for this source, this sign-in and this building. It changes with any of them. */
-export function useViewer(hub: WidgetDataSource | undefined, token: string | undefined): number {
-  const read = hub?.fleetSession?.getSnapshot ?? zero;
-  const generation = useSyncExternalStore(hub?.fleetSession?.subscribe ?? none, read, read);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the inputs are the identity
-  return useMemo(() => ++viewers, [hub, generation, token]);
-}
 
 export type BuildingState = BuildingRead | { status: 'loading' | 'failed' };
 

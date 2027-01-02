@@ -10,6 +10,7 @@ type Props = Pick<SharedBoard, 'latest' | 'history'> & { widget: ShareWidget };
 
 export function SharedWidget({ widget, latest, history }: Props) {
   const { t, i18n } = useTranslation('view');
+  if (widget.type === 'devicechain/fleet-history') return <p role="status">{t('shareHistoryUnavailable')}</p>;
   const { options } = widget;
   const sample = latest.get(widget.series[0]);
   const min = options.min ?? 0;

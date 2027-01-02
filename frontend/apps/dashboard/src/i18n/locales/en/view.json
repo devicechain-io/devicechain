@@ -14,6 +14,7 @@
   "boardDownloadEmpty": "No visible widget data is ready to download.",
   "boardDownloadFailed": "The board download failed. Try again.",
   "shareTitle": "Shared dashboard",
+  "shareHistoryUnavailable": "Fleet history is unavailable on shared links.",
   "shareUnavailable": "This share link is unavailable.",
   "shareReadFailed": "Could not load the dashboard. Try refreshing.",
   "shareLoading": "Loading dashboard…",

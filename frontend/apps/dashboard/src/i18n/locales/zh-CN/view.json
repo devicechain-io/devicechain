@@ -14,6 +14,7 @@
   "boardDownloadEmpty": "可见组件暂无可下载的数据。",
   "boardDownloadFailed": "看板下载失败，请重试。",
   "shareTitle": "共享仪表板",
+  "shareHistoryUnavailable": "分享链接无法显示设备组历史。",
   "shareUnavailable": "此分享链接不可用。",
   "shareReadFailed": "无法加载仪表板。请尝试刷新。",
   "shareLoading": "正在加载仪表板…",

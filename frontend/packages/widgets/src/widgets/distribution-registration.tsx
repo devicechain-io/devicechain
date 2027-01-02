@@ -26,6 +26,11 @@ const correlationChart = /* @__PURE__ */ (() => {
   return chunk.component('CorrelationChart', undefined, ChunkLoadingFrame);
 })();
 
+const fleetHistory = /* @__PURE__ */ (() => {
+  const chunk = lazyChunk<typeof import('./fleet-history'), null>(() => import('./fleet-history'));
+  return chunk.component('FleetHistoryChart', undefined, ChunkLoadingFrame);
+})();
+
 const flowDiagram = /* @__PURE__ */ (() => {
   const chunk = lazyChunk(() => import('./flow-diagram'));
   return chunk.component('FlowDiagram', undefined, ChunkLoadingFrame);
@@ -141,6 +146,47 @@ export const correlationChartWidget = /* @__PURE__ */ defineWidget({
     layout: { defaultSpan: { cols: 6, rows: 5 }, minSpan: { cols: 3, rows: 3 } },
   },
   implementation: { kind: 'trusted-react', component: correlationChart },
+});
+
+// The server uses the current group for the entire range.
+export const fleetHistoryWidget = /* @__PURE__ */ defineWidget({
+  descriptor: {
+    id: 'devicechain/fleet-history',
+    version: '1.0.0',
+    sdkApiVersion: 1,
+    optionsVersion: 1,
+    display: { title: 'Fleet history (Preview)', category: 'Telemetry', titleId: 'widgetTypeFleetHistory', categoryId: 'widgetCategoryTelemetry' },
+    channel: 'none',
+    datasource: { mode: 'none' },
+    binding: {},
+    interactions: {},
+    options: {
+      title,
+      groupToken: {
+        kind: 'string', required: true, control: 'devicechain/history-group', labelId: 'widgetFleetTargetGroup', helpId: 'widgetHintGroupHistory',
+        doc: 'A static group or a dynamic group with a published selector. Current membership applies throughout.',
+      },
+      measurement: { kind: 'string', required: true, labelId: 'widgetLabelMeasurement', doc: 'Exact name of one numeric measurement.' },
+      unit: { kind: 'string', required: true, labelId: 'widgetLabelUnit', doc: 'Exact stored unit required of every reading.' },
+      stat: {
+        kind: 'enum', values: BUCKET_STATS, required: true, labelId: 'widgetLabelStat',
+        valueLabelIds: { sum: 'widgetStatSum', avg: 'widgetStatAvg', min: 'widgetStatMin', max: 'widgetStatMax', count: 'widgetHistoryCount' },
+        doc: 'Statistic across contributing devices. Count is the number contributing.',
+      },
+      interval: {
+        kind: 'enum', values: ['60', '300', '900', '3600'], required: true, labelId: 'widgetHistoryInterval',
+        valueLabelIds: { '60': 'widgetBucketOneMinute', '300': 'widgetBucketFiveMinutes', '900': 'widgetBucketFifteenMinutes', '3600': 'widgetBucketOneHour' },
+        doc: 'Time between closed UTC endpoints, in seconds.',
+      },
+      maxAgeSeconds: {
+        kind: 'number', integer: true, min: 1, max: 900, required: true, labelId: 'widgetLabelFleetMaxAge',
+        doc: 'Only readings younger than this many seconds contribute.',
+      },
+    },
+    defaults: { stat: 'avg', interval: '300', maxAgeSeconds: 300 },
+    layout: { defaultSpan: { cols: 6, rows: 4 }, minSpan: { cols: 3, rows: 3 } },
+  },
+  implementation: { kind: 'trusted-react', component: fleetHistory },
 });
 
 // Where a total went: an authored list of meters, each part of another. It names its own devices, so it

@@ -23,7 +23,7 @@ import {
   type WidgetOptions,
 } from './options';
 import { builtinWidgetCatalog, builtinWidgetDescriptors } from './builtin-descriptors';
-import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, flowDiagramWidget, histogramWidget } from './widgets/distribution-registration';
+import { calendarHeatmapWidget, correlationChartWidget, fleetHeatmapWidget, fleetHistoryWidget, flowDiagramWidget, histogramWidget } from './widgets/distribution-registration';
 import { markdownWidget } from './widgets/markdown-registration';
 import { entityInfoWidget } from './widgets/entity-info-registration';
 import { eventLogWidget } from './widgets/event-log-registration';
@@ -293,6 +293,7 @@ describe('the option-read scan', () => {
       'widgets/fleet-heatmap.tsx',
       'widgets/correlation-chart.tsx',
       'widgets/flow-diagram.tsx',
+      'widgets/fleet-history.tsx',
       'widgets/event-log.tsx',
       'widgets/incident-widgets.tsx',
     ];
@@ -313,6 +314,10 @@ describe('the option-read scan', () => {
   it('declares the options the fleet heat map reads', () => {
     // The statistic is read by chartHistory, which this heat map shares with the time-series chart.
     expect(sorted([...optionKeysIn('widgets/fleet-heatmap.tsx'), 'bucketStatistic'])).toEqual(sorted(Object.keys(fleetHeatmapWidget.descriptor.options)));
+  });
+
+  it('declares the options the fleet history chart reads', () => {
+    expect(sorted(optionKeysIn('widgets/fleet-history.tsx'))).toEqual(sorted(Object.keys(fleetHistoryWidget.descriptor.options)));
   });
 
   it('declares the options the flow diagram reads', () => {

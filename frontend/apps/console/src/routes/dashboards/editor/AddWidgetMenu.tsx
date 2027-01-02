@@ -9,10 +9,11 @@
 // Text follows the same rule as the settings fields: the console's message for the id the
 // descriptor declares, else the text the package shipped.
 
-import { FALLBACK_DEFAULT_SPAN, formatSpan, type WidgetDescriptor } from '@devicechain/dashboards';
+import { getAuthSessionGeneration, subscribeAuthSession } from '@devicechain/client';
+import { FALLBACK_DEFAULT_SPAN, fleetHistoryAvailable, formatSpan, type WidgetDescriptor } from '@devicechain/dashboards';
 import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { Ref } from 'react';
+import { useSyncExternalStore, type Ref } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -25,8 +26,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 
 import { useBuildingsHere } from '@/lib/buildings-here';
+import { useQuery } from '@/lib/hooks/use-query';
 import { resolveText, useMessageLookup } from './optionWording';
-import { BUILDING_CONTROL } from './widgetOptionFields';
+import { BUILDING_CONTROL, HISTORY_GROUP_CONTROL } from './widgetOptionFields';
 import type { EditorWidgetRegistry } from './widgetRegistry';
 import '@/i18n/lazy/dashboards';
 
@@ -41,6 +43,9 @@ const footprintOf = (descriptor: WidgetDescriptor) => descriptor.layout?.default
 const showsBuilding = ({ options }: WidgetDescriptor) =>
   Object.values(options).some((spec) => spec.kind === 'string' && spec.control === BUILDING_CONTROL);
 
+const needsHistory = ({ options }: WidgetDescriptor) =>
+  Object.values(options).some((spec) => spec.kind === 'string' && spec.control === HISTORY_GROUP_CONTROL);
+
 export function AddWidgetMenu({
   registry,
   onAdd,
@@ -54,9 +59,14 @@ export function AddWidgetMenu({
   const lookup = useMessageLookup();
   const buildings = useBuildingsHere();
 
+  const session = useSyncExternalStore(subscribeAuthSession, getAuthSessionGeneration, getAuthSessionGeneration);
+  const probe = registry.list().some(({ descriptor }) => needsHistory(descriptor));
+  const history = useQuery(() => probe ? fleetHistoryAvailable(session) : Promise.resolve(false), [session, probe]);
+
   const groups = new Map<string, WidgetDescriptor[]>();
   for (const { descriptor } of registry.list()) {
     if (buildings !== 'on' && showsBuilding(descriptor)) continue;
+    if (!history.current && needsHistory(descriptor)) continue;
     const category = resolveText(lookup, descriptor.display.categoryId, descriptor.display.category) ?? UNCATEGORIZED;
     groups.set(category, [...(groups.get(category) ?? []), descriptor]);
   }

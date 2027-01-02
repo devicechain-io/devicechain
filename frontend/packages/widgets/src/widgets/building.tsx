@@ -13,7 +13,7 @@ import {
 import { useContext, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { alarmStrings } from '../alarm-strings';
-import { useBuilding, useRoomDevices, useViewer, type RoomDevice } from '../building-feed';
+import { useBuilding, useRoomDevices, type RoomDevice } from '../building-feed';
 import { buildingStrings } from '../building-strings';
 import { settled, toDevice, toFloor, toRoom, type FloorSelection } from '../building/floor-selection';
 import { areaOf, fitted, NO_PICTURE, scaleBar, toPixels, toScreen } from '../building/plan-geometry';
@@ -22,6 +22,7 @@ import { Button } from '../controls/base';
 import { Tooltip } from '../controls/tooltip';
 import { placeLabel, type LabelRect } from '../image-layout';
 import { LevelEmpty } from '../level-readout';
+import { useViewer } from '../use-viewer';
 import { WidgetDataSourceContext } from '../widget-data-source';
 import { severityColor } from './severity';
 

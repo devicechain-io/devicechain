@@ -198,6 +198,11 @@ export {
 export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
+export type { FleetHistory, FleetHistoryRequest } from './fleet-history';
+/** Preview. Test availability under the current tenant session. */
+export function fleetHistoryAvailable(generation: number): Promise<boolean> {
+  return import('./fleet-history').then((reader) => reader.fleetHistoryAvailable(generation));
+}
 export type { BuildingRead, BuildingRoomView, BuildingView } from './building';
 export type { MapEntityLocation, MapEntityLocations, MapGeofence } from './map-entities';
 export type { IncidentPage, PresenceTransition } from './internal/incident-reads';

@@ -216,11 +216,11 @@ function SchemaField({
           </FormField>
         );
       }
-      if (spec.control === DEVICE_TYPE_CONTROL) {
+      if (spec.control === DEVICE_TYPE_CONTROL || spec.control === HISTORY_GROUP_CONTROL) {
         return (
           <FormField label={label} description={hint}>
             <EntityPicker
-              kind={DEVICE_TYPE_KIND}
+              kind={spec.control === HISTORY_GROUP_CONTROL ? 'group' : DEVICE_TYPE_KIND}
               ariaLabel={label}
               value={optString(ctx.widget, option)}
               // The picker's clear button hands back '' and setOption drops the key.
@@ -290,6 +290,7 @@ const CLEARABLE_ENUMS: readonly string[] = ['compareTo', 'energySymbol'];
 
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
+export const HISTORY_GROUP_CONTROL = 'devicechain/history-group';
 export const BUILDING_CONTROL = 'building-token';
 const BUILDING_KIND: EntityKind = 'buildingPlan';
 
