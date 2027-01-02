@@ -27,9 +27,8 @@ import (
 	"github.com/google/uuid"
 )
 
-const incarnationQuery = `query { tenantGovernance { incarnation } }`
-
-const identity = `query { tenant { token } me { email scope { token } } }`
+const identity = `query { tenant { token createdTime } me { email scope { token } } }`
+const legacyIdentity = `query { tenant { token } me { email scope { token } } }`
 const types = `query($tokens:[String!]!) { deviceTypesByToken(tokens:$tokens) { token id createdAt updatedAt } }`
 const preview = `mutation($rows:[DeviceImportRow!]!) {
 	importDevices(rows:$rows, mode:NONE, dryRun:true) { dryRun rows { row token outcome } }
@@ -60,6 +59,39 @@ func destinationError(err, fallback error) error {
 	default:
 		return unreachable
 	}
+}
+
+// Discovery and the query can reach different pods during a rolling upgrade.
+func missingTenantCreatedTime(err error) bool {
+	const missing = `Cannot query field "createdTime" on type "Tenant".`
+	var unsupported *userclient.UnsupportedFeatureError
+	if errors.As(err, &unsupported) {
+		return slices.Equal(unsupported.Messages, []string{missing})
+	}
+	var gql *userclient.GraphQLError
+	return errors.As(err, &gql) && slices.Equal(gql.Messages, []string{missing}) && len(gql.Codes) == 1 &&
+		(gql.Codes[0] == "" || gql.Codes[0] == "GRAPHQL_VALIDATION_FAILED")
+}
+
+// caller is the signed-in person and the tenant they act in. CreatedTime is empty
+// when the destination's release does not serve it yet.
+type caller struct {
+	Tenant struct{ Token, CreatedTime string }
+	Me     struct {
+		Email string
+		Scope []object
+	}
+}
+
+func readCaller(ctx context.Context, session *userclient.TenantSession, endpoint string) (caller, error) {
+	var who caller
+	err := session.Query(ctx, endpoint, identity, nil, &who)
+	if missingTenantCreatedTime(err) {
+		who = caller{}
+		err = session.Query(ctx, endpoint, legacyIdentity, nil, &who)
+	}
+	who.Tenant.CreatedTime = strings.TrimSpace(who.Tenant.CreatedTime)
+	return who, err
 }
 
 type Destination struct {
@@ -104,18 +136,12 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	}}
 	ep := sim.ResolveEndpoints(d.Server, "", "", true)
 	session := apiclient.NewTenantSession(client, ep.UserGraphQL, d.Email, password, d.Tenant).WithOTP(otp)
-	var who struct {
-		Tenant struct{ Token string }
-		Me     struct {
-			Email string
-			Scope []object
-		}
-	}
 	access, err := session.AccessToken(ctx)
 	if err != nil {
 		return Report{}, destinationError(err, signIn)
 	}
-	if err := session.Query(ctx, ep.UserGraphQL, identity, nil, &who); err != nil {
+	who, err := readCaller(ctx, session, ep.UserGraphQL)
+	if err != nil {
 		return Report{}, destinationError(err, permission)
 	}
 	if who.Tenant.Token != d.Tenant ||
@@ -137,9 +163,9 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		return Report{}, permission
 	}
 
-	// Tenant tokens can be reused. A destination that withholds the creation
-	// time from tenant sessions can still preview rows, but cannot be approved.
-	incarnation := tenantIncarnation(ctx, session, ep.UserGraphQL)
+	// Tenant IDs can be reused. An older destination can still preview rows, but its
+	// tenant cannot be approved.
+	incarnation := who.Tenant.CreatedTime
 	if incarnation == "" {
 		report.add(Finding{Kind: "TENANT"}, "tenant ID only", 1)
 	}
@@ -239,15 +265,14 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	}
 	if d.Save != nil {
 		// Read authority again after the plan and dry runs, using the same reviewed bearer.
-		who.Tenant.Token, who.Me.Email, who.Me.Scope = "", "", nil
-		if err := session.Query(ctx, ep.UserGraphQL, identity, nil, &who); err != nil {
+		who, err := readCaller(ctx, session, ep.UserGraphQL)
+		if err != nil {
 			return Report{}, destinationError(err, permission)
 		}
 		if who.Tenant.Token != d.Tenant || who.Me.Email != claims.Email || who.Me.Scope == nil || len(who.Me.Scope) != 0 {
 			return Report{}, permission
 		}
-		if last, err := session.AccessToken(ctx); err != nil || last != access ||
-			tenantIncarnation(ctx, session, ep.UserGraphQL) != incarnation {
+		if last, err := session.AccessToken(ctx); err != nil || last != access || who.Tenant.CreatedTime != incarnation {
 			return Report{}, destinationError(err, changedApproval)
 		}
 	}
@@ -273,17 +298,6 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		report.Approval = ""
 	}
 	return report, nil
-}
-
-// tenantIncarnation returns "" when the destination withholds it or cannot be asked.
-func tenantIncarnation(ctx context.Context, session *userclient.TenantSession, endpoint string) string {
-	var binding struct {
-		TenantGovernance struct{ Incarnation string }
-	}
-	if session.Query(ctx, endpoint, incarnationQuery, nil, &binding) != nil {
-		return ""
-	}
-	return strings.TrimSpace(binding.TenantGovernance.Incarnation)
 }
 
 func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSession, endpoint string, items []Item, existing map[string]object, report *Report) error {

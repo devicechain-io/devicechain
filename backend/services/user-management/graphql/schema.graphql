@@ -151,6 +151,8 @@ default language.
 type Tenant {
     """Unique identifier of the tenant on this instance."""
     token: String!
+    """A tenant ID can be reused, so this creation time (UTC, RFC 3339 with nanosecond precision) distinguishes tenants that share an ID."""
+    createdTime: String
     """
     True when the tenant requires a second factor of its password sign-ins: the tenant's own
     setting or its tier's floor. Single sign-on is governed by its connection's requirements

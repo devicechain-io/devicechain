@@ -18,7 +18,6 @@ type modelTenant struct {
 	profile, typ                  object
 	writes                        []string
 	previews, identities          int
-	incarnations                  int
 	recreate                      bool
 	revoke, loseMetric, denyLogin bool
 	interruptPublish              bool
@@ -35,10 +34,14 @@ func (f *modelTenant) serve(t *testing.T, w http.ResponseWriter, q string, v obj
 		}
 		return object{"results": rows, "pagination": object{"totalRecords": len(rows)}}
 	}
-	data := loginData(q, "operator", "one", "device:read,device:write")
+	created := stamp
 	if q == identity {
 		f.identities++
+		if f.recreate && f.identities > 1 {
+			created = "2099-01-01T00:00:00Z"
+		}
 	}
+	data := loginData(q, "operator", "one", "device:read,device:write", created)
 	if f.denyLogin && strings.Contains(q, "login(") || f.revoke && q == identity && f.identities > 1 {
 		http.Error(w, "private-canary", http.StatusUnauthorized)
 		return
@@ -55,13 +58,6 @@ func (f *modelTenant) serve(t *testing.T, w http.ResponseWriter, q string, v obj
 	}
 	switch {
 	case data != nil:
-	case q == incarnationQuery:
-		f.incarnations++
-		created := stamp
-		if f.recreate && f.incarnations > 1 {
-			created = "2099-01-01T00:00:00Z"
-		}
-		data = object{"tenantGovernance": object{"incarnation": created}}
 	case strings.Contains(q, "query ProductProfiles("):
 		data = object{"deviceProfiles": page(f.profile)}
 	case strings.Contains(q, "query ProductDeviceTypes("):
@@ -217,7 +213,7 @@ func TestAuthorityBeforeFirstWrite(t *testing.T) {
 
 func TestTenantRecreatedBeforeFirstWrite(t *testing.T) {
 	f, run := approvedModel(t)
-	f.incarnations, f.recreate = 0, true
+	f.identities, f.recreate = 0, true
 	if _, err := run(); err != changedApproval || len(f.writes) != 0 {
 		t.Fatalf("a tenant recreated after the dry runs was written to: %v, %d writes", err, len(f.writes))
 	}

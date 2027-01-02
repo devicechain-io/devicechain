@@ -9,6 +9,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -56,6 +57,23 @@ func TestTenantGovernanceReportsAnUnknownTenantByCode(t *testing.T) {
 	known := query("acme")
 	require.Empty(t, known.Errors, "a known tenant is served")
 	assert.JSONEq(t, `{"tenantGovernance":{"purgeState":"active"}}`, string(known.Data))
+}
+
+func TestMemberReadsTenantCreationTime(t *testing.T) {
+	w := newWireEnv(t)
+	row, err := w.store.TenantByToken(t.Context(), "acme")
+	require.NoError(t, err)
+	member := &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: row.Token, Username: "member@example.invalid"}
+	data, refusal := w.exec(t, member, `{ tenant { token mfaRequired createdTime } }`, nil)
+	require.Nil(t, refusal)
+	tenant := data["tenant"].(map[string]any)
+	require.Equal(t, "acme", tenant["token"])
+	require.Equal(t, row.CreatedAt.UTC().Format(time.RFC3339Nano), tenant["createdTime"])
+
+	service := &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeService, Authorities: []string{string(auth.TenantRead)}}
+	data, refusal = w.exec(t, service, `{ tenantGovernance { incarnation } }`, nil)
+	require.Nil(t, refusal)
+	require.Equal(t, data["tenantGovernance"].(map[string]any)["incarnation"], tenant["createdTime"])
 }
 
 func TestPendingCreationGovernanceIsClosed(t *testing.T) {

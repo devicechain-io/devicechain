@@ -32,6 +32,14 @@ func (r *TenantResolver) Token() string        { return r.t.Token }
 func (r *TenantResolver) Name() *string        { return util.NullStr(r.t.Name) }
 func (r *TenantResolver) Description() *string { return util.NullStr(r.t.Description) }
 
+func tenantIncarnation(t *iam.Tenant) string {
+	return t.CreatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+func (r *TenantResolver) CreatedTime() *string {
+	return new(tenantIncarnation(r.t))
+}
+
 // Tenant describes the tenant the caller is acting within (ADR-033 data plane).
 // It is self-scoped — a caller only ever sees their own tenant, resolved from the
 // tenant in their access token — so being authenticated to the tenant is enough.
@@ -280,7 +288,7 @@ func (r *TenantGovernanceResolver) PurgeState() string {
 }
 
 func (r *TenantGovernanceResolver) Incarnation() string {
-	return r.t.CreatedAt.UTC().Format(time.RFC3339Nano)
+	return tenantIncarnation(r.t)
 }
 
 // TierToken resolves the tenant's ADR-065 tier token — the tenant's packaging
@@ -394,7 +402,7 @@ type TenantAdmissionResolver struct{ tenant iam.Tenant }
 
 func (r *TenantAdmissionResolver) Token() string { return r.tenant.Token }
 func (r *TenantAdmissionResolver) CreatedAt() string {
-	return r.tenant.CreatedAt.UTC().Format(time.RFC3339Nano)
+	return tenantIncarnation(&r.tenant)
 }
 
 // TenantAdmissionPageResolver resolves the TenantAdmissionPage GraphQL type.

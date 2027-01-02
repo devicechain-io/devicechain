@@ -61,26 +61,30 @@ func TestCheckOnlyDryRun(t *testing.T) {
 	body := document("DEVICE", `"deviceProfileId":{"id":"`+fixtureID+`"},"name":"private-canary"`)
 	put(t, dir, device, body)
 	tenant, caller, grants := "one", "operator", "device:read,device:write"
-	created := "2026-01-01T00:00:00Z"
+	const first = "2026-01-01T00:00:00.000000001Z"
+	created := first
+	var identityErrors []object
+	legacyReads, olderSDL := 0, ""
 	outcome, present, redirect := "CREATED", true, false
 	dryRuns := 0
-	srv := httptest.NewTLSServer(schemaHandler(t, func(w http.ResponseWriter, r *http.Request, query string, variables object) {
+	served := schemaHandler(t, func(w http.ResponseWriter, r *http.Request, query string, variables object) {
 		if redirect {
 			http.Redirect(w, r, "/private-canary", http.StatusTemporaryRedirect)
 			return
 		}
 		var data object
-		if data = loginData(query, caller, tenant, grants); data != nil {
+		if query == identity && len(identityErrors) > 0 {
+			_ = json.NewEncoder(w).Encode(object{"errors": identityErrors})
+			return
+		}
+		if query == legacyIdentity {
+			legacyReads++
+		}
+		if data = loginData(query, caller, tenant, grants, created); data != nil {
 			_ = json.NewEncoder(w).Encode(object{"data": data})
 			return
 		}
 		switch {
-		case query == incarnationQuery:
-			if created == "denied" {
-				_ = json.NewEncoder(w).Encode(object{"errors": []object{{"message": "forbidden"}}})
-				return
-			}
-			data = object{"tenantGovernance": object{"incarnation": created}}
 		case query == types:
 			found := []object{}
 			if present {
@@ -99,6 +103,13 @@ func TestCheckOnlyDryRun(t *testing.T) {
 			t.Error("unexpected or writable operation")
 		}
 		_ = json.NewEncoder(w).Encode(object{"data": data})
+	})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderSDL != "" && r.Method == http.MethodOptions && strings.Contains(r.URL.Path, "user-management") {
+			_ = json.NewEncoder(w).Encode(object{"format": 1, "schema": olderSDL})
+			return
+		}
+		served.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
 	dest := Destination{Server: strings.TrimPrefix(srv.URL, "https://"), Tenant: tenant, Email: caller, transport: srv.Client().Transport.(*http.Transport)}
@@ -112,7 +123,7 @@ func TestCheckOnlyDryRun(t *testing.T) {
 		return r
 	}
 	original := run(checkInput)
-	if original.Approval == "" || original.Totals["dry run"] != 1 || dryRuns != 1 || original.Moved != 0 {
+	if original.Approval == "" || original.Totals["dry run"] != 1 || dryRuns != 1 || original.Moved != 0 || legacyReads != 0 {
 		t.Fatal("expected exactly one preview")
 	}
 	refuse := func(r Report) {
@@ -122,15 +133,54 @@ func TestCheckOnlyDryRun(t *testing.T) {
 		}
 	}
 	t.Run("TenantRecreatedUnderSameToken", func(t *testing.T) {
-		defer func() { created = "2026-01-01T00:00:00Z" }()
-		created = "2026-01-02T00:00:00Z"
+		defer func() { created = first }()
+		created = "2026-01-01T00:00:00.000000002Z"
 		if r := run(checkInput); r.Approval == "" || r.Approval == original.Approval {
 			t.Error("replacement tenant needs its own approval digest")
 		}
-		for _, created = range []string{"denied", ""} {
+	})
+	current, ok, err := schemaplane.SDLAt(filepath.Join("..", "..", "services", "user-management", "graphql"), schemaplane.MountTenant)
+	if err != nil || !ok {
+		t.Fatal("missing served schema")
+	}
+	// Renaming keeps the description attached to a field, as in an older schema.
+	older := strings.Replace(current, "createdTime: String", "placeholder: String", 1)
+	oldPod := graphql.MustParseSchema(older, nil, graphql.UseFieldResolvers())
+	rejections := oldPod.ValidateWithVariables(identity, nil)
+	if len(rejections) != 1 || len(oldPod.ValidateWithVariables(legacyIdentity, nil)) != 0 {
+		t.Fatal("older schema should reject only the new field")
+	}
+	missing := object{"message": rejections[0].Message}
+	t.Run("TenantIDOnly", func(t *testing.T) {
+		defer func() { olderSDL, identityErrors, created = "", nil, first }()
+		blocked := func(wantLegacy int) {
+			t.Helper()
+			legacyReads = 0
 			r := run(checkInput)
-			if !r.Blocked || r.Approval != "" || r.Totals["tenant ID only"] != 1 || r.Totals["dry run"] != 1 {
-				t.Error("a tenant ID alone must block approval and explain why")
+			if !r.Blocked || r.Approval != "" || r.Totals["tenant ID only"] != 1 || r.Totals["dry run"] != 1 || legacyReads != wantLegacy {
+				t.Errorf("expected a blocked preview with %d legacy reads, got %d and %v", wantLegacy, legacyReads, r.Totals)
+			}
+		}
+		created = ""
+		blocked(0)
+		created, olderSDL = first, older
+		blocked(1)
+		olderSDL, identityErrors = "", []object{missing}
+		blocked(1)
+		identityErrors = []object{{"message": missing["message"], "extensions": object{"code": "GRAPHQL_VALIDATION_FAILED"}}}
+		blocked(1)
+	})
+	t.Run("OtherIdentityErrorsRefused", func(t *testing.T) {
+		defer func() { identityErrors = nil }()
+		denied := object{"message": "forbidden"}
+		for _, identityErrors = range [][]object{
+			{denied}, {missing, denied},
+			{{"message": missing["message"], "extensions": object{"code": "FORBIDDEN"}}},
+			{{"message": `Cannot query field "createdTime" on type "User".`}},
+		} {
+			legacyReads = 0
+			if _, err := dest.Check(t.Context(), dir, strings.NewReader(checkInput), "demo", nil); err != permission || legacyReads != 0 {
+				t.Errorf("expected refusal without fallback, got %v and %d legacy reads", err, legacyReads)
 			}
 		}
 	})
@@ -199,7 +249,7 @@ func TestKnownLossFields(t *testing.T) {
 	}
 }
 
-func loginData(query, caller, tenant, grants string) object {
+func loginData(query, caller, tenant, grants, created string) object {
 	var data object
 	switch {
 	case strings.Contains(query, "login("):
@@ -208,6 +258,8 @@ func loginData(query, caller, tenant, grants string) object {
 		raw, _ := json.Marshal(object{"sub": caller, "email": caller, "tenant": tenant, "typ": "access", "authorities": strings.Split(grants, ",")})
 		data = object{"selectTenant": object{"accessToken": "demo." + base64.RawURLEncoding.EncodeToString(raw) + ".demo", "expiresAt": "2099-01-01T00:00:00Z"}}
 	case query == identity:
+		data = object{"tenant": object{"token": tenant, "createdTime": created}, "me": object{"email": caller, "scope": []object{}}}
+	case query == legacyIdentity:
 		data = object{"tenant": object{"token": tenant}, "me": object{"email": caller, "scope": []object{}}}
 	}
 	return data
