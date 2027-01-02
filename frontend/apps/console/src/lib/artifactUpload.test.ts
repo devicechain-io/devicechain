@@ -20,6 +20,7 @@ import {
   parseByteCount,
   sha256Digest,
   uploadArtifactContent,
+  uploadSbom,
 } from './artifactUpload';
 
 class FakeXhr {
@@ -64,6 +65,40 @@ afterEach(() => vi.unstubAllGlobals());
 
 const file = new File(['abc'], 'a.bin', { type: 'application/octet-stream' });
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe('parts and advisories', () => {
+  it('pins even the first revision and accepts the two empty success responses', async () => {
+    for (const revision of ['', 'previous']) {
+      const request = uploadSbom(file, {}, { token: 'build', revision });
+      await tick();
+      const xhr = FakeXhr.last;
+      expect(xhr.url).toBe(`/api/update-management/updates/artifacts/build/sbom?expectedRevision=${revision}`);
+      expect(xhr.headers['Content-Type']).toBe('application/json');
+      expect(xhr.body).toBe(file);
+      xhr.status = 201;
+      xhr.onload!();
+      await expect(request).resolves.toBeUndefined();
+    }
+    const feed = uploadSbom(file, {});
+    await tick();
+    expect(FakeXhr.last.url).toMatch(/^\/api\/update-management\/updates\/advisories\/[\w-]+$/);
+    FakeXhr.last.status = 204;
+    FakeXhr.last.onload!();
+    await expect(feed).resolves.toBeUndefined();
+  });
+
+  it('aborts an in-flight upload and never sends one cancelled during authentication', async () => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const request = uploadSbom(file, options, { token: 'build', revision: '' });
+    await tick();
+    const xhr = FakeXhr.last;
+    controller.abort();
+    await expect(request).rejects.toMatchObject({ status: 0 });
+    await expect(uploadSbom(file, options)).rejects.toMatchObject({ status: 0 });
+    expect(FakeXhr.last).toBe(xhr);
+  });
+});
 
 describe('uploadArtifactContent', () => {
   it('PUTs the file itself to the artifact content endpoint with the bearer token', async () => {

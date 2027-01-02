@@ -39,6 +39,8 @@ import {
 } from '@/components/ui/data-table';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { isScoped } from '@devicechain/client';
+import { useAuth } from '@/auth/AuthProvider';
 import { errMessage, useReload } from '@/routes/common';
 import { formatTime, parseJsonObject } from '@/lib/utils';
 import { artifactKindLabel } from '@/lib/enumLabel';
@@ -54,6 +56,7 @@ import { Fact } from '@/routes/command-batches/Fact';
 import { ArtifactStateBadge, DigestChip, SignerStateBadge, TrustBadge } from './badges';
 import { AddSignatureForm } from './AddSignatureForm';
 import { UploadPanel, useArtifactUpload } from './useArtifactUpload';
+import { SbomPanel } from './SbomPanel';
 import '@/i18n/lazy/updates';
 
 // Where the signing runbook lives. Linked, not restated: the commands are tooling-specific
@@ -93,7 +96,8 @@ function ArtifactDetail({
   onChanged: () => void;
 }) {
   const { t } = useTranslation('updates');
-  const { canWrite } = useUpdateAccess();
+  const { canRead, canWrite } = useUpdateAccess();
+  const { claims } = useAuth();
   const confirm = useConfirm();
   const [retiring, setRetiring] = useState(false);
   const [retireError, setRetireError] = useState<string | null>(null);
@@ -143,6 +147,7 @@ function ArtifactDetail({
         {artifact.trustStatus === 'UNVERIFIED' && <UnverifiedNotice />}
         <DetailsPanel artifact={artifact} />
         {artifact.state === 'UPLOADING' && canWrite && <UploadContentPanel artifact={artifact} onUploaded={onChanged} />}
+        {canRead && !isScoped(claims) && <SbomPanel artifact={artifact} />}
         <SignaturesPanel
           artifact={artifact}
           refreshError={refreshError}

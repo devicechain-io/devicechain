@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Artifact content upload: the one operation of the update-management area that does not
+// Artifact content upload: like parts lists and advisories, this operation does not
 // travel over GraphQL. The bytes go to a streaming endpoint that authenticates before it
 // reads the body and then verifies the size and SHA-256 against what was declared.
 //
@@ -10,6 +10,7 @@
 // "working" and "hung". Authentication is the console's own — the same access token every
 // GraphQL call and the branding-logo upload attach (resolveAuthToken).
 import { resolveAuthToken } from '@devicechain/client';
+import { newUuid } from './uuid';
 
 /** What the content endpoint answers on success: the artifact is now AVAILABLE. */
 export interface ArtifactUploadResult {
@@ -29,9 +30,11 @@ export class ArtifactUploadError extends Error {
   }
 }
 
+const updates = '/api/update-management/updates';
+
 /** The content endpoint for an artifact, relative to the console's origin. */
 export function artifactContentUrl(token: string): string {
-  return `/api/update-management/updates/artifacts/${encodeURIComponent(token)}/content`;
+  return `${updates}/artifacts/${encodeURIComponent(token)}/content`;
 }
 
 /**
@@ -89,24 +92,59 @@ export interface UploadOptions {
 export async function uploadArtifactContent(
   token: string,
   file: File,
-  { onProgress, signal }: UploadOptions = {},
+  options: UploadOptions = {},
 ): Promise<ArtifactUploadResult> {
+  return putFile(artifactContentUrl(token), file, options, (xhr) => JSON.parse(xhr.responseText) as ArtifactUploadResult);
+}
+
+export function uploadSbom(file: File, options: UploadOptions, parts?: { token: string; revision: string }) {
+  const path = parts
+    ? `artifacts/${encodeURIComponent(parts.token)}/sbom?expectedRevision=${encodeURIComponent(parts.revision)}`
+    : `advisories/${newUuid()}`;
+  return putFile(`${updates}/${path}`, file, options, (xhr) => {
+    if (xhr.status !== (parts ? 201 : 204)) throw new ArtifactUploadError('', xhr.status);
+  }, 'application/json');
+}
+
+export async function downloadParts(revision: string, signal?: AbortSignal) {
+  const bearer = await resolveAuthToken();
+  if (!bearer) throw new ArtifactUploadError('Not signed in.', 401);
+  const response = await fetch(`${updates}/sboms/${encodeURIComponent(revision)}`, {
+    headers: { Authorization: `Bearer ${bearer}` }, redirect: 'error', cache: 'no-store', signal,
+  });
+  if (response.status !== 200 || !response.headers.get('Content-Type')?.startsWith('application/json')) {
+    throw new ArtifactUploadError('', response.status);
+  }
+  const blob = await response.blob();
+  if (signal?.aborted) return;
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `sbom-${revision}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
+async function putFile<T>(
+  url: string, file: File, { onProgress, signal }: UploadOptions, read: (xhr: XMLHttpRequest) => T,
+  contentType = file.type || 'application/octet-stream',
+): Promise<T> {
   const bearer = await resolveAuthToken();
   // Fail closed: an unauthenticated PUT would only be refused after a wasted request, and
   // the refusal ("missing bearer token") says nothing the console can act on.
   if (!bearer) throw new ArtifactUploadError('Not signed in.', 401);
-  return new Promise<ArtifactUploadResult>((resolve, reject) => {
+  if (signal?.aborted) throw new ArtifactUploadError('The upload was cancelled.', 0);
+  return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('PUT', artifactContentUrl(token));
+    xhr.open('PUT', url);
     xhr.setRequestHeader('Authorization', `Bearer ${bearer}`);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('Content-Type', contentType);
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+      if (e.lengthComputable && e.total > 0) onProgress?.(e.loaded, e.total);
     };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          resolve(JSON.parse(xhr.responseText) as ArtifactUploadResult);
+          resolve(read(xhr));
         } catch {
           // A 2xx we cannot read is NOT a success to report: the verification result is
           // the point of the call.

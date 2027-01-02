@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/update-management/graphql.ts#ArtifactFindings": {
+		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
+		Symbol: "getArtifactFindings",
+		Why:    "The Console hides the Preview panel when an older pod refuses artifactFindings. Artifact detail uses a separate document.",
+	},
 	"frontend/apps/console/src/gql/board-reports/graphql.ts#BoardReports": {
 		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
 		Symbol: "UNSERVED_CSV",

@@ -10,7 +10,10 @@
 // a form that cannot tell WHICH signer was meant must not send anything at all.
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { GraphQLRequestError } from '@devicechain/client';
+import i18n from 'i18next';
+import * as uploads from '@/lib/artifactUpload';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -150,6 +153,13 @@ beforeEach(() => {
 
   gqlMock.mockImplementation((_svc: string, document: unknown, variables: Record<string, unknown>) => {
     const doc = String(document);
+    if (doc.includes('artifactFindings')) {
+      if (!findings) {
+        const message = 'Cannot query field "artifactFindings" on type "Query".';
+        throw new GraphQLRequestError(message, 200, [{ message }]);
+      }
+      return Promise.resolve({ artifactFindings: findings(variables) });
+    }
     if (doc.includes('mutation RetireArtifact')) {
       world.retired.push(variables);
       if (world.retireError) return Promise.reject(world.retireError);
@@ -177,7 +187,7 @@ beforeEach(() => {
     }
     if (doc.includes('query UpdateManagementInfo')) {
       return world.info
-        ? Promise.resolve({ updateManagementInfo: world.info })
+        ? Promise.resolve({ updateManagementInfo: { objectStoreConfigured: storage, ...world.info } })
         : Promise.reject(new Error('info down'));
     }
     if (doc.includes('query Artifact(')) {
@@ -200,6 +210,137 @@ function renderPage() {
     </ConfirmProvider>,
   );
 }
+
+let findings: ((variables: Record<string, unknown>) => unknown) | undefined;
+let storage = true;
+const complete = {
+  status: 'COMPLETE', snapshot: 'parts:1', revision: 'parts', components: 1, unidentified: 0,
+  history: ['parts'], moreHistory: false, exact: 0, possible: 0, items: [], lastRejection: '', source: 'fixture',
+};
+const label = (key: string) => i18n.t(`updates:sbom${key}`);
+
+describe('Parts list Preview', () => {
+  afterEach(() => {
+    findings = undefined;
+    storage = true;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps artifact detail usable on an older server', async () => {
+    renderPage();
+    expect(await screen.findByText(`${artifact().name} ${artifact().version}`)).toBeTruthy();
+    await waitFor(() => expect(gqlMock.mock.calls.some(([, doc]) => String(doc).includes('artifactFindings'))).toBe(true));
+    expect(screen.queryByText(label('Title'))).toBeNull();
+  });
+
+  it('hides the panel on a Preview refusal', async () => {
+    findings = () => {
+      throw new GraphQLRequestError('disabled', 200, [{ message: 'disabled', extensions: { code: 'SBOM_DISABLED' } }]);
+    };
+    renderPage();
+    await waitFor(() => expect(gqlMock.mock.calls.some(([, doc]) => String(doc).includes('artifactFindings'))).toBe(true));
+    expect(screen.queryByText(label('Title'))).toBeNull();
+  });
+
+  it.each(['MISSING_PARTS', 'MISSING_FEED', 'PENDING', 'STALE'])('%s never reports a clean build', async (status) => {
+    findings = () => ({ ...complete, status });
+    renderPage();
+    expect(await screen.findByText(label('_' + status))).toBeTruthy();
+    expect(screen.queryByText(label('Empty'))).toBeNull();
+  });
+
+  it('withholds the empty result when a component is unidentified', async () => {
+    findings = () => ({ ...complete, unidentified: 1 });
+    renderPage();
+    await screen.findByText(/Unidentified 1/);
+    expect(screen.queryByText(label('Empty'))).toBeNull();
+  });
+
+  it('shows both packages for a possible match and treats advisory text as text', async () => {
+    findings = () => ({ ...complete, possible: 1, items: [{
+      match: 'POSSIBLE', advisory: '<img>', package: 'pkg:generic/sample@1?arch=a',
+      affected: 'pkg:generic/sample@1', severity: 'medium', fix: 'javascript:example',
+    }] });
+    renderPage();
+    await screen.findByText('possible match, check the package details');
+    expect(screen.getByText('<img>')).toBeTruthy();
+    expect(screen.getByText('javascript:example').closest('a')).toBeNull();
+    expect(screen.queryByText(label('Empty'))).toBeNull();
+  });
+
+  it('pins page two and restarts on page one when inputs change', async () => {
+    const read = vi.fn().mockReturnValueOnce({ ...complete, moreHistory: true })
+      .mockImplementationOnce(() => {
+        throw new GraphQLRequestError('changed', 200, [{ message: 'changed', extensions: { code: 'SBOM_INPUT_CHANGED' } }]);
+      }).mockReturnValue(complete);
+    findings = read;
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+    await screen.findByText(label('Restart'));
+    await screen.findByText(label('Empty'));
+    expect(read.mock.calls.map(([v]) => [v.page, v.snapshot])).toEqual([[1, undefined], [2, 'parts:1'], [1, undefined]]);
+  });
+
+  it('backs off pending reads and stops on close', async () => {
+    vi.useFakeTimers();
+    const read = vi.fn(() => ({ ...complete, status: 'PENDING' }));
+    findings = read;
+    renderPage();
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    await advance(1000);
+    await advance(1000);
+    expect(read).toHaveBeenCalledTimes(2);
+    await advance(1000);
+    cleanup();
+    await advance(30000);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, false])('rechecks both inputs after each upload (parts first = %s)', async (first) => {
+    authorities.value.push('artifact:write', 'artifact:trust');
+    let parts = false;
+    let feed = false;
+    findings = () => ({
+      ...complete, revision: parts ? 'parts' : '', history: parts ? ['parts'] : [],
+      status: !parts ? 'MISSING_PARTS' : !feed ? 'MISSING_FEED' : 'COMPLETE',
+    });
+    const send = vi.spyOn(uploads, 'uploadSbom').mockImplementation(async (_file, _options, target) => {
+      if (target) parts = true;
+      else feed = true;
+    });
+    renderPage();
+    for (const pickParts of [first, !first]) {
+      const button = await screen.findByText(label(pickParts ? 'Attach' : 'Import'));
+      const input = button.closest('button')!.previousElementSibling!;
+      fireEvent.change(input, { target: { files: [new File(['{}'], 'example.json')] } });
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(pickParts === first ? 1 : 2));
+      expect(send.mock.calls[send.mock.calls.length - 1][2]?.revision).toBe(pickParts ? '' : undefined);
+      await screen.findByText(label(parts && feed ? 'Empty' : parts ? '_MISSING_FEED' : '_MISSING_PARTS'));
+    }
+    await screen.findByText(label('Replace'));
+  });
+
+  it('gives a reader downloads without either upload', async () => {
+    findings = () => complete;
+    renderPage();
+    await screen.findByRole('button', { name: 'Download parts' });
+    expect(screen.queryByText(label('Replace'))).toBeNull();
+    expect(screen.queryByText(label('Import'))).toBeNull();
+  });
+
+  it('allows tenant advisories without an object store', async () => {
+    storage = false;
+    authorities.value.push('artifact:write', 'artifact:trust');
+    findings = () => complete;
+    renderPage();
+    await screen.findByText(label('NoStore'));
+    expect(screen.queryByText(label('Replace'))).toBeNull();
+    expect(screen.queryByText('Download parts')).toBeNull();
+    expect(screen.getByText(label('Import'))).toBeTruthy();
+  });
+});
 
 describe('ArtifactDetailPage states', () => {
   it('shows a loading state first', () => {

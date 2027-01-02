@@ -14,13 +14,15 @@
 //
 // Artifact content travels on a separate streaming endpoint
 // (PUT /updates/artifacts/{token}/content), not over GraphQL.
-import { gql } from '@devicechain/client';
+import { errorCode, gql, isForbiddenError } from '@devicechain/client';
+import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 import { gqlWithSchedule } from './rollout-schedule-support';
 import { graphql } from '@/gql/update-management';
 import type {
   UpdateManagementInfoQuery,
   ArtifactsQuery,
   ArtifactQuery,
+  ArtifactFindingsQuery,
   ArtifactSignersQuery,
   ArtifactSignerQuery,
   UpdateAssignmentsQuery,
@@ -50,6 +52,7 @@ import type {
 export type UpdateManagementInfo = UpdateManagementInfoQuery['updateManagementInfo'];
 // The detail read also selects the artifact's signatures; the list and the mutations do not.
 export type ArtifactDetail = NonNullable<ArtifactQuery['artifact']>;
+export type Findings = NonNullable<ArtifactFindingsQuery['artifactFindings']>;
 export type Artifact = Omit<ArtifactDetail, 'signatures'>;
 export type ArtifactSearchResults = ArtifactsQuery['artifacts'];
 export type ArtifactSigner = NonNullable<ArtifactSignerQuery['artifactSigner']>;
@@ -136,6 +139,27 @@ const ARTIFACTS = graphql(`
         pageEnd
         totalRecords
       }
+    }
+  }
+`);
+
+// An older pod rejects the whole document containing this Preview field.
+const ARTIFACT_FINDINGS = graphql(`
+  query ArtifactFindings($token: String!, $page: Int!, $snapshot: String) {
+    artifactFindings(token: $token, page: $page, snapshot: $snapshot) {
+      status
+      snapshot
+      revision
+      history
+      moreHistory
+      components
+      unidentified
+      source
+      feedTime
+      lastRejection
+      exact
+      possible
+      items { advisory package affected severity fix match }
     }
   }
 `);
@@ -827,6 +851,19 @@ export async function getUpdateManagementInfo(): Promise<UpdateManagementInfo> {
 export async function listArtifacts(criteria: ArtifactSearchCriteria): Promise<ArtifactSearchResults> {
   const data = await gql('update-management', ARTIFACTS, { criteria });
   return data.artifacts;
+}
+
+export async function getArtifactFindings(token: string, page: number, snapshot?: string) {
+  try {
+    const data = await gql('update-management', ARTIFACT_FINDINGS, { token, page, snapshot });
+    return data.artifactFindings ?? null;
+  } catch (err) {
+    const code = errorCode(err);
+    if (code === 'SBOM_INPUT_CHANGED') return 'changed' as const;
+    if (code === 'SBOM_DISABLED' || isForbiddenError(err) ||
+        refusedAsUnserved(err, [unservedField('Query', 'artifactFindings')])) return null;
+    throw err;
+  }
 }
 
 export async function getArtifact(token: string): Promise<ArtifactDetail | null> {
