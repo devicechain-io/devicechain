@@ -326,3 +326,37 @@ func validateClientScopesFor(scopes []string, actuation bool) error {
 	}
 	return nil
 }
+
+// EnsureConsoleAssistantClient provisions the in-process client on first use.
+// No redirect is registered and even the service discards the cleartext secret.
+// A registration from before the reservation must never be adopted as a browser client.
+func EnsureConsoleAssistantClient(ctx context.Context, store *iam.Store) error {
+	const id = auth.ConsoleAssistantClientID
+	c, err := store.OAuthClientByClientId(ctx, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		_, hash, err := generateClientSecret()
+		if err != nil {
+			return err
+		}
+		c = &iam.OAuthClient{
+			ClientId: id, Enabled: true, SecretHash: hash, Scopes: []string{auth.ScopeActAlarms},
+		}
+		if err := store.CreateOAuthClient(ctx, c); err != nil {
+			if !rdb.IsUniqueViolation(err) {
+				return err
+			}
+			// A concurrent first use on another replica won the insert.
+			c, err = store.OAuthClientByClientId(ctx, id)
+			if err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
+		return err
+	}
+	if !c.Enabled || !c.IsConfidential() || len(c.RedirectURIs) != 0 ||
+		len(c.Scopes) != 1 || c.Scopes[0] != auth.ScopeActAlarms {
+		return auth.ErrForbidden
+	}
+	return nil
+}

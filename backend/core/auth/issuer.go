@@ -143,6 +143,11 @@ type tokenSpec struct {
 	ttl     time.Duration
 }
 
+// WithMaxTTL caps this mint without extending a shorter token lifetime.
+func WithMaxTTL(limit time.Duration) MintOption {
+	return func(s *tokenSpec) { s.ttl = min(s.ttl, limit) }
+}
+
 // IssueAccess mints a short-lived tenant-scoped access token (the data-plane
 // tier). roles are the subject's assigned role names (display/audit); authorities
 // are their expanded effective capabilities (what resolvers gate on).

@@ -274,6 +274,23 @@ func TestTheScopedMintsCarryTheScopeAndTheShorterLifetime(t *testing.T) {
 	}
 }
 
+func TestMaxTTLNeverExtendsAccessLifetime(t *testing.T) {
+	key := mustKey(t)
+	const configured = 30 * time.Second
+	iss := NewIssuer(key, "test", configured, time.Hour)
+	token, err := iss.IssueOAuthAccess("acme", "a@acme.example", nil, nil, ScopeActAlarms, nil, false, "client", "j", WithMaxTTL(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewValidator(&key.PublicKey).Validate(token.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ExpiresAt.Sub(c.IssuedAt.Time); got != configured {
+		t.Fatalf("access lifetime = %v, want %v", got, configured)
+	}
+}
+
 // The scoped lifetime never exceeds the issuer's access lifetime: an operator who
 // shortened access tokens below the scoped default gets that for scoped ones too.
 func TestTheScopedLifetimeNeverExceedsTheAccessLifetime(t *testing.T) {
