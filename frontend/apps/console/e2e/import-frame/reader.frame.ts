@@ -106,6 +106,60 @@ test('the building editor downloads nothing of the reader', async ({ page, baseU
   expect(paths.filter((path) => PARTS.test(path))).toEqual([]);
 });
 
+test('rooms of a real file are looked at, added, saved, and there again when the building is opened anew; the file never leaves', async ({ page, baseURL }) => {
+  const manual = { key: 'porch', name: 'Porch', kind: 'ROOM', polygon: [[0, -3], [6, -3], [6, 0], [0, 0]] };
+  let stored = { document: JSON.stringify({
+    schemaVersion: 1, frame: { id: '7', token: 'site', revision: 2, latitude: 48.1, longitude: 11.5, elevationMeters: 520, yawDegrees: 0 },
+    floors: [{ key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3, backdrop: { pictureToken: 'pic', widthPx: 1600, heightPx: 1000, origin: [100, 700], metresPerPixel: 0.0125, turnDegrees: 0 }, rooms: [manual] }],
+  }), stamp: 0 };
+  const building = () => ({ token: 'north-harbor', name: 'North harbor', updatedAt: `2026-12-30T10:00:0${stored.stamp}Z`, publishedVersion: null, placementEpoch: '1' });
+  const answers: Record<string, (variables: { document: string }) => object> = {
+    BuildingByToken: () => ({ buildingsByToken: [building()] }),
+    BuildingDraft: () => ({ buildingDraft: { document: stored.document, updatedAt: building().updatedAt, severalFloors: false, equipmentWrites: false } }),
+    SaveBuildingDraft: ({ document }) => { stored = { document, stamp: stored.stamp + 1 }; return { saveBuildingDraft: building() }; },
+  };
+  await prepareReview(page, '/buildings', 'populated', 'en', 'light', baseURL!);
+  await page.route('**/api/**/graphql', (route) => {
+    const { query, variables } = route.request().postDataJSON();
+    const answer = answers[/(?:query|mutation)\s+(\w+)/.exec(query)?.[1] ?? ''];
+    return answer ? route.fulfill({ json: { data: answer(variables) } }) : route.fallback();
+  });
+  await page.route('**/buildings/*/pictures/*', (route) => route.fulfill({ status: 404 }));
+  await page.route(/^blob:/, (route) => route.continue()); // WebKit asks here for the reader's worker too, which the review's own rule refuses
+  const sent: string[] = [];
+  page.on('request', (request) => { if (request.method() !== 'GET') sent.push(`${request.method()} ${request.postDataBuffer()?.toString('latin1') ?? ''}`); });
+
+  const before = stored.document;
+  await page.goto('/buildings/north-harbor/edit');
+  await page.getByRole('tab', { name: 'Picture and scale' }).click();
+  await page.locator('input[accept=".ifc"]').setInputFiles(path.resolve(import.meta.dirname, 'samples/mm-rotated.ifc'));
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  // The site is turned by 30 degrees in the file, and straight on the plan: Hall is 6 m wide from (10, 5).
+  for (const [name, right, ahead] of [['1, In the file', 10, 5], ['1, On the plan', 0, 0], ['2, In the file', 15.196, 8], ['2, On the plan', 6, 0]]) {
+    await page.getByRole('spinbutton', { name: `Landmark ${name}, metres to the right` }).fill(String(right));
+    await page.getByRole('spinbutton', { name: `Landmark ${name}, metres ahead` }).fill(String(ahead));
+  }
+  await expect(page.getByRole('list', { name: '2 rooms come in' }).getByRole('listitem')).toHaveText(['Hall', 'Ell']);
+  expect(stored.document).toBe(before);
+  await page.getByRole('button', { name: 'Add 2 rooms to the draft' }).click();
+  await expect(page.getByRole('button', { name: /^Hall/ })).toBeVisible();
+  expect(stored.document).toBe(before);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText(/^The draft is saved/)).toBeVisible();
+
+  const { rooms } = JSON.parse(stored.document).floors[0];
+  expect(rooms[0]).toEqual(manual);
+  expect(rooms.slice(1).map((room: { name: string }) => room.name)).toEqual(['Hall', 'Ell']);
+  expect(rooms[1].key).toMatch(/^ifc-[0-9a-f]{32}-[0-9a-f]{32}$/);
+  rooms[1].polygon.flat().forEach((metres: number, i: number) => expect(metres).toBeCloseTo([0, 0, 6, 0, 6, 4, 0, 4][i], 2));
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.filter((what) => !what.startsWith('POST {') || /ISO-10303|IFCSPACE/.test(what))).toEqual([]);
+
+  await page.reload();
+  await page.getByRole('tab', { name: 'Rooms' }).click();
+  for (const name of [/^Porch/, /^Hall/, /^Ell/]) await expect(page.getByRole('button', { name })).toBeVisible();
+});
+
 test('neither the frame nor its worker has the console\'s origin, cookies or storage', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'session', value: 'signed-in', url: baseURL! }]);
   await page.addInitScript(() => { if (location.origin !== 'null') localStorage.setItem('token', 'secret'); });

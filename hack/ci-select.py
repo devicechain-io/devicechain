@@ -337,6 +337,7 @@ READERS = [
     ], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59, model/control_claims_paths_test.go"),
     ("backend/services/command-delivery", "verify", ["backend/services/device-management/graphql/schema.graphql"], [], "verify/proposal_target_test.go:143"),
     ("backend/services/device-management", "automationreview", ["backend/services/user-management/graphql/schema.graphql"], [], "automationreview/standing_sdl_test.go:19"),
+    ("backend/services/device-management", "alarmowners", ["backend/services/user-management/graphql/schema.graphql"], [], "alarmowners/client_test.go: the served user-management SDL"),
     ("backend/services/device-management", "config", ["deploy/helm/devicechain/values.yaml"], [], "config/chart_floor_test.go:25"),
     ("backend/services/device-management", "model", [
         "backend/testdata/authored-rules/**",

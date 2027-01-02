@@ -498,6 +498,17 @@ const (
 	// tenant resource.
 	AIInfer Authority = "ai:infer"
 
+	// AIAssistant lets a person ask the Console assistant a question (ai-inference, Preview).
+	// It opens no tenant data: every read the assistant makes runs under the person's own
+	// token and needs that read's own authority. The resolver also refuses service tokens,
+	// agents and superusers acting in a tenant. No seeded role names it; "*" satisfies it.
+	AIAssistant Authority = "ai:assistant"
+
+	// AIAssistantPolicy lets a tenant administrator turn the assistant on or off for the
+	// tenant. Separate from asking, because turning it on lets question text leave for the
+	// model provider.
+	AIAssistantPolicy Authority = "ai:assistant-policy"
+
 	// AgentAdmin gates a tenant's AGENT POLICY: the published document that decides whether AI
 	// agents may act in the tenant at all, which clients may, what needs a person's approval, and
 	// the tenant kill switch (setAgentActuation). Tenant-tier: a tenant governs its own agents.
@@ -643,6 +654,9 @@ var vocabulary = map[Authority]Tiers{
 	// within a tenant, and the inference service holds no ambient authority over
 	// tenant data with it (ADR-047 confused-deputy red line).
 	AIInfer: tenant,
+	// The Console assistant: a person's own questions, and the tenant's own switch.
+	AIAssistant:       tenant,
+	AIAssistantPolicy: tenant,
 	// The agent policy is a tenant's own governance of its own agents.
 	AgentAdmin: tenant,
 	// The intent layer's; the reasons are on the constants.
