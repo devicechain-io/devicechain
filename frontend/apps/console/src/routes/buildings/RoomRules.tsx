@@ -3,10 +3,11 @@
 
 // Which rooms of the live plan alarm rules can use, and the way to change that. A rule names the
 // geofence the building keeps for the room, so what is offered is the room as published, not as drawn.
-import { useId, useRef, useState } from 'react';
+import { lazy, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { isStaleWrite } from '@devicechain/client';
+import { RouteSuspense } from '@/components/RouteSuspense';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
@@ -28,6 +29,8 @@ import '@/i18n/lazy/buildings';
 import '@/i18n/lazy/zones';
 import type { Floor, PlanDocument } from './plan-document';
 import { mm } from './transform';
+
+const RoomAlarmDraft = lazy(() => import('./RoomAlarmDraft'));
 
 /** The space of a room: its corners, from its floor to its ceiling. */
 export const prismOf = (frame: string, { z, height }: RuleFloor, { polygon }: RuleRoom): ZoneDraft => ({
@@ -67,6 +70,8 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
   onDone: (said: string) => void;
 }) {
   const { t } = useTranslation('buildings');
+  const opener = useRef<HTMLButtonElement>(null);
+  const [draft, start] = useState<RoomFence | null>(null);
   const [asked, ask] = useState<{ room: string; stop: boolean; at: number } | null>(null);
   const list = useRef<HTMLUListElement>(null);
   /** The room given up is not in the draft: its row is about to go. */
@@ -104,6 +109,11 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
               {!drawn.has(room.key) && <span className="text-muted-foreground">{t('ruleGone')}</span>}
             </span>
             <span className="flex flex-wrap items-center gap-2">
+              {fence && takesRooms && (
+                <Button size="sm" variant="outline" disabled={!mayUse || !rooms.current}
+                  aria-label={t('ruleNewFor', { name })} onClick={(event) => { opener.current = event.currentTarget; start(fence); }}
+                >{t('ruleNew')}</Button>
+              )}
               {fence && <CopyToken value={fence.fenceToken} />}
               {fence && <Link className="text-primary underline" aria-label={t('ruleFenceOf', { name })} to={`/geofences/${encodeURIComponent(fence.fenceToken)}`}>{t('ruleFence')}</Link>}
               <Button
@@ -115,6 +125,13 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
           </li>
         ))}
       </ul>
+      {draft && mayUse && takesRooms && data.fences.some((of) => of.fenceToken === draft.fenceToken) && (
+        <RouteSuspense>
+          <RoomAlarmDraft fence={draft} close={() => start(null)}
+            onClosed={(event) => { event.preventDefault(); opener.current?.focus(); }}
+          />
+        </RouteSuspense>
+      )}
       {row && (
         <RuleDialog
           {...row} fresh={rooms.current !== undefined} trouble={rooms.error} building={building} version={data.version} session={session} frame={plan.frame}
