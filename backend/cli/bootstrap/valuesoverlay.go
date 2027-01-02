@@ -217,6 +217,9 @@ var tunableValues = []string{
 	"functionalAreas.*.config",
 	// Pod-local settings whose types and bounds are validated by the chart's schema.
 	"functionalAreas.device-management.evidenceSpoolMiB",
+	// Preview: switch on only after every event-management pod runs a release with Parquet export.
+	parquetExportValue,
+	"functionalAreas.event-management.parquetExport.hosts",
 	"functionalAreas.dashboard-management.shareLinks.tenants",
 	// A new epoch ends every link issued under the previous one: the step after a restore.
 	"functionalAreas.dashboard-management.shareLinks.epoch",

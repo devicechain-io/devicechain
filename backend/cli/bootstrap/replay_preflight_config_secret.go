@@ -129,11 +129,27 @@ func replayConfigSecret(ctx context.Context, kube kubernetes.Interface, instance
 		Detail: fmt.Sprintf("Secret %s/%s still carries infrastructure.messaging.failedEventReplay, which a restarting pod of an older release refuses. Activation stages %s, the same documents without that key, and points the pods at it with instance.configMountSecret; the canonical Secret is not changed", ns, instanceConfigSecretName(instance), check.MountSecret)}, nil, nil
 }
 
-// areasUsingRootKey are the areas the chart mounts the instance entry (the root key in it) for,
-// devicechain.areasUsingRootKey; every other area gets only instance-runtime.
+// areasUsingRootKey lists the areas the chart always gives the root key.
 // TestAreasUsingRootKeyMatchesTheChart holds the two lists together.
 var areasUsingRootKey = []string{"user-management", "notification-management", "outbound-connectors", "ai-inference",
 	"update-management", "device-management", "event-sources", "dashboard-management"}
+
+// usesRootKey mirrors $mountRootKey in deployment.yaml. Judge each live Pod's own
+// export setting because admission can change it after the template was checked.
+func usesRootKey(area string, spec corev1.PodSpec) bool {
+	if slices.Contains(areasUsingRootKey, area) {
+		return true
+	}
+	if area != "event-management" {
+		return false
+	}
+	for _, entry := range slices.Backward(areaContainer(spec.Containers, area).Env) {
+		if entry.Name == "DC_PARQUET_EXPORT" {
+			return entry.Value == "true" && entry.ValueFrom == nil
+		}
+	}
+	return false
+}
 
 // livePodsProjection judges every Pod of the Deployment that may still run as its template is
 // judged, and returns why one does not read want's projection ("" when all do). A Pod is the
@@ -310,7 +326,7 @@ func instanceConfigProjection(area, canonical string, spec corev1.PodSpec) (stri
 	if vol == nil {
 		return "", "mounts no instance config Secret as its instance-config volume"
 	}
-	if !slices.Contains(areasUsingRootKey, area) {
+	if !usesRootKey(area, spec) {
 		if exposure := rootKeyExposure(spec, canonical); exposure != "" {
 			return "", fmt.Sprintf("%s, though %s does not use the root key and the chart projects only %s", exposure, area, instanceRuntimeConfigKey)
 		}

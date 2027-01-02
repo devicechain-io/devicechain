@@ -463,6 +463,58 @@ func (c *replayRunCase) editPodSpecs(t *testing.T, areas []string, podOnly bool,
 	}
 }
 
+func TestReplayParquetRootKey(t *testing.T) {
+	const area = "event-management"
+	enabled := corev1.EnvVar{Name: "DC_PARQUET_EXPORT", Value: "true"}
+	for _, tc := range []struct {
+		name string
+		area string
+		env  []corev1.EnvVar
+		pass bool
+	}{
+		{"enabled", area, []corev1.EnvVar{enabled}, true},
+		{"missing", area, nil, false},
+		{"other area", "device-state", []corev1.EnvVar{enabled}, false},
+		{"disabled", area, []corev1.EnvVar{{Name: enabled.Name, Value: "false"}}, false},
+		{"wrong case", area, []corev1.EnvVar{{Name: enabled.Name, Value: "TRUE"}}, false},
+		{"overridden", area, []corev1.EnvVar{enabled, {Name: enabled.Name, Value: "false"}}, false},
+	} {
+		for _, target := range []string{"Deployment", "Pod"} {
+			t.Run(target+"/"+tc.name, func(t *testing.T) {
+				objects := replayRunWorkload(tc.area, replayRunDigest)
+				d := objects[0].(*appsv1.Deployment)
+				pod := objects[2].(*corev1.Pod)
+				spec := &d.Spec.Template.Spec
+				if target == "Pod" {
+					// Admission can change the Pod. A valid template cannot authorize its key.
+					if tc.area == area && !tc.pass {
+						spec.Volumes[0].Secret.Items[0].Key = "instance"
+						spec.Containers[0].Env = []corev1.EnvVar{enabled}
+					}
+					spec = &pod.Spec
+				}
+				spec.Volumes[0].Secret.Items[0].Key = "instance"
+				spec.Containers[0].Env = tc.env
+				config, root := replayRunConfigSecrets()
+				_, blocker, err := replayConfigSecret(t.Context(), fakeTypedWith(d, pod, config, root), replayRunInstance, []string{tc.area})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.pass {
+					if blocker != nil {
+						t.Fatalf("export blocked: %+v", blocker)
+					}
+					return
+				}
+				if blocker == nil || blocker.Reason != ReplayConfigSecretInvalid || !strings.Contains(blocker.Detail, "does not use the root key") ||
+					strings.Contains(blocker.Detail, "has Pod "+pod.Name) != (target == "Pod") {
+					t.Fatalf("want root key refusal for %s, got %+v", target, blocker)
+				}
+			})
+		}
+	}
+}
+
 // The Secret's name is not the whole projection. A pod reads <instanceConfigDir>/instance, so a
 // template that maps another entry of the judged Secret there, mounts the volume elsewhere, or
 // mounts something else over the path, runs a document nothing here read: a blocker. The chart's
