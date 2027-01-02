@@ -8,6 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { DeviceAlarmsPanel } from '@/routes/devices/DeviceAlarmsPanel';
 import { downloadCsv } from '@/lib/csv';
+import { formatTime } from '@/lib/utils';
+import { ownerNames } from '@/lib/api/alarm-directory';
 import AlarmsPage from './AlarmsPage';
 
 const h = vi.hoisted(() => ({ gql: vi.fn(), toast: vi.fn(), authorities: ['*'] as string[] }));
@@ -52,12 +54,17 @@ beforeEach(() => {
   mode = 'normal';
   h.toast.mockClear();
   vi.mocked(downloadCsv).mockClear();
+  changes.mockReset().mockResolvedValue({ results: [change], hasMore: false });
   filtered.mockReset().mockResolvedValue(page());
   h.gql.mockReset().mockImplementation(async (_service, doc, vars) => {
     switch (/(?:query|mutation)\s+(\w+)/.exec(String(doc))?.[1]) {
       case 'AlarmMaintenanceWindows': return { alarmSuppressionWindows: page() };
       case 'AlarmMaintenanceHistory': return page();
       case 'AlarmsByOwner': return filtered(vars);
+      case 'AlarmOwnerHistory': return { alarmAssignmentHistory: await changes(vars) };
+      case 'AlarmOwnerMembers':
+        if (mode === 'directory') throw new Error('offline');
+        return { alarmOwnerMembers: [{ reference: 't:1', displayName: 'Ana' }, { reference: 't:2', displayName: 'Bea' }] };
       case 'Alarms':
         return { alarms: { results: [{ ...alarm, state }], pagination: { pageStart: 1, pageEnd: 1, totalRecords: total } } };
       case 'AlarmAssignments': {
@@ -109,7 +116,8 @@ it.each(['old', 'off'] as const)('isolates the probe when the server is %s', asy
   }
   expect(screen.queryByText(/Owner/)).toBeNull();
   expect(button('Owner · All')).toBeNull();
-  expect(h.gql.mock.calls.some(([, d]) => /query AlarmsByOwner/.test(String(d)))).toBe(false);
+  expect(h.gql.mock.calls.some(([, d]) => /query (AlarmsByOwner|AlarmOwnerHistory|AlarmOwnerMembers)/.test(String(d)))).toBe(false);
+  expect(button('Owner history')).toBeNull();
   expect(button('Take')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -256,9 +264,15 @@ it('writes the membership reference directly on an unowned alarm', async () => {
 });
 
 const filtered = vi.fn();
+const changes = vi.fn();
 const page = (results = [alarm], totalRecords = results.length) => ({
   alarms: { results, pagination: { pageStart: 1, pageEnd: results.length, totalRecords } },
 });
+const change = {
+  cycleId: 'cycle-a', revision: '2', changedAt: '2026-01-01T01:00:00Z',
+  actor: 't:2', previousOwner: 't:1', newOwner: 't:2',
+};
+const directoryReads = () => h.gql.mock.calls.filter(([, doc]) => String(doc).includes('query AlarmOwnerMembers'));
 const filter = async (name: string) => {
   await click('Owner · All');
   await click(name);
@@ -328,6 +342,59 @@ it('lets a reader filter by member through the paged picker without writing', as
   expect(writes()).toHaveLength(0);
 });
 
+it('resolves names once per reference and keeps the cursor on the original alarm across refresh', async () => {
+  h.authorities = ['alarm:read', 'member:read'];
+  changes.mockResolvedValueOnce({ results: [change], endCursor: 'older', hasMore: true })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ results: [{ ...change, revision: '1', previousOwner: null, newOwner: 't:1' }] });
+  show();
+  await click('Owner history');
+  const drawer = within(await screen.findByRole('dialog'));
+  await drawer.findByText('Owner changed from Ana to Bea.');
+  expect(drawer.getByText(`Changed by Bea · ${formatTime(change.changedAt)}`)).toBeTruthy();
+  state = 'CLEARED';
+  await act(async () => reconnect());
+  await waitFor(() => expect(reads()).toHaveLength(2));
+  expect(directoryReads().map(([area, , vars]) => [area, vars.references.sort()])).toEqual([['user-management', ['t:1', 't:2']]]);
+  await click('Load more');
+  await drawer.findByText('Couldn’t load owner history.');
+  await click('Retry');
+  await drawer.findByText('Owner changed from Nobody to Ana.');
+  expect(drawer.getAllByRole('listitem').map(x => x.textContent)).toEqual([
+    expect.stringContaining('Ana to Bea'), expect.stringContaining('Nobody to Ana'),
+  ]);
+  expect(changes.mock.calls.map(([v]) => [v.token, v.after])).toEqual([['a', null], ['a', 'older'], ['a', 'older']]);
+  expect(button('Load more')).toBeNull();
+});
+
+it('keeps a null actor and redacted owners anonymous without member:read', async () => {
+  h.authorities = ['alarm:read'];
+  changes.mockResolvedValue({ results: [{ ...change, actor: null, previousOwner: null, newOwner: null }] });
+  show();
+  await click('Owner history');
+  await screen.findByText(/Changed by Someone ·/);
+  expect(screen.getByText('Owner changed from a member to a member.')).toBeTruthy();
+  expect(directoryReads()).toHaveLength(0);
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  await click('Owner · All');
+  expect(button('Choose a member…')).toBeNull();
+  expect(button('Mine')).toBeTruthy();
+});
+
+it('keeps history on directory failure without printing membership references', async () => {
+  mode = 'directory';
+  show();
+  await click('Owner history');
+  await screen.findByText(/Changed by Someone ·/);
+  expect(directoryReads()).toHaveLength(1);
+  expect(screen.getByRole('dialog').textContent).not.toMatch(/t:[12]/);
+});
+
+it('limits history directory batches to 100 even when every reference differs', async () => {
+  await ownerNames(Array.from({ length: 150 }, (_, i) => `t:${i}`));
+  expect(directoryReads().map(([, , v]) => v.references.length)).toEqual([100, 50]);
+});
+
 it('keeps the filter available to clear when nobody matches', async () => {
   filtered.mockResolvedValue(page([]));
   show();
@@ -343,6 +410,15 @@ it('does not offer the picker after live member access is denied', async () => {
   show();
   await click('Owner · All');
   expect(button('Choose a member…')).toBeNull();
+});
+
+it('shows a null actor even with member access and looks up only non-null references', async () => {
+  changes.mockResolvedValue({ results: [{ ...change, actor: null, previousOwner: null }] });
+  show();
+  await click('Owner history');
+  await screen.findByText(/Changed by Someone ·/);
+  expect(directoryReads().map(([, , v]) => v.references)).toEqual([['t:2']]);
+  expect(screen.getByText('Owner changed from a member to Bea.')).toBeTruthy();
 });
 
 it('retries the selected filter after a later refresh fails, with no stale rows', async () => {
