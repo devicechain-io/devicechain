@@ -25,9 +25,7 @@ const keepOpen = 10 * time.Second
 // errNotRead marks the points of a round that were given up without asking for them.
 var errNotRead = errors.New("not read: the connection or this unit failed earlier in the round")
 
-// NewModbus returns the Modbus TCP driver. Every source it runs shares one request rate.
-func NewModbus() Driver {
-	limit := rate.NewLimiter(maxRequestsPerSecond, 1)
+func newModbus(limit *rate.Limiter) Driver {
 	return func(ctx context.Context, src Source, dial Dial, emit Emit) error {
 		// The library wants an address. Ours is a label: dial knows the only one there is.
 		handler := modbus.NewTCPClientHandler(src.Endpoint, modbus.WithDialer(
@@ -41,7 +39,7 @@ func NewModbus() Driver {
 		client := modbus.NewClient(handler)
 		reads := registerReads(src.Points)
 
-		tick := time.NewTicker(time.Duration(min(src.IntervalSeconds, MaxIntervalSeconds)) * time.Second)
+		tick := time.NewTicker(src.interval())
 		defer tick.Stop()
 		for {
 			samples, failed := modbusRound(ctx, limit, handler, client, src.Points, reads)
@@ -51,17 +49,11 @@ func NewModbus() Driver {
 			if failed != nil {
 				return failed
 			}
-			if src.IntervalSeconds > int(keepOpen/time.Second) {
+			if src.interval() > keepOpen {
 				_ = handler.Close()
 			}
-			select { // a tick that passed during a slow round is skipped, not made up for
-			case <-tick.C:
-			default:
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-tick.C:
+			if err := nextRound(ctx, tick, nil); err != nil {
+				return err
 			}
 		}
 	}
