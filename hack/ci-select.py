@@ -374,6 +374,7 @@ READERS = [
     # Each peer client's recorded documents, validated against the SDL its target serves
     # (documents_test.go validateDocuments: ../../<target>/graphql).
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
+    ("backend/services/ai-inference", "consoleread", ["backend/services/device-management/graphql/**"], [], "consoleread/rules_test.go"),
     # The open-broker refusal outlasts a scrape but not the startup probe the chart sets.
     ("backend/services/automation", ".", ["deploy/helm/devicechain/values.yaml"], [], "boundary_test.go:447"),
     ("backend/services/automation", ".", ["backend/services/user-management/graphql/**"], [], "main_seam_test.go: served user-management SDL for promotion approval"),
@@ -483,6 +484,7 @@ IN_MODULE = {
     ("backend/tools/patterns", "."): "walks the repository root it is given and reads nothing outside it; \"..\" is a refused example-path check and fixture",
     ("backend/services/automation", "model"): "walks ../ (the automation area's own sources) to prove no code writes an acting intent; feed_roll_integration_test.go checks the PREVIOUS release tag out with git (a frozen tree, not this one) to run it as the old pod",
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
+    ("backend/services/ai-inference", "assistantplan"): "\"../admin\" is a refused-input fixture (a device token), not a file read",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",
     ("deploy", "charttest"): "loads ../helm/devicechain and ../helm/devicechain-fleet, the charts inside the deploy module",
