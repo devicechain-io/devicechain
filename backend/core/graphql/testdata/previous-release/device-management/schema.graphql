@@ -343,6 +343,8 @@ type DeviceProfile implements Model & TokenReference & NamedEntity & MetadataEnt
     changes.
     """
     decoder: PayloadDecoder
+    """(Preview: may change in a minor release.) Draft equipment limits as JSON text without profileVersion. Null when absent."""
+    outcome: String
     """
     The published version a device currently resolves through this profile, with the
     content frozen into it, or null until the profile is first published. Read the
@@ -503,6 +505,8 @@ type DeviceProfileVersion {
     every version published before decoders existed. It never changes after publication.
     """
     decoder: PayloadDecoder
+    """(Preview: may change in a minor release.) Frozen equipment limits as JSON text including profileVersion. Null when absent."""
+    outcome: String
     """
     This version as a W3C Web of Things Thing Model (TD 1.1), as JSON-LD text. Each metric
     is a read-only, observable property typed from its data type, with its unit, bounds,
@@ -620,6 +624,12 @@ type MetricDefinition implements Model & TokenReference & NamedEntity & Metadata
     Fixed when the metric is created.
     """
     calculated: Boolean!
+    """
+    Preview: may change in a minor release. True when the formula averages over a time window,
+    as `window.avg(temp, "15m")` does: it can be tried on a device's stored readings, but a
+    profile with it cannot be published yet. Null for a measured metric.
+    """
+    historyOnly: Boolean
 }
 
 """Fields for a new metric definition."""
@@ -988,7 +998,10 @@ type MetricFormulaTest {
     """
     Why the formula produces no value for the sample: missing_input, invalid_input,
     non_finite, div_zero, overflow, range, unstorable (a magnitude of 1e12 or more, which
-    measurements cannot be stored with) or eval_error. No value is ever substituted.
+    measurements cannot be stored with), eval_error or history_only. No value is ever
+    substituted. history_only (Preview: may change in a minor release) is an average over a
+    time window: a single sample has no earlier readings, so try it on a device's stored
+    readings instead.
     """
     skippedReason: String
     """
@@ -1958,6 +1971,8 @@ event is judged against, so replaying history gives the answer it gave at the ti
 boundary, creating or deleting a fence mints a new version; renaming a fence does not.
 """
 type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
+    """Preview: may change in a minor release. Published room that owns this fence. Null for an unbound fence or without tenant-wide building access."""
+    roomOwner: RoomFenceOwner
     """Server-assigned numeric identifier, as a string. Address a fence by its token instead where you can."""
     id: ID!
     """When the fence was created, as an RFC 3339 timestamp."""
@@ -1996,18 +2011,49 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     """
     geometry: String!
     # The geometry kind, derived from the document above rather than stored separately.
-    # POLYGON_2D, POLYGON_2_5D (polygon + height range) and BOX_3D; VOXEL_3D and PRISM_3D are
-    # reserved names that are rejected on write until the engine can evaluate them. The kind belongs
+    # VOXEL_3D remains reserved. The kind belongs
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
     The geometry kind, read from the geometry document: POLYGON_2D, POLYGON_2_5D (Preview), a
     polygon with a height range, or BOX_3D (Preview), a box in a local frame. geoFenceKinds lists the kinds this instance accepts on write.
-    VOXEL_3D and PRISM_3D are reserved names that are refused.
+    PRISM_3D and CORRIDOR_3D are alarm-only zones in a local frame (Preview). VOXEL_3D is reserved.
     """
     kind: String!
     """Caller-defined metadata as a JSON document, or null when none is set."""
     metadata: String
+}
+
+"""Preview. A prism or corridor as it would be stored, with the values that confirm it. All of them were read together."""
+type ZoneReview {
+    """The canonical geometry document, with the frame's placement and the map outline."""
+    geometry: String!
+    """ZoneConfirmation.geometryDigest for this document."""
+    geometryDigest: String!
+    """Token of the local frame the zone lies in."""
+    frameToken: String!
+    """The frame's LocalFrame.id. Null for a stored zone, which keeps its own placement when its frame is moved or deleted; the write then does not compare it."""
+    frameId: String
+    """The placement revision the zone lies in."""
+    frameRevision: Int!
+    """The current fence-set version, zero before the first fence."""
+    fenceSetVersion: Int!
+}
+
+"""A person's approval of one prism or corridor write, with a second factor verified within five minutes."""
+input ZoneConfirmation {
+    """Exact token of the fence being created or edited."""
+    fenceToken: String!
+    """Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting."""
+    geometryDigest: String!
+    """Local frame token from the reviewed zone."""
+    frameToken: String!
+    """LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement."""
+    frameId: String!
+    """Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone."""
+    frameRevision: Int!
+    """Reviewed currentFenceSetVersion, zero before the first fence."""
+    fenceSetVersion: Int!
 }
 
 # Data required to create a geofence. geometry is the JSON document described
@@ -7035,6 +7081,8 @@ enum AutomationReviewProfileChangeArea {
     COMMAND
     """(Preview: may change in a minor release.) Decoder."""
     DECODER
+    """(Preview: may change in a minor release.) Outcome equipment limits."""
+    OUTCOME
     """(Preview: may change in a minor release.) Location."""
     LOCATION
     """(Preview: may change in a minor release.) Configuration."""
@@ -7880,6 +7928,50 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """Preview. Page building summaries. Requires tenant-wide device:read."""
+    buildings("""Page to return.""" criteria: PaginationInput!): BuildingSearchResults!
+    """Preview. Find building summaries, omitting unknown tokens. Requires tenant-wide device:read."""
+    buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
+    """Preview. Read the live plan. Requires tenant-wide device:read and location:installed:read for points."""
+    publishedBuilding("""Building token.""" token: String!): BuildingPlan
+    """Preview: may change in a minor release. Published rooms and devices visible with device:read. Null when disabled or no room is visible."""
+    buildingView("""Preview. Building token.""" token: String!): BuildingView
+    """
+    Preview: may change in a minor release. Places the latest reported position of each requested
+    device in the published building. Requires device:read and location:read. Devices the caller
+    cannot see now are left out. Null when disabled or no room is visible.
+    """
+    buildingReportedPositions(
+        """Preview. Building token."""
+        token: String!
+        """Preview. Devices to look up. More than 100 is refused with LIMIT_EXCEEDED."""
+        deviceTokens: [String!]!
+    ): [BuildingReportedPosition!]
+    """Preview: may change in a minor release. Review changed room prisms in confirmation order. Requires the same permissions as binding a room. The preview itself does not require a fresh second factor."""
+    previewBuildingPublication(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Current draft revision.""" expectedUpdatedAt: String!
+    ): [RoomFenceChange!]!
+    """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
+    buildingDraft("""Building token.""" token: String!): BuildingDraft
+    """Preview. Publication history, newest first. Requires tenant-wide device:read."""
+    buildingVersions("""Building token.""" token: String!, """Page bounds.""" criteria: BuildingVersionCriteria): [BuildingVersion!]!
+    """Preview. One published document as JSON without placements. Requires tenant-wide device:write."""
+    buildingVersion("""Building token.""" token: String!, """Publication number.""" version: Int!): String
+
+    """(Preview: may change in a minor release.) Export published alarm rules or check their portability. Requires a person's unscoped device:read session."""
+    exportAutomationPackage(
+        """(Preview: may change in a minor release.) Source profile token.""" profileToken: String!
+        """(Preview: may change in a minor release.) Published version number.""" version: Int!
+        """(Preview: may change in a minor release.) Selected rule tokens in file order, or an empty list to check every rule without producing a file.""" ruleTokens: [String!]!
+        """(Preview: may change in a minor release.) Display label for the file.""" label: String!
+        """(Preview: may change in a minor release.) Positive package revision.""" revision: Int!
+    ): AutomationPackageExport!
+    """(Preview: may change in a minor release.) Check a package and list missing choices, conflicts and proposed rules. Requires a person's unscoped device:read session."""
+    planAutomationPackage(
+        """(Preview: may change in a minor release.) Contents of the package file.""" packageJson: String!
+        """(Preview: may change in a minor release.) Local profile, measurement and rule choices.""" bindings: AutomationPackageBindings!
+    ): AutomationPackagePlan!
     """
     Resolves a complete current roster of visible devices in one snapshot. Requires device:read.
     A scoped caller can name only a group or customer in its scope. For scoped callers, customer
@@ -8202,6 +8294,13 @@ type Query {
         criteria: MetricDefinitionSearchCriteria!
     ): MetricDefinitionSearchResults!
     """
+    Preview: may change in a minor release. Whether a profile whose formula averages over a time
+    window, as `window.avg(temp, "15m")` does, can be published on this instance. When it is not
+    true, publishing such a profile or rolling back to such a version is refused; the formula can
+    still be saved as a draft and tried on stored readings. Requires device:read.
+    """
+    liveAveragesEnabled: Boolean
+    """
     Checks a calculated-metric formula against a profile's draft measured metrics and
     evaluates it for a sample you type, with the same evaluator that computes a published
     calculated metric from each reading. Nothing is stored. A sample of more than 256 values
@@ -8389,6 +8488,16 @@ type Query {
         """Maximum devices to observe. A larger group is refused rather than counted in part."""
         observationBound: Int!
     ): ConfigurationKeyStateCountAnswer!
+    """For the automation service only. Verify one outcome target and return its identity, profile and eligibility as JSON."""
+    inspectOutcomeTarget(
+        """The proposed outcome document, including the frozen group version."""
+        spec: String!
+    ): String!
+    """For the automation service only. Read one bounded batch of outcome evidence as JSON."""
+    observeOutcomes(
+        """Tenant epoch, prior stream position and up to four published targets encoded as JSON."""
+        request: String!
+    ): String!
     """
     For platform services only, as configurationKeyStateDigest. One page of the rows
     configurationKeyStateDigest covers, ascending by device id. Pass each page's nextCursor as
@@ -8428,6 +8537,11 @@ type Query {
     service to confirm each approval.
     """
     intentPermits: [IntentPermit!]!
+    """Preview: may change in a minor release. Automation service only. Open outcome permits in this tenant."""
+    outcomePermits(
+        """Empty for the first page, then the preceding page's next cursor."""
+        after: String!
+    ): OutcomePermitPage!
     """
     Preview: may change in a minor release. Whether intents may change devices in this tenant. Off until a
     tenant administrator turns it on. Requires device:read.
@@ -8543,9 +8657,21 @@ type Query {
     ): [GeoFence!]!
     """
     The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D and BOX_3D are
-    listed only where an operator has turned three-dimensional areas on. Requires device:read.
+    listed only where an operator has turned three-dimensional areas on. PRISM_3D and CORRIDOR_3D
+    have a separate Preview switch. Requires device:read.
     """
     geoFenceKinds: [String!]!
+    """
+    Preview. What a person confirms before a prism or corridor is written. Writes nothing, and
+    is refused to whoever could not make the write: it needs a person's own session with device:write
+    and location:read, without a limit to part of the tenant. The write checks every value again.
+    """
+    reviewZone(
+        """Token of the geofence to create or edit."""
+        fenceToken: String!
+        """The new geometry, placed in the live frame. Omit to review the zone stored under the token, before a change to its other fields."""
+        geometry: String
+    ): ZoneReview!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
     geoFences(
         """The facets the listed geofences must match, and the page to return."""
@@ -9687,6 +9813,54 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """Preview. Create a draft. Requires a person with tenant-wide device:write."""
+    createBuilding("""Building and initial plan.""" request: BuildingCreateRequest!): Building!
+    """Delete a never-published building and its pictures, even when buildingsPreview is off, so its local frame can be removed. Requires a person with tenant-wide device:write and a confirmed single-release pod inventory. Returns false if absent."""
+    deleteBuilding(
+        """Building token.""" token: String!
+        """Revision returned with the draft.""" expectedUpdatedAt: String!
+    ): Boolean!
+    """Preview. Save a draft without publishing. Requires a person with tenant-wide device:write."""
+    saveBuildingDraft(
+        """Building token.""" token: String!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+        """Complete plan JSON.""" document: String!
+    ): Building!
+    """Preview: may change in a minor release. Copy the current local frame placement into the draft. Requires the same rights as saveBuildingDraft. Review changed room fences again before publishing."""
+    refreshBuildingFrame(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
+    ): Building!
+    """Preview: may change in a minor release. Make a published room usable in alarm rules. Requires a person with tenant-wide device:write, location:read and a recent second factor."""
+    bindRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): GeoFence!
+    """Preview: may change in a minor release. Retire a room fence after removing rule references. Requires the same rights and second factor as binding."""
+    retireRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): Boolean!
+    """Preview: may change in a minor release. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write and location:installed:read."""
+    publishBuilding(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
+        """Preview: may change in a minor release. Current placement revision.""" expectedEpoch: ID!
+        """Preview: may change in a minor release. Approve every changed prism in previewBuildingPublication order with the same rights and second factor as binding.""" roomConfirmations: [ZoneConfirmation!]
+    ): BuildingVersion!
+    """Preview. Copy a publication into the draft. Requires a person with tenant-wide device:write."""
+    rollbackBuilding(
+        """Building token.""" token: String!
+        """Version to copy.""" version: Int!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+    ): Building!
+    """Preview. Place a device and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read. Refused with DEVICE_PLACED_ELSEWHERE while the device is on the plan of another building."""
+    placeDevice("""Placement and revisions.""" request: PlaceDeviceRequest!): ID!
+    """Preview. Remove a placement and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read."""
+    unplaceDevice("""Placement and revisions.""" request: UnplaceDeviceRequest!): ID!
+
+    """(Preview: may change in a minor release.) Save one enabled rule in a protected draft. Review and publish before staging another. Requires a person's unscoped device:read, device:write and event:read session."""
+    applyAutomationPackageRule(
+        """(Preview: may change in a minor release.) Unique request identifier to reuse when retrying a lost response.""" requestId: String!
+        """(Preview: may change in a minor release.) Contents of the package file.""" packageJson: String!
+        """(Preview: may change in a minor release.) Local profile, measurement and rule choices.""" bindings: AutomationPackageBindings!
+        """(Preview: may change in a minor release.) One package alarm to stage.""" alarmKey: String!
+        """(Preview: may change in a minor release.) Digest returned for this alarm with the same file and choices.""" reviewedDigest: String!
+    ): AutomationPackageApplied!
     """
     (Preview: may change in a minor release.) Creates the device side of a solution setup as drafts,
     all of it or none: a device profile with its metrics and detection rules, and a device type that
@@ -9736,6 +9910,44 @@ type Mutation {
         """The intent's token."""
         intentToken: String!
     ): IntentExecution!
+    """
+    Preview: may change in a minor release. Reserves one setting and returns AWAITING_CONFIRMATION. Sends nothing.
+    Requires a personal whole-tenant sign-in, intent:actuation-policy, device:write,
+    fleet:operate and a second factor within five minutes. An unlisted profile
+    version is refused with PROFILE_NOT_APPROVED.
+    """
+    startOutcomeExecution(
+        """Digest of the frozen review."""
+        reviewDigest: String!
+        """Exact digest returned when the offer was stored."""
+        termsDigest: String!
+    ): String!
+    """Preview: may change in a minor release. Permanently closes this permit and releases its reservation. Requires device:write."""
+    stopOutcomeExecution(
+        """Digest of the started review. Repeating a stop is harmless."""
+        reviewDigest: String!
+    ): Boolean!
+    """Preview: may change in a minor release. Automation service only. Stores a reviewed outcome without granting permission to act."""
+    offerOutcomeExecution(
+        """The exact outcome offer JSON with the frozen review, its digest, expiry and reviewers."""
+        request: String!
+    ): OutcomeOffer!
+    """Preview: may change in a minor release. Automation service only. Renews or closes one permit without posting."""
+    confirmOutcomePermit(
+        """The started permit's identifier."""
+        permitId: String!
+        """Digest of the frozen review."""
+        reviewDigest: String!
+        """Exact terms the person started."""
+        termsDigest: String!
+        """Empty to confirm, APPROVAL_WITHDRAWN to close."""
+        reason: String!
+    ): Boolean!
+    """Preview: may change in a minor release. Automation service only. Withdraws an outcome offer. Repeating it is harmless."""
+    revokeOutcomeOffer(
+        """The digest of the frozen review to withdraw."""
+        reviewDigest: String!
+    ): Boolean!
     """
     Preview. Automation service only. Offers the terms of a finished review, which a person may then
     start. It changes no device and lets nothing act.
@@ -9910,8 +10122,9 @@ type Mutation {
     refused with AGENT_ONLY and acts through acknowledgeAlarm and clearAlarm instead. The
     tenant's agent policy decides, and a request it allows waits for people to approve it. In
     this preview, off by default, the final approval carries out the action as the approving
-    person in one transaction after asking the policy again. If an alarm was raised again or
-    policy now refuses, it ends REFUSED without effects. Execution is never automatic.
+    person in one transaction after asking the policy again. The proposal ends REFUSED
+    without effects if policy now refuses or an alarm was raised again, was acknowledged,
+    changed state or gained or lost a contributing rule. Execution is never automatic.
     A member limited to part of the tenant is refused.
     """
     proposeAlarmAction(
@@ -9935,9 +10148,9 @@ type Mutation {
     must be the one shown for the proposal. The approver must be a person (never an agent), hold
     the write the action needs, be in an approver role of the agent policy, and have verified a
     second factor recently enough (STEP_UP_REQUIRED otherwise). The final approval carries out
-    the action as that person, after asking the policy again. If an alarm was raised again, a
-    bulk change plans differently or policy now refuses, the proposal ends REFUSED and nothing
-    is done.
+    the action as that person, after asking the policy again. The proposal ends REFUSED
+    without effects if an alarm was raised again, was acknowledged, changed state or gained
+    or lost a contributing rule, if a bulk change plans differently or if policy now refuses.
     Earlier approvals are recorded. This preview is off by default and never automatic.
     """
     approveAgentProposal(
@@ -10074,6 +10287,18 @@ type Mutation {
     clearDeviceProfileDecoder(
         """Token of the profile."""
         profileToken: String!
+    ): DeviceProfile!
+    """(Preview: may change in a minor release.) Declare draft equipment limits. Requires device:write. Approval to act is separate."""
+    setDeviceProfileOutcome(
+        """Profile token."""
+        token: String!
+        """Equipment JSON without profileVersion, group, device or target band. Publish supplies profileVersion."""
+        declaration: String!
+    ): DeviceProfile!
+    """(Preview: may change in a minor release.) Clear the draft equipment limits. Published versions keep theirs. Requires device:write."""
+    clearDeviceProfileOutcome(
+        """Profile token."""
+        token: String!
     ): DeviceProfile!
     """
     Makes a device's desired configuration equal to the content of one of its own earlier
@@ -10258,6 +10483,8 @@ type Mutation {
     createGeoFence(
         """The geofence to create."""
         request: GeoFenceCreateRequest!
+        """Required for a prism or corridor."""
+        zoneConfirmation: ZoneConfirmation
     ): GeoFence!
     # Update an existing geofence. Same authorities as creation, for the same reason: reshaping a
     # fence is the same question-shaping primitive as minting one. The request's `token` must
@@ -10273,6 +10500,8 @@ type Mutation {
         token: String!
         """The fields to change."""
         request: GeoFenceUpdateRequest!
+        """Required when editing a prism or corridor or changing another fence into one."""
+        zoneConfirmation: ZoneConfirmation
     ): GeoFence!
     # Delete a single geofence. device:write alone — removing a fence constructs no question and
     # answers none, and delete-then-recreate is no way around the gate on creation.
@@ -11684,6 +11913,326 @@ schema {
     subscription: Subscription
 }
 
+"""Preview. One saved draft and its edit timestamp from the same row."""
+type BuildingDraft {
+    """Complete plan JSON without placements.""" document: String!
+    """Revision to echo on edits.""" updatedAt: String!
+    """Whether a plan with several floors can be saved now.""" severalFloors: Boolean!
+    """Whether a plan with equipment can be saved now.""" equipmentWrites: Boolean!
+    """Whether a room can be made usable in alarm rules now. It does not check the rights of the caller.""" roomRules: Boolean!
+}
+
+"""Preview. A building in this tenant."""
+type Building {
+    """Stable building token.""" token: String!
+    """Display name.""" name: String!
+    """Draft revision to echo on edits.""" updatedAt: String!
+    """Live version, null before first publication.""" publishedVersion: Int
+    """Revision of the current device placements.""" placementEpoch: ID!
+}
+
+"""Preview. A page of buildings, newest first."""
+type BuildingSearchResults {
+    """Summaries without documents.""" results: [Building!]!
+    """Page bounds and total.""" pagination: SearchResultsPagination!
+}
+
+"""Preview. Publication metadata without the document or device positions."""
+type BuildingVersion {
+    """Version number within this building.""" version: Int!
+    """Publication time.""" publishedAt: String!
+    """Sign-in name of the publisher.""" publishedBy: String!
+}
+
+"""Preview. The visible part of a published building."""
+type BuildingView {
+    """Preview. Building token.""" token: String!
+    """Preview. Building name.""" name: String!
+    """Preview. The published version. A member limited to some customers gets a value that changes only with the rooms they see.""" version: String!
+    """Preview. True when the caller lacks installed-position access, even when there are no devices.""" positionWithheld: Boolean!
+    """Preview. Visible floors from lowest to highest.""" floors: [BuildingViewFloor!]!
+}
+
+"""Preview. A floor with at least one visible room."""
+type BuildingViewFloor {
+    """Preview. Consecutive number starting at one among visible floors.""" number: Int!
+    """Preview. Visible rooms in key order.""" rooms: [BuildingViewRoom!]!
+}
+
+"""Preview. A room drawn independently of its neighbours."""
+type BuildingViewRoom {
+    """Preview. Room key within the building.""" key: String!
+    """Preview. Linked area token, null without a live link.""" areaToken: String
+    """Preview. Room-local corners in metres. Join the last to the first.""" outline: [BuildingViewCorner!]!
+    """Preview. Visible devices placed in this room.""" devices: [BuildingViewDevice!]!
+}
+
+"""Preview. A corner relative to this room's minimum x and y."""
+type BuildingViewCorner {
+    """Preview. Metres to the right.""" x: Float!
+    """Preview. Metres ahead.""" y: Float!
+}
+
+"""Preview. A visible device in a room."""
+type BuildingViewDevice {
+    """Preview. Current device token.""" token: String!
+    """Preview. Room-local point in metres. Null without location:installed:read or location:read.""" position: BuildingViewPosition
+}
+
+"""Preview. Position in the same frame as the room outline."""
+type BuildingViewPosition {
+    """Preview. Metres to the right.""" x: Float!
+    """Preview. Metres ahead.""" y: Float!
+    """Preview. Metres above this floor.""" z: Float!
+}
+
+"""
+Preview: may change in a minor release. The latest reported position of one device, placed in a
+building. The floor, room and point are null unless the status is PLACED.
+"""
+type BuildingReportedPosition {
+    """Preview. Current device token.""" token: String!
+    """Preview. The plan the position was looked up in. Compare it with version of buildingView before drawing.""" version: String!
+    """Preview. Whether the position was placed, or why not.""" status: BuildingReportedPositionStatus!
+    """Preview. Floor number as in buildingView.""" floor: Int
+    """Preview. Room key within the building.""" room: String
+    """Preview. Room-local point in metres.""" position: BuildingViewPosition
+    """Preview. Horizontal error of the position in metres, null when not reported.""" accuracy: Float
+    """Preview. When the position was taken, as an RFC 3339 timestamp. Null without a position.""" fixTime: String
+}
+
+"""
+Preview: may change in a minor release. Whether a reported position was placed in a room. A member
+limited to some customers gets UNKNOWN for every position that is not in a room they can see.
+"""
+enum BuildingReportedPositionStatus {
+    """Preview. Certainly inside one room the caller can see."""
+    PLACED
+    """Preview. Older than five minutes, so it does not say where the device is now."""
+    STALE
+    """Preview. The device has not reported a position."""
+    NO_FIX
+    """Preview. The position cannot be used, for example because its time is in the future."""
+    INVALID_FIX
+    """Preview. Not in a room the caller can see, or not certain enough to say."""
+    UNKNOWN
+    """
+    Preview. The floor is not certain. A floor needs a reported elevation with a
+    verticalAccuracy that fits inside one floor.
+    """
+    FLOOR_UNKNOWN
+    """Preview. The floor is certain and the room is not, for example next to a wall."""
+    ROOM_UNKNOWN
+    """Preview. In no room of its floor."""
+    OUTSIDE
+}
+
+"""(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
+type BuildingPlan {
+    """Preview: may change in a minor release. Active room fences at publication read time. Requires tenant-wide device:read."""
+    roomFences: [RoomFence!]!
+    """Building and revisions.""" building: Building!
+    """Published ground floor.""" floor: BuildingFloor!
+    """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
+    """Includes devices still needing a place.""" placements: [Placement!]!
+    """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
+    """(Preview: may change in a minor release.) Up to 200 bodies in document order. Empty before plan v3.""" equipment: [BuildingEquipment!]!
+    """(Preview: may change in a minor release.) Up to 100 pipes in document order. Empty before plan v3.""" pipes: [BuildingPipe!]!
+}
+
+"""Preview: may change in a minor release. The building and published room that own a geofence."""
+type RoomFenceOwner {
+    """Preview: may change in a minor release. Building token.""" buildingToken: String!
+    """Preview: may change in a minor release. Building name.""" buildingName: String!
+    """Preview: may change in a minor release. Stable room key.""" roomKey: String!
+    """Preview: may change in a minor release. Published room name.""" roomName: String!
+    """Preview: may change in a minor release. Published floor name.""" floorName: String!
+}
+
+"""Preview: may change in a minor release. An alarm-only fence owned by a published room."""
+type RoomFence {
+    """Preview: may change in a minor release. Stable room key.""" roomKey: String!
+    """Preview: may change in a minor release. Current published label.""" roomName: String!
+    """Preview: may change in a minor release. Immutable token for geo.inFence.""" fenceToken: String!
+}
+
+"""Preview: may change in a minor release. A reviewed room in a specific publication."""
+input RoomFenceRequest {
+    """Preview: may change in a minor release. Building token.""" building: String!
+    """Preview: may change in a minor release. Published version number.""" version: Int!
+    """Preview: may change in a minor release. Published room key.""" roomKey: String!
+    """Preview: may change in a minor release. For binding, use reviewZone on the published prism with an empty fenceToken. For retirement, review the stored token and send an empty frameId."""
+    zoneConfirmation: ZoneConfirmation!
+}
+
+"""Preview: may change in a minor release. Replacement prism and the six ZoneConfirmation values to approve."""
+type RoomFenceChange {
+    """Preview: may change in a minor release. Room key in the draft.""" roomKey: String!
+    """Preview: may change in a minor release. Proposed canonical prism.""" geometry: String!
+    """Preview: may change in a minor release. Existing fence token.""" fenceToken: String!
+    """Preview: may change in a minor release. Digest of the proposed prism.""" geometryDigest: String!
+    """Preview: may change in a minor release. Local frame ID.""" frameId: String!
+    """Preview: may change in a minor release. Local frame token.""" frameToken: String!
+    """Preview: may change in a minor release. Placement revision.""" frameRevision: Int!
+    """Preview: may change in a minor release. Reviewed tenant fence-set version.""" fenceSetVersion: Int!
+}
+
+"""Preview. Equipment on a published floor."""
+type BuildingEquipment {
+    """Stable equipment key.""" key: String!
+    """Equipment label.""" label: String!
+    """Shape and port layout.""" kind: String!
+    """Containing floor.""" floorKey: String!
+    """Room containing the base centre.""" roomKey: String!
+    """Bottom centre in metres above this floor. Null when positions are withheld.""" base: LocalPoint
+    """Clockwise rotation from positive y in degrees.""" yawDegrees: Float!
+    """Dimensions before rotation.""" size: BuildingEquipmentSize!
+    """Reading that drives this body.""" binding: BuildingBinding!
+}
+
+"""Preview. Equipment dimensions in metres."""
+type BuildingEquipmentSize {
+    """Span along x.""" width: Float!
+    """Span along y.""" depth: Float!
+    """Vertical extent.""" height: Float!
+}
+
+"""Preview. Pipe with positive flow from the first port to the second."""
+type BuildingPipe {
+    """Stable pipe key.""" key: String!
+    """Pipe label.""" label: String!
+    """Floor shared by both ends.""" floorKey: String!
+    """Diameter in metres.""" diameter: Float!
+    """Start port.""" from: BuildingPipeEnd!
+    """Destination port.""" to: BuildingPipeEnd!
+    """Intermediate points in floor-local metres. Null when positions are withheld.""" bends: [LocalPoint!]
+    """Reading that drives this pipe.""" binding: BuildingBinding!
+}
+
+"""Preview. One port on a piece of equipment."""
+type BuildingPipeEnd {
+    """Key of the connected equipment.""" equipmentKey: String!
+    """Port on that equipment.""" port: String!
+}
+
+"""Preview. Reading configuration for equipment or a pipe."""
+type BuildingBinding {
+    """Null when unbound or the original device is unavailable.""" device: BuildingBindingDevice
+    """Exact metric name.""" metricKey: String!
+    """Value at which the equipment turns on. Defaults to one.""" onAt: Float
+    """Up to eight bands in ascending value order.""" thresholds: [BuildingThreshold!]!
+    """Seconds until a reading is stale.""" staleAfterSeconds: Int!
+    """Lower end of the tank scale, when set.""" min: Float
+    """Upper end of the tank scale, when set.""" max: Float
+}
+
+"""Preview. Live device reference for a published binding."""
+type BuildingBindingDevice {
+    """Current device token.""" token: String!
+}
+
+"""Preview. One reading threshold."""
+type BuildingThreshold {
+    """Start of this band.""" value: Float!
+    """Severity at this threshold.""" level: String!
+}
+
+"""(Preview: may change in a minor release.) One floor of a published building."""
+type BuildingFloor {
+    """Stable floor key.""" key: String!
+    """Floor label.""" name: String!
+    """(Preview: may change in a minor release.) Compact floor label.""" short: String!
+    """(Preview: may change in a minor release.) Signed floor order, with ground at zero.""" order: Int!
+    """(Preview: may change in a minor release.) Elevation in metres relative to ground.""" z: Float!
+    """(Preview: may change in a minor release.) Floor height in metres.""" height: Float!
+    """Rooms in document order.""" rooms: [BuildingRoom!]!
+    """The picture the plan was traced from. Null without location:installed:read, because a drawing can name devices.""" picture: BuildingPicture
+}
+
+"""Preview. The floor's picture and how it lies on the plan. Download it with the same sign-in."""
+type BuildingPicture {
+    """Token to download the picture by.""" token: String!
+    """Width in pixels.""" widthPx: Int!
+    """Height in pixels.""" heightPx: Int!
+    """Pixels from the left edge to the plan's zero point.""" originX: Float!
+    """Pixels from the top edge to the plan's zero point.""" originY: Float!
+    """Size of one pixel in metres.""" metresPerPixel: Float!
+    """Clockwise turn of the picture's up direction from the plan's y axis, in degrees.""" turnDegrees: Float!
+}
+
+"""Preview. One corner in metres in the building's fixed frame."""
+type BuildingCorner {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+}
+
+"""Preview. One published room."""
+type BuildingRoom {
+    """Stable room key.""" key: String!
+    """Room label.""" name: String!
+    """Corners in drawing order; the last joins the first.""" polygon: [BuildingCorner!]!
+    """Current occupants, without positions.""" devices: [BuildingDevice!]!
+}
+
+"""Preview. A device on the floor."""
+type BuildingDevice {
+    """Current token.""" token: String!
+    """Device label, when set.""" name: String
+}
+
+"""Preview. Current placement on a published floor."""
+type Placement {
+    """Current device token.""" deviceToken: String!
+    """(Preview: may change in a minor release.) Key of the room's floor. Null when this device needs a place.""" floorKey: String
+    """Null when this device needs a place.""" roomKey: String
+    """Null if withheld or the device needs a place.""" point: LocalPoint
+}
+
+"""Preview. Metres in the building's fixed frame."""
+type LocalPoint {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+    """Up.""" z: Float!
+}
+
+"""Preview. Page through publication history."""
+input BuildingVersionCriteria {
+    """Maximum entries, capped at 1000.""" limit: Int
+    """Entries to skip, newest first.""" offset: Int
+}
+
+"""Preview. A new building with a complete draft."""
+input BuildingCreateRequest {
+    """Unique building token.""" token: String!
+    """Display name.""" name: String!
+    """Plan JSON including the selected frame ID, token and revision.""" document: String!
+}
+
+"""Preview. Point in local metres, rounded to millimetres."""
+input LocalPointInput {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+    """Up.""" z: Float!
+}
+
+"""Preview. Place a device on the live floor."""
+input PlaceDeviceRequest {
+    """Building token.""" building: String!
+    """Published version seen by the editor.""" version: Int!
+    """Current placement revision.""" expectedEpoch: ID!
+    """Device to place.""" deviceToken: String!
+    """Published room containing the point.""" roomKey: String!
+    """Position in local metres.""" point: LocalPointInput!
+}
+
+"""Preview. Remove a current placement."""
+input UnplaceDeviceRequest {
+    """Building token.""" building: String!
+    """Published version seen by the editor.""" version: Int!
+    """Current placement revision.""" expectedEpoch: ID!
+    """Device to remove.""" deviceToken: String!
+}
+
 # Fleet target snapshots
 """A frozen set of devices: the members of one device group as they were when the snapshot was made."""
 type FleetTargetSnapshot {
@@ -12675,6 +13224,31 @@ type BulkChangeReversalPreview {
   contractDigest: String!
 }
 
+"""Preview: may change in a minor release. One page of open outcome permits."""
+type OutcomePermitPage {
+    """The permits awaiting an approval check."""
+    rows: [OutcomePermit!]!
+    """Continuation cursor, empty at the end."""
+    next: String!
+}
+"""Preview: may change in a minor release. The identity of a started outcome permit."""
+type OutcomePermit {
+    """The permit identifier."""
+    permitId: String!
+    """Digest of the frozen review."""
+    reviewDigest: String!
+    """Digest of the started terms."""
+    termsDigest: String!
+}
+
+"""Preview: may change in a minor release. A stored outcome offer. It authorizes no device changes."""
+type OutcomeOffer {
+    """OFFERED when device-management confirmed the terms."""
+    state: String!
+    """Digest of the review digest, approval expiry and reviewer identities."""
+    termsDigest: String!
+}
+
 # Intent observation seam (Preview). Read-only questions the automation service asks about
 # devices; each answers only a service token whose subject is that service.
 
@@ -12834,4 +13408,237 @@ type AgentBulkChangeProposalOutcome {
     targetCount: Int!
     """(Preview: may change in a minor release.) The plan the platform computed. Null for a repeated request and for a refusal that is not the plan's own: a policy that refuses is asked before anything is planned."""
     plan: BulkChangePlan
+}
+
+"""(Preview: may change in a minor release.) Local choices for a package."""
+input AutomationPackageBindings {
+    """(Preview: may change in a minor release.) Target profile, omitted until chosen.""" profileToken: String
+    """(Preview: may change in a minor release.) Bindings for package readings.""" metrics: [AutomationPackageMetricBinding!]!
+    """(Preview: may change in a minor release.) Tokens for proposed rules.""" rules: [AutomationPackageRuleBinding!]!
+}
+
+"""(Preview: may change in a minor release.) One reading mapped to a local measurement."""
+input AutomationPackageMetricBinding {
+    """(Preview: may change in a minor release.) Reading key in the file.""" packageKey: String!
+    """(Preview: may change in a minor release.) Measured key on the target.""" metricKey: String!
+}
+
+"""(Preview: may change in a minor release.) One new rule token."""
+input AutomationPackageRuleBinding {
+    """(Preview: may change in a minor release.) Alarm key in the file.""" alarmKey: String!
+    """(Preview: may change in a minor release.) Unused local token.""" ruleToken: String!
+}
+
+"""(Preview: may change in a minor release.) Export result."""
+type AutomationPackageExport {
+    """(Preview: may change in a minor release.) Verdicts in selection order, or publication order when checking all rules.""" rules: [AutomationPackageExportRule!]!
+    """(Preview: may change in a minor release.) Portable JSON, absent for checks or refusals.""" fileJson: String
+    """(Preview: may change in a minor release.) Why no package could be produced.""" refusal: AutomationPackageRefusal
+}
+
+"""(Preview: may change in a minor release.) Portability of one published rule."""
+type AutomationPackageExportRule {
+    """(Preview: may change in a minor release.) Published rule token.""" ruleToken: String!
+    """(Preview: may change in a minor release.) Published display name.""" name: String
+    """(Preview: may change in a minor release.) Whether this rule can be exported on its own.""" exportable: Boolean!
+    """(Preview: may change in a minor release.) Why it cannot be exported.""" reason: AutomationPackageExportReason
+}
+
+"""(Preview: may change in a minor release.) Reason a rule cannot be represented faithfully."""
+enum AutomationPackageExportReason {
+    """(Preview: may change in a minor release.) Rule is disabled.""" DISABLED
+    """(Preview: may change in a minor release.) Rule targets a group.""" GROUP_SCOPED
+    """(Preview: may change in a minor release.) Condition cannot be represented.""" UNSUPPORTED_CONDITION
+    """(Preview: may change in a minor release.) Actions cannot be represented.""" UNSUPPORTED_ACTION
+    """(Preview: may change in a minor release.) Alarm key is dynamic.""" ALARM_KEY_NOT_FIXED
+    """(Preview: may change in a minor release.) Input is absent or calculated.""" METRIC_NOT_MEASURED
+    """(Preview: may change in a minor release.) Several readings match.""" METRIC_AMBIGUOUS
+    """(Preview: may change in a minor release.) Conversion would change behavior.""" WOULD_CHANGE
+    """(Preview: may change in a minor release.) Invalid definition.""" INVALID_RULE
+}
+
+"""(Preview: may change in a minor release.) Package review for one target."""
+type AutomationPackagePlan {
+    """(Preview: may change in a minor release.) File label.""" label: String
+    """(Preview: may change in a minor release.) File revision.""" revision: Int
+    """(Preview: may change in a minor release.) Why the package could not be checked.""" refusal: AutomationPackageRefusal
+    """(Preview: may change in a minor release.) Required measurements.""" metrics: [AutomationPackageMetric!]!
+    """(Preview: may change in a minor release.) Results for each alarm.""" alarms: [AutomationPackageAlarmPlan!]!
+}
+
+"""(Preview: may change in a minor release.) Required measurement."""
+type AutomationPackageMetric {
+    """(Preview: may change in a minor release.) Key in the file.""" key: String!
+    """(Preview: may change in a minor release.) Required value type.""" dataType: String!
+    """(Preview: may change in a minor release.) Required unit, empty for unitless values.""" unit: String!
+}
+
+"""(Preview: may change in a minor release.) One alarm and its local proposal."""
+type AutomationPackageAlarmPlan {
+    """(Preview: may change in a minor release.) Fixed alarm key.""" alarmKey: String!
+    """(Preview: may change in a minor release.) Reading key in the file.""" metric: String!
+    """(Preview: may change in a minor release.) Comparison operator.""" op: String!
+    """(Preview: may change in a minor release.) Comparison value.""" threshold: Float!
+    """(Preview: may change in a minor release.) Required hold time in seconds, zero for immediate detection.""" forSeconds: Int!
+    """(Preview: may change in a minor release.) Alarm severity.""" severity: String!
+    """(Preview: may change in a minor release.) Chosen local measurement.""" boundMetric: String
+    """(Preview: may change in a minor release.) Choices still required.""" missing: [AutomationPackageMissing!]!
+    """(Preview: may change in a minor release.) Reasons staging is blocked.""" refusals: [AutomationPackageRuleRefusal!]!
+    """(Preview: may change in a minor release.) Local rules matching the name, token or alarm key.""" existingRuleTokens: [String!]!
+    """(Preview: may change in a minor release.) An equivalent enabled profile rule exists.""" alreadyPresent: Boolean!
+    """(Preview: may change in a minor release.) Synthetic engine checks.""" checks: [AutomationPackageCheck!]!
+    """(Preview: may change in a minor release.) Exact definition to save, absent while incomplete or refused.""" proposedDefinition: String
+    """(Preview: may change in a minor release.) Digest to submit for this proposal, absent while incomplete or refused.""" reviewedDigest: String
+}
+
+"""(Preview: may change in a minor release.) One synthetic check."""
+type AutomationPackageCheck {
+    """(Preview: may change in a minor release.) Expected behavior.""" expect: String!
+    """(Preview: may change in a minor release.) Simulated reading.""" value: Float!
+    """(Preview: may change in a minor release.) Time held in seconds.""" seconds: Int!
+    """(Preview: may change in a minor release.) Whether the expectation was met.""" passed: Boolean!
+}
+
+"""(Preview: may change in a minor release.) Choice needed to finish planning."""
+enum AutomationPackageMissing {
+    """(Preview: may change in a minor release.) Choose a target profile.""" PROFILE
+    """(Preview: may change in a minor release.) Choose a measured key.""" MEASUREMENT
+    """(Preview: may change in a minor release.) Choose a new rule token.""" RULE_TOKEN
+}
+
+"""(Preview: may change in a minor release.) Reason the whole operation could not proceed."""
+enum AutomationPackageRefusal {
+    """(Preview: may change in a minor release.) Invalid file or choices.""" INVALID_FILE
+    """(Preview: may change in a minor release.) Unsupported file version.""" UNKNOWN_FORMAT
+    """(Preview: may change in a minor release.) File or snapshot exceeds the size limit.""" TOO_LARGE
+    """(Preview: may change in a minor release.) Too many readings or rules.""" TOO_MANY
+    """(Preview: may change in a minor release.) Profile, version or selection unavailable.""" PROFILE_UNAVAILABLE
+    """(Preview: may change in a minor release.) Evaluation capacity is busy.""" BUSY
+    """(Preview: may change in a minor release.) Event processing is still upgrading.""" UPGRADE_IN_PROGRESS
+    """(Preview: may change in a minor release.) Check could not run.""" CHECK_UNAVAILABLE
+    """(Preview: may change in a minor release.) Selection cannot be exported.""" NOT_EXPORTABLE
+}
+
+"""(Preview: may change in a minor release.) Reason an alarm cannot be staged."""
+enum AutomationPackageRuleRefusal {
+    """(Preview: may change in a minor release.) No active version.""" NOT_PUBLISHED
+    """(Preview: may change in a minor release.) Review protection is required.""" NOT_PROTECTED
+    """(Preview: may change in a minor release.) Publish or resolve pending changes first.""" DRAFT_NOT_CLEAN
+    """(Preview: may change in a minor release.) Profile forbids raising alarms.""" ALARMS_NOT_ALLOWED
+    """(Preview: may change in a minor release.) Profile rule limit reached.""" RULE_LIMIT
+    """(Preview: may change in a minor release.) Invalid rule token.""" INVALID_TOKEN
+    """(Preview: may change in a minor release.) Token already used.""" TOKEN_TAKEN
+    """(Preview: may change in a minor release.) Token chosen more than once.""" TOKEN_REPEATED
+    """(Preview: may change in a minor release.) Measurement absent.""" METRIC_MISSING
+    """(Preview: may change in a minor release.) Several measurements match.""" METRIC_AMBIGUOUS
+    """(Preview: may change in a minor release.) Calculated input.""" METRIC_CALCULATED
+    """(Preview: may change in a minor release.) Different value type.""" METRIC_TYPE_DIFFERS
+    """(Preview: may change in a minor release.) Different unit.""" METRIC_UNIT_DIFFERS
+    """(Preview: may change in a minor release.) Alarm key already used.""" ALARM_KEY_IN_USE
+    """(Preview: may change in a minor release.) Existing rule generates dynamic keys.""" ALARM_KEY_UNPREDICTABLE
+    """(Preview: may change in a minor release.) Existing rule could not be read.""" EXISTING_RULE_UNREADABLE
+    """(Preview: may change in a minor release.) Engine check failed.""" CHECK_FAILED
+    """(Preview: may change in a minor release.) Engine check could not run.""" CHECK_UNAVAILABLE
+}
+
+"""(Preview: may change in a minor release.) Receipt for a single draft rule."""
+type AutomationPackageApplied {
+    """(Preview: may change in a minor release.) Profile targeted by the request.""" profileToken: String!
+    """(Preview: may change in a minor release.) Original staged rule token.""" ruleToken: String!
+    """(Preview: may change in a minor release.) An earlier request already committed.""" replayed: Boolean!
+    """(Preview: may change in a minor release.) Target has changed since staging.""" drifted: Boolean!
+}
+
+# Outcome execution history and Stop discovery
+extend type Query {
+    """(Preview: may change in a minor release.) Offers and runs ordered by review digest. Requires tenant-wide device:read in a personal session."""
+    outcomeExecutions(
+        """Match this intent token exactly."""
+        token: String
+        """Match this frozen review exactly."""
+        reviewDigest: String
+        """Continue with nextCursor from the same filters."""
+        after: String
+        """Maximum rows to return, capped at 100."""
+        first: Int! = 25
+    ): OutcomeExecutionPage!
+    """(Preview: may change in a minor release.) Open permits, even after lease expiry. Requires tenant-wide device:write in a personal session."""
+    outcomeStopTargets(
+        """Continue with the previous page's nextCursor."""
+        after: String
+        """Maximum rows to return, capped at 100."""
+        first: Int! = 25
+    ): OutcomeStopTargetPage!
+}
+
+"""(Preview: may change in a minor release.) A page of outcome history."""
+type OutcomeExecutionPage {
+    """Offers and runs, including closed runs."""
+    rows: [OutcomeExecution!]!
+    """Null at the end of the history."""
+    nextCursor: String
+}
+
+"""(Preview: may change in a minor release.) One reviewed offer and its execution, if started."""
+type OutcomeExecution {
+    """Published intent token."""
+    token: String!
+    """Published version."""
+    version: Int!
+    """Frozen review digest for Start and Stop."""
+    reviewDigest: String!
+    """Terms digest for Start."""
+    termsDigest: String!
+    """Canonical JSON of the reviewed rule."""
+    spec: String!
+    """OFFERED, AWAITING_CONFIRMATION, ACTIVE, CLOSED or EXPIRED, by database time."""
+    state: String!
+    """Approval expiry."""
+    expiresAt: String!
+    """Person who started the permit."""
+    startedBy: String
+    """Start time."""
+    startedAt: String
+    """End of the latest confirmation lease."""
+    confirmedUntil: String
+    """Time the permit closed."""
+    stoppedAt: String
+    """First closure reason code."""
+    stopCode: String
+    """Token of the latest posted bulk change while retained."""
+    lastBulkChange: String
+    """True if delivery of the latest post is still unresolved. A setting already sent may apply after Stop."""
+    pendingDelivery: Boolean!
+    """Preview: may change in a minor release. Delivery evidence for the latest post. Null before the first post."""
+    deliveryStatus: OutcomeDeliveryStatus
+}
+
+"""Preview: may change in a minor release. Strongest stored evidence for the posted setting, including later revisions that carry it."""
+enum OutcomeDeliveryStatus {
+    """Preview: may change in a minor release. Delivery is uncertain, even after Stop or a lost broker reply."""
+    UNKNOWN
+    """Preview: may change in a minor release. The broker accepted the change. It may still arrive after Stop."""
+    HANDED
+    """Preview: may change in a minor release. The device reported the revision as received or rejected."""
+    REPORTED
+    """Preview: may change in a minor release. The device reported application or the bulk change confirmed the setting."""
+    APPLIED
+}
+
+"""(Preview: may change in a minor release.) A page of open permits."""
+type OutcomeStopTargetPage {
+    """Permits a writer can stop."""
+    rows: [OutcomeStopTarget!]!
+    """Null at the end of the list."""
+    nextCursor: String
+}
+
+"""(Preview: may change in a minor release.) Identifies a permit for Stop."""
+type OutcomeStopTarget {
+    """Published intent token."""
+    token: String!
+    """Published version."""
+    version: Int!
+    """Pass this digest to stopOutcomeExecution."""
+    reviewDigest: String!
 }

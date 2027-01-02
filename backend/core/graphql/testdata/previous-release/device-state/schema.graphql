@@ -332,6 +332,8 @@ type LatestLocation implements Model {
     elevation: Float
     """Accuracy of the fix in metres; null when not reported."""
     accuracy: Float
+    """Error of the elevation in metres; null when not reported."""
+    verticalAccuracy: Float
     """Speed in metres per second; null when not reported."""
     speed: Float
     """
