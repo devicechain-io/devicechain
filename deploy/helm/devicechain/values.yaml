@@ -1364,6 +1364,12 @@ buildingsPreview:
 gatewayConfigPreview:
   enabled: false
 
+# Preview. Save and publish expected effects on commands. Enable separately
+# after every pod runs v2.5 or later. Off, drafts retain their effects and
+# new versions omit them.
+effectChecksPreview:
+  enabled: false
+
 # Preview. Publish profiles whose calculated metrics average over a time window, as
 # window.avg(temp, "15m") does. Turn it on in an upgrade of its own, after every pod
 # runs v2.2 or later; dcctl checks that, and that the broker has room for the stream it adds.

@@ -2700,7 +2700,8 @@ CREATE TABLE "device-management".command_definitions (
  parameter_schema jsonb,
  device_profile_id bigint NOT NULL,
  impact character varying(16),
- encoder jsonb
+ encoder jsonb,
+ expected_effect jsonb
 );
 CREATE TABLE "device-management".control_activation_aborts (
  tenant_id character varying(128) NOT NULL,

@@ -159,6 +159,7 @@ type Api struct {
 	// window active. Off, the next publish or rollback to one is refused; a version that is already
 	// active keeps its averages.
 	LiveAverages    bool
+	EffectChecks    bool
 	OutcomeObserver func(context.Context, outcome.Batch) outcome.Answer
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool

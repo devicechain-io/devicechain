@@ -62,6 +62,29 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 	}
 }
 
+func TestEffectChecksNeedEveryPodAtV25(t *testing.T) {
+	values, err := LoadValuesOverlay([]string{writeOverlayFile(t, "checks.yaml", "effectChecksPreview:\n  enabled: true\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tag := range []string{"v2.4.9", "v2.5.0"} {
+		typed := fake.NewSimpleClientset()
+		for area, version := range map[string]string{"device-management": "v2.5.0", "event-management": tag} {
+			if err := typed.Tracker().Add(skipAreaPod(area, area, area+":"+version, corev1.PodRunning)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := precheckSwitchReleases(t.Context(), typed, &State{Instance: "i", ValuesOverlay: values})
+		if tag == "v2.4.9" {
+			if err == nil || !strings.Contains(err.Error(), "effectChecksPreview.enabled needs every pod at v2.5.0") {
+				t.Fatalf("one old pod: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSwitchReleases(t *testing.T) {
 	const nested = "functionalAreas.user-management.samlPreview"
 	original := switchReleases

@@ -47,6 +47,9 @@ type CommandDefinition struct {
 	// device is reachable. Empty is read as NORMAL, which is what a definition published
 	// before this field existed carries.
 	Impact string `gorm:"size:16"`
+
+	// Absent in old versions and when published with the Preview off.
+	ExpectedEffect *datatypes.JSON `json:"expectedEffect,omitempty"`
 }
 
 // DefaultOrder implements rdb.Sortable with the registry default: newest first, token
@@ -69,6 +72,7 @@ type CommandDefinitionCreateRequest struct {
 	Description        *string
 	Encoder            *string
 	ParameterSchema    *string
+	ExpectedEffect     *string
 	// Impact is NORMAL, DISRUPTIVE or DESTRUCTIVE. Omitted or null is NORMAL.
 	Impact   *string
 	Metadata *string
@@ -93,6 +97,7 @@ type CommandDefinitionUpdateRequest struct {
 	// ParameterSchema is nullable — a command that takes no structured arguments is a
 	// real state — so an explicit null clears it back to that.
 	ParameterSchema dcgraphql.OptionalString
+	ExpectedEffect  dcgraphql.OptionalString
 	// Impact is required: an explicit null is refused (a definition always has one), an
 	// unknown value is refused, and omitting it keeps the stored impact.
 	Impact   dcgraphql.OptionalString

@@ -140,10 +140,16 @@ func (api *Api) assembleProfileSnapshot(profile *DeviceProfile, metrics []*Metri
 		m.DeviceProfile = nil
 	}
 	for _, c := range commands {
+		if !api.EffectChecks {
+			c.ExpectedEffect = nil
+		}
 		if err := validateCommandEncoder(dcgraphql.MetadataStr(c.Encoder), dcgraphql.MetadataStr(c.ParameterSchema)); err != nil {
 			return nil, fmt.Errorf("command %q encoder: %w", c.CommandKey, err)
 		}
 		c.DeviceProfile = nil
+	}
+	if err := api.validateCommandEffects(commands, metrics); err != nil {
+		return nil, err
 	}
 	for _, dr := range rules {
 		dr.DeviceProfile = nil
@@ -660,6 +666,9 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 	}
 	targetSnap, err := parseProfileSnapshot(target.Snapshot)
 	if err != nil {
+		return nil, err
+	}
+	if err := api.validateCommandEffects(targetSnap.Commands, targetSnap.Metrics); err != nil {
 		return nil, err
 	}
 	if err := authorizeSnapshotActions(ctx, target.Snapshot); err != nil {

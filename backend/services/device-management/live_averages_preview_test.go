@@ -9,6 +9,17 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 )
 
+func TestEffectChecksSwitch(t *testing.T) {
+	for _, value := range []string{"", "false", "true", "yes"} {
+		t.Setenv("DC_EFFECT_CHECKS_PREVIEW", value)
+		var api model.Api
+		err := configureIntentPreviews(&api)
+		if (err != nil) != (value == "yes") || api.EffectChecks != (value == "true") {
+			t.Errorf("%q: on=%t, err=%v", value, api.EffectChecks, err)
+		}
+	}
+}
+
 func TestLiveAveragesPreviewSwitch(t *testing.T) {
 	const key = "DC_LIVE_AVERAGES_PREVIEW"
 	for value, want := range map[string]bool{"": false, "false": false, "true": true} {

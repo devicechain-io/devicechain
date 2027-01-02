@@ -844,10 +844,20 @@ func commandDefinitionFamily() putest.Family[*Api] {
 		Migrate: deviceProfileTables,
 		Seed: func(t *testing.T, api *Api, ctx context.Context) {
 			twoProfiles(t, api, ctx)
+			// An effect names a metric of the definition's own profile, so a move needs it in both.
+			api.EffectChecks = true
+			for token, profile := range map[string]string{"m-1": seededProfileToken, "m-2": otherProfileToken} {
+				if _, err := api.CreateMetricDefinition(ctx, &MetricDefinitionCreateRequest{
+					Token: token, DeviceProfileToken: profile, MetricKey: "watts", DataType: "DOUBLE", Unit: new("W"),
+				}); err != nil {
+					t.Fatalf("seed metric definition: %v", err)
+				}
+			}
 			if _, err := api.CreateCommandDefinition(ctx, &CommandDefinitionCreateRequest{
 				Token: "cd-1", DeviceProfileToken: seededProfileToken, CommandKey: commandKeySeed,
 				Name: strp(nameSeed), Description: strp(descriptionSeed),
 				Encoder: strp(`{"fPort":10,"fields":[{"const":"01"}]}`), ParameterSchema: strp(schemaSeed), Metadata: strp(metadataSeed),
+				ExpectedEffect: new(lampEffect),
 			}); err != nil {
 				t.Fatalf("seed command definition: %v", err)
 			}
@@ -863,6 +873,7 @@ func commandDefinitionFamily() putest.Family[*Api] {
 				"parameterSchema":    jsonStr(e.ParameterSchema),
 				"encoder":            jsonStr(e.Encoder),
 				"impact":             e.Impact,
+				"expectedEffect":     jsonStr(e.ExpectedEffect),
 				"metadata":           jsonStr(e.Metadata),
 			}
 		},
@@ -883,6 +894,8 @@ func commandDefinitionFamily() putest.Family[*Api] {
 			encoderField, schemaField,
 			putest.RequiredStringField("impact", ImpactNormal, ImpactDisruptive,
 				func(r *CommandDefinitionUpdateRequest) *dcgraphql.OptionalString { return &r.Impact }),
+			putest.OptionalStringField("expectedEffect", lampEffect, strings.Replace(lampEffect, `"minimum":20`, `"minimum":30`, 1),
+				func(r *CommandDefinitionUpdateRequest) *dcgraphql.OptionalString { return &r.ExpectedEffect }),
 			putest.OptionalStringField("metadata", metadataSeed, `{"fleet":"south"}`,
 				func(r *CommandDefinitionUpdateRequest) *dcgraphql.OptionalString { return &r.Metadata }),
 		},

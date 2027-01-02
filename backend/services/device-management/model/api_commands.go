@@ -96,6 +96,10 @@ func (api *Api) CreateCommandDefinition(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	expected, err := api.draftEffect(ctx, matches[0].ID, request.ExpectedEffect)
+	if err != nil {
+		return nil, err
+	}
 	created := &CommandDefinition{
 		TokenReference: rdb.TokenReference{
 			Token: request.Token,
@@ -113,6 +117,7 @@ func (api *Api) CreateCommandDefinition(ctx context.Context,
 		Encoder:         encoderJSON,
 		ParameterSchema: parameterSchemaJSON,
 		Impact:          impact,
+		ExpectedEffect:  expected,
 	}
 	// The profile was read before this write and the column naming it has no foreign key: it is
 	// held until commit, so a profile delete either deletes this definition with it or this
@@ -223,6 +228,20 @@ func (api *Api) UpdateCommandDefinition(ctx context.Context, token string,
 	}
 
 	assignments := map[string]any{}
+	if request.ExpectedEffect.Set && !api.EffectChecks {
+		return nil, ErrEffectChecksDisabled
+	}
+	checkEffect := request.ExpectedEffect.Set || (updated.ExpectedEffect != nil && (api.EffectChecks || reparent != nil))
+	if checkEffect {
+		raw := request.ExpectedEffect.ApplyTo(dcgraphql.MetadataStr(updated.ExpectedEffect))
+		expected, err := api.draftEffect(ctx, targetProfileId, raw)
+		if err != nil {
+			return nil, err
+		}
+		if request.ExpectedEffect.Set {
+			assignments["expected_effect"] = expected
+		}
+	}
 	if request.Name.Set {
 		assignments["name"] = request.Name.ApplyToNullString(updated.Name)
 	}
@@ -265,15 +284,11 @@ func (api *Api) UpdateCommandDefinition(ctx context.Context, token string,
 				return err
 			}
 		}
-		res := rdb.AdvancingFrom(tx, updated.UpdatedAt).Model(updated).Omit(clause.Associations).
-			Where("id = ?", updated.ID).Updates(assignments)
-		if res.Error != nil {
-			return res.Error
+		// A racing move or effect edit can invalidate the pair we checked.
+		if checkEffect || reparent != nil {
+			return rdb.UpdateIfUnmoved(tx, updated, updated.UpdatedAt, assignments, errCommandDefinitionBusy)
 		}
-		if res.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		return nil
+		return rdb.UpdateLoaded(tx, updated, updated.UpdatedAt, assignments)
 	}, readCommittedTx(db)...); err != nil {
 		return nil, err
 	}
