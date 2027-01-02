@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { faults, fullPageShot } from './page-checks';
+import { faults, fullPageShot, openPage } from './page-checks';
 import { expectPainted, watchPainted } from './painted';
 import { prepareReview, sessionToken } from './review-fixtures';
 
@@ -181,23 +181,23 @@ async function serve(page: Page, baseURL: string, theme: string, width: number, 
 
 const PLAN = '/buildings/juniper-house';
 const drawn = async (page: Page) => {
-  await page.goto(PLAN);
+  await openPage(page, PLAN);
   await expect(page.locator('main image')).toBeVisible();
   await expect(page.locator('[data-pin="cold-1"] [data-state-mark="alarm"]')).toBeVisible();
   await expect(page.locator('[data-pin="battery-1"]')).toHaveAttribute('aria-label', /87/);
 };
 const towered = async (page: Page) => {
-  await page.goto(PLAN);
+  await openPage(page, PLAN);
   await expect(page.locator('main image')).toBeVisible();
   await expect(page.getByRole('radio', { name: '1 First floor, 1 device with an alarm' })).toBeVisible();
 };
 const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: (page: Page) => Promise<void>; says: RegExp; scene?: boolean }[] = [
-  { name: 'list', go: async (page) => { await page.goto('/buildings'); }, says: /Warehouse by the river/ },
-  { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF'), BuildingsOn: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
+  { name: 'list', go: async (page) => { await openPage(page, '/buildings'); }, says: /Warehouse by the river/ },
+  { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF'), BuildingsOn: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await openPage(page, '/buildings'); }, says: /not switched on/ },
   { name: 'plan', go: drawn, says: /Needs a place/ },
   { name: 'plan-device', go: async (page) => { await drawn(page); await page.locator('[data-pin="cold-1"]').click(); await expect(page.getByTestId('chosen-device')).toBeVisible(); }, says: /too-warm/ },
   { name: 'plan-room', go: async (page) => { await drawn(page); await page.getByRole('button', { name: /^Floor picture/ }).click(); await page.getByRole('button', { name: /^Plant room/ }).click(); }, says: /Plant room/ },
-  { name: 'plan-withheld', over: { PublishedBuilding: () => plan(true) }, go: async (page) => { await page.goto(PLAN); await expect(page.locator('main polygon')).toHaveCount(6); }, says: /not where it stands/ },
+  { name: 'plan-withheld', over: { PublishedBuilding: () => plan(true) }, go: async (page) => { await openPage(page, PLAN); await expect(page.locator('main polygon')).toHaveCount(6); }, says: /not where it stands/ },
   { name: 'tower', over: { PublishedBuilding: () => tower() }, go: async (page) => { await towered(page); }, says: /Active alarms/ },
   { name: 'tower-alarm', over: { PublishedBuilding: () => tower() }, go: async (page) => {
     await towered(page);
@@ -229,8 +229,8 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await expect(page.locator('[data-floor="g"]')).toBeVisible();
     await expect(page.locator('[data-pin]')).toHaveCount(0);
   }, says: /not where it stands/, scene: true },
-  { name: 'plan-no-picture', pictureStatus: 503, go: async (page) => { await page.goto(PLAN); }, says: /picture could not be loaded/ },
-  { name: 'plan-unpublished', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => { await page.goto(PLAN); }, says: /no published plan yet/ },
+  { name: 'plan-no-picture', pictureStatus: 503, go: async (page) => { await openPage(page, PLAN); }, says: /picture could not be loaded/ },
+  { name: 'plan-unpublished', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => { await openPage(page, PLAN); }, says: /no published plan yet/ },
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
   { name: 'edit-picture-refused', go: async (page) => {
     await edit(page, 'Picture and scale');
@@ -240,7 +240,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
   { name: 'edit-room-area', over: { BuildingDraft: linkedTo('11', 'north-hall') }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); await page.getByRole('button', { name: /^Area \(optional\)/ }).click(); }, says: /river-terrace/ },
   { name: 'edit-room-area-gone', over: { BuildingDraft: linkedTo('9', 'old-hall') }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /The linked area old-hall was deleted/ },
-  { name: 'floors-off', over: { BuildingDraft: () => ({ buildingDraft: { ...floorsDraft().buildingDraft, severalFloors: false } }), PublishedBuilding: () => tower() }, go: async (page) => { await page.goto(`${PLAN}/edit`); await expect(page.getByRole('button', { name: /^Cold store temperature/ })).toBeVisible(); }, says: /switched off on this instance/ },
+  { name: 'floors-off', over: { BuildingDraft: () => ({ buildingDraft: { ...floorsDraft().buildingDraft, severalFloors: false } }), PublishedBuilding: () => tower() }, go: async (page) => { await openPage(page, `${PLAN}/edit`); await expect(page.getByRole('button', { name: /^Cold store temperature/ })).toBeVisible(); }, says: /switched off on this instance/ },
   { name: 'edit-room-overlap', go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: /^Stairs/ }).click();
@@ -260,7 +260,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: 'New building' }).click();
     await page.getByRole('textbox', { name: 'Name' }).fill('Annex');
   }, says: /where the building stands/ },
-  { name: 'edit-new', over: { BuildingDraft: () => drafted(empty) }, go: async (page) => { await page.goto(`${PLAN}/edit`); }, says: /Choose a floor picture and set its scale/ },
+  { name: 'edit-new', over: { BuildingDraft: () => drafted(empty) }, go: async (page) => { await openPage(page, `${PLAN}/edit`); }, says: /Choose a floor picture and set its scale/ },
   { name: 'edit-scale', go: async (page) => {
     await edit(page, 'Picture and scale');
     await page.getByRole('spinbutton', { name: 'Second point, pixels from the left' }).fill('1480');
@@ -301,7 +301,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /may have changed since you looked/ },
   { name: 'rules-floors', over: { ...ruled, ...missing }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Publish' }).click(); }, says: /or restore the earlier version/ },
   { name: 'rules-off', over: { ...ruled, RoomRules: () => ({ buildingDraft: { roomRules: false } }) }, go: async (page) => { await edit(page, 'Rooms'); await expect(page.getByRole('button', { name: /^Stop using .* in rules/ })).toHaveCount(2); await expect(page.getByRole('button', { name: /^Use .* in rules/ })).toHaveCount(0); }, says: /Using more rooms in alarm rules is switched off/ },
-  { name: 'rules-geofence', over: { ...ruled, GeoFenceKinds: flatOnly }, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
+  { name: 'rules-geofence', over: { ...ruled, GeoFenceKinds: flatOnly }, go: async (page) => { await openPage(page, `/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
   { name: 'edit-half-drawn', go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Draw a room' }).click();
@@ -410,7 +410,7 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 // The other languages where they are longest.
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`withheld in ${language}, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', width, language, { PublishedBuilding: () => tower(true) });
-  await page.goto(PLAN);
+  await openPage(page, PLAN);
   await expect(page.locator('main polygon')).toHaveCount(6);
   await fullPageShot(page, shots, `plan-withheld-${language}-${width}`);
   expect(await faults(page)).toEqual([]);
@@ -464,7 +464,7 @@ test('equipment sent with the plan shows the last reading of its device, in the 
   const pipes = [{ key: 'l1', label: 'Supply line', floorKey: 'g', diameter: 0.2, from: { equipmentKey: 'p1', port: 'out' }, to: { equipmentKey: 'p2', port: 'in' }, bends: [{ x: 9, y: 3, z: 0.75 }], binding: { ...equipment[0].binding, device: { token: 'pump-1' }, metricKey: 'flow' } }];
   await page.clock.setFixedTime('2026-12-29T08:06:00Z');
   await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment, pipes } }) });
-  await page.goto('/buildings/juniper-house');
+  await openPage(page, '/buildings/juniper-house');
   // By key: the row of a pipe names the equipment at its ends too.
   const row = (name: string) => page.locator(`[data-equipment="${[...equipment, ...pipes].find(({ label }) => label === name)!.key}"]`);
   await expect(row('Circulation pump')).toContainText('Pump · Running');
@@ -595,7 +595,7 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) t
   await page.getByRole('tab', { name: words.rooms }).click();
   await expect(page.getByText(words.rulesOff)).toBeVisible();
   await shot('off');
-  await page.goto(`/geofences/${inRules[0][2]}`);
+  await openPage(page, `/geofences/${inRules[0][2]}`);
   await expect(page.getByText(words.fenceOwnedText)).toBeVisible();
   await expect(page.getByTestId('zone-plan')).toBeVisible();
   await shot('geofence');
@@ -630,7 +630,7 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
   await page.getByRole('button', { name: words.frameTake }).click();
   await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(2);
   locked = true;
-  await page.goto(`${PLAN}/edit`);
+  await openPage(page, `${PLAN}/edit`);
   await expect(page.getByText(words.rulesOff)).toBeVisible();
   await fullPageShot(page, shots, `rules-locked-${language}-${width}`);
   expect(await faults(page)).toEqual([]);
@@ -828,7 +828,7 @@ async function asCustomer(page: Page, baseURL: string, theme: string, width: num
   await page.addInitScript((accessToken) => localStorage.setItem('dc-auth', JSON.stringify({ accessToken, refreshToken: accessToken })), token);
   const asked: string[] = [];
   page.on('request', (request) => { if (request.url().endsWith('/graphql')) asked.push(/(?:query|mutation)\s+(\w+)/.exec(request.postDataJSON().query)![1]); });
-  await page.goto(PLAN);
+  await openPage(page, PLAN);
   return asked;
 }
 
@@ -875,7 +875,7 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
     if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
     await page.clock.setFixedTime(NOW);
     await serve(page, baseURL!, theme, width, language, { PublishedBuilding: () => tower(), ...moving([['truck-1', 'plant', 11, 9, 20, 0.4], ['truck-2', 'battery', 3, 3, 130, 1.5], ['cart-7', 'store', 12, 2, 420, 0.8], ['cart-8', 'f1-store', 4, 4, 45, 0.5]]) });
-    await page.goto(PLAN);
+    await openPage(page, PLAN);
     await expect(page.locator('[data-reported]')).toHaveCount(3);
     await expect(page.locator('[data-reported-mark=old]')).toHaveCount(2); // On the plan and in the list.
     await expect(page.locator('main image')).toBeVisible();
@@ -912,7 +912,7 @@ test('a customer picks a floor, a room and a device with the keyboard at 390 px'
 
 for (const on of [true, false]) test(`the sidebar ${on ? 'has' : 'has no'} entry for buildings when they are switched ${on ? 'on' : 'off'}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', 1440, 'en', on ? {} : { BuildingsOn: () => refused('FEATURE_SWITCHED_OFF') });
-  await page.goto('/geofences');
+  await openPage(page, '/geofences');
   await expect(page.locator('a[href="/local-frames"]')).toBeVisible();
   await expect(page.locator('a[href="/buildings"]')).toHaveCount(on ? 1 : 0);
 });
