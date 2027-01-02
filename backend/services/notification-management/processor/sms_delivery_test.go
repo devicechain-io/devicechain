@@ -468,3 +468,199 @@ func TestSMSReminderTiersAndCyclesAreSeparateSteps(t *testing.T) {
 	require.Equal(t, []string{"RAISED ACCEPTED", "REMINDER ACCEPTED", "REMINDER ACCEPTED", "CLEARED ACCEPTED",
 		"RAISED ACCEPTED", "REMINDER ACCEPTED"}, r.sends())
 }
+
+// Interrupt both leases, both sides of the POST, settlement and each individual deletion.
+// The older step is deliberately more severe than the newest event in the release.
+func TestSMSHeldReleaseCrash(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		points := []string{"lease1", "lease2", "reserved", "posted", "settled", "recorded", "delete1", "delete2"}
+		if !shared {
+			points = append(points, "reserved2", "posted2", "settled2")
+		}
+		for _, stop := range points {
+			t.Run(fmt.Sprintf("shared=%t/%s", shared, stop), func(t *testing.T) {
+				r := newSMSRig(t, nil)
+				db := r.api.RDB.DB(r.ctx)
+				other := policy("other")
+				require.NoError(t, db.Create(other).Error)
+				channel := r.channel
+				if !shared {
+					channel = &model.NotificationChannel{ChannelType: model.ChannelTypeSMS, Enabled: true}
+					channel.Token = "second"
+					require.NoError(t, db.Create(channel).Error)
+					ref, err := model.ChannelSecretRef(r.ctx, channel.ID)
+					require.NoError(t, err)
+					require.NoError(t, r.api.Secrets.Put(r.ctx, ref, []byte(smsSecret(t, r.provider.URL))))
+				}
+				rl := rule(model.SeverityAny, nil)
+				rl.PolicyId, rl.ChannelId = other.ID, channel.ID
+				require.NoError(t, db.Create(&rl).Error)
+				strongest := r.raised
+				strongest.Severity = "CRITICAL"
+				last := r.event(dmcontract.AlarmEventEscalated, "a1")
+				last.Severity, last.OccurredTime = "MINOR", r.clock.Add(2*time.Minute)
+				for i, e := range []*dmcontract.AlarmStateChangeEvent{strongest, last} {
+					id := []uint{other.ID, r.policy.ID}[i]
+					require.NoError(t, r.api.DeferNotifications(r.ctx, []*model.NotificationDeferral{{
+						PolicyId: id, AlarmToken: "a1", AlarmKey: e.AlarmKey, OccurredTime: e.OccurredTime,
+						Severity: e.Severity, Event: mustJSON(e), ReleaseAt: quietEnds,
+					}}))
+				}
+				r.clock = quietEnds
+				leases, deletes, settlements := 0, 0, 0
+				crash := func(point string) {
+					if point == stop {
+						stop = ""
+						panic(point)
+					}
+				}
+				cb := db.Callback()
+				require.NoError(t, cb.Update().After("gorm:commit_or_rollback_transaction").Register("test:interrupt", func(tx *gorm.DB) {
+					switch tx.Statement.Model.(type) {
+					case *model.NotificationDeferral:
+						leases++
+						crash(fmt.Sprint("lease", leases))
+					case *model.SMSSend:
+						settlements++
+						if settlements == 1 {
+							crash("settled")
+							if stop == "reserved2" || stop == "posted2" {
+								r.n.adapters[model.ChannelTypeSMS] = dyingAdapter{r.provider.adapter(), stop == "posted2"}
+							}
+						} else {
+							crash("settled2")
+						}
+					}
+				}))
+				require.NoError(t, cb.Delete().Before("gorm:begin_transaction").Register("test:recorded", func(tx *gorm.DB) {
+					if _, ok := tx.Statement.Model.(*model.NotificationDeferral); ok {
+						crash("recorded")
+					}
+				}))
+				require.NoError(t, cb.Delete().After("gorm:commit_or_rollback_transaction").Register("test:finish", func(tx *gorm.DB) {
+					if _, ok := tx.Statement.Model.(*model.NotificationDeferral); ok {
+						deletes++
+						crash(fmt.Sprint("delete", deletes))
+					}
+				}))
+				if stop == "reserved" || stop == "posted" {
+					r.n.adapters[model.ChannelTypeSMS] = dyingAdapter{r.provider.adapter(), stop == "posted"}
+				}
+				require.Panics(t, func() { _ = smsPaths["held"].send(r) })
+				r.clock = r.clock.Add(time.Hour)
+				r.restart()
+				require.NoError(t, smsPaths["held"].send(r))
+				require.Empty(t, heldRows(t, r.api, r.ctx))
+				want := 2
+				if shared {
+					want = 1
+				}
+				var daily model.SMSDaily
+				require.NoError(t, db.Take(&daily).Error)
+				require.EqualValues(t, want, daily.Used)
+				if stop == "reserved" || stop == "reserved2" {
+					want--
+				}
+				require.Equal(t, want, r.provider.posts())
+				state := mustOpen(t, r.api, r.ctx)
+				require.EqualValues(t, 1, state.NotifyCount)
+				require.Len(t, state.PagedTargetSet(), int(daily.Used))
+				var rows []model.SMSSend
+				require.NoError(t, db.Find(&rows).Error)
+				require.Len(t, rows, 2)
+				for _, row := range rows {
+					if row.ChannelID == channel.ID && row.Status != model.SMSRefused {
+						require.Equal(t, smsStepOf(strongest).Kind, row.Step)
+						require.Equal(t, smsStepOf(strongest).Ref, row.StepRef)
+					}
+				}
+				if shared && want > 0 {
+					require.Contains(t, r.provider.forms[0].Get("Body"), "Critical")
+				}
+			})
+		}
+	}
+}
+
+func TestSMSConcurrentSeverities(t *testing.T) {
+	r := newSMSRig(t, nil)
+	e := r.event(dmcontract.AlarmEventEscalated, "a1")
+	for _, severity := range []string{"MAJOR", "CRITICAL", "MAJOR", "CRITICAL"} {
+		e.Severity = severity
+		require.NoError(t, r.n.Notify(r.ctx, e))
+	}
+	require.Equal(t, 2, r.provider.posts())
+}
+
+func TestSMSUnknownBeforeSiblingRetry(t *testing.T) {
+	r := newSMSRig(t, func(http.ResponseWriter, int) { panic(http.ErrAbortHandler) })
+	mail := &fakeAdapter{failTimes: 3}
+	r.addSMTP(mail)
+	r.set(&model.NotificationPolicy{}, "throttle_seconds", 120)
+	require.Error(t, r.n.Notify(r.ctx, r.raised))
+	require.Equal(t, []string{"RAISED UNKNOWN"}, r.sends())
+	state := mustOpen(t, r.api, r.ctx)
+	require.Len(t, state.PagedTargetSet(), 1)
+	require.EqualValues(t, 1, state.NotifyCount)
+	r.clock = r.clock.Add(time.Minute)
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	require.Equal(t, 4, mail.calls)
+	require.Equal(t, 1, r.provider.posts())
+	retried := mustOpen(t, r.api, r.ctx)
+	require.EqualValues(t, 1, retried.NotifyCount)
+	require.Len(t, retried.PagedTargetSet(), 2)
+	require.Equal(t, state.EscalationBaseAt, retried.EscalationBaseAt)
+	require.NoError(t, smsPaths["clear"].send(r))
+	require.Equal(t, 2, r.provider.posts())
+}
+
+func TestSMSReplayClock(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			r := newSMSRig(t, nil)
+			smsPaths["held"].before(r)
+			now := policy("now")
+			require.NoError(t, r.api.RDB.DB(r.ctx).Create(now).Error)
+			rl := rule(model.SeverityAny, nil)
+			rl.PolicyId, rl.ChannelId = now.ID, r.channel.ID
+			require.NoError(t, r.api.RDB.DB(r.ctx).Create(&rl).Error)
+			r.clock = insideQuiet
+			if missing {
+				r.n.adapters[model.ChannelTypeSMS] = dyingAdapter{r.provider.adapter(), true}
+				require.Panics(t, func() { _ = r.n.Notify(r.ctx, r.raised) })
+				r.restart()
+			} else {
+				require.NoError(t, r.n.Notify(r.ctx, r.raised))
+			}
+			r.clock = quietEnds
+			require.NoError(t, smsPaths["held"].send(r))
+			state := mustOpen(t, r.api, r.ctx)
+			require.EqualValues(t, 1, state.NotifyCount)
+			require.True(t, state.EscalationBaseAt.Time.Equal(insideQuiet))
+			require.True(t, state.LastNotifiedAt.Time.Equal(insideQuiet))
+			require.Equal(t, 1, r.provider.posts())
+		})
+	}
+}
+
+func TestSMSOwnershipAfterReservation(t *testing.T) {
+	for path, column := range map[string]string{"reminder": "acknowledged_at", "clear": "clear_notified_at"} {
+		t.Run(path, func(t *testing.T) {
+			r := newSMSRig(t, nil)
+			base := smsPaths[path].before(r)
+			db := r.api.RDB.DB(r.ctx)
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:takeover", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Model.(*model.SMSDaily); ok {
+					require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Model(&model.NotificationState{}).
+						Where("alarm_token = ?", "a1").UpdateColumn(column, time.Now().Add(time.Hour).UTC()).Error)
+				}
+			}))
+			require.NoError(t, smsPaths[path].send(r))
+			require.Equal(t, base, r.provider.posts())
+			require.Equal(t, smsPaths[path].step+" REFUSED", r.sends()[base])
+			var daily model.SMSDaily
+			require.NoError(t, db.Take(&daily).Error)
+			require.EqualValues(t, base+1, daily.Used)
+		})
+	}
+}
