@@ -6,16 +6,29 @@ title: SDK de Python para dispositivos
 # SDK de Python para dispositivos {#python-device-sdk}
 
 :::note Esta función está en versión preliminar
-La API del SDK de Python puede cambiar en una versión menor y no está cubierta por la política de versiones. Está pendiente una comprobación de interoperabilidad con un broker de una instancia de DeviceChain en ejecución.
+La API del SDK de Python puede cambiar en una versión menor y no está cubierta por la política de versiones.
 :::
 
 Usa Python 3.10 o posterior para enviar eventos y responder a comandos desde un dispositivo por MQTT 3.1.1 con TLS.
-Instala el SDK desde la raíz del [repositorio de DeviceChain](https://github.com/devicechain-io/devicechain).
-El paquete incluye información de tipos e instala `paho-mqtt`.
+A partir de la v2.3, instala el SDK desde PyPI. El paquete incluye información de tipos e instala `paho-mqtt`.
 
 ```sh
-python -m pip install ./sdks/python
+python -m pip install devicechain-device
 ```
+
+pip solo instala una versión candidata si añades `--pre`. Para instalar desde el código fuente:
+
+```sh
+git clone https://github.com/devicechain-io/devicechain.git
+python -m pip install ./devicechain/sdks/python
+```
+
+## Qué se ha comprobado {#checked}
+
+El SDK se ejecutó contra una instancia predeterminada de DeviceChain v2.2.0 con Python 3.10 y 3.15, una vez
+con un token de acceso y otra con un certificado X.509. En cada ejecución se guardó un evento y se completó
+un comando con su respuesta, y cada conexión se restableció sola después de eliminar el pod del broker.
+Con un token de acceso erróneo o una entidad de certificación errónea no hubo conexión.
 
 ## Conexión y envío de eventos {#connect}
 
@@ -82,7 +95,9 @@ la publicación. Por eso `publish_event` lanza `ValueError` si `occurred_time` s
 ## Comandos y reconexión {#commands}
 
 Tanto `connect()` como la entrada en el contexto esperan a que el broker apruebe la suscripción a comandos.
-El tiempo de espera predeterminado es de 30 segundos. Tras una desconexión, el cliente reintenta la conexión
+El tiempo de espera predeterminado es de 30 segundos. Si se rechaza la conexión, se lanza `ConnectionError`.
+Si no se llega a conectar a tiempo, por ejemplo por una entidad de certificación o un nombre de host erróneos,
+`TimeoutError` indica el último intento fallido. Tras una desconexión, el cliente reintenta la conexión
 con esperas exponenciales de 1 a 60 segundos. Llama a `wait_ready()` para esperar la nueva aprobación.
 Si publicas mientras `ready` es falso, se lanza `ConnectionError`.
 
