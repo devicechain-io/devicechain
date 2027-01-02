@@ -51,7 +51,7 @@ questionnaire for cloud services therefore concern **you**, or the company that 
 | No. | Question | Answer |
 | --- | --- | --- |
 | 17 | How are tenants separated? | In software, within shared services and databases. Every query on tenant data is limited to one tenant, and a query without a tenant is refused. At the broker, each device can use only its own subjects. The database itself does not enforce the separation. If you need a stronger separation, run one instance per customer. See [Multi-tenancy](../concepts/multi-tenancy.md). |
-| 18 | How do users sign in? | With a password, or through your identity provider with OpenID Connect. SAML is not supported. A tenant can require single sign-on. See [Single sign-on](../concepts/single-sign-on.md). |
+| 18 | How do users sign in? | With a password, or through your identity provider with OpenID Connect. SAML 2.0 is available as a Preview, off by default. A tenant can require single sign-on. See [Single sign-on](../concepts/single-sign-on.md). |
 | 19 | Is there multi-factor authentication? | Yes, with an authenticator app and recovery codes. A tenant can require it. There is no setting yet that requires it for operators of the whole instance. |
 | 20 | Are there rules for passwords? | **No** minimum length or complexity is enforced for account passwords. Failed attempts are slowed down with growing delays. For stricter rules, use your identity provider. |
 | 21 | How are permissions managed? | By roles. The API checks permissions on each call. A member can be limited to the data of certain customers or groups, and nobody can grant more than they hold. See [Members, roles and customer users](../user-guide/members-roles-and-customer-users.md). |
