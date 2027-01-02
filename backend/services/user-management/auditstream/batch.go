@@ -53,7 +53,7 @@ func (b Batch) Encode(ctx context.Context, db *rdb.RdbManager) ([]byte, error) {
 		byID[row.ID] = row
 	}
 
-	out := envelope{Version: 1, Incarnation: b.Incarnation, Source: "user-management"}
+	out := newEnvelope(b.Incarnation)
 	for _, id := range b.IDs {
 		row := byID[id]
 		if row == nil {
@@ -63,4 +63,8 @@ func (b Batch) Encode(ctx context.Context, db *rdb.RdbManager) ([]byte, error) {
 		delete(byID, id)
 	}
 	return json.Marshal(out)
+}
+
+func newEnvelope(incarnation string) envelope {
+	return envelope{Version: 1, Incarnation: incarnation, Source: "user-management", Events: []event{}}
 }

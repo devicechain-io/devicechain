@@ -38,6 +38,13 @@ func TestFailedEmailNeverExported(t *testing.T) {
 	require.NotContains(t, string(body), `"actor"`)
 }
 
+func TestMistypedTenantNeverExported(t *testing.T) {
+	row := rdb.AuditEvent{Category: rdb.AuditCategoryAuth, Operation: rdb.AuditOpLoginFailed, TenantId: "someone@example.invalid"}
+	require.Nil(t, exportEvent(&row, true).Tenant)
+	row.TenantId = "green"
+	require.Equal(t, new("green"), exportEvent(&row, true).Tenant)
+}
+
 func TestBatchWire(t *testing.T) {
 	private := "private-canary"
 	db := journal(t, rdb.AuditEvent{

@@ -32,6 +32,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-user-management/admin"
+	"github.com/devicechain-io/dc-user-management/auditstream"
 	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/deadletters"
 	"github.com/devicechain-io/dc-user-management/graphql"
@@ -56,6 +57,7 @@ var (
 	NatsManager     *messaging.NatsManager
 	GraphQLManager  *gqlcore.GraphQLManager
 	IdentityManager *identity.Manager
+	AuditReceiver   auditstream.Manager
 	// ControlActivationSigner signs and checks the claims activation journal, and endorses
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
@@ -219,6 +221,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	AuditReceiver = auditstream.Manager{DB: RdbManager.Database, Store: secretStore}
 	// The first activation creates its key, never this start. A key that cannot be used blocks
 	// claims activation only, so it is reported and the service starts.
 	ControlActivationSigner = identity.NewActivationSigner(RdbManager, secretStore)

@@ -41,11 +41,22 @@ func streamFixture(t *testing.T) *mfaPgEnv {
 	return e
 }
 
+// Capture-only fixtures stand in for the signed receiver test before measuring writers.
+func prepareReceiver(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.Error(t, auditstream.Start(t.Context(), db, 1))
+	require.NoError(t, db.Exec(`UPDATE audit_stream_state SET destination = '{}', revision = 1`).Error)
+	require.Error(t, auditstream.Start(t.Context(), db, 1))
+	require.NoError(t, db.Exec("UPDATE audit_stream_state SET tested_revision = 1").Error)
+	require.Error(t, auditstream.Start(t.Context(), db, 2))
+}
+
 func capturing(t *testing.T) *mfaPgEnv {
 	t.Helper()
 	e := streamFixture(t)
 	require.NoError(t, schema.NewAuditStreamMigration().Migrate(e.db))
-	require.NoError(t, auditstream.Start(t.Context(), e.db))
+	prepareReceiver(t, e.db)
+	require.NoError(t, auditstream.Start(t.Context(), e.db, 1))
 	return e
 }
 
@@ -71,7 +82,8 @@ func TestAuditStreamSetupIsDormantAndReplayable(t *testing.T) {
 		require.Zero(t, streamCount(t, db, `SELECT count(*) FROM pg_trigger
 			WHERE tgrelid = 'audit_events'::regclass AND tgname = 'audit_stream_capture'`))
 	}
-	require.NoError(t, auditstream.Start(t.Context(), db))
+	prepareReceiver(t, db)
+	require.NoError(t, auditstream.Start(t.Context(), db, 1))
 	require.NoError(t, e.store.CreateRole(t.Context(), &iam.Role{Scope: iam.ScopeTenant, Token: "initial"}))
 	require.NoError(t, setup.Migrate(db))
 	require.NoError(t, e.store.CreateRole(t.Context(), &iam.Role{Scope: iam.ScopeTenant, Token: "replayed"}))
@@ -242,7 +254,8 @@ func TestAuditStreamCost(t *testing.T) {
 		case "off":
 			streamChange(t, e, mode, func() error { return schema.NewAuditStreamMigration().Migrate(db) })
 		case "active":
-			streamChange(t, e, mode, func() error { return auditstream.Start(ctx, db) })
+			prepareReceiver(t, db)
+			streamChange(t, e, mode, func() error { return auditstream.Start(ctx, db, 1) })
 		case "stalled":
 			// Model a receiver that never answers: one batch outstanding, no
 			// connection held, no acknowledgements or queue drainage.

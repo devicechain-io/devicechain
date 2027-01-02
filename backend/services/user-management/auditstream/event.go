@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 )
@@ -41,7 +42,8 @@ func exportEvent(row *rdb.AuditEvent, includeActors bool) event {
 	if strings.Contains(row.TenantId, tenantpurge.RetainedSeparator) {
 		return e
 	}
-	if row.TenantId != "" {
+	// A failed tenant selection records what the caller typed.
+	if core.ValidateToken(row.TenantId) == nil {
 		e.Tenant = &row.TenantId
 	}
 

@@ -17,18 +17,19 @@ const journalTable = `"user-management".audit_events`
 
 // Start opens the first coverage interval on a prepared instance. The journal
 // lock drains earlier inserts before the trigger and start stamp commit together.
-func Start(ctx context.Context, db *gorm.DB) error {
+func Start(ctx context.Context, db *gorm.DB, revision int64) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	err := rdb.AlterBusyTable(ctx, db, journalTable, func(tx *gorm.DB) error {
 		begin := tx.Exec(`UPDATE "user-management".audit_stream_state
 			SET started_at = ?, generation = generation + 1
-			WHERE singleton AND started_at IS NULL`, rdb.WallNowExpr(tx, time.Now))
+			WHERE singleton AND started_at IS NULL AND destination IS NOT NULL
+			AND revision = ? AND revision > 0 AND tested_revision = revision`, rdb.WallNowExpr(tx, time.Now), revision)
 		if begin.Error != nil {
 			return begin.Error
 		}
 		if begin.RowsAffected != 1 {
-			return errors.New("audit capture requires a prepared, unused interval")
+			return errors.New("audit capture requires a tested destination and an unused interval")
 		}
 		return tx.Exec(`CREATE TRIGGER audit_stream_capture AFTER INSERT ON ` + journalTable + `
 			FOR EACH ROW EXECUTE FUNCTION "user-management".queue_audit_v1()`).Error

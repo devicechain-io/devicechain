@@ -39,6 +39,10 @@ var auditStreamSetupV1 = []string{
 		generation bigint NOT NULL DEFAULT 0,
 		batch_ids bigint[]
 	)`,
+	`ALTER TABLE "user-management".audit_stream_state
+		ADD COLUMN IF NOT EXISTS destination text,
+		ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0,
+		ADD COLUMN IF NOT EXISTS tested_revision bigint`,
 	`INSERT INTO "user-management".audit_stream_state (singleton) VALUES (true)
 	 ON CONFLICT (singleton) DO NOTHING`,
 	`CREATE OR REPLACE FUNCTION "user-management".queue_audit_v1() RETURNS trigger
