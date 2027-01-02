@@ -16,6 +16,8 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 		{"user-management.iam_agent_policy_versions", `"user-management".iam_agent_policy_versions`, "tenant_id = ?", 1},
 		{"user-management.iam_memberships", `"user-management".iam_memberships`, "tenant_id = ?", 1},
 		{"user-management.iam_favourites", `"user-management".iam_favourites`, "tenant_id = ?", 1},
+		{"user-management.iam_saml_connections", `"user-management".iam_saml_connections`, "tenant_id = ?", 1},
+		{"user-management.iam_saml_certificates", `"user-management".iam_saml_certificates`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
 		"user-management.audit_events":                           sharedJournal,
