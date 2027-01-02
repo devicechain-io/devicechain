@@ -103,8 +103,8 @@ enviar nada durante un día o más**.
 Si no puedes tolerarlo, acorta el tiempo de vida de registro que solicitan tus dispositivos, a costa
 de actualizaciones de registro más frecuentes. Bajar `maxLifetimeSeconds` **no** acorta este apagón:
 el dispositivo desconoce el límite y sigue su propio calendario. Fija el límite al menos en el mayor
-tiempo de vida que pidan tus dispositivos. Si tardan más que ese límite más 30 segundos en actualizar
-el registro, pueden figurar fuera de línea incluso sin un relevo. Consulta los
+tiempo de vida que pidan tus dispositivos. Si un dispositivo tarda más que el tiempo de vida ya limitado, más 30 segundos, en actualizar
+el registro, puede figurar fuera de línea incluso sin un relevo. Consulta los
 [Ajustes de LwM2M](#lwm2m-settings).
 
 ## Qué garantiza la presencia
@@ -218,7 +218,7 @@ Los tres ajustes son `brokerPresence.reconcileSeconds` para el broker de la plat
 minutos de forma predeterminada y el segundo de treinta, porque sondear un nodo Sparkplug exige un
 rebirth completo. El tercero limita el registro a un día por defecto, con 30 segundos de gracia.
 Si el estado en línea tiene
-peso operativo para ti, puedes además combinar la señal de conectividad con una
+peso operativo para ti, combina la señal de conectividad con una
 [regla de ausencia](../concepts/event-processing.md) basada en tiempo de espera, que se dispara con el
 silencio independientemente de lo que diga la presencia.
 
@@ -626,7 +626,7 @@ guardó pero nunca confirmó se reemplaza, por tanto, en lugar de quedarse vigen
 **`subscribe_failures_total`**: cualquier aumento significa que una fuente está caída, y la línea de
 log nombra el grupo rechazado.
 
-**Si el error de registro es temporal**, por ejemplo si falta el tipo de dispositivo o el servicio no está disponible, el Host pide al nodo que repita sus births con `NCMD` `Node Control/Rebirth`. Puede seguir hasta 1024 nodos por fuente. **Revisa el registro de errores** para detectar rechazos permanentes o nodos que exceden el límite. Corrige la causa y provoca un nuevo birth en esos nodos. Vigila **`birth_recovery_pending`**. Si falta el tipo de dispositivo que indica el log, créalo antes del próximo rebirth. El nodo sale del recuento cuando se completan sus registros o se desconecta.
+**Si el error de registro es temporal**, por ejemplo si falta el tipo de dispositivo o el servicio no está disponible, el Host pide al nodo que repita sus births con `NCMD` `Node Control/Rebirth`. Puede seguir hasta 1024 nodos por fuente. **Revisa el registro de errores** para detectar rechazos permanentes o nodos que exceden el límite. Corrige la causa y provoca un nuevo birth en esos nodos. Vigila **`birth_recovery_pending`**. Crea cualquier tipo de dispositivo que falte y que nombre el log. El nodo sale del recuento cuando se completan sus registros o se desconecta.
 
 **La reconexión la gestiona la plataforma, no la biblioteca cliente de MQTT.** Cada reconexión abre
 una sesión realmente nueva con una marca de tiempo nueva. Sparkplug exige que el nacimiento del host y
@@ -950,9 +950,9 @@ Los dispositivos de la planta se desconectan unos segundos mientras el agente se
 
 El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
 
-### Leer equipos Modbus (vista previa) {#read-equipment}
+### Leer equipos Modbus y OPC UA (vista previa) {#read-equipment}
 
-El agente puede leer registros de equipos Modbus TCP de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
+El agente puede leer registros de equipos Modbus TCP y valores de servidores OPC UA de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
 
 **1. La planta enumera lo que se puede leer**, en el archivo de configuración del agente. Un cambio requiere reiniciar el agente.
 
@@ -976,6 +976,8 @@ Reemplaza el programa instalado del agente, o la imagen de contenedor, por esta 
 ```
 
 `address` es una dirección IP privada exacta con su puerto, no un nombre de host; las direcciones de enlace local (169.254.x.x) todavía no se admiten. `children` son los dispositivos que pueden recibir valores de este equipo, y cada uno debe estar asignado a la pasarela. `registers` se cuenta desde cero, con ambos extremos incluidos.
+
+El ejemplo es para Modbus TCP. [OPC UA](#read-opc-ua) necesita otros ajustes.
 
 **2. La plataforma dice qué leer.** Define el atributo `industrialReadsV1` en el dispositivo pasarela, con ámbito `SHARED` y tipo `JSON`, y declara esa clave como [configuración del dispositivo](../guides/connecting-a-device.md#reserved-device-topics) en el perfil de la pasarela y publica el perfil.
 
@@ -1005,7 +1007,53 @@ Reemplaza el programa instalado del agente, o la imagen de contenedor, por esta 
 
 El agente comprueba cada segundo la ocupación del almacén local. Pausa las lecturas de equipos al 80 % y las reanuda por debajo del 70 %. Si usas [clases de prioridad](#priority-classes) con `shedToFraction` inferior a 0.8, las pausa en esa fracción y las reanuda por debajo de siete octavos de ella. Si el almacén se llena entre comprobaciones, las lecturas de equipos pueden desplazar eventos locales más antiguos. El estado de configuración del dispositivo indica entonces **Rechazada** con el motivo «the local spool is nearly full», y de nuevo **Aplicada** cuando la lectura continúa.
 
-Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admiten Modbus serie ni OPC UA.
+Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admite Modbus serie.
+
+#### Servidores OPC UA {#read-opc-ua}
+
+Un servidor OPC UA es una entrada de la misma lista `endpoints`, con `opcua` en lugar de `registers`:
+
+```json
+{
+  "name": "line2",
+  "driver": "opc-ua",
+  "address": "10.20.0.30:4840",
+  "children": ["line2-motor"],
+  "opcua": {
+    "securityPolicy": "Basic256Sha256",
+    "serverCertificateFile": "/etc/dc-edge-agent/line2/server.pem",
+    "clientCertificateFile": "/etc/dc-edge-agent/line2/agent.pem",
+    "clientKeyFile": "/etc/dc-edge-agent/line2/agent.key",
+    "username": "reader",
+    "passwordFile": "/etc/dc-edge-agent/line2/password",
+    "nodes": [{ "namespace": "urn:example:line2", "id": "s=Motor.Temperature" }]
+  }
+}
+```
+
+- **La conexión siempre va firmada y cifrada.** `securityPolicy` es `Basic256Sha256` o `Aes256_Sha256_RsaPss`.
+- **El agente confía en un solo certificado por servidor:** el de `serverCertificateFile`, PEM o DER. No acepta otro certificado del mismo emisor y nunca aprende uno del servidor. Expórtalo del servidor y compara su huella.
+- **El agente necesita su propio certificado y su clave RSA** de al menos 2048 bits, ambos en PEM. El certificado debe contener una URI de aplicación como nombre alternativo del sujeto. Autorízalo en los ajustes del servidor.
+- Si alguno de los dos certificados ha caducado, el agente no se conecta. Al reemplazar un archivo, la siguiente conexión usa el nuevo.
+- `username` y `passwordFile` son opcionales y van juntos. Sin ellos, el agente inicia sesión de forma anónima. Da al usuario solo acceso de lectura.
+- Solo su propietario debe poder leer el archivo de la clave y el de la contraseña (`chmod 600`), y el propietario debe ser el usuario con el que se ejecuta el agente. Nunca se envían a la plataforma.
+- El agente solo lee mediciones de los nodos de `nodes`. También lee `NamespaceArray` del servidor al iniciar cada sesión y con cada lote. Escribe el espacio de nombres con su URI, no con su número: los números pueden cambiar cuando el servidor se reinicia, y el agente los busca en cada sesión. `id` es `i=`, `s=`, `g=` o `b=` y el identificador.
+- Si la dirección del servidor tiene una ruta, como `/server`, indícala como `path` en `opcua`.
+
+La fuente del plan nombra los mismos nodos:
+
+```json
+{
+  "endpoint": "line2",
+  "driver": "opc-ua",
+  "intervalSeconds": 5,
+  "points": [
+    { "child": "line2-motor", "metric": "temperatureC", "namespace": "urn:example:line2", "node": "s=Motor.Temperature" }
+  ]
+}
+```
+
+El agente pide los valores en cada intervalo. Guarda un valor solo si es un único número finito con el estado Good y sin ninguna otra observación. Lo demás, como la calidad Bad o Uncertain, los textos, los valores verdadero o falso, las matrices y los enteros de 64 bits demasiado grandes para guardarse con exactitud, no guarda nada y cuenta como fallo. La hora guardada es la de la lectura del agente; la marca de calidad del servidor es la que indica si el valor está al día. `scale` y `offset` funcionan igual que en Modbus. Las suscripciones todavía no se admiten. El agente no explora el servidor ni sigue otras direcciones que este indique.
 
 ### El almacén local {#the-spool}
 
@@ -1155,8 +1203,8 @@ caída más larga.
 | `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. También cuenta el tiempo que necesita para abrir los eventos guardados en el equipo: en un equipo con disco lento, deja el valor predeterminado o uno mayor. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
-| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus](#read-equipment) (vista previa). |
-| `industrialReads.endpoints` | ninguno | Los equipos, registros y dispositivos que se pueden usar, 8 entradas como máximo. |
+| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus y OPC UA](#read-equipment) (vista previa). |
+| `industrialReads.endpoints` | ninguno | Los equipos, registros o nodos, y dispositivos que se pueden usar, 8 entradas como máximo. |
 
 ## Qué vigilar {#what-to-watch}
 
@@ -1194,7 +1242,7 @@ por las fuentes que configuras (`vpartition` es función del tenant y tiene como
 | `SparkplugIngestDroppingData` | warning | En los últimos 10 minutos, durante 10 minutos, sparkplug-ingest ha abandonado mensajes que aceptó: sus lecturas o transiciones de presencia se descartaron tras agotarse el presupuesto de reintentos, en el acto bajo contrapresión, o al apagarse. Un Host Sparkplug no recibe reentrega del broker, así que cada uno se pierde. | Revisa device-management y el broker de mensajes, y el log de sparkplug-ingest en busca de `Dropping Sparkplug samples`. Se cuenta en `ingest_failures_total`. |
 | `SparkplugIngestBackpressureDropping` | warning | Durante al menos 15 minutos, sparkplug-ingest ha descartado de inmediato mensajes aceptados porque la plataforma rechazó eventos nuevos por contrapresión (`ingest_drops_total{reason="backpressure"}`). El broker de mensajes y device-management están sanos, el Host sigue en línea y un Host de sesión limpia no recibe reentrega, así que cada mensaje se pierde. | Encuentre el lector del stream inbound-events que va retrasado y despeje su acumulación (véase [Contrapresión en la ruta de ingesta](./observability.md#ingest-backpressure)). `SparkplugIngestDroppingData` también se activa aquí, porque los descartes por contrapresión cuentan en `ingest_failures_total`; esta alerta indica cuál es la causa. |
 | `SparkplugCommandsUnconfirmed` | warning | Durante 15 minutos, el número de comandos Sparkplug sin confirmar en los últimos 30 minutos supera el 90 % de las publicaciones del mismo periodo, con al menos 20 publicaciones. Pueden contar comandos publicados antes de ese periodo. Sparkplug no tiene confirmación de comandos, así que así se ve una vía de comandos que no funciona. Los comandos se registran como TIMEOUT, no como fallidos. | Comprueba que la credencial de la fuente puede publicar en los topics `NCMD` y `DCMD`, que `commands.hostRole` corresponde a cómo están configurados los nodos (un nodo puede ignorar a un host que no es su primario) y si `commands.confirmWindowSeconds` es menor que el retraso con que informan los nodos. Se cuenta en `commands_total{result="unconfirmed"}`. |
-| `SparkplugCommandBreakerOpen` | warning | Durante dos minutos, cada ventana de los últimos 20 minutos ha incluido una muestra del cortacircuitos de la fuente en estado 1 (abierto). Se abre cuando el broker del cliente cierra la sesión del Host antes de que pasen cinco segundos desde la publicación de un comando, lo que casi siempre significa que la credencial no puede publicar en `spBv1.0/<group>/NCMD/+` ni en `spBv1.0/<group>/DCMD/+/+`. Mientras está abierto, los comandos a esa fuente fallan al instante como no entregados; la telemetría de la fuente no se ve afectada. | Concede el permiso de publicación en el broker. La alerta se silencia 20 minutos después de la última muestra en estado abierto. Tras su pausa (5 minutos, que se duplica hasta 1 hora en cada reapertura) queda semiabierto, con valor 2 en `command_breaker_state`, y solo se cierra cuando se publica el siguiente comando sin desconexión, así que una fuente sin comandos en espera se queda en 2 sin prolongar la alerta. La alerta indica el tenant y la fuente. |
+| `SparkplugCommandBreakerOpen` | warning | Durante dos minutos, cada ventana de los últimos 20 minutos ha incluido una muestra del cortacircuitos de la fuente en estado 1 (abierto). Se abre cuando el broker del cliente cierra la sesión del Host antes de que pasen cinco segundos desde la publicación de un comando, lo que casi siempre significa que la credencial no puede publicar en `spBv1.0/<group>/NCMD/+` ni en `spBv1.0/<group>/DCMD/+/+`. Mientras está abierto, los comandos a esa fuente fallan al instante como no entregados; la telemetría de la fuente no se ve afectada. | Concede el permiso de publicación en el broker. La alerta se resuelve 20 minutos después de la última muestra en estado abierto. Tras su pausa (5 minutos, que se duplica hasta 1 hora en cada reapertura) queda semiabierto, con valor 2 en `command_breaker_state`, y solo se cierra cuando se publica el siguiente comando sin desconexión, así que una fuente sin comandos en espera se queda en 2 sin prolongar la alerta. La alerta indica el tenant y la fuente. |
 | `SparkplugCommandResponsesFailing` | warning | Durante 5 minutos, sparkplug-ingest ha contado comandos que no pudo llevar a término, por `result`: `claim_failed`, `park_failed` y `response_failed` significan que no se pudo contactar con command-delivery o que rechazó la llamada; `kv_failed` significa que no se pudo escribir el almacén de comandos pendientes de confirmación, así que el comando no se publicó; `publish_failed` significa que una publicación pudo llegar o no al nodo. | Revisa command-delivery y el broker de mensajes, y el log de sparkplug-ingest. Los rechazos y los comandos sin confirmar son resultados, no fallos, y no cuentan aquí. Se cuenta en `commands_total`. |
 
 ### Las alertas de líder {#no-leader-alert}
