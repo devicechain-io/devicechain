@@ -263,7 +263,7 @@ describe('Parts list Preview', () => {
       affected: 'pkg:generic/sample@1', severity: 'medium', fix: 'javascript:example',
     }] });
     renderPage();
-    await screen.findByText('possible match, check the package details');
+    await screen.findByText('Possible match, check the package details');
     expect(screen.getByText('<img>')).toBeTruthy();
     expect(screen.getByText('javascript:example').closest('a')).toBeNull();
     expect(screen.queryByText(label('Empty'))).toBeNull();

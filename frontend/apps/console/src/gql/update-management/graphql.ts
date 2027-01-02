@@ -324,6 +324,15 @@ export type ArtifactsQueryVariables = Exact<{
 
 export type ArtifactsQuery = { artifacts: { results: Array<{ id: string, createdAt: string | null, updatedAt: string | null, token: string, kind: ArtifactKind, name: string, version: string, component: string, sizeBytes: string, digest: string, mediaType: string, compatibleProfiles: Array<string>, trustStatus: ArtifactTrustStatus, provenance: string | null, state: ArtifactState }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type ArtifactFindingsQueryVariables = Exact<{
+  token: string;
+  page: number;
+  snapshot?: string | null | undefined;
+}>;
+
+
+export type ArtifactFindingsQuery = { artifactFindings: { status: string, snapshot: string, revision: string, history: Array<string>, moreHistory: boolean, components: number, unidentified: number, source: string, feedTime: string | null, lastRejection: string, exact: number, possible: number, items: Array<{ advisory: string, package: string, affected: string, severity: string, fix: string | null, match: string }> } | null };
+
 export type ArtifactQueryVariables = Exact<{
   token: string;
 }>;
@@ -764,6 +773,32 @@ export const ArtifactsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ArtifactsQuery, ArtifactsQueryVariables>;
+export const ArtifactFindingsDocument = new TypedDocumentString(`
+    query ArtifactFindings($token: String!, $page: Int!, $snapshot: String) {
+  artifactFindings(token: $token, page: $page, snapshot: $snapshot) {
+    status
+    snapshot
+    revision
+    history
+    moreHistory
+    components
+    unidentified
+    source
+    feedTime
+    lastRejection
+    exact
+    possible
+    items {
+      advisory
+      package
+      affected
+      severity
+      fix
+      match
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<ArtifactFindingsQuery, ArtifactFindingsQueryVariables>;
 export const ArtifactDocument = new TypedDocumentString(`
     query Artifact($token: String!) {
   artifact(token: $token) {
