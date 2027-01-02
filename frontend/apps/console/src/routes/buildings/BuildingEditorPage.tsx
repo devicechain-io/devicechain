@@ -38,12 +38,11 @@ import { PlaceEquipment } from './PlaceEquipment';
 import { metresText } from './plan-device';
 import { PlanVersions } from './PlanVersions';
 import { PublishRooms } from './PublishRooms';
-import { isBlank } from './rings';
 import { RoomRules, roomLabel } from './RoomRules';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
-  MAX_FLOORS, floorBeside, floorProblem, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed,
+  MAX_FLOORS, floorProblem, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed, underOf,
   withBegun, withFloor, withNewFloor, withPicture, withoutFloor, wrongRoom, type Begun, type Floor, type PlanDocument, type PlanWork,
 } from './plan-document';
 import type { Backdrop } from './transform';
@@ -166,8 +165,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const shown = useFloorPicture(token, mayLook ? stored?.token : undefined, session, turn);
   const url = typeof shown === 'object' ? shown.url : null;
   const paper = { picture: { url: newPicture ? null : url, widthPx: floor.backdrop.widthPx, heightPx: floor.backdrop.heightPx }, lie: lieOf(floor) };
-  const beside = floorBeside(plan.floors, floor);
-  const under = beside && { name: beside.name, rings: beside.rooms.map((room) => room.polygon).filter((ring) => !ring.some(isBlank)) };
+  const under = underOf(plan.floors, floor);
   const wrong = plan.floors.flatMap((of) => { const room = wrongRoom(of); return room ? [{ of, room }] : []; })[0];
   const wrongFloor = floorProblem(plan.floors);
   const wrongBody = wrongEquipment(plan);

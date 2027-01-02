@@ -8,11 +8,11 @@
 // session it was made in, so after a sign-out or a tenant switch there is nothing to come back to.
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
-import { roomProblem, type TracedRoom } from './RoomTracer';
+import { roomProblems, type TracedRoom, type Under } from './RoomTracer';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
 import { settledBody, settledPipe, type Equipment, type Pipe } from './equipment';
-import { holds } from './rings';
+import { holds, isBlank } from './rings';
 import { mm, type Backdrop, type Point } from './transform';
 
 export interface PlanDocument {
@@ -147,10 +147,17 @@ export function wrongRoom(floor: Floor): TracedRoom | null {
   let wrong = wrongRooms.get(floor);
   if (wrong === undefined) {
     const paper = { picture: { url: null, ...floor.backdrop }, lie: lieOf(floor) };
-    wrong = [...floor.rooms].reverse().find((room) => roomProblem(room, floor.rooms, paper)) ?? null;
+    const problems = roomProblems(floor.rooms, paper);
+    wrong = [...floor.rooms].reverse().find((room) => problems.has(room)) ?? null;
     wrongRooms.set(floor, wrong);
   }
   return wrong;
+}
+
+/** What is drawn dashed under a floor. */
+export function underOf(floors: readonly Floor[], floor: Floor): Under | undefined {
+  const beside = floorBeside(floors, floor);
+  return beside && { name: beside.name, rings: beside.rooms.map(({ polygon }) => polygon).filter((ring) => !ring.some(isBlank)) };
 }
 
 /** The floor whose rooms show whether another one's picture lies right: the nearest one below that has rooms, else above. */
