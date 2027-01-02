@@ -87,6 +87,7 @@ func TestProviderUpgradeLedger(t *testing.T) {
 
 	// v2.1.0 and v2.2.0 require the same chain, including the provider-only
 	// identity tail. A hole in either ledger must fail before any owner migration.
+	// What was added since is taken out, and a migration not recorded there fails the count.
 	t.Run("v2.1.0", func(t *testing.T) {
 		pair, err := qualifiedProviderPairs.source("v2.1.0", providerImages{operator: fleetImage{Tag: "v2.2.0"}})
 		require.NoError(t, err)
@@ -97,6 +98,12 @@ func TestProviderUpgradeLedger(t *testing.T) {
 		}{{providerdb.Area, 53, []string{"20270601000151", "20270601000201", "20270406000000"}},
 			{"fleet", 14, []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111"}}} {
 			m := (&providerConnection{area: c.area}).migrationManager(providerSecrets{})
+			current := len(m.Migrations)
+			added := providerSchemasFromV22[i].added
+			m.Migrations = slices.DeleteFunc(slices.Clone(m.Migrations), func(step *gormigrate.Migration) bool {
+				return slices.Contains(added, step.ID)
+			})
+			require.Len(t, m.Migrations, current-len(added), "%s: a recorded migration is not in the chain", c.area)
 			var ids []string
 			for _, step := range m.Migrations {
 				ids = append(ids, step.ID)

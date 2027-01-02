@@ -53,6 +53,14 @@ type providerUpgradeSchema struct {
 	grants []rdb.Grant
 }
 
+// providerSchemasFromV22 is what this release changed in the two databases since v2.2: identity,
+// then fleet. The v2.2.0 to v2.3.0 entry of qualifiedProviderPairs uses it once v2.2.0 has
+// published images to name. Until v2.3.0 is released, a migration added to either database joins it.
+var providerSchemasFromV22 = [2]providerUpgradeSchema{{added: []string{
+	"20270622000101", "20270622000102",
+	"20270622000201", "20270622000202", "20270622000203", "20270622000204", "20270622000205",
+}}, {}}
+
 func (r *providerRollout) upgradePreflightDB(ctx context.Context, run *providerRun, key string) (provider.DatabaseReport, error) {
 	grants, err := r.releaseContracts(ctx, run)
 	if err != nil {
