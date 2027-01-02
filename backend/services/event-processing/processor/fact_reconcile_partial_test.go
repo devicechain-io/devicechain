@@ -209,18 +209,31 @@ func TestPartialTombstoneReachesLoop(t *testing.T) {
 }
 
 func TestReconcileDoesNotCacheAConcurrentlyPurgedAttribute(t *testing.T) {
+	for _, zone := range []*time.Location{
+		time.FixedZone("UTC-5", -5*60*60),
+		time.FixedZone("UTC+9", 9*60*60),
+	} {
+		t.Run(zone.String(), func(t *testing.T) {
+			checkConcurrentAttributePurge(t, zone)
+		})
+	}
+}
+
+func checkConcurrentAttributePurge(t *testing.T, zone *time.Location) {
 	dm := newDmWorld(t)
 	dm.profile("p", map[string]string{"hot": dynamicRule})
 	dm.deviceType("sensor", "p")
 	dm.device("d1", "sensor")
 	dm.setAttr("d1", "SHARED", "tempLimit", "80")
 	rig := newReconcileRig(t, dm)
+	rig.clock.Set(rig.clock.Now().In(zone))
 	ctx := context.Background()
 	purged := false
 	require.NoError(t, rig.db.Callback().Query().After("gorm:query").Register("test:purge_after_read", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*model.DeviceAttributeDeletion); ok && !purged {
 			purged = true
-			require.NoError(t, rig.rp.AttributeStore.PurgeDevice(ctx, "acme", "d1", rig.clock.Now()))
+			// SQLite compares timestamp text. Match the reconciled attribute's UTC last_event_at.
+			require.NoError(t, rig.rp.AttributeStore.PurgeDevice(ctx, "acme", "d1", rig.clock.Now().UTC()))
 		}
 	}))
 	require.True(t, rig.rp.reconcileFacts(ctx))
