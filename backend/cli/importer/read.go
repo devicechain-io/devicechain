@@ -47,11 +47,13 @@ type limits struct {
 	files, perFile, total, depth int
 }
 
+const documentDepth = 64
+
 // Read requires a protected, stationary checkout. Warn the operator before
 // calling it: files and Git history may contain credentials. Keep both private
 // and delete them after review. A refusal returns counts and no partial input.
 func Read(dir string) ([]Item, error) {
-	return read(dir, limits{files: 10000, perFile: 4 << 20, total: 64 << 20, depth: 64})
+	return read(dir, limits{files: 10000, perFile: 4 << 20, total: 64 << 20, depth: documentDepth})
 }
 
 var kinds = []string{"ASSET", "ASSET_PROFILE", "CUSTOMER", "DASHBOARD", "DEVICE", "DEVICE_PROFILE",

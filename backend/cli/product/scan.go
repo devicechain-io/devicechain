@@ -78,6 +78,13 @@ func (b *Bundle) Scan() []Finding {
 	return out
 }
 
+// SensitiveAttribute checks the key itself, raw text and any decoded JSON.
+// Importers must omit secret-named keys even for empty values and handles.
+func SensitiveAttribute(key, raw string, decoded any) bool {
+	return sensitiveKeys[normKey(key)] || safeKey(key) != key ||
+		len(scanValue("", key, raw)) != 0 || len(scanValue("", key, decoded)) != 0
+}
+
 // scanValue walks one document. sensitive is true once an ancestor key named a secret, so a
 // secret nested under it ({"password": {"value": "..."}}) is still found.
 func scanValue(where, key string, v any) []Finding {
@@ -110,7 +117,7 @@ func scanNode(where, key string, v any, sensitive bool) []Finding {
 				out = append(out, Finding{where, "looks like " + r.name})
 			}
 		}
-	case float64:
+	case float64, json.Number:
 		if sensitive {
 			out = append(out, Finding{where, "a value under a secret-named key"})
 		}

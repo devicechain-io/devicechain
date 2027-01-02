@@ -3766,6 +3766,12 @@ modelo y las simulaciones, sustituye --create-model por --create-devices.
 Mantén el acceso exclusivo al recuperar respuestas perdidas con el mismo diario.
 Emite credenciales nuevas para cada dispositivo. Restaura las etiquetas y los
 enlaces con las puertas de enlace por separado.
+Tras verificar todos los dispositivos, sustituye --create-devices por
+--set-attributes y conserva --check y el --journal aprobado. Revisa en privado
+todos los atributos SERVER y SHARED antes de aprobarlos. Los dispositivos
+pueden leer los valores SHARED. Mantén el acceso exclusivo hasta terminar la
+recuperación. Solo se añaden claves ausentes. Un conflicto detiene el proceso.
+Se omiten las entradas del sistema, las confidenciales y las mal formadas.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3786,6 +3792,7 @@ dcctl import entities <folder> [flags]
       --otp string                    one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --preview[=true|false]          Activa la evaluación (vista previa)
   -s, --server string                 Destination host and optional port
+      --set-attributes[=true|false]   Añade atributos ausentes a dispositivos verificados
   -t, --tenant string                 Exact destination tenant ID
       --tls[=true|false]              Require HTTPS for the destination (default true)
 ```

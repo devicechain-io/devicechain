@@ -33,6 +33,7 @@ type Journal struct {
 	Approval, Run string
 	Steps         []Receipt
 	Devices       []DeviceReceipt `json:",omitempty"`
+	Attributes    []string        `json:",omitempty"`
 }
 
 type Receipt struct {

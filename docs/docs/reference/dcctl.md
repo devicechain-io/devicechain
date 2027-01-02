@@ -3756,6 +3756,11 @@ retries. After verifying the model and all previews, replace --create-model
 with --create-devices. Keep exclusive access while restoring a lost reply
 with the same journal. Each device needs new credentials. Restore labels
 and gateway links separately.
+After verifying every device, replace --create-devices with --set-attributes
+and keep --check and the approved --journal. Review all SERVER and SHARED
+device attributes privately before approval. SHARED values are visible to
+devices. Keep exclusive access through recovery. Each write fills a missing
+key and stops on conflict. System, sensitive and malformed entries are skipped.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3776,6 +3781,7 @@ dcctl import entities <folder> [flags]
       --otp string                    one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --preview[=true|false]          Enable the assessment (Preview)
   -s, --server string                 Destination host and optional port
+      --set-attributes[=true|false]   Set missing attributes on verified devices
   -t, --tenant string                 Exact destination tenant ID
       --tls[=true|false]              Require HTTPS for the destination (default true)
 ```

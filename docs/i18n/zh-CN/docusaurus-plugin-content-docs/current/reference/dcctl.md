@@ -3746,6 +3746,10 @@ INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私�
 请保留日志以便恢复。验证模型和所有试运行结果后，将 --create-model
 替换为 --create-devices。若响应丢失，请保持独占访问并使用同一日志恢复。
 请为每台设备签发新凭据，另行恢复标签和网关关联。
+验证所有设备后，将 --create-devices 替换为 --set-attributes，保留 --check 和
+已批准的 --journal。批准前请私下检查所有 SERVER 和 SHARED 设备属性。
+设备可以读取 SHARED 值。恢复完成前请保持独占访问。仅写入缺少的键，
+遇到冲突即停止。系统属性、敏感属性和格式错误的条目会被跳过。
 
 ```
 dcctl import entities <folder> [flags]
@@ -3766,6 +3770,7 @@ dcctl import entities <folder> [flags]
       --otp string                    one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
       --preview[=true|false]          启用评估（预览）
   -s, --server string                 Destination host and optional port
+      --set-attributes[=true|false]   为已验证的设备添加缺失属性
   -t, --tenant string                 Exact destination tenant ID
       --tls[=true|false]              Require HTTPS for the destination (default true)
 ```

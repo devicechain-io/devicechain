@@ -18,12 +18,14 @@ import (
 
 const importManifest = `{"source":"paper-canary","tenant":"one","options":["credentials"],"expected":{"ASSET":1},"mapping":{}}`
 
-func TestDeviceCreationNeedsPriorApproval(t *testing.T) {
-	for _, args := range [][]string{{}, {"--check"}, {"--journal", "demo"}, {"--check", "--journal", "demo", "--approve", "demo"}} {
-		c := newImportEntities()
-		c.SetArgs(append([]string{"--preview", "demo", "--create-devices"}, args...))
-		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "previously approved journal") {
-			t.Fatal("accepted device creation without prior approval", err)
+func TestImportWritesNeedPriorApproval(t *testing.T) {
+	for _, flag := range []string{"--create-devices", "--set-attributes"} {
+		for _, args := range [][]string{{}, {"--check"}, {"--journal", "demo"}, {"--check", "--journal", "demo", "--approve", "demo"}} {
+			c := newImportEntities()
+			c.SetArgs(append([]string{"--preview", "demo", flag}, args...))
+			if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "previously approved journal") {
+				t.Fatal("accepted write without prior approval", err)
+			}
 		}
 	}
 }

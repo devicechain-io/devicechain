@@ -100,9 +100,13 @@ type Destination struct {
 	Journal               *Journal
 	Save                  func(Journal) error
 	CreateDevices         bool
+	SetAttributes         bool
 }
 
 func (d Destination) Check(ctx context.Context, dir string, input io.Reader, password string, otp userclient.OTPFunc) (Report, error) {
+	if d.SetAttributes && (d.CreateDevices || d.Journal == nil || d.Save == nil || d.Journal.Run == "") {
+		return Report{}, changedApproval
+	}
 	u, err := url.Parse("https://" + d.Server)
 	if err != nil || u.Hostname() == "" || u.Host != d.Server || u.User != nil ||
 		core.ValidateToken(d.Tenant) != nil || d.Email == "" || password == "" {
@@ -201,7 +205,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 			j = &Journal{}
 		}
 		if j.Run == "" {
-			if len(j.Steps) != 0 || len(j.Devices) != 0 || d.CreateDevices {
+			if len(j.Steps) != 0 || len(j.Devices) != 0 || len(j.Attributes) != 0 || d.CreateDevices {
 				return Report{}, uncertainModel
 			}
 			j.Run = uuid.NewString()
@@ -263,6 +267,8 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 		report.Approval = fmt.Sprintf("%x", h.Sum(nil))
 	}
+	plan := m.attributePlan(items, &report)
+	report.sortFindings()
 	if d.Journal == nil {
 		if d.CreateDevices {
 			return Report{}, changedApproval
@@ -290,13 +296,13 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		return nil
 	}
 	complete := len(d.Journal.Steps) == len(modelRun.plan.Changes)
-	if (!complete && (d.CreateDevices || len(d.Journal.Devices) > 0)) || (d.CreateDevices && d.Save == nil) {
+	if (!complete && (d.CreateDevices || d.SetAttributes || len(d.Journal.Devices) > 0)) || (d.CreateDevices && d.Save == nil) {
 		return Report{}, uncertainModel
 	}
 	if d.Save == nil && !complete {
 		return report, nil
 	}
-	if d.Save != nil && !d.CreateDevices {
+	if d.Save != nil && !d.CreateDevices && !d.SetAttributes {
 		if err := recheck(); err != nil {
 			return Report{}, err
 		}
@@ -329,10 +335,23 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 	}
 	rows, reasons = m.deviceRows(items, existing)
+	if d.SetAttributes && (len(rows) != len(d.Journal.Devices) || slices.ContainsFunc(d.Journal.Devices, func(r DeviceReceipt) bool {
+		return r.ID == 0 || r.Failure != ""
+	})) {
+		return Report{}, uncertainDevice
+	}
 	if err := d.devices(ctx, session, ep.DeviceMgmtGraphQL, rows, reasons, recheck); err != nil {
 		return Report{}, err
 	}
 	report.applyReasons(reasons)
+	if d.SetAttributes && !report.Blocked {
+		if report.Moved != len(rows) {
+			return Report{}, uncertainDevice
+		}
+		if err := d.attributes(ctx, session, ep.DeviceMgmtGraphQL, plan, rows, &report, recheck); err != nil {
+			return Report{}, err
+		}
+	}
 	report.sortFindings()
 	if report.Blocked {
 		report.Approval = ""

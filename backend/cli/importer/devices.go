@@ -31,6 +31,10 @@ type DeviceReceipt struct {
 	Failure     string `json:",omitempty"`
 }
 
+func (r DeviceReceipt) resolved() bool {
+	return r.ID != 0 || r.Failure != ""
+}
+
 func (j *Journal) readBatch(ctx context.Context, client product.Client, endpoint string, batch []object) (map[string]DeviceReceipt, error) {
 	tokens := make([]string, len(batch))
 	for i, row := range batch {
@@ -95,7 +99,13 @@ func importRows(ctx context.Context, client product.Client, endpoint string, bat
 		switch row.Outcome {
 		case "CREATED":
 			reasons[i] = "dry run"
-		case "EXISTS", "CONFLICT":
+		case "EXISTS":
+			if !dry {
+				reasons[i] = "exists"
+				continue
+			}
+			reasons[i] = "collision"
+		case "CONFLICT":
 			reasons[i] = "collision"
 		case "INVALID":
 			reasons[i] = "invalid row"
@@ -130,10 +140,16 @@ func (d Destination) devices(ctx context.Context, client product.Client, endpoin
 	// Resolve every prior intent before previewing the untouched suffix.
 	previous := j.Devices
 	for batch := range slices.Chunk(rows[:n], checkBatch) {
-		if err := d.settle(ctx, client, endpoint, batch, previous[:len(batch)], reasons); err != nil {
+		receipts := previous[:len(batch)]
+		if err := d.settle(ctx, client, endpoint, batch, receipts, reasons); err != nil {
 			return err
 		}
 		previous = previous[len(batch):]
+		// Only the final, wholly absent intent can rejoin the dry run.
+		// settle has checked every fingerprint and persisted any partial success.
+		if d.CreateDevices && len(previous) == 0 && !slices.ContainsFunc(receipts, DeviceReceipt.resolved) {
+			n -= len(batch)
+		}
 	}
 	if err := dryRun(ctx, client, endpoint, rows[n:], reasons); err != nil || !d.CreateDevices {
 		return err
@@ -159,9 +175,13 @@ func (d Destination) devices(ctx context.Context, client product.Client, endpoin
 		if err := recheck(); err != nil {
 			return err
 		}
-		start := len(j.Devices)
-		for _, row := range batch {
-			j.Devices = append(j.Devices, DeviceReceipt{Fingerprint: j.fingerprint(row)})
+		start := n
+		n += len(batch)
+		retry := start < len(j.Devices)
+		if !retry {
+			for _, row := range batch {
+				j.Devices = append(j.Devices, DeviceReceipt{Fingerprint: j.fingerprint(row)})
+			}
 		}
 		if d.Save(*j) != nil {
 			return uncertainDevice
@@ -174,7 +194,9 @@ func (d Destination) devices(ctx context.Context, client product.Client, endpoin
 			r := &j.Devices[start+i]
 			if err == refusedCheck {
 				r.Failure = "unverified device"
-			} else if err == nil && outcomes[i] != "dry run" {
+			} else if err == nil && outcomes[i] == "exists" && !retry {
+				r.Failure = "collision"
+			} else if err == nil && outcomes[i] != "dry run" && outcomes[i] != "exists" {
 				r.Failure = outcomes[i]
 			} else {
 				continue

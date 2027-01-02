@@ -98,7 +98,12 @@ func Assess(dir string, input io.Reader) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	return m.inventory(items)
+	report, err := m.inventory(items)
+	if err == nil {
+		m.attributePlan(items, &report)
+		report.sortFindings()
+	}
+	return report, err
 }
 
 func readManifest(input io.Reader) (manifest, error) {
@@ -193,8 +198,8 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		}
 		for scope, values := range section(doc["attributes"]) {
 			switch scope {
-			case "SERVER_SCOPE", "SHARED_SCOPE":
-				counts[scope] += len(list(values))
+			case "SERVER_SCOPE", "SHARED_SCOPE", "SERVER", "SHARED":
+				counts[strings.TrimSuffix(scope, "_SCOPE")+"_SCOPE"] += len(list(values))
 			default:
 				recordUnknown(scope)
 			}

@@ -23,9 +23,16 @@ type deviceTenant struct {
 	refuse, exists        int
 	lost, failRead, reset bool
 	badReply, failSave    bool
+	drop                  bool
+	attrs                 *attributeTenant
+	set                   bool
 }
 
 func (f *deviceTenant) handle(t *testing.T, w http.ResponseWriter, r *http.Request, q string, v object) {
+	if q == readAttribute || q == setAttribute {
+		f.serveAttribute(t, w, q, v)
+		return
+	}
 	if q != preview && q != createDevices && q != readDevices {
 		f.serve(t, w, q, v)
 		return
@@ -51,6 +58,10 @@ func (f *deviceTenant) handle(t *testing.T, w http.ResponseWriter, r *http.Reque
 			t.Error("write before durable intent")
 		}
 		f.batches = append(f.batches, len(input))
+		if f.drop {
+			http.Error(w, "private-lost", http.StatusBadGateway)
+			return
+		}
 	}
 	for i, value := range input {
 		row := obj(value)
@@ -93,15 +104,26 @@ func (f *deviceTenant) handle(t *testing.T, w http.ResponseWriter, r *http.Reque
 
 func stagedDevices(t *testing.T, count int) (*deviceTenant, func() (Report, error)) {
 	t.Helper()
+	return stageImport(t, count, "")
+}
+
+func stageImport(t *testing.T, count int, attributes string) (*deviceTenant, func() (Report, error)) {
+	t.Helper()
 	dir := t.TempDir()
 	put(t, dir, "device_profile/"+fixtureID+".json", document("DEVICE_PROFILE", `"name":"demo"`))
 	for i := 1; i <= count; i++ {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
 		body := document("DEVICE", `"deviceProfileId":{"id":"`+fixtureID+`"},"name":"private-name","label":"private-label",
 			"private_field":true,"additionalInfo":{"lastConnectedGateway":"private-link"}`)
+		if attributes != "" {
+			body = body[:len(body)-1] + "," + attributes + "}"
+		}
 		put(t, dir, "device/"+id+".json", strings.Replace(body, fixtureID, id, 1))
 	}
 	input := strings.Replace(modelInput, `"DEVICE":1`, `"DEVICE":`+strconv.Itoa(count), 1)
+	if attributes != "" {
+		input = strings.Replace(input, `"options":[]`, `"options":["attributes"]`, 1)
+	}
 	f := &deviceTenant{live: map[string]object{}}
 	s := httptest.NewTLSServer(schemaHandler(t, func(w http.ResponseWriter, r *http.Request, q string, v object) { f.handle(t, w, r, q, v) }))
 	t.Cleanup(s.Close)
@@ -110,6 +132,11 @@ func stagedDevices(t *testing.T, count int) (*deviceTenant, func() (Report, erro
 		f.previewed, f.identities = nil, 0
 		j := f.saved
 		j.Devices = slices.Clone(j.Devices)
+		j.Attributes = slices.Clone(j.Attributes)
+		if f.set {
+			f.attrs.checked = 1
+			d.CreateDevices, d.SetAttributes = false, true
+		}
 		d.Journal = &j
 		if j.Approval == "" {
 			d.Journal = nil
@@ -147,6 +174,31 @@ func stagedDevices(t *testing.T, count int) (*deviceTenant, func() (Report, erro
 	}
 	d.CreateDevices = true
 	return f, run
+}
+
+func TestDeviceUndeliveredBatch(t *testing.T) {
+	f, run := stagedDevices(t, 2)
+	f.drop = true
+	if r, err := run(); err != nil || !r.Blocked || len(f.batches) != 1 || len(f.saved.Devices) != 2 {
+		t.Fatal("missing durable batch after lost send", err)
+	}
+	f.drop = false
+	if r, err := run(); err != nil || r.Moved != 2 || !slices.Equal(f.batches, []int{2, 2}) || !slices.Equal(f.sent, f.previewed) {
+		t.Fatal("did not verify the original batch exactly once", err)
+	}
+}
+
+func TestDevicePartialIntentNeverResent(t *testing.T) {
+	f, run := stagedDevices(t, 2)
+	f.lost, f.failRead = true, true
+	if _, err := run(); err != uncertainDevice {
+		t.Fatal("expected unsettled intent")
+	}
+	delete(f.live, f.sent[1])
+	f.failRead = false
+	if r, err := run(); err != nil || !r.Blocked || r.Moved != 1 || len(f.batches) != 1 || len(f.previewed) != 0 {
+		t.Fatal("partly present batch reentered dispatch", err)
+	}
 }
 
 func TestDeviceBatchIntentAndReplay(t *testing.T) {

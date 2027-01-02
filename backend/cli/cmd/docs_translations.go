@@ -46,7 +46,13 @@ filas pendientes. Conserva el diario para reanudar el proceso. Tras verificar el
 modelo y las simulaciones, sustituye --create-model por --create-devices.
 Mantén el acceso exclusivo al recuperar respuestas perdidas con el mismo diario.
 Emite credenciales nuevas para cada dispositivo. Restaura las etiquetas y los
-enlaces con las puertas de enlace por separado.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+enlaces con las puertas de enlace por separado.
+Tras verificar todos los dispositivos, sustituye --create-devices por
+--set-attributes y conserva --check y el --journal aprobado. Revisa en privado
+todos los atributos SERVER y SHARED antes de aprobarlos. Los dispositivos
+pueden leer los valores SHARED. Mantén el acceso exclusivo hasta terminar la
+recuperación. Solo se añaden claves ausentes. Un conflicto detiene el proceso.
+Se omiten las entradas del sistema, las confidenciales y las mal formadas.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
 必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
 请妥善保管两者，检查后将其删除。
 
@@ -71,8 +77,13 @@ INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私�
 --create-model，即可创建模型、发布一次并试运行所有待处理行。
 请保留日志以便恢复。验证模型和所有试运行结果后，将 --create-model
 替换为 --create-devices。若响应丢失，请保持独占访问并使用同一日志恢复。
-请为每台设备签发新凭据，另行恢复标签和网关关联。`},
+请为每台设备签发新凭据，另行恢复标签和网关关联。
+验证所有设备后，将 --create-devices 替换为 --set-attributes，保留 --check 和
+已批准的 --journal。批准前请私下检查所有 SERVER 和 SHARED 设备属性。
+设备可以读取 SHARED 值。恢复完成前请保持独占访问。仅写入缺少的键，
+遇到冲突即停止。系统属性、敏感属性和格式错误的条目会被跳过。`},
 	{"Enable the assessment (Preview)", "Activa la evaluación (vista previa)", "启用评估（预览）"},
+	{"Set missing attributes on verified devices", "Añade atributos ausentes a dispositivos verificados", "为已验证的设备添加缺失属性"},
 	{"Create devices with exclusive tenant access", "Crea dispositivos con acceso exclusivo al inquilino", "独占租户时创建设备"},
 	{"Create the approved model with exclusive tenant access", "Crea el modelo aprobado con acceso exclusivo al inquilino", "独占租户时创建已批准的模型"},
 	{"Write the loss report as JSON", "Genera el informe de pérdidas en JSON", "以 JSON 格式输出损失报告"},
