@@ -322,9 +322,9 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 				"c.tenant_id with alarm_cycles.tenant_id, which the callback filters",
 		},
 		{
-			Path: "backend/services/device-management/model/incident_cycle.go", Func: "Api.ReadIncidentCycle", Count: 3,
-			Why: "the joined tables are bound as identifiers, which this guard cannot read; each of the three ON clauses " +
-				"equates tenant_id with alarm_cycles.tenant_id, which the callback filters",
+			Path: "backend/services/device-management/model/incident_cycle.go", Func: "Api.readIncidentCycle", Count: 3,
+			Why: "alarmDevices applies tenant and device scope to the derived table; both milestone joins bind " +
+				"table identifiers. All three ON clauses equate tenant_id with alarm_cycles.tenant_id",
 		},
 	},
 }

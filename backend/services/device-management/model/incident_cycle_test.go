@@ -130,6 +130,18 @@ func TestIncidentCycleAuthority(t *testing.T) {
 	}
 }
 
+func TestIncidentCycleEvidenceRequiresDeviceRead(t *testing.T) {
+	api, _, a, id := incidentRig(t)
+	reader := caller(auth.AlarmRead)
+	cycle, err := api.ReadIncidentCycle(reader, a.Token, id)
+	require.NoError(t, err)
+	require.Equal(t, id, cycle.CycleID)
+
+	evidence, err := api.ReadIncidentCycleEvidence(reader, a.Token, id)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	require.Nil(t, evidence)
+}
+
 func TestIncidentCycleIdentity(t *testing.T) {
 	api, db, a, id := incidentRig(t)
 	reader := caller(auth.AlarmRead)
@@ -147,15 +159,20 @@ func TestIncidentCycleIdentity(t *testing.T) {
 	require.Equal(t, "t1", got.TenantID)
 	require.Equal(t, a.ID, got.AlarmID)
 	require.Equal(t, a.Token, got.AlarmToken)
-	require.Equal(t, dev, got.DeviceID)
-	require.Zero(t, got.CurrentUnitGeneration)
+
+	both := caller(auth.AlarmRead, auth.DeviceRead)
+	evidence, err := api.ReadIncidentCycleEvidence(both, a.Token, id)
+	require.NoError(t, err)
+	require.Equal(t, *got, evidence.IncidentCycle)
+	require.Equal(t, dev, evidence.DeviceID)
+	require.Zero(t, evidence.CurrentUnitGeneration)
 
 	journal := DeviceReplacement{ID: 17, DeviceId: dev, RetiredCredentialTokens: []byte("[]")}
 	require.NoError(t, db.Create(&journal).Error)
 	require.NoError(t, db.Delete(&journal).Error)
-	got, err = api.ReadIncidentCycle(reader, a.Token, id)
+	evidence, err = api.ReadIncidentCycleEvidence(both, a.Token, id)
 	require.NoError(t, err)
-	require.EqualValues(t, 17, got.CurrentUnitGeneration)
+	require.EqualValues(t, 17, evidence.CurrentUnitGeneration)
 
 	// Simulate detached history alongside a new alarm bearing the old token.
 	require.NoError(t, db.Exec("UPDATE alarm_cycles SET alarm_id = ?", a.ID+1).Error)
@@ -178,4 +195,6 @@ func TestIncidentCycleCustomerPredicates(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, statement, "`alarm_cycles`.`scope_anchors` && ARRAY[?]")
 	require.Contains(t, statement, "`alarms`.`scope_anchors` && ARRAY[?]")
+	require.Contains(t, statement, "dc_scope_edge")
+	require.NotContains(t, statement, "device_replacements")
 }
