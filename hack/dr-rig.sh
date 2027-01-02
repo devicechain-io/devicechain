@@ -123,8 +123,9 @@
 # DC_DRRIG_BUILDINGS=1 turns on the BUILDING VARIANT: the instance gets buildings (a preview) and a
 # volume for its objects. Before the disaster two versions of one building are published, each with its
 # own picture, and `dcctl backup` exports the objects to the off-site directory. After the restore the
-# judge (hack/lib/building-restore.py) must be red on both pictures while only the databases are back,
-# green once `dcctl restore --only object-store` has run, red on the older picture alone when that file
+# judge (hack/lib/building-restore.py) must find the lab in buildingView even while only the databases
+# are back. It must be red on both pictures then, green once `dcctl restore --only object-store`
+# has run, red on the older picture alone when that file
 # is taken away, and green after the same restore is run again. It needs python3.
 #
 # `all` is the one worth running. `restore` on its own reports a pass from a check
@@ -328,7 +329,7 @@ dr_variant_line() {
 # dr_buildings_line <1|nothing>: the same for the building variant.
 dr_buildings_line() {
   if [[ -n "${1:-}" ]]; then
-    echo "BUILDING VARIANT RAN: two published versions and both pictures judged, with both controls."
+    echo "BUILDING VARIANT RAN: two published versions, both pictures and the live lab judged, with both controls."
   else
     echo "BUILDING VARIANT DID NOT RUN (DC_DRRIG_BUILDINGS is not 1): this is NOT evidence about buildings."
   fi
@@ -527,7 +528,7 @@ cmd_selftest() {
   # Every bootstrap that builds or recovers the instance carries the variant's flags.
   for fn in prepare_archive rebuild; do
     site="$(dr_fn_body "$fn")"
-    [[ "$site" == *'building_args[@]'* ]] || fail "selftest: $fn bootstraps without the building variant's flags"
+    [[ "$site" == *'building_args[@]'* && "$site" == *'cluster_args[@]'* ]] || fail "selftest: $fn bootstraps without the building variant's flags"
   done
   # The variant's areas.
   [[ -z "$(dr_parse_areas "")" ]] || fail "selftest: no DC_DRRIG_AREAS is not the plain drill"
@@ -1230,12 +1231,15 @@ area_login_plant_control() {
 
 # --- the building variant (DC_DRRIG_BUILDINGS=1) --------------------------------
 
-# A cluster named with --kube-context gets no object store by default, so it is asked for.
+# Two services mount the object volume. dcctl keeps them on one node only on a cluster named with
+# --cluster, which it adopts as its own; with --kube-context it refuses the shared volume.
 building_args=()
+cluster_args=(--kube-context "$kube_context")
 case "${DC_DRRIG_BUILDINGS:-0}" in
   0) buildings="" ;;
   1)
     buildings=1
+    cluster_args=(--cluster "$cluster")
     building_args=(--object-store filesystem --values "$(winpath "$repo_root/hack/lib/building-restore-values.yaml")")
     ;;
   *) fail "DC_DRRIG_BUILDINGS is '$DC_DRRIG_BUILDINGS'; set it to 1 or leave it unset" ;;
@@ -1300,7 +1304,7 @@ restore_objects() {
 
 buildings_after_recovery() {
   [[ -n "$buildings" ]] || return 0
-  say "THE BUILDING DRILL — did both versions and both pictures survive?"
+  say "THE BUILDING DRILL — did both versions, both pictures and the live lab survive?"
   [[ -s "$building_record" && -s "$building_backup/manifest.json" ]] ||
     fail "no building record or object backup in $work; run 'up' with DC_DRRIG_BUILDINGS=1 first"
   wait_for_api device-management
@@ -2072,7 +2076,7 @@ install_cluster() {
   # operator now, and a working-tree dcctl has no pinned image version to fall
   # back on, so without them the install is refused before the cluster is touched.
   "$dcctl" install local --yes --compact --no-tls=false \
-    --kube-context "$kube_context" \
+    "${cluster_args[@]}" \
     "$(backup_args)" "${restore_args[@]+"${restore_args[@]}"}" "${image_args[@]}"
 }
 
@@ -2100,7 +2104,7 @@ drill against an artifact that belongs to a cluster that no longer exists."
   say "bootstrapping $instance WITH a root-key escrow"
   note "artifact: $escrow_file"
   "$dcctl" bootstrap local "$instance" --yes \
-    --kube-context "$kube_context" --host localhost \
+    "${cluster_args[@]}" --host localhost \
     --escrow-file "$escrow_file" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} ${building_args[@]+"${building_args[@]}"} "$@"
 
   [[ -s "$escrow_file" ]] || fail "bootstrap reported success but wrote no escrow artifact at $escrow_file"
@@ -2379,7 +2383,7 @@ rebuild() {
   say "checking that a bootstrap WITHOUT --restore-root-key is refused"
   local guard_rc=0 guard_out
   guard_out="$("$dcctl" bootstrap local "$instance" --yes --no-escrow \
-    --kube-context "$kube_context" --host localhost "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} 2>&1)" || guard_rc=$?
+    "${cluster_args[@]}" --host localhost "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} 2>&1)" || guard_rc=$?
   if (( guard_rc == 0 )); then
     fail "dcctl bootstrap SUCCEEDED without --restore-root-key, onto a relational store that
 was just recovered from the archive. That instance is running a freshly minted root
@@ -2442,7 +2446,7 @@ either it is no longer typed, or it is no longer in that function's list."
   local boot_rc=0 boot_out=""
   boot_out="$(mktemp "${TMPDIR:-/tmp}/dc-dr-bootstrap.XXXXXX")"
   "$dcctl" bootstrap local "$instance" --yes \
-    --kube-context "$kube_context" --host localhost \
+    "${cluster_args[@]}" --host localhost \
     "${restore_args[@]}" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} ${building_args[@]+"${building_args[@]}"} >"$boot_out" 2>&1 || boot_rc=$?
   cat "$boot_out"
 

@@ -11,6 +11,7 @@ Every judgement has an id:
   b1  the live version and the publication history
   b2  the plan of the live version          b3  the plan of the older version
   b4  the picture of the live version       b5  the picture of the older version
+  b6  the lab on the live floor in buildingView
 """
 
 import argparse
@@ -30,7 +31,7 @@ import zlib
 
 BUILDING = "drdrill-hq"
 IDS = {"b1": "live version and history", "b2": "live plan", "b3": "older plan",
-       "b4": "live picture", "b5": "older picture"}
+       "b4": "live picture", "b5": "older picture", "b6": "lab on the live floor"}
 
 
 class Refused(Exception):
@@ -93,12 +94,16 @@ class Client:
 
 def read(client, tokens):
     """What the instance serves now. tokens maps each version to its picture."""
-    got = {"live": None, "history": [], "plans": {}, "pictures": {}}
+    got = {"live": None, "history": [], "plans": {}, "pictures": {}, "lab": False}
     found = client.dm("query($t:[String!]!){buildingsByToken(tokens:$t){publishedVersion}}", t=[BUILDING])["buildingsByToken"]
     if found:
         got["live"] = found[0]["publishedVersion"]
         got["history"] = client.dm("query($t:String!){buildingVersions(token:$t){version publishedAt publishedBy}}",
                                    t=BUILDING)["buildingVersions"]
+        view = client.dm("query($t:String!){buildingView(token:$t){floors{number rooms{key}}}}", t=BUILDING)["buildingView"]
+        if view:
+            got["lab"] = any(room["key"] == "lab" for floor in view["floors"] if floor["number"] == 1
+                             for room in floor["rooms"])
     for version, token in tokens.items():
         plan = None
         if found:
@@ -115,6 +120,8 @@ def sound(want):
     pictures, plans = want["pictures"], want["plans"]
     if want["live"] != 2 or [v["version"] for v in want["history"]] != [2, 1]:
         raise Refused(f"the seed is not two publications with version 2 live: {want['live']}, {want['history']}")
+    if want.get("lab") is not True:
+        raise Refused("buildingView does not show the seeded lab on floor 1")
     if any(p["status"] != 200 or not p["bytes"] for p in pictures.values()):
         raise Refused(f"the seeded pictures do not read back: {pictures}")
     if pictures["1"]["sha256"] == pictures["2"]["sha256"]:
@@ -128,7 +135,8 @@ def judge(want, got):
     """The ids that are red."""
     pairs = {"b1": [(want[k], got[k]) for k in ("live", "history")],
              "b2": [(want["plans"]["2"], got["plans"]["2"])], "b3": [(want["plans"]["1"], got["plans"]["1"])],
-             "b4": [(want["pictures"]["2"], got["pictures"]["2"])], "b5": [(want["pictures"]["1"], got["pictures"]["1"])]}
+             "b4": [(want["pictures"]["2"], got["pictures"]["2"])], "b5": [(want["pictures"]["1"], got["pictures"]["1"])],
+             "b6": [(want["lab"], got["lab"])]}
     return [name for name, sides in pairs.items() if any(w != g for w, g in sides)]
 
 
@@ -216,6 +224,8 @@ class Recorded(http.server.BaseHTTPRequestHandler):
             data = {"buildingsByToken": [{"publishedVersion": state["live"]}] if state["live"] else []}
         elif "{buildingVersions(" in query:
             data = {"buildingVersions": state["history"]}
+        elif "{buildingView(" in query:
+            data = {"buildingView": state["view"]}
         else:
             plan = state["plans"].get(str(asked["variables"]["v"]))
             data = {"buildingVersion": json.dumps(plan) if plan else None}
@@ -228,6 +238,7 @@ def selftest():
     tokens = {"1": "first", "2": "second"}
     stamp = {"publishedAt": "2027-01-01T00:00:00Z", "publishedBy": "a@b.c"}
     good = {"live": 2, "history": [{"version": 2, **stamp}, {"version": 1, **stamp}],
+            "view": {"floors": [{"number": 1, "rooms": [{"key": "lab"}]}]},
             "plans": {v: {"floors": [{"backdrop": {"pictureToken": t}}]} for v, t in tokens.items()},
             "bytes": {"first": png(0), "second": png(200)}}
 
@@ -248,6 +259,7 @@ def selftest():
         "transfers cut short": ({"cut": 1}, ["b4", "b5"]),
         "the older version lost": ({"history": good["history"][:1], "plans": {"2": good["plans"]["2"]}}, ["b1", "b3"]),
         "a live plan from another version": ({"plans": {v: good["plans"]["1"] for v in tokens}}, ["b2"]),
+        "missing building_spaces row": ({"view": None}, ["b6"]),
         "no building at all": ({"live": None, "history": [], "plans": {}, "bytes": {}}, list(IDS)),
     }
     bad = []
