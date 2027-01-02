@@ -171,7 +171,7 @@ const config: CodegenConfig = {
     // policies to say whether an alarm severity reaches anyone, and can create one inline.
     './src/gql/notification-management/': {
       schema: '../../../backend/services/notification-management/graphql/schema.graphql',
-      documents: ['src/lib/api/notifications.ts'],
+      documents: ['src/lib/api/notifications.ts', 'src/lib/api/sms.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

@@ -70,6 +70,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "attachCsv is sent only when ticked; an older pod's refusal of it then reads as available after the upgrade, and nothing is saved.",
 		OnlyInputField: "BoardReportSaveRequest.attachCsv",
 	},
+	"frontend/apps/console/src/gql/notification-management/graphql.ts#SmsPreview": {
+		Probe:  "frontend/apps/console/src/lib/api/sms.ts",
+		Symbol: "readSmsPreview",
+		Why:    "A read with no arguments. When an older pod refuses smsPreview the channel page hides the option and usage.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
 		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
 		Symbol:         "AlarmsDocument",
