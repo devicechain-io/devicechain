@@ -61,7 +61,7 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 	var readings []fleetseries.Reading
 	opts := rdb.SnapshotOptions{StatementTimeout: rdb.SnapshotTimeoutForCaller(ctx)}
 	err = manager.ReadSnapshot(ctx, opts, func(ctx context.Context, tx *gorm.DB) error {
-		bounds, err := model.NewApi(manager).DeviceReceiptBounds(ctx, tokens)
+		bounds, err := model.NewApi(manager).LiveDeviceReceiptBounds(ctx, tokens)
 		if err != nil {
 			return err
 		}

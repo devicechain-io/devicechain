@@ -142,37 +142,57 @@ func TestReadingsStoredReceipt(t *testing.T) {
 	require.ElementsMatch(t, []byte{1, 2}, []byte{got[0].PayloadID[0], got[1].PayloadID[0]})
 }
 
-func TestReadingsDeletedWithoutReuse(t *testing.T) {
+func TestReadingsLiveRosterWithoutCurrentHolder(t *testing.T) {
 	manager := readingStore(t)
 	db := manager.Database
 	g := historyGrid()
-	deletion(t, manager, "sample", "meter", g.To)
+	// The meter's holder still describes the second device when it too is
+	// deleted. The idle token's holder update never arrived.
+	reuseMeter(t, manager)
+	ctx := core.WithTenant(t.Context(), "sample")
+	require.NoError(t, manager.DB(ctx).Model(&model.EntityDeletionWatermark{}).
+		Where("entity_token = ?", "meter").Update("deleted_time", g.To).Error)
 	deletion(t, manager, "sample", "idle", g.To)
-	api := model.NewApi(manager)
-	require.NoError(t, api.RecordDeviceTokenHeld(core.WithTenant(t.Context(), "sample"), "meter", g.From))
-	require.NoError(t, api.RecordDeviceTokenHeld(core.WithTenant(t.Context(), "other"), "meter", g.To))
-	require.NoError(t, db.Exec("DROP TABLE events").Error)
-	payload(t, db, "sample", "meter", 1, 1, g.From, 10)
-	payload(t, db, "sample", "idle", 2, 2, g.From, 20)
+	for i, token := range []string{"meter", "idle"} {
+		// A live write has incarnation zero, so only receipt time excludes it.
+		require.NoError(t, db.Exec(`INSERT INTO events
+			(tenant_id, device_token, event_id, device_incarnation, occurred_time, processed_time)
+			VALUES ('sample', ?, ?, 0, ?, ?)`, token, []byte{byte(i)}, g.To, g.To.Add(-time.Minute)).Error)
+		payload(t, db, "sample", token, byte(i), byte(i), g.To, 10)
+	}
+	parent(t, db, "sample", "meter", 3, 0)
+	payload(t, db, "sample", "meter", 3, 3, g.To, 20)
 	lookups := rdbtest.NewStatementCounter("device_token_holders")
 	manager.Database = db.Session(&gorm.Session{Logger: lookups})
 	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7, "idle": 8}, g)
 	require.NoError(t, err)
-	require.Len(t, got, 2)
+	require.Len(t, got, 1)
+	require.Equal(t, []byte{3}, got[0].PayloadID)
 	_, holders := lookups.Counts()
-	require.EqualValues(t, 1, holders)
+	require.Zero(t, holders)
 }
 
 func TestReadingsBoundLookupFailure(t *testing.T) {
-	for _, table := range []string{"entity_deletion_watermarks", "device_token_holders"} {
-		manager := readingStore(t)
-		reuseMeter(t, manager)
-		payload(t, manager.Database, "sample", "meter", 1, 1, historyGrid().To, 10)
-		require.NoError(t, manager.Database.Exec("DROP TABLE "+table).Error)
-		got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, historyGrid())
-		require.Error(t, err, table)
-		require.Nil(t, got)
-	}
+	manager := readingStore(t)
+	reuseMeter(t, manager)
+	payload(t, manager.Database, "sample", "meter", 1, 1, historyGrid().To, 10)
+	require.NoError(t, manager.Database.Exec("DROP TABLE entity_deletion_watermarks").Error)
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, historyGrid())
+	require.Error(t, err)
+	require.Nil(t, got)
+}
+
+func TestHistoryRetentionMargin(t *testing.T) {
+	service := &Service{RetentionDays: 1}
+	grid := historyGrid()
+	// The lookback starts five minutes before From. At the boundary the
+	// entire scan still has the request budget plus one minute left.
+	oldest := grid.From.Add(-5 * time.Minute)
+	now := oldest.Add(24*time.Hour - budget - time.Minute)
+	require.NoError(t, service.checkWindow(grid, now))
+	require.Error(t, service.checkWindow(grid, now.Add(time.Microsecond)))
+	service.RetentionDays = 2
+	require.NoError(t, service.checkWindow(grid, now.Add(time.Microsecond)))
 }
 
 func TestReadingsExpiryAndTies(t *testing.T) {

@@ -73,12 +73,18 @@ func (api *Api) fleetMembers(ctx context.Context, target FleetMeasurementTarget,
 			selectors++
 		}
 	}
-	if selectors != 1 || cap < 1 || cap > 20000 {
-		return nil, fleetErr(FleetCodeInvalidRequest, "provide exactly one target and a cap between 1 and 20000")
+	maxCap := 20000
+	opts := rdb.SnapshotOptions{}
+	if roster != nil {
+		maxCap = 1_000 // Matches the group history Reader's fleetseries.MaxMembers.
+		opts.StatementTimeout = rdb.SnapshotTimeoutForCaller(ctx)
+	}
+	if selectors != 1 || cap < 1 || cap > maxCap {
+		return nil, fleetErr(FleetCodeInvalidRequest, "provide exactly one target and a cap between 1 and %d", maxCap)
 	}
 
 	members := make([]EntityMember, 0)
-	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
+	err = api.RDB.ReadSnapshot(ctx, opts, func(ctx context.Context, tx *gorm.DB) error {
 		devices := tx.Model(&Device{})
 		switch {
 		case target.GroupToken != nil:

@@ -10,6 +10,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/limit"
 	"gorm.io/gorm"
 )
 
@@ -50,6 +52,9 @@ func (r *SchemaResolver) FleetMeasurementRoster(ctx context.Context, args struct
 	GroupToken string
 	Cap        int32
 }) (*fleetRoster, error) {
+	if !gqlcore.TakeRequestBudget(ctx, "fleetMeasurementRoster", 1, 1) {
+		return nil, limit.Exceeded("fleet rosters per operation", 2, 1)
+	}
 	roster, err := r.GetApi(ctx).FleetMeasurementRoster(ctx, args.GroupToken, int(args.Cap))
 	if err != nil {
 		return nil, fleetMemberError(err)

@@ -49,15 +49,7 @@ func (s *Service) Series(ctx context.Context, group string, grid fleetseries.Gri
 		return nil, err
 	}
 	// Check before contacting either store, then against the snapshot clock.
-	// Only a one-day retention can cut into the first endpoint's lookback.
-	check := func(now time.Time) error {
-		if grid.To.After(now) || grid.From.Before(now.Add(-fleetseries.MaxHistory)) ||
-			(s.RetentionDays == 1 && grid.From.Add(grid.Interval-grid.MaxAge).Before(now.Add(-24*time.Hour))) {
-			return errors.New("fleet history requires closed endpoints and retained readings")
-		}
-		return nil
-	}
-	if err := check(time.Now()); err != nil {
+	if err := s.checkWindow(grid, time.Now()); err != nil {
 		return nil, err
 	}
 	before, err := s.Reader.Members(ctx, group)
@@ -68,11 +60,11 @@ func (s *Service) Series(ctx context.Context, group string, grid fleetseries.Gri
 	db := s.Database.DB(ctx)
 	var result *Series
 	read := func(session *gorm.DB) error {
-		// Nested Readings and DeviceReceiptBounds resolve the snapshot through
+		// Nested Readings and LiveDeviceReceiptBounds resolve the snapshot through
 		// its manager. Bind that manager to the lock session for the whole read.
 		store := &rdb.RdbManager{Database: session}
 		var err error
-		result, err = calculate(ctx, store, tenant, before, grid, check)
+		result, err = s.calculate(ctx, store, tenant, before, grid)
 		return err
 	}
 	if db.Dialector.Name() == "sqlite" {
@@ -103,7 +95,19 @@ func (s *Service) Series(ctx context.Context, group string, grid fleetseries.Gri
 	return result, nil
 }
 
-func calculate(ctx context.Context, store *rdb.RdbManager, tenant string, before *roster, grid fleetseries.Grid, check func(time.Time) error) (*Series, error) {
+func (s *Service) checkWindow(grid fleetseries.Grid, now time.Time) error {
+	// Retention can drop a chunk before the scan locks it. Reserve the full
+	// request budget plus a minute at the first endpoint's oldest reading.
+	const margin = budget + time.Minute
+	start := grid.From.Add(grid.Interval - grid.MaxAge)
+	if grid.To.After(now) || grid.From.Before(now.Add(-fleetseries.MaxHistory)) ||
+		(s.RetentionDays == 1 && start.Before(now.Add(-24*time.Hour+margin))) {
+		return errors.New("fleet history requires closed endpoints and retained readings")
+	}
+	return nil
+}
+
+func (s *Service) calculate(ctx context.Context, store *rdb.RdbManager, tenant string, before *roster, grid fleetseries.Grid) (*Series, error) {
 	var readings []fleetseries.Reading
 	var now time.Time
 	opts := rdb.SnapshotOptions{StatementTimeout: rdb.SnapshotTimeoutForCaller(ctx)}
@@ -113,7 +117,7 @@ func calculate(ctx context.Context, store *rdb.RdbManager, tenant string, before
 		if err != nil {
 			return err
 		}
-		if err := check(now); err != nil {
+		if err := s.checkWindow(grid, now); err != nil {
 			return err
 		}
 		observe, inc := rdb.ObserveFreshTenantIncarnation(ctx)

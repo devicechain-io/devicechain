@@ -11,12 +11,38 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
 const fleetMeasurementMembersQuery = `query ($target: FleetMeasurementMembersTargetInput!, $cap: Int!) {
 	fleetMeasurementMembers(target: $target, cap: $cap) { token id }
 }`
+
+func TestFleetMeasurementRosterBudgetAndCap(t *testing.T) {
+	claims := person(auth.DeviceRead, auth.EventRead)
+	claims.Tenant, claims.SessionID = "acme", "sample-session"
+	ctx, _ := snapshotWireCtx(t, claims)
+	require.NoError(t, (&SchemaResolver{}).GetApi(ctx).RDB.Database.AutoMigrate(&rdb.PurgedTenant{}))
+
+	const field = `fleetMeasurementRoster(groupToken: "fleet", cap: 1000) { groupId }`
+	data, errs := execFleet(t, ctx, "{ "+field+" }", nil)
+	require.Empty(t, errs)
+	require.Contains(t, string(data), "groupId")
+
+	_, errs = execFleet(t, ctx, "{ first: "+field+" second: "+field+" }", nil)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], limit.Code+"|")
+
+	_, errs = execFleet(t, ctx, `{ fleetMeasurementRoster(groupToken: "fleet", cap: 1001) { groupId } }`, nil)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs[0], model.FleetCodeInvalidRequest+"|")
+
+	_, errs = execFleet(t, ctx, fleetMeasurementMembersQuery,
+		map[string]any{"target": map[string]any{"groupToken": "fleet"}, "cap": 20000})
+	require.Empty(t, errs)
+}
 
 func TestFleetMeasurementRosterAppliesDeviceScopeBeforeCap(t *testing.T) {
 	f := newScopeFixture(t)

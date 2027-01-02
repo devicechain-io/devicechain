@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/entity"
@@ -83,11 +85,10 @@ func (api *Api) deviceIncarnationBound(ctx context.Context, token *string) (inca
 	return incarnationBound{token: *token, deleted: bounds[*token]}, nil
 }
 
-// DeviceReceiptBounds returns inclusive receipt cutoffs only for tokens held
-// again since deletion. A failed lookup must fail the read, even for scoped
-// callers whose anchor cleanup may still be pending. Pass the snapshot context
-// so both lookups and the payload scan see the same tenant state.
-func (api *Api) DeviceReceiptBounds(ctx context.Context, tokens []string) (map[string]time.Time, error) {
+// LiveDeviceReceiptBounds returns inclusive receipt cutoffs for a verified live
+// roster. Membership proves reuse even if the holder update is still in flight.
+// Use the payload scan's snapshot context for the deletion lookup.
+func (api *Api) LiveDeviceReceiptBounds(ctx context.Context, tokens []string) (map[string]time.Time, error) {
 	var found []deletedDeviceBound
 	db := api.RDB.DB(ctx).Where("entity_type = ?", string(entity.TypeDevice))
 	if err := rdb.FindByKeys(db, &found, "entity_token", tokens); err != nil {
@@ -97,11 +98,22 @@ func (api *Api) DeviceReceiptBounds(ctx context.Context, tokens []string) (map[s
 		return nil, nil
 	}
 	deletions := make(map[string]time.Time, len(found))
-	deletedTokens := make([]string, 0, len(found))
 	for _, row := range found {
 		deletions[row.EntityToken] = row.DeletedTime
-		deletedTokens = append(deletedTokens, row.EntityToken)
 	}
+	return deletions, nil
+}
+
+// DeviceReceiptBounds returns inclusive receipt cutoffs only for tokens held
+// again since deletion. A failed lookup must fail the read, even for scoped
+// callers whose anchor cleanup may still be pending. Pass the snapshot context
+// so both lookups and the payload scan see the same tenant state.
+func (api *Api) DeviceReceiptBounds(ctx context.Context, tokens []string) (map[string]time.Time, error) {
+	deletions, err := api.LiveDeviceReceiptBounds(ctx, tokens)
+	if err != nil || len(deletions) == 0 {
+		return nil, err
+	}
+	deletedTokens := slices.Collect(maps.Keys(deletions))
 	var held []heldDeviceToken
 	if err := rdb.FindByKeys(api.RDB.DB(ctx), &held, "device_token", deletedTokens); err != nil {
 		return nil, err

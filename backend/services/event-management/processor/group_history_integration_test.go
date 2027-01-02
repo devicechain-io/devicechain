@@ -71,8 +71,9 @@ func TestGroupHistoryPersistedMeasurements(t *testing.T) {
 	_, err := api.DeleteAnchorsForEntity(ctx, "device", "meter", cut)
 	require.NoError(t, err)
 	require.NoError(t, api.RecordDeviceTokenHeld(core.WithTenant(t.Context(), tenant+"other"), "meter", after))
-	check(1, 2)
-	require.NoError(t, api.RecordDeviceTokenHeld(ctx, "meter", after))
 	store(tenant, "4", before, after) // buffered by the new device
+	// The live roster precedes this tenant's holder update.
+	check(4)
+	require.NoError(t, api.RecordDeviceTokenHeld(ctx, "meter", after))
 	check(4)
 }
