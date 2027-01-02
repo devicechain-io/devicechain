@@ -169,6 +169,7 @@ backend/services/command-delivery/model/control_claims_paths_test.go
 backend/services/command-delivery/model/control_evidence_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
+backend/services/device-management/alarmowners/client_test.go
 backend/services/device-management/automationreview/standing_sdl_test.go
 backend/services/device-management/config/chart_floor_test.go
 backend/services/device-management/evidence_served_test.go
