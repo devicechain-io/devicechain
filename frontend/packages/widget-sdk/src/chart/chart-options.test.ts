@@ -43,6 +43,12 @@ const sample = (name: string, value: number | null, time: string): MeasurementSa
 const seriesOf = (opt: unknown): any[] => (opt as { series: any[] }).series;
 
 describe('buildLineOption', () => {
+  // An emphasised series is redrawn without its line while the pointer is over the chart.
+  it('never emphasises a series, so hovering keeps the line', () => {
+    const series = buildLineOption([], theme, { measurements: ['a', 'b'] }).series as { emphasis?: unknown }[];
+    expect(series.map((s) => s.emphasis)).toEqual([{ disabled: true }, { disabled: true }]);
+  });
+
   it('builds one series per distinct measurement name in first-seen order', () => {
     const option = buildLineOption(
       [

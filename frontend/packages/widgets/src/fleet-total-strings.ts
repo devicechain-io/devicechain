@@ -73,7 +73,7 @@ const ES: FleetTotalStrings = {
   noDevices: 'No hay dispositivos que puedas ver aquí',
   devices: (n) => (n === 1 ? '1 dispositivo' : `${n} dispositivos`),
   coverage: (c, v, stale, missing) =>
-    [`${c} de ${v} ${v === 1 ? 'dispositivo' : 'dispositivos'}`, stale > 0 ? `${stale} desactualizados` : '', missing > 0 ? `${missing} sin lectura` : ''].filter(Boolean).join(', '),
+    [`${c} de ${v} ${v === 1 ? 'dispositivo' : 'dispositivos'}`, stale > 0 ? `${stale} ${stale === 1 ? 'desactualizado' : 'desactualizados'}` : '', missing > 0 ? `${missing} sin lectura` : ''].filter(Boolean).join(', '),
   calculated: (age) => `Calculado ${age}`,
   refusal: {
     INVALID_REQUEST: 'Esta tarjeta no está configurada correctamente: revisa su destino, su medición y la antigüedad máxima',
