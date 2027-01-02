@@ -24,6 +24,7 @@ import { scopedRouteAllowed } from '@/lib/scope';
 const LoginSsoCompletePage = lazy(() => import('@/routes/LoginSsoComplete'));
 const SecurityPage = lazy(() => import('@/routes/SecurityPage'));
 const Home = lazy(() => import('@/routes/Home'));
+const ParquetExportPage = lazy(() => import('@/routes/ParquetExportPage'));
 const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
@@ -223,6 +224,7 @@ export default function App() {
           <Route path="basemap" element={<BasemapPage />} />
           <Route path="locale" element={<LocalePage />} />
           <Route path="tenant-security" element={<TenantSecurityPage />} />
+          <Route path="parquet-export" element={<ParquetExportPage />} />
           <Route path="members" element={<MembersPage />} />
           <Route path="members/:email" element={<MemberPage />} />
           <Route path="service-accounts" element={<ServiceAccountsPage />} />
