@@ -32,12 +32,13 @@ import type { SidebarsConfig } from '@docusaurus/plugin-content-docs';
 const sidebars: SidebarsConfig = {
   docs: [
     'intro',
-    // Second, immediately after the introduction and ahead of Concepts, because a
-    // first-time reader who wants a working device should not have to walk the
-    // architecture to find the page that gives them one. Listed as a bare doc id
-    // rather than wrapped in a category: a category needs its label translated in
-    // i18n/es/.../current.json, while a doc's label comes from its own front
-    // matter, which the Spanish page already carries.
+    // Right after the introduction and ahead of Concepts, because a first-time reader who
+    // wants a working device should not have to walk the architecture to find the page that
+    // gives them one. The console path (to an alarm) comes first, the API path second.
+    // Listed as bare doc ids rather than wrapped in a category: a category needs its label
+    // translated in i18n/es/.../current.json, while a doc's label comes from its own front
+    // matter, which the translated pages already carry.
+    'quickstart/first-alarm',
     'quickstart/first-device',
     // Right after it: the tour carries the same instance on to a dashboard, an alarm, a
     // command's outcome and a customer user's view. Also a bare doc id, for the same reason.
@@ -323,6 +324,7 @@ const sidebars: SidebarsConfig = {
             'deployment/metrics-reference',
             'deployment/tuning-an-instance',
             'deployment/sizing',
+            'deployment/running-costs',
             'deployment/detection-engine',
             'deployment/edge-services',
             'deployment/device-certificates',

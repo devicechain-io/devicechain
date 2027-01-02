@@ -73,4 +73,6 @@ Apache License 2.0。
 
 **约 30 分钟，跑通你的第一台设备.** 在本地安装 DeviceChain，连接一台模拟设备，并查看它的遥测数据如何到达。 [开始快速入门 →](./quickstart/first-device.md)
 
+如果你想在 Web 控制台中操作，并最终看到一条告警，请阅读[你的第一条告警](./quickstart/first-alarm.md)。
+
 :::
