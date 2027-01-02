@@ -834,13 +834,15 @@ func deleteOrder(order []Table, entries map[Table]*Entry, edges map[Table][]Link
 		return nil
 	}
 
-	// Replay locks the tenant's budget row before it admits or claims replay
-	// items. Take that row first in the sweep too. The catalog walk
-	// still honors foreign keys, including on installations without replay tables.
-	budget := Table{Schema: "event-management", Name: "replay_budgets"}
-	if entries[budget] != nil {
-		if err := visit(budget, nil); err != nil {
-			return nil, err
+	// Admission locks precede the rows the writer changes, even without FKs.
+	for _, lock := range []Table{
+		diagnosticQuotas,
+		{Schema: "event-management", Name: "replay_budgets"},
+	} {
+		if entries[lock] != nil {
+			if err := visit(lock, nil); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, t := range order {

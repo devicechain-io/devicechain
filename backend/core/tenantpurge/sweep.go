@@ -15,6 +15,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
+var diagnosticQuotas = Table{Schema: "device-management", Name: "diagnostic_quotas"}
+
 // TableResult is what one table contributed to a sweep or a residual scan.
 type TableResult struct {
 	Table Table
@@ -193,6 +195,13 @@ func Sweep(ctx context.Context, db *gorm.DB, plan *Plan, tenant string, epoch ti
 		fenced, err := tryFleetPlannerFences(tx, idx, tenant)
 		if err != nil {
 			return err
+		}
+		// The attribute hook locks devices before the catalog deletes.
+		// Take the same quota -> device order as diagnostic admission.
+		if _, ok := idx[diagnosticQuotas]; ok && tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT tenant_id FROM "+diagnosticQuotas.quoted()+" WHERE tenant_id = ? FOR UPDATE", tenant).Error; err != nil {
+				return fmt.Errorf("locking diagnostic quota for purge: %w", err)
+			}
 		}
 		if plan.BeforeDelete != nil {
 			if err := plan.BeforeDelete(tx, tenant); err != nil {

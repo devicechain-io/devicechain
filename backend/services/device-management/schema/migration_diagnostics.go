@@ -26,7 +26,7 @@ type diagnosticRequest struct {
 	CreatedAt        time.Time `gorm:"not null"`
 	ExpiresAt        time.Time `gorm:"not null"`
 	RequestedBy      *string   `gorm:"size:320"`
-	CommandToken     *string   `gorm:"size:128"`
+	CommandToken     *string   `gorm:"size:128;check:chk_diagnostic_request,command_token <> ''"`
 	SHA256           *string   `gorm:"column:sha256;size:64"`
 	CurrentAttemptID *string   `gorm:"size:128"`
 	CommandID        *uint
@@ -45,14 +45,14 @@ type diagnosticAttempt struct {
 	CreatedAt      time.Time `gorm:"not null"`
 	ObjectRef      string    `gorm:"not null;type:text"`
 	SecretName     string    `gorm:"not null;size:256"`
-	ChargedBytes   int64     `gorm:"not null"`
+	ChargedBytes   int64     `gorm:"not null;check:chk_diagnostic_attempt,charged_bytes >= 0"`
 	LeaseUntil     *time.Time
 }
 
 type diagnosticQuota struct {
 	TenantId     string    `gorm:"primaryKey;not null;size:128"`
 	TenantEpoch  time.Time `gorm:"not null"`
-	ChargedFiles int64     `gorm:"not null"`
+	ChargedFiles int64     `gorm:"not null;check:chk_diagnostic_quota,charged_files >= 0 AND charged_bytes >= 0"`
 	ChargedBytes int64     `gorm:"not null"`
 }
 
@@ -63,7 +63,7 @@ type diagnosticDeletion struct {
 	TenantEpoch   time.Time `gorm:"not null"`
 	AttemptID     string    `gorm:"primaryKey;not null;size:128"`
 	ObjectRef     string    `gorm:"not null;type:text"`
-	ChargedBytes  int64     `gorm:"not null"`
+	ChargedBytes  int64     `gorm:"not null;check:chk_diagnostic_deletion,charged_bytes >= 0"`
 	NextAttemptAt time.Time `gorm:"not null"`
 	LeaseUntil    *time.Time
 }

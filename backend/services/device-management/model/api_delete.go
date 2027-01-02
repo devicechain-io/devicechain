@@ -200,6 +200,7 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 	var trackingSources ownershipQueued
 	var deletedTenant string
 	deleteTx := func(tx *gorm.DB) error {
+		var quotaLocked, diagnostics bool
 		trackingSources = ownershipQueued{}
 		// LOCK ORDER: creation holds the gateway before family/membership work.
 		// Device deletion must therefore take that row before shared cleanup too:
@@ -207,6 +208,15 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 		// M(G), and Delete holds M(G) waiting G. Do not apply this to groups:
 		// their family must precede their row, after edge/attribute cleanup (#2920).
 		if etype == entity.TypeDevice {
+			// SQLite also runs partial schemas. Service databases always
+			// require the migrated bookkeeping tables, even while disabled.
+			diagnostics = tx.Dialector.Name() == "postgres" || tx.Migrator().HasTable(&DiagnosticQuota{})
+			if diagnostics {
+				quotaLocked, err = lockDiagnosticDelete(tx, id)
+				if err != nil {
+					return err
+				}
+			}
 			parent, err := lockPlacementParent(tx, id)
 			if err != nil {
 				return err
@@ -318,6 +328,11 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 		}
 		deletedTime := api.deletionNow()
 		if etype == entity.TypeDevice {
+			if diagnostics {
+				if err := eraseDeviceDiagnostics(tx, tenant, id, quotaLocked); err != nil {
+					return err
+				}
+			}
 			if err := api.recordDeviceTokenDeletion(tx, tenant, token, deletedTime); err != nil {
 				return err
 			}

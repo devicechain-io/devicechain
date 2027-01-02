@@ -3471,7 +3471,8 @@ CREATE TABLE "device-management".diagnostic_attempts (
  object_ref text NOT NULL,
  secret_name character varying(256) NOT NULL,
  charged_bytes bigint NOT NULL,
- lease_until timestamp with time zone
+ lease_until timestamp with time zone,
+ CONSTRAINT chk_diagnostic_attempt CHECK ((charged_bytes >= 0))
 );
 CREATE TABLE "device-management".diagnostic_deletions (
  tenant_id character varying(128) NOT NULL,
@@ -3480,13 +3481,15 @@ CREATE TABLE "device-management".diagnostic_deletions (
  object_ref text NOT NULL,
  charged_bytes bigint NOT NULL,
  next_attempt_at timestamp with time zone NOT NULL,
- lease_until timestamp with time zone
+ lease_until timestamp with time zone,
+ CONSTRAINT chk_diagnostic_deletion CHECK ((charged_bytes >= 0))
 );
 CREATE TABLE "device-management".diagnostic_quotas (
  tenant_id character varying(128) NOT NULL,
  tenant_epoch timestamp with time zone NOT NULL,
  charged_files bigint NOT NULL,
- charged_bytes bigint NOT NULL
+ charged_bytes bigint NOT NULL,
+ CONSTRAINT chk_diagnostic_quota CHECK (((charged_files >= 0) AND (charged_bytes >= 0)))
 );
 CREATE TABLE "device-management".diagnostic_requests (
  tenant_id character varying(128) NOT NULL,
@@ -3505,7 +3508,8 @@ CREATE TABLE "device-management".diagnostic_requests (
  current_attempt_id character varying(128),
  command_id bigint,
  size_bytes bigint,
- accepted_at timestamp with time zone
+ accepted_at timestamp with time zone,
+ CONSTRAINT chk_diagnostic_request CHECK (((command_token)::text <> ''::text))
 );
 CREATE TABLE "device-management".edge_agents (
  tenant_id character varying(128) NOT NULL,

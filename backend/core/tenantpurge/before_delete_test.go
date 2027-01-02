@@ -58,3 +58,13 @@ func TestReplayBudgetPrecedesReplayWritesInDeleteOrder(t *testing.T) {
 	require.Len(t, plan.Actionable(), 3)
 	require.Equal(t, "replay_budgets", plan.Actionable()[0].Table.Name)
 }
+
+func TestDiagnosticQuotaFirst(t *testing.T) {
+	plan, err := classify([]column{
+		col("device-management", "devices", "tenant_id", "character varying"),
+		col("device-management", "diagnostic_attempts", "tenant_id", "character varying"),
+		col("device-management", "diagnostic_quotas", "tenant_id", "character varying"),
+	}, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "diagnostic_quotas", plan.Actionable()[0].Table.Name)
+}
