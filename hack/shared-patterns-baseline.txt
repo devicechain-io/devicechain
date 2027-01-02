@@ -31,7 +31,6 @@ backend/core/governance
 backend/core/graphql
 backend/core/graphql/schemaplane
 backend/core/graphqlws
-backend/core/httpsink
 backend/core/httptransport
 backend/core/integrationcodec
 backend/core/integrity

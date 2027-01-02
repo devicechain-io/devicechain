@@ -48,7 +48,9 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | restore a prepared activation under the owner lock | `controljournal.CaptureUndo`, `controljournal.AbortPrepared`, `controljournal.CheckOwnerRecovery` | `backend/core/controljournal` |
 | restrict the audit rows produced by a sensitive mutation | `rdb.WithAuditReadAuthority`, `rdb.AuditEventSearchCriteria` | `backend/core/rdb` |
 | run a pass over every tenant, one tenant's failure not stopping the rest | `core.ForEachTenant`, `core.ForEachTenantN`, `core.ErrStopSweep`, `core.PassResult` | `backend/core/core` |
+| send a guarded HTTP request and read a bounded reply | `httpsink.Exchange`, `httpsink.Send` | `backend/core/httpsink` |
 | send and recover a reserved command handoff | `cmddownlink.NewReservationClient`, `cmddownlink.ReservedDispatch.Send`, `cmddownlink.ReservationClient.ReplaySettlement` | `backend/core/cmddownlink` |
+| send one HTTP request on a fresh connection | `httpsink.OneShotClient` | `backend/core/httpsink` |
 | sign or verify exact activation evidence for a single purpose | `controljournal.SignActivationEvidence`, `controljournal.VerifyActivationEvidence`, `controljournal.ActivationKeyID` | `backend/core/controljournal` |
 | start a fresh copy of the current test binary | `test.Subprocess`, `test.RunInSubprocess` | `backend/core/test` |
 | stop a shared test resource after m.Run without a silent hang | `test.BoundedTeardown`, `test.GuardTeardown` | `backend/core/test` |
@@ -207,6 +209,20 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/user-management/iam/store.go emailaddr.Canonical before a lookup
 - **Not for:** showing an address to a person as they typed it
 - **Tags:** email, idna, punycode, recipient, domain
+
+### send a guarded HTTP request and read a bounded reply
+
+- **Use:** `httpsink.Exchange`, `httpsink.Send` (`backend/core/httpsink`)
+- **Replaces:** separate address, authentication, redirect and reply size checks at each sink
+- **Example:** backend/core/httpsink/exchange_test.go exercises Exchange with a guarded TLS server
+- **Not for:** internal service calls or automatic retries after a lost reply
+
+### send one HTTP request on a fresh connection
+
+- **Use:** `httpsink.OneShotClient` (`backend/core/httpsink`)
+- **Replaces:** copying transport settings to prevent replay on a pooled connection or HTTP/2 stream
+- **Example:** backend/services/outbound-connectors/lpwan/enqueue.go restricts a prepared enqueue to one attempt
+- **Not for:** selecting the destination guard or proving the remote effect
 
 ### call the Kubernetes API from a service with a projected ServiceAccount token
 

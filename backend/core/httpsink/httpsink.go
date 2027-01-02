@@ -47,6 +47,18 @@
 // production one that has quietly lost its guard. So: pass nil in production, and treat
 // a non-nil client as an explicit statement that the caller has taken responsibility
 // for where the connection goes.
+//
+// Pattern: send a guarded HTTP request and read a bounded reply
+// Use: Exchange, Send
+// Replaces: separate address, authentication, redirect and reply size checks at each sink
+// Example: backend/core/httpsink/exchange_test.go exercises Exchange with a guarded TLS server
+// Not for: internal service calls or automatic retries after a lost reply
+//
+// Pattern: send one HTTP request on a fresh connection
+// Use: OneShotClient
+// Replaces: copying transport settings to prevent replay on a pooled connection or HTTP/2 stream
+// Example: backend/services/outbound-connectors/lpwan/enqueue.go restricts a prepared enqueue to one attempt
+// Not for: selecting the destination guard or proving the remote effect
 package httpsink
 
 import (
@@ -425,25 +437,62 @@ func (e *StatusError) Error() string { return fmt.Sprintf("returned %d%s", e.Cod
 // no tenant/resource context; the caller wraps it with its own (e.g. the channel or
 // connector token).
 func Send(ctx context.Context, client *http.Client, req Request) error {
-	parsed, err := ValidateURL(req.URL)
+	httpReq, err := buildRequest(ctx, req)
 	if err != nil {
 		return err
+	}
+	c := DefaultClient
+	if client != nil {
+		// Force the no-redirect SSRF policy onto a caller-supplied client too: the
+		// package's guarantee must not depend on the caller remembering to set
+		// CheckRedirect. Clone (a shallow copy) so we override only the redirect policy;
+		// Transport/Jar are shared, which is safe.
+		clone := *client
+		clone.CheckRedirect = noRedirect
+		c = &clone
+	}
+	resp, err := c.Do(httpReq)
+	if err != nil {
+		// Redact any URL-embedded credential (https://user:pass@host) so a
+		// transport-error log can never leak it. The wrapped *url.Error is already
+		// password-stripped by net/http, but the explicit URL here would not be.
+		return fmt.Errorf("%s %s: %w", httpReq.Method, httpReq.URL.Redacted(), err)
+	}
+	defer resp.Body.Close()
+	// Read a bounded snippet for diagnostics (used only on a non-2xx, non-secret path).
+	// This is not a full drain, so it does not by itself enable keep-alive reuse.
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if req.Secret != "" || req.SuppressBody {
+			// Never surface the body of a secret-bearing call (it could reflect the
+			// Authorization header).
+			return &StatusError{Code: resp.StatusCode}
+		}
+		return &StatusError{Code: resp.StatusCode, detail: ": " + strings.TrimSpace(string(snippet))}
+	}
+	return nil
+}
+
+func buildRequest(ctx context.Context, req Request) (*http.Request, error) {
+	_, err := ValidateURL(req.URL)
+	if err != nil {
+		return nil, err
 	}
 	// Checked BEFORE a request exists. This is the point of use and the only place that sees
 	// every caller: a stored config written before any save-time check existed, or a caller
 	// that forgot one, reaches the wire through here and nowhere else.
 	if err := req.Auth.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := req.Auth.CheckCredential(req.Secret != ""); err != nil {
-		return err
+		return nil, err
 	}
 	if err := req.Signing.validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if req.Signing != nil {
 		if err := CheckSigningAuth(req.Auth); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	method := req.Method
@@ -452,7 +501,7 @@ func Send(ctx context.Context, client *http.Client, req Request) error {
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, method, req.URL, bytes.NewReader(req.Body))
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	contentType := req.ContentType
 	if contentType == "" {
@@ -485,41 +534,11 @@ func Send(ctx context.Context, client *http.Client, req Request) error {
 		}
 		sig, err := webhooksig.Sign(req.Signing.ID, at, req.Body, req.Signing.Secrets...)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrSigningRefused, err)
+			return nil, fmt.Errorf("%w: %w", ErrSigningRefused, err)
 		}
 		httpReq.Header.Set(webhooksig.HeaderID, req.Signing.ID)
 		httpReq.Header.Set(webhooksig.HeaderTimestamp, webhooksig.Timestamp(at))
 		httpReq.Header.Set(webhooksig.HeaderSignature, sig)
 	}
-
-	c := DefaultClient
-	if client != nil {
-		// Force the no-redirect SSRF policy onto a caller-supplied client too: the
-		// package's guarantee must not depend on the caller remembering to set
-		// CheckRedirect. Clone (a shallow copy) so we override only the redirect policy;
-		// Transport/Jar are shared, which is safe.
-		clone := *client
-		clone.CheckRedirect = noRedirect
-		c = &clone
-	}
-	resp, err := c.Do(httpReq)
-	if err != nil {
-		// Redact any URL-embedded credential (https://user:pass@host) so a
-		// transport-error log can never leak it. The wrapped *url.Error is already
-		// password-stripped by net/http, but the explicit URL here would not be.
-		return fmt.Errorf("%s %s: %w", method, parsed.Redacted(), err)
-	}
-	defer resp.Body.Close()
-	// Read a bounded snippet for diagnostics (used only on a non-2xx, non-secret path).
-	// This is not a full drain, so it does not by itself enable keep-alive reuse.
-	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if req.Secret != "" || req.SuppressBody {
-			// Never surface the body of a secret-bearing call (it could reflect the
-			// Authorization header).
-			return &StatusError{Code: resp.StatusCode}
-		}
-		return &StatusError{Code: resp.StatusCode, detail: ": " + strings.TrimSpace(string(snippet))}
-	}
-	return nil
+	return httpReq, nil
 }

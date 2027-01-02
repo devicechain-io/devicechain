@@ -6,7 +6,6 @@ package lpwan
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/cmddownlink"
 	"github.com/devicechain-io/dc-microservice/handoff"
+	"github.com/devicechain-io/dc-microservice/httpsink"
 
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 )
@@ -33,27 +33,11 @@ type preparedEnqueue struct {
 }
 
 func (p *preparedEnqueue) restrictToOneRequest() error {
-	transport, ok := p.client.Transport.(*http.Transport)
-	if !ok || transport == nil {
-		return errors.New("lpwan: guarded enqueue requires an HTTP transport")
+	client, err := httpsink.OneShotClient(p.client, p.request)
+	if err != nil {
+		return err
 	}
-	// A fresh HTTP/1 connection cannot replay on a stale pooled connection or
-	// resubmit a stream. Cloning preserves the egress-guarded dialer.
-	oneShot := transport.Clone()
-	oneShot.DisableKeepAlives = true
-	oneShot.Protocols = new(http.Protocols)
-	oneShot.Protocols.SetHTTP1(true)
-	// Clone also copies the shared transport's HTTP/2 negotiation. Offering h2
-	// and then speaking HTTP/1 fails every send to a server that accepts it.
-	oneShot.TLSNextProto = nil
-	if oneShot.TLSClientConfig == nil {
-		oneShot.TLSClientConfig = &tls.Config{}
-	}
-	oneShot.TLSClientConfig.NextProtos = []string{"http/1.1"}
-	client := *p.client
-	client.Transport = oneShot
-	p.client = &client
-	p.request.GetBody = nil
+	p.client = client
 	return nil
 }
 
