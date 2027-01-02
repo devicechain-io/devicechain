@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/graphql/schemaplane"
 	"github.com/devicechain-io/dc-microservice/userclient"
@@ -34,6 +36,40 @@ func TestBuildingPreviewSwitch(t *testing.T) {
 		err := failWith(exitRefused, "create: %w", &userclient.GraphQLError{Codes: tc.codes})
 		require.Equal(t, tc.skip, buildingSwitchOff(err))
 	}
+}
+
+func TestBuildingWritePoll(t *testing.T) {
+	const pending = "building writes require a confirmed single-release pod inventory"
+	busy := &userclient.GraphQLError{Messages: []string{pending}, Codes: []string{""}}
+	e, ok := seededEntityNamed("building")
+	require.True(t, ok)
+	create := func(ctx context.Context, q querier) error {
+		st := newState("probe")
+		_, err := seedBuilding(ctx, q, "endpoint", e, e.Vars(st), st, io.Discard)
+		return err
+	}
+	synctest.Test(t, func(t *testing.T) {
+		q := &stubQuerier{errs: []error{busy, busy}, responses: []string{"", "", `{"createBuilding":{"token":"apiprobe-building"}}`}}
+		start := time.Now()
+		require.NoError(t, create(t.Context(), q))
+		require.Equal(t, 3, q.calls)
+		require.Equal(t, 2*settleInterval, time.Since(start))
+	})
+	for _, refusal := range []error{
+		&userclient.GraphQLError{Messages: []string{pending}, Codes: []string{"FORBIDDEN"}},
+		&userclient.GraphQLError{Messages: []string{pending, "other"}, Codes: []string{"", ""}},
+		errPlain(pending),
+	} {
+		q := &stubQuerier{errs: []error{refusal}}
+		require.ErrorIs(t, create(t.Context(), q), refusal)
+		require.Equal(t, 1, q.calls)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := create(t.Context(), queryFunc(func(string) error { return busy }))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 90*time.Second, time.Since(start))
+	})
 }
 
 func TestBuildingHistory(t *testing.T) {
