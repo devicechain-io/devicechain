@@ -77,6 +77,10 @@ const FunctionRuleDrafting = "rule-drafting"
 // solution recipe. Decided server-side by inferSolutionCandidate.
 const FunctionSolutionDrafting = "solution-drafting"
 
+// FunctionConsoleAssistant is the token of the function that answers a person's question in the
+// Console. Decided server-side by the assistant's gate.
+const FunctionConsoleAssistant = "console-assistant"
+
 // The AI functions the platform declares.
 //
 // A function is a registry entry here plus a settings row per tenant that wants a model other
@@ -93,6 +97,12 @@ var (
 		Token:       FunctionSolutionDrafting,
 		Name:        "Solution drafting",
 		Description: "Fills in a solution setup (readings, alarms and a dashboard layout) from a natural-language description. The draft is a proposal: the recipe compiler checks it and a person approves it.",
+	})
+	// ConsoleAssistant turns a person's question into a plan of reads.
+	ConsoleAssistant = register(Function{
+		Token:       FunctionConsoleAssistant,
+		Name:        "Console assistant",
+		Description: "Preview: may change in a minor release. Plans which reads answer a question asked in the Console. The model receives the question, the Console language and fixed instructions, never what is looked up, and it changes nothing. A tenant administrator must also turn the assistant on.",
 	})
 )
 
