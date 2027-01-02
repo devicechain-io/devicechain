@@ -31,6 +31,9 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 			"PaginationInput", "SearchResultsPagination",
 		},
 	}
+	surfaces["user-management"] = append(surfaces["user-management"],
+		"Query.alarmOwnerSession", "Query.alarmOwnerCandidates", "Query.alarmOwnerMembers", "Query.alarmOwnerTarget",
+		"AlarmOwnerSession", "AlarmOwnerMember", "AlarmOwnerPage")
 	served, err := sdldesc.LoadServed("../../../services")
 	if err != nil {
 		t.Fatal(err)

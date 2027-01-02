@@ -17,6 +17,20 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+func TestStartupRejectsInvalidAlarmOwnersPreview(t *testing.T) {
+	old := Microservice
+	t.Cleanup(func() { Microservice = old })
+	Microservice = &core.Microservice{MicroserviceConfigurationRaw: []byte("{")}
+
+	for _, invalid := range []string{"TRUE", "1", " true", "False"} {
+		t.Setenv("DC_ALARM_OWNERS_PREVIEW", invalid)
+		err := lifecycleCallbacks().Initializer.Postprocess(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "DC_ALARM_OWNERS_PREVIEW") {
+			t.Fatalf("startup with preview %q returned %v, want an invalid preview error", invalid, err)
+		}
+	}
+}
+
 func TestStartupRejectsInvalidServiceTokenCeilingMode(t *testing.T) {
 	old := Microservice
 	t.Cleanup(func() { Microservice = old })

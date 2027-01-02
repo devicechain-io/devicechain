@@ -102,6 +102,8 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 
 **委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程将**在后续的某个次版本中提升，须待审批采用通用审批模型之后**。
 
+**告警负责人（预览）。** user-management 的 `alarmOwnerSession`、`alarmOwnerCandidates`、`alarmOwnerMembers` 和 `alarmOwnerTarget` 查询默认关闭，可能在次版本中变更。
+
 **建筑平面图（预览）。** 在 device-management 中：`buildings`、`buildingsByToken`、`publishedBuilding`、`buildingView`、`buildingReportedPositions`、`buildingVersions`、`buildingVersion` 和 `buildingDraft` 查询；`createBuilding`、`saveBuildingDraft`、`refreshBuildingFrame`、`publishBuilding`、`rollbackBuilding`、`deleteBuilding`、`placeDevice` 和 `unplaceDevice` 变更；它们传输的平面图文档（`schemaVersion` 1 至 3）；存储和读取楼层图片的地址；以及控制台的[建筑](../user-guide/buildings.md)页面。提升条件：默认的两个次版本规则。
 
 房间围栏预览包括 `publishedBuilding` 的 `roomFences` 字段、`GeoFence` 的 `roomOwner` 字段、`buildingDraft` 的 `roomRules` 字段、`bindRoomFence`、`retireRoomFence`、`previewBuildingPublication` 和 `publishBuilding` 的可选参数 `roomConfirmations`。
