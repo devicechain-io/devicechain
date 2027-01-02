@@ -6,6 +6,7 @@
 package model
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
@@ -130,4 +131,47 @@ func TestRoomPublishRuleAfterReviewPostgres(t *testing.T) {
 	require.Equal(t, approval[0].FenceSetVersion+1, review.FenceSetVersion)
 	err = api.retireRoomFence(WithZoneConfirmation(ctx, confirmed(fence.Token, review)), roomTarget{"hq", v.Version + 1, "a"}, fence.Token)
 	require.ErrorIs(t, err, ErrEntityInUse)
+}
+
+// The rule that commits while publication waits is one today's profile writer refuses: an
+// earlier release could have published it. Only a read of the active rules made after the
+// wait sees it, so a stale one would publish the room.
+func TestRoomPublishCommandAfterReviewPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	api := f.api
+	ctx := roomAuthor(t, api, f.tenant)
+	b := seedReadyBuilding(t, api, ctx, buildingDocumentForTest(t, api, ctx))
+	v, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	fence, err := api.bindRoomFence(approveRoom(t, api, ctx, v), officeRoom)
+	require.NoError(t, err)
+	stamp := roomDraft(t, api, ctx, "a")
+	approval := reviewRooms(t, api, ctx, stamp)
+	require.Len(t, approval, 1)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	creates := f.mgr.Database.Callback().Create()
+	require.NoError(t, creates.Before("gorm:create").Register("test:legacy_rule", func(tx *gorm.DB) {
+		if row, ok := tx.Statement.Dest.(*DeviceProfileVersion); ok {
+			row.Snapshot = bytes.ReplaceAll(row.Snapshot, []byte("other"), []byte(fence.Token))
+		}
+	}))
+	t.Cleanup(func() { _ = creates.Remove("test:legacy_rule") })
+	err = zoneRace{f: f, ctx: ctx}.race(t, "device_profile_versions", func(writer *Api) error {
+		row, err := publishZoneRule(writer, ctx, `geo.inFence("other")`, "sendCommand")
+		if err == nil {
+			require.Contains(t, string(row.Snapshot), fence.Token)
+		}
+		return err
+	}, func(publisher *Api) error {
+		publisher.buildingCensus = api.buildingCensus
+		_, err := publisher.PublishBuilding(ctx, "hq", stamp, 0, "author", approval...)
+		return err
+	})
+	require.ErrorIs(t, err, errZoneAction)
+	now, err := api.CurrentFenceSetVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, approval[0].FenceSetVersion, now)
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.Equal(t, v.Version, live.Version.Version)
 }

@@ -177,6 +177,43 @@ func TestRoomFenceRollingReplay(t *testing.T) {
 	})
 }
 
+// An alarm opened by a current pod survives a stretch on an earlier one, which cannot read the
+// room, and is cleared once when the next current pod sees the device leave.
+func TestRoomFenceHandoffKeepsAlarm(t *testing.T) {
+	withPublishedRoom(t, func(t *testing.T, ctx context.Context, api *dm.Api, token, _ string) {
+		set, err := api.CurrentGeoFenceSetSnapshot(ctx)
+		require.NoError(t, err)
+		old, current := NewFenceSetView(), NewFenceSetView()
+		old.Put("acme", v118RoomSet(t, set))
+		current.Put("acme", roomSet(t, set))
+		for _, outside := range []bool{false, true} {
+			reg := occupancyRules(t, token, outside)
+			enter, leave := "1", "5"
+			if outside {
+				enter, leave = leave, enter
+			}
+			engine := core.NewEngine(reg.Cores(), 0)
+			handOff := func() {
+				checkpoint, err := engine.Snapshot()
+				require.NoError(t, err)
+				engine, err = core.Restore(reg.Cores(), 0, checkpoint)
+				require.NoError(t, err)
+			}
+			got := roomEdges(reg, current, engine, 1, roomFix(1, set.Version, enter))
+			require.Len(t, got, 1)
+			require.Equal(t, core.EdgeRaised, got[0].Edge)
+			handOff()
+			require.Empty(t, roomEdges(reg, old, engine, 2, roomFix(2, set.Version, leave)))
+			handOff()
+			require.Empty(t, roomEdges(reg, current, engine, 3, roomFix(3, set.Version, enter)), "raised twice")
+			got = roomEdges(reg, current, engine, 4, roomFix(4, set.Version, leave))
+			require.Len(t, got, 1)
+			require.Equal(t, core.EdgeResolved, got[0].Edge)
+			require.Empty(t, roomEdges(reg, current, engine, 5, roomFix(5, set.Version, leave)), "cleared twice")
+		}
+	})
+}
+
 func TestRoomMissingHeightPreservesAlarm(t *testing.T) {
 	withPublishedRoom(t, func(t *testing.T, ctx context.Context, api *dm.Api, token, _ string) {
 		set, err := api.CurrentGeoFenceSetSnapshot(ctx)
