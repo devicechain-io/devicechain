@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-update-management/sbom"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -146,4 +148,41 @@ func TestFeedExpiryAtSwitch(t *testing.T) {
 	var attempt SBOMImportAttempt
 	require.NoError(t, api.RDB.DB(ctx).Where("request_id = ?", "paused").First(&attempt).Error)
 	require.Equal(t, "interrupted", attempt.State)
+}
+
+// Two tenants use the same generation number. The other tenant's rows must not
+// fill the batch that removes this tenant's unused ones.
+func TestFeedSweepStaysInItsTenant(t *testing.T) {
+	api := importAPI(t)
+	api.SBOMPreview.Tenants["east"] = true
+	east := auth.WithClaims(core.WithTenant(context.Background(), "east"), &auth.Claims{
+		Tenant: "east", TokenType: auth.TokenTypeAccess, Authorities: []string{"*"},
+	})
+	publishFeed(t, api, east, "east", 1, feedBatch+1)
+	north := sbomCaller("*")
+	lost, err := api.BeginFeed(north, "lost")
+	require.NoError(t, err)
+	unused := sampleFeed(1, 2)
+	unused.Pairs[0].Package, unused.Pairs[1].Package = "pkg:example/zebra@1", "pkg:example/zebra@2"
+	_, err = lost.stage(north, "lost", unused)
+	require.NoError(t, err)
+	api.Clock = func() time.Time { return time.Now().Add(time.Hour) }
+	require.NoError(t, api.SweepFeedLeases(t.Context()))
+	var count int64
+	require.NoError(t, api.RDB.DB(north).Model(&SBOMAdvisoryPair{}).Count(&count).Error)
+	require.Zero(t, count)
+	publishFeed(t, api, north, "north", 1, 2)
+	require.Equal(t, feedBatch+1, activeFeed(t, api, east).PairCount)
+}
+
+func TestAttachLeaseCannotActivateFeed(t *testing.T) {
+	api := importAPI(t)
+	ctx := sbomCaller("*")
+	lease, err := api.BeginFeed(ctx, "attach")
+	require.NoError(t, err)
+	lease.op = SBOMAttach
+	_, err = lease.Finish(ctx, "attach", "", sampleFeed(1, 1))
+	require.ErrorIs(t, err, ErrImportLost)
+	_, err = lease.Finish(ctx, "", "attachment failed", nil)
+	require.NoError(t, err)
 }

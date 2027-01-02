@@ -147,6 +147,10 @@ func (l *FeedLease) Renew(ctx context.Context) error {
 
 // Finish stages only a fully read, validated snapshot. An interrupted stream has no digest.
 func (l *FeedLease) Finish(ctx context.Context, digest, rejection string, feed *sbom.Feed) (string, error) {
+	// A lease for attaching a parts list needs fewer rights. It can only be given back.
+	if l.op != SBOMImport && (digest != "" || feed != nil) {
+		return "", ErrImportLost
+	}
 	var stage *SBOMFeedGeneration
 	if !l.Replay() && rejection == "" && digest != "" {
 		if feed == nil {

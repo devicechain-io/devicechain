@@ -218,3 +218,21 @@ func TestFeedDropsOuterSpaces(t *testing.T) {
 		t.Fatalf("kept outer spaces: %q %q", a.ID, a.Aliases)
 	}
 }
+
+func TestFeedBoundsRepeatedText(t *testing.T) {
+	doc := func(n int) string {
+		keys := make([]string, n)
+		for i := range keys {
+			keys[i] = fmt.Sprintf(`"pkg:example/toy@%d"`, i)
+		}
+		return fmt.Sprintf(`{"complete":true,"source":"workshop","revision":"1","count":%d,"advisories":[{"id":"blue",
+			"aliases":[],"revision":"draft","published":"2026-01-02T03:04:05Z","severity":"high","fix":"%s","affected":[%s]}]}`,
+			n, strings.Repeat("<", 1000), strings.Join(keys, ","))
+	}
+	each := len("blue") + len("draft") + 1000 + len("null")
+	if _, err := ParseFeed(strings.NewReader(doc(maxStoredBytes / each / 2))); err != nil {
+		t.Fatalf("a snapshot below the limit was refused: %v", err)
+	}
+	aliases := strings.Replace(doc(maxFeedPairs), `"aliases":[]`, `"aliases":["`+strings.Repeat("<", 1000)+`"]`, 1)
+	reject(t, aliases, "snapshot too large to store")
+}

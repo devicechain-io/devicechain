@@ -5,6 +5,7 @@
 package sbom
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -19,6 +20,10 @@ const (
 	// Both bound one advisory; storage keeps them on each of its pairs.
 	maxAliasBytes    = 2 << 10
 	maxSeverityBytes = 64 // the stored column
+
+	// Storage repeats an advisory's own text on each of its pairs, so a small
+	// document can ask for a large one. This bounds the sum.
+	maxStoredBytes = 64 << 20
 )
 
 // Feed contains one source's complete snapshot in first occurrence order.
@@ -47,9 +52,11 @@ type feedParser struct {
 	pairs int
 	// aliasBytes counts the aliases of the advisory being read.
 	aliasBytes int
-	owners     map[string]string
-	byID       map[string]*Advisory
-	seen       map[Pair]bool
+	// storedBytes counts what the pairs will repeat.
+	storedBytes int
+	owners      map[string]string
+	byID        map[string]*Advisory
+	seen        map[Pair]bool
 }
 
 // ParseFeed reads the projection in testdata/feed.json. Count includes every
@@ -157,6 +164,15 @@ func (p *feedParser) advisory(feed *Feed) error {
 	}
 	if len(a.Severity) > maxSeverityBytes {
 		return errors.New("invalid severity")
+	}
+
+	aliases, err := json.Marshal(a.Aliases)
+	if err != nil {
+		return err
+	}
+	p.storedBytes += len(affected) * (len(a.ID) + len(a.Revision) + len(a.Fix) + len(aliases))
+	if p.storedBytes > maxStoredBytes {
+		return errors.New("snapshot too large to store")
 	}
 
 	// One primary owns each name, even across disjoint sets of packages.
