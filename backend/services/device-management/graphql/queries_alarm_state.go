@@ -53,13 +53,16 @@ func (r *SchemaResolver) AlarmsByToken(ctx context.Context, args struct {
 
 // Count the alarms matching the criteria per originating device type and severity.
 func (r *SchemaResolver) AlarmCountsByDeviceType(ctx context.Context, args struct {
-	Criteria model.AlarmCountCriteria
+	Criteria alarmCountInput
 }) ([]*AlarmDeviceTypeCountResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
 		return nil, err
 	}
 
-	found, err := r.GetApi(ctx).AlarmCountsByDeviceType(ctx, args.Criteria)
+	if err := r.resolveOwner(ctx, args.Criteria.Owner, &args.Criteria.AlarmCountCriteria.Owner); err != nil {
+		return nil, err
+	}
+	found, err := r.GetApi(ctx).AlarmCountsByDeviceType(ctx, args.Criteria.AlarmCountCriteria)
 	if err != nil {
 		return nil, err
 	}
@@ -87,14 +90,17 @@ func (r *AlarmDeviceTypeCountResolver) Count() int32 { return int32(r.M.Count) }
 
 // Count the alarms matching the criteria per severity, optionally only those on one device type.
 func (r *SchemaResolver) AlarmCountsBySeverity(ctx context.Context, args struct {
-	Criteria   model.AlarmCountCriteria
+	Criteria   alarmCountInput
 	DeviceType *string
 }) ([]*AlarmSeverityCountResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
 		return nil, err
 	}
 
-	found, err := r.GetApi(ctx).AlarmCountsBySeverity(ctx, args.Criteria, args.DeviceType)
+	if err := r.resolveOwner(ctx, args.Criteria.Owner, &args.Criteria.AlarmCountCriteria.Owner); err != nil {
+		return nil, err
+	}
+	found, err := r.GetApi(ctx).AlarmCountsBySeverity(ctx, args.Criteria.AlarmCountCriteria, args.DeviceType)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +122,7 @@ func (r *AlarmSeverityCountResolver) Count() int32 { return int32(r.M.Count) }
 
 // List all alarms that match the given criteria.
 func (r *SchemaResolver) Alarms(ctx context.Context, args struct {
-	Criteria model.AlarmSearchCriteria
+	Criteria alarmSearchInput
 	After    *string
 }) (*AlarmSearchResultsResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
@@ -124,9 +130,12 @@ func (r *SchemaResolver) Alarms(ctx context.Context, args struct {
 	}
 
 	api := r.GetApi(ctx)
+	if err := r.resolveOwner(ctx, args.Criteria.Owner, &args.Criteria.AlarmSearchCriteria.Owner); err != nil {
+		return nil, err
+	}
 	args.Criteria.After = args.After
 	args.Criteria.SkipCursorTotal = !gql.HasSelectedField(ctx, "pagination.totalRecords")
-	found, err := api.Alarms(ctx, args.Criteria)
+	found, err := api.Alarms(ctx, args.Criteria.AlarmSearchCriteria)
 	if err != nil {
 		return nil, err
 	}
