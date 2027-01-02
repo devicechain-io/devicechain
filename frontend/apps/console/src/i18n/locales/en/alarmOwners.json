@@ -1,0 +1,22 @@
+{
+  "column": "Owner",
+  "preview": "Preview",
+  "you": "You",
+  "nobody": "Nobody",
+  "assigned": "Assigned",
+  "unavailable": "Unavailable",
+  "unknown": "Unknown",
+  "take": "Take",
+  "assign": "Assign to…",
+  "release": "Release",
+  "change": "Change owner?",
+  "replace": "Replace {{owner}} with {{name}}?",
+  "remove": "Remove {{owner}} as owner?",
+  "identifier": "Membership {{reference}}",
+  "directory": "Member directory unavailable.",
+  "changed": "The owner was not changed as you asked, or the result is unknown. The list now shows the current owner.",
+  "failed": "Couldn’t refresh. Check the owner before trying again.",
+  "releaseHidden": "Remove the current owner?",
+  "choose": "Choose a new owner.",
+  "empty": "No eligible members on this page."
+}
