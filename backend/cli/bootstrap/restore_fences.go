@@ -182,6 +182,12 @@ func verifyRestoreFences(ctx context.Context, st *State) error {
 	if err := compareRestoreFences(registry, events); err != nil {
 		return err
 	}
+	if err := stillHoldsTheCluster(ctx, st, "holding recovered Parquet exports"); err != nil {
+		return err
+	}
+	if _, err := readRestoreFenceSQL(db, ctx, eventPrimary, db.instance, parquetRestoreSQL); err != nil {
+		return fmt.Errorf("holding recovered Parquet exports: %w", err)
+	}
 	return stillHoldsTheCluster(ctx, st, "starting the recovered instance")
 }
 

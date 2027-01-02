@@ -6,10 +6,12 @@ package main
 var purgeCoverageEventManagement = purgeCoverageArea{
 	seeds: []seededLocation{
 		{"event-management.parquet_exports", `"event-management".parquet_exports`, "tenant_id = ?", 1},
+		{"event-management.parquet_gaps", `"event-management".parquet_gaps`, "tenant_id = ?", 1},
 		{"event-management.parquet_markers", `"event-management".parquet_markers`, "tenant_id = ?", 1},
 		{"event-management.parquet_jobs", `"event-management".parquet_jobs`, "tenant_id = ?", 1},
 		{"event-management.parquet_runs", `"event-management".parquet_runs`, "tenant_id = ?", 1},
 		{"event-management.parquet_destinations", `"event-management".parquet_destinations`, "tenant_id = ?", 1},
+		{"event-management.parquet_parts", `"event-management".parquet_parts`, "tenant_id = ?", 2},
 		{"event-management.secrets", `"event-management".secrets`, "tenant_id = ?", 1},
 		{"event-management.parquet_run_markers", `"event-management".parquet_run_markers`, "tenant_id = ?", 1},
 		{"event-management.tenant_usage_dimensions", `"event-management".tenant_usage_dimensions`, "tenant_id = ?", 2},
