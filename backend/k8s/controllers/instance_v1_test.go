@@ -119,7 +119,7 @@ func instanceFixtures() map[string]dcv1beta1.InstanceSpec {
 				BackupPolicyRef: &dcv1beta1.RecoveryPolicyReference{Name: "daily", Version: "v2"},
 				EscrowPolicyRef: &dcv1beta1.RecoveryPolicyReference{Name: "offline", Version: "v1"},
 			},
-			MQTTDeviceUplinks: &yes, MQTTFailClosed: &no,
+			MQTTDeviceUplinks: &yes, MQTTFailClosed: &no, MQTTWebSocket: &yes,
 			MQTTExposure: "gateway", MQTTHost: "mqtt.example.com",
 			BrokerMaxConnections:   5000,
 			TrustedProxies:         []string{"10.0.0.0/8", "192.168.0.0/16"},

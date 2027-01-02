@@ -128,6 +128,9 @@ func TestEveryListenerIsInTheInventory(t *testing.T) {
 // store and DNS. A policy that grows a peer, or an inventory line flipped to allowed, is red.
 func TestTheInventoryAgreesWithTheAutomationPolicy(t *testing.T) {
 	inv := readListenerInventory(t)
+	if !slices.ContainsFunc(inv.Infrastructure, func(l listenerLine) bool { return l.Listener == "nats/mqtt-ws" && l.Automation == "denied" }) {
+		t.Fatal("the private WebSocket listener must deny automation")
+	}
 	vals := helmValues(boundState(t))
 	setValue(vals, "networkPolicy.enabled", true)
 	docs := renderChartDocs(t, shippedChart(t), vals)

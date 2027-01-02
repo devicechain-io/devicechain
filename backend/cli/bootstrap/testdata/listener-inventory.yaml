@@ -57,6 +57,9 @@ infrastructure:
   - listener: nats/mqtt
     authenticates: device certificate or device credential through the auth callout
     automation: denied
+  - listener: nats/mqtt-ws
+    authenticates: device password or token through the MQTT callout behind the HTTPS Gateway
+    automation: denied
   - listener: nats/monitor
     authenticates: none (read-only server monitoring)
     automation: denied
