@@ -7,13 +7,35 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "devicechain-device"
-version = "0.1.0"
-description = "DeviceChain MQTT device SDK"
+# Placeholder: hack/build-python-sdk.py replaces it with the release tag's version.
+version = "0.0.0.dev0"
+description = "Connect a device to DeviceChain over MQTT with TLS (Preview)"
+authors = [{ name = "The DeviceChain Authors" }]
+keywords = ["devicechain", "iot", "mqtt", "device", "telemetry", "sdk"]
 readme = "README.md"
 requires-python = ">=3.10"
-classifiers = ["Development Status :: 4 - Beta"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
 license = "Apache-2.0"
 dependencies = ["paho-mqtt>=2.1,<3"]
+
+[project.urls]
+Homepage = "https://devicechain.io"
+Documentation = "https://docs.devicechain.io/reference/python-sdk"
+Source = "https://github.com/devicechain-io/devicechain/tree/main/sdks/python"
+Issues = "https://github.com/devicechain-io/devicechain/issues"
 
 [tool.setuptools.package-data]
 devicechain = ["py.typed"]
