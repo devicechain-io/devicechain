@@ -873,7 +873,7 @@ func TestTheFunctionVocabulary(t *testing.T) {
 		assert.NotEmpty(t, f.Name, "a function needs a label for the console picker")
 		assert.NotEmpty(t, f.Description)
 	}
-	require.Equal(t, []string{FunctionRuleDrafting, FunctionSolutionDrafting}, tokens)
+	require.Equal(t, []string{FunctionRuleDrafting, FunctionSolutionDrafting, FunctionConsoleAssistant}, tokens)
 
 	f, ok := FunctionByToken(FunctionRuleDrafting)
 	require.True(t, ok)

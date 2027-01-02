@@ -121,7 +121,7 @@ func outcomeFor(err error) string {
 	switch {
 	case err == nil:
 		return outcomeServed
-	case errors.Is(err, inference.ErrRateLimited):
+	case errors.Is(err, inference.ErrRateLimited), errors.Is(err, errAssistantDaySpent):
 		return outcomeRateLimited
 	case errors.Is(err, inference.ErrConsentRequired):
 		return outcomeConsentRequired
