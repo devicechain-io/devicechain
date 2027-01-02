@@ -31,12 +31,14 @@ export interface ChannelDraft {
   enabled: boolean;
   /** Typed credential. Empty on an edit means "keep the stored one". */
   secret: string;
+  locale: string;
+  sms: { accountId: string; authToken: string; from: string; to: string; consent: boolean };
   linkBaseUrl: string;
   region: string;
   source: string;
   /** The config JSON for smtp, or webhook settings other than linkBaseUrl. */
   rawConfig: string;
-  /** Remove the stored credential (smtp and webhook only; a native channel cannot lose its credential). */
+  /** Remove the stored credential (smtp and webhook only). */
   clearSecret: boolean;
 }
 
@@ -47,6 +49,8 @@ export function emptyDraft(channelType: string): ChannelDraft {
     description: '',
     enabled: true,
     secret: '',
+    locale: 'en',
+    sms: { accountId: '', authToken: '', from: '', to: '', consent: false },
     linkBaseUrl: '',
     region: 'us',
     source: '',
@@ -58,6 +62,8 @@ export function emptyDraft(channelType: string): ChannelDraft {
 /** The config document for a draft, or null when it carries nothing. */
 export function configOf(d: ChannelDraft): string | null {
   switch (d.channelType) {
+    case 'sms':
+      return JSON.stringify({ locale: d.locale });
     case 'webhook': {
       const raw = d.rawConfig.trim();
       try {
@@ -100,12 +106,16 @@ export function draftOf(c: NotificationChannelRecord): ChannelDraft {
   d.description = c.description ?? '';
   d.enabled = c.enabled;
   if (!c.config) return d;
-  if (!isNative(c.channelType)) {
+  if (c.channelType !== 'sms' && !isNative(c.channelType)) {
     d.rawConfig = c.config;
     if (c.channelType !== 'webhook') return d;
   }
   try {
     const v = JSON.parse(c.config) as Record<string, unknown>;
+    if (c.channelType === 'sms') {
+      if (typeof v.locale === 'string' && v.locale) d.locale = v.locale;
+      return d;
+    }
     if (typeof v.linkBaseUrl === 'string') d.linkBaseUrl = v.linkBaseUrl;
     if (c.channelType === 'webhook') {
       if (typeof v.linkBaseUrl === 'string') {
@@ -123,8 +133,24 @@ export function draftOf(c: NotificationChannelRecord): ChannelDraft {
   return d;
 }
 
+// An untouched edit keeps the existing consent. Any replacement needs the whole bundle.
+function secretOf(d: ChannelDraft): string {
+  if (d.channelType !== 'sms') return d.secret;
+  const { accountId, authToken, from, to, consent } = d.sms;
+  return accountId || authToken || from || to || consent
+    ? JSON.stringify({
+        accountId: accountId.trim(), authToken: authToken.trim(), from: from.trim(), to: to.trim(), consent,
+      })
+    : '';
+}
+
 /** Whether the draft can be submitted. `hasSecret` is whether the channel already stores one. */
-export function draftProblem(d: ChannelDraft, hasSecret: boolean): 'secret' | 'config' | null {
+export function draftProblem(d: ChannelDraft, hasSecret: boolean): 'secret' | 'config' | 'consent' | null {
+  if (d.channelType === 'sms') {
+    if (!secretOf(d) && hasSecret) return null;
+    const { accountId, authToken, from, to, consent } = d.sms;
+    return accountId.trim() && authToken.trim() && from.trim() && to.trim() && consent ? null : 'consent';
+  }
   if (isNative(d.channelType) && d.secret.trim() === '' && !hasSecret) return 'secret';
   if (!isNative(d.channelType) && d.rawConfig.trim() !== '') {
     try {
@@ -147,7 +173,8 @@ export function createRequest(token: string, d: ChannelDraft): NotificationChann
   if (d.description.trim()) req.description = d.description.trim();
   const config = configOf(d);
   if (config !== null) req.config = config;
-  if (d.secret !== '') req.secret = d.secret;
+  const secret = secretOf(d);
+  if (secret) req.secret = secret;
   return req;
 }
 
@@ -188,7 +215,8 @@ export function editRequest(c: NotificationChannelRecord, d: ChannelDraft): Noti
     // A native config this form could not read opened as defaults; those defaults are not an edit.
     req.config = config;
   }
-  if (d.secret !== '') req.secret = d.secret;
-  else if (d.clearSecret && !isNative(c.channelType)) req.secret = null;
+  const secret = secretOf(d);
+  if (secret) req.secret = secret;
+  else if (d.clearSecret && c.channelType !== 'sms' && !isNative(c.channelType)) req.secret = null;
   return req;
 }

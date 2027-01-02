@@ -4,6 +4,24 @@ import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+/** Filters and paging for the delivery ledger. Every filter is optional. */
+export type NotificationAttemptSearchCriteria = {
+  /** Return only attempts about this alarm. */
+  alarmToken?: string | null | undefined;
+  /** Return only attempts through this channel. */
+  channelToken?: string | null | undefined;
+  /** Page to return, starting at 1. A value below 1 is treated as 1. */
+  pageNumber: number;
+  /** Records per page. A value below 1 is treated as 100; a value above 1000 is capped at 1000. */
+  pageSize: number;
+  /** Return only attempts made at or after this RFC 3339 timestamp. A value that does not parse fails the request. */
+  since?: string | null | undefined;
+  /** Return only attempts with this status, such as FAILED. */
+  status?: string | null | undefined;
+  /** Return only attempts made before this RFC 3339 timestamp. A value that does not parse fails the request. */
+  until?: string | null | undefined;
+};
+
 /**
  * Fields for a new delivery channel. The type must be one listed by
  * notificationChannelTypes and the config must be valid for it.
@@ -325,6 +343,18 @@ export type DeleteNotificationChannelMutationVariables = Exact<{
 
 export type DeleteNotificationChannelMutation = { deleteNotificationChannel: boolean };
 
+export type SmsPreviewQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type SmsPreviewQuery = { smsPreview: { available: boolean, dailyLimit: number, usedToday: number } | null };
+
+export type SmsAttemptsQueryVariables = Exact<{
+  criteria: NotificationAttemptSearchCriteria;
+}>;
+
+
+export type SmsAttemptsQuery = { notificationAttempts: { results: Array<{ id: string, attemptedAt: string, channelType: string, status: string, errorCode: string | null }> } };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -532,3 +562,25 @@ export const DeleteNotificationChannelDocument = new TypedDocumentString(`
   deleteNotificationChannel(token: $token)
 }
     `) as unknown as TypedDocumentString<DeleteNotificationChannelMutation, DeleteNotificationChannelMutationVariables>;
+export const SmsPreviewDocument = new TypedDocumentString(`
+    query SmsPreview {
+  smsPreview {
+    available
+    dailyLimit
+    usedToday
+  }
+}
+    `) as unknown as TypedDocumentString<SmsPreviewQuery, SmsPreviewQueryVariables>;
+export const SmsAttemptsDocument = new TypedDocumentString(`
+    query SmsAttempts($criteria: NotificationAttemptSearchCriteria!) {
+  notificationAttempts(criteria: $criteria) {
+    results {
+      id
+      attemptedAt
+      channelType
+      status
+      errorCode
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<SmsAttemptsQuery, SmsAttemptsQueryVariables>;
