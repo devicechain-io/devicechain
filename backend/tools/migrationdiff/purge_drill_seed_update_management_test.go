@@ -25,6 +25,26 @@ func seedTenantUpdateManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "update-management".device_deletion_works
 		(tenant_id, device_token, device_incarnation, deleted_at, claim_id) VALUES (?,?,?,CURRENT_TIMESTAMP,'drill')`, tenant, "deleted-device", base)
 	mustExec(t, db, `INSERT INTO "update-management".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)
+	// Reuse every local identifier across tenants to expose unscoped keys or erasure.
+	mustExec(t, db, `INSERT INTO "update-management".sbom_revisions
+		(tenant_id,revision,artifact_id,artifact_digest,blob_ref,digest,size_bytes,format,parser_version,uploaded_by,uploaded_at,component_count,identified_count)
+		VALUES (?, 'sample', 1, 'firmware', 'fixture', 'parts', 1, 'SPDX', 'test', 'drill', now(), 1, 1)`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_components
+		(tenant_id,revision,ordinal,name,version,package_url,unmatched_reason)
+		VALUES (?, 'sample', 1, 'part', '1', 'pkg:generic/part@1', '')`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_heads
+		(tenant_id,artifact_id,revision) VALUES (?, 1, 'sample')`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_feed_generations
+		(tenant_id,generation,source,revision,digest,published_at,imported_at,imported_by,pair_count)
+		VALUES (?, 1, 'fixture', 'first', 'feed', now(), now(), 'drill', 1)`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_advisory_pairs
+		(tenant_id,generation,package_url,advisory_id,aliases,revision,published_at,severity)
+		VALUES (?, 1, 'pkg:generic/part@1', 'sample', '[]', 'first', now(), 'low')`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_feed_heads
+		(tenant_id,generation,activated_at) VALUES (?, 1, now())`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_import_attempts
+		(tenant_id,request_id,tenant_epoch,kind,actor,started_at,lease_until,reserved_bytes,state,rejection_code)
+		VALUES (?, 'sample', now(), 'feed', 'drill', now(), now(), 1, 'pending', '')`, tenant)
 }
 
 func seedPurgeDrillIssuerBoot(t *testing.T, db *gorm.DB) {

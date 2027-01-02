@@ -10,6 +10,13 @@ var purgeCoverageUpdateManagement = purgeCoverageArea{
 		{"update-management.control_issuer_receipts", `"update-management".control_issuer_receipts`, "tenant_id = ?", 1},
 		{"update-management.control_issuer_work", `"update-management".control_issuer_work`, "tenant_id = ?", 2},
 		{"update-management.device_deletion_works", `"update-management".device_deletion_works`, "tenant_id = ?", 1},
+		{"update-management.sbom_advisory_pairs", `"update-management".sbom_advisory_pairs`, "tenant_id = ?", 1},
+		{"update-management.sbom_components", `"update-management".sbom_components`, "tenant_id = ?", 1},
+		{"update-management.sbom_feed_generations", `"update-management".sbom_feed_generations`, "tenant_id = ?", 1},
+		{"update-management.sbom_feed_heads", `"update-management".sbom_feed_heads`, "tenant_id = ?", 1},
+		{"update-management.sbom_heads", `"update-management".sbom_heads`, "tenant_id = ?", 1},
+		{"update-management.sbom_import_attempts", `"update-management".sbom_import_attempts`, "tenant_id = ?", 1},
+		{"update-management.sbom_revisions", `"update-management".sbom_revisions`, "tenant_id = ?", 1},
 		{"update-management.unit_admission_gates", `"update-management".unit_admission_gates`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
