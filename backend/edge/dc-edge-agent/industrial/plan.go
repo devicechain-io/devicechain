@@ -76,7 +76,14 @@ type Point struct {
 	// The metric is value*Scale + Offset. Scale defaults to 1.
 	Scale  *float64 `json:"scale"`
 	Offset float64  `json:"offset"`
+
+	// Namespace and Node name an OPC UA node, as in the site's list. They replace unit, table,
+	// address, type and the orders, which are Modbus only: an OPC UA value says its own type.
+	Namespace string `json:"namespace"`
+	Node      string `json:"node"`
 }
+
+func (p Point) node() config.OPCUANode { return config.OPCUANode{Namespace: p.Namespace, ID: p.Node} }
 
 var registerCount = map[string]int{"int16": 1, "uint16": 1, "int32": 2, "uint32": 2, "float32": 2}
 
@@ -135,7 +142,7 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 		endpoints[src.Endpoint] = true
 		for j := range src.Points {
 			pt := &src.Points[j]
-			if err := pt.check(gateway); err != nil {
+			if err := pt.check(gateway, src.Driver); err != nil {
 				return fail(".points[%d].%v", j, err)
 			}
 			to := destination{pt.Child, pt.Metric}
@@ -144,19 +151,26 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 			}
 			destinations[to] = true
 		}
-		perSecond += float64(len(registerReads(src.Points))) / float64(src.IntervalSeconds)
+		perSecond += float64(src.requests()) / float64(src.IntervalSeconds)
 	}
 	if len(destinations) > MaxPoints {
 		return nil, fmt.Errorf("a plan has at most %d points", MaxPoints)
 	}
 	if perSecond > maxRequestsPerSecond {
-		return nil, fmt.Errorf("the plan needs more than %d requests a second: read less often, or registers that are next to each other", maxRequestsPerSecond)
+		return nil, fmt.Errorf("the plan needs more than %d requests a second: read less often, or points that are next to each other", maxRequestsPerSecond)
 	}
 	return &p, nil
 }
 
-func (p *Point) check(gateway string) error {
-	order := func(s string) bool { return s == "" || s == "big" || s == "little" }
+// requests is how many requests one round takes.
+func (src Source) requests() int {
+	if src.Driver == OPCUA {
+		return (len(src.Points) + maxReadNodes - 1) / maxReadNodes
+	}
+	return len(registerReads(src.Points))
+}
+
+func (p *Point) check(gateway, driver string) error {
 	switch {
 	case core.ValidateToken(p.Child) != nil:
 		return errors.New("child is not a valid device token")
@@ -164,6 +178,26 @@ func (p *Point) check(gateway string) error {
 		return errors.New("child is the gateway itself")
 	case !printable(p.Metric):
 		return fmt.Errorf("metric must be 1 to %d printable bytes", maxMetricBytes)
+	case p.Scale != nil && *p.Scale == 0:
+		return errors.New("scale must not be 0")
+	}
+	if p.Scale == nil {
+		one := 1.0
+		p.Scale = &one
+	}
+	if driver == OPCUA {
+		if p.Unit != nil || p.Address != nil || p.Table+p.Type+p.ByteOrder+p.WordOrder != "" {
+			return errors.New("unit, table, address, type, byteOrder and wordOrder are for Modbus only")
+		}
+		if p.node().Check() != nil {
+			return errors.New("namespace and node must be a namespace URI and i=, s=, g= or b= with an identifier in its standard form")
+		}
+		return nil
+	}
+	order := func(s string) bool { return s == "" || s == "big" || s == "little" }
+	switch {
+	case p.Namespace+p.Node != "":
+		return errors.New("namespace and node are for OPC UA only")
 	case p.Unit == nil:
 		return errors.New("unit is required")
 	case p.Table != "holding" && p.Table != "input":
@@ -178,12 +212,6 @@ func (p *Point) check(gateway string) error {
 		return errors.New(`byteOrder and wordOrder must be "big" or "little"`)
 	case p.WordOrder != "" && p.Registers() == 1:
 		return errors.New("wordOrder needs a type two registers wide")
-	case p.Scale != nil && *p.Scale == 0:
-		return errors.New("scale must not be 0")
-	}
-	if p.Scale == nil {
-		one := 1.0
-		p.Scale = &one
 	}
 	return nil
 }

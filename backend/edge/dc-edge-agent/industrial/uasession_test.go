@@ -198,6 +198,7 @@ func uaSite(t *testing.T, address, serverCert string, client party) (*Supervisor
 	o := &config.OPCUAEndpoint{SecurityPolicy: "Basic256Sha256", ServerCertificateFile: serverCert, ClientCertificateFile: client.cert,
 		ClientKeyFile: client.keyFile, Nodes: []config.OPCUANode{temperature(uaLine1), temperature(uaLine2), temperature("urn:gone9")}}
 	s.site.Endpoints = []config.IndustrialEndpoint{{Name: "line", Driver: OPCUA, Address: address, Children: []string{"line-motor"}, OPCUA: o}}
+	s.drivers = NewDrivers()
 	s.allowFor(time.Hour)
 	return s, o
 }

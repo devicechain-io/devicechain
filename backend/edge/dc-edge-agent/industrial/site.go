@@ -52,6 +52,12 @@ func (s Site) allows(p *Plan) error {
 			if !slices.Contains(e.Children, pt.Child) {
 				return fmt.Errorf("sources[%d].points[%d].child is not on the site's list for this endpoint", i, j)
 			}
+			if src.Driver == OPCUA {
+				if !slices.Contains(e.OPCUA.Nodes, pt.node()) {
+					return fmt.Errorf("sources[%d].points[%d] reads a node that is not on the site's list", i, j)
+				}
+				continue
+			}
 			if !covered(e, *pt.Unit, pt.Table, *pt.Address, pt.Registers()) {
 				return fmt.Errorf("sources[%d].points[%d] reads registers that are not on the site's list", i, j)
 			}
