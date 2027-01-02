@@ -493,6 +493,23 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 			Msg("Holding the notification for quiet hours or an alarm suppression window; it is sent when the hold ends")
 	}
 
+	// An uncertain text armed the throttle on the first pass. Let the
+	// failed siblings of that same event through on broker redelivery.
+	if n.api.SMS != nil && state != nil && state.LastNotifiedAt.Valid &&
+		event.OccurredTime.UTC().Truncate(time.Microsecond).Equal(state.LastNotifiedAt.Time) {
+		for _, policy := range sendNow {
+			if n.throttled(event, policy, state) {
+				retry, err := n.api.UnconfirmedSMS(dctx, smsStepOf(event))
+				if err != nil {
+					return err
+				}
+				if retry {
+					state = nil
+				}
+				break
+			}
+		}
+	}
 	deliveries := n.plan(event, sendNow, state)
 	if len(deliveries) == 0 {
 		return nil
@@ -515,7 +532,7 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	// credential is refused. A mix still redelivers, because the failed ones deserve
 	// the retry the refused ones do not — and so does a channel the budget never let us
 	// try, which is why unattempted counts against the ack too.
-	if tally.delivered == 0 {
+	if tally.delivered == 0 && len(tally.unknown) == 0 {
 		if tally.retryable() == 0 && tally.refused > 0 {
 			log.Error().Str("tenant", tenant).Str("alarm", event.AlarmToken).Int("channels", tally.refused).
 				Msg("Every channel for this alarm was refused or is no longer available. Acking the event.")
@@ -560,14 +577,18 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	// still lands inside AckWait; a held re-run is kept alive by the hold's beats.
 	// The escalation window starts when the page went out, so the time is taken once here: a
 	// write held through a store outage must not move the window to when the write landed.
-	pagedAt := n.clock()
+	at, pagedAt := event.OccurredTime, n.clock()
+	record := n.api.RecordPagedFrom
+	if original := tally.replayedSMS(false); !original.IsZero() {
+		record, at, pagedAt = n.api.RecoverSMSPage, original, original
+	}
 	var recorded *model.NotificationState
 	if err := storehold.Settle(ctx, func(c context.Context) error {
 		rctx, rcancel := context.WithTimeout(c, recordTimeout)
 		defer rcancel()
 		var err error
-		recorded, err = n.api.RecordPagedFrom(rctx, event.AlarmToken, event.AlarmKey, event.Severity,
-			event.RaisedTime, event.OccurredTime, pagedTargets(tally.targets), eventSource(event), event.OccurredTime, pagedAt)
+		recorded, err = record(rctx, event.AlarmToken, event.AlarmKey, event.Severity,
+			event.RaisedTime, at, pagedTargets(tally.targets), eventSource(event), event.OccurredTime, pagedAt)
 		return err
 	}); err != nil {
 		log.Error().Err(err).Str("tenant", tenant).Str("alarm", event.AlarmToken).
@@ -596,6 +617,12 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 		n.countSuppression(quietSuperseded, suppressed)
 	}
 	n.announceLateClear(ctx, event, recorded)
+	if tally.delivered == 0 {
+		if tally.storeErr != nil {
+			return tally.storeErr
+		}
+		return fmt.Errorf("retrying %d siblings of an unconfirmed text for alarm %q", tally.retryable(), event.AlarmToken)
+	}
 	return n.unfinishedDestinations(ctx, unfinished)
 }
 
@@ -781,7 +808,7 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 			d.round = round
 			if current.ChannelType == model.ChannelTypeSMS {
 				var storeErr error
-				if deliveries[i].result, storeErr = n.deliverSMS(targetCtx, d, rendered); tally.storeErr == nil {
+				if deliveries[i].result, storeErr = n.deliverSMS(targetCtx, &d, rendered); tally.storeErr == nil {
 					tally.storeErr = storeErr
 				}
 			} else {
@@ -828,6 +855,12 @@ type delivery struct {
 	// A held page can share this result across multiple policies.
 	result     deliveryResult
 	escalation *escalationDispatch
+	heldSMS    *RenderedNotification
+	covered    []model.SMSStep
+	replayAt   time.Time
+	clearClaim time.Time
+	clearAlarm string
+	clearCycle time.Time
 }
 
 // plan resolves the enabled policies to the deduplicated set of channel deliveries for
