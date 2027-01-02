@@ -6,20 +6,26 @@
 package grouphistory
 
 import (
+	"context"
 	"os"
 	"strconv"
 	"testing"
 
+	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
 	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
-// Run the same identity and expiry witnesses against the migrated hypertables.
-func TestIntegrationGroupHistory(t *testing.T) {
+func historyManager(t *testing.T) *rdb.RdbManager {
+	t.Helper()
 	env := func(key, fallback string) string {
 		if value := os.Getenv(key); value != "" {
 			return value
@@ -46,6 +52,12 @@ func TestIntegrationGroupHistory(t *testing.T) {
 	pool, err := manager.Database.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })
+	return manager
+}
+
+// Run the same identity and expiry witnesses against the migrated hypertables.
+func TestIntegrationGroupHistory(t *testing.T) {
+	manager := historyManager(t)
 	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
 	for _, tc := range []struct {
 		name  string
@@ -53,7 +65,8 @@ func TestIntegrationGroupHistory(t *testing.T) {
 	}{
 		{"tenant", checkTenantJoin},
 		{"reused token", checkRecreatedDevice},
-		{"expiry", checkHistoryGrid},
+		{"candidate limit", checkCandidateLimit},
+		{"expiry", checkHistoryGrid}, // Leave the cross-chunk fixture for MeasurementChunks.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, db.Exec(`TRUNCATE "event-management".events, "event-management".measurement_events,
@@ -64,4 +77,84 @@ func TestIntegrationGroupHistory(t *testing.T) {
 	chunks, err := model.NewApi(manager).MeasurementChunks(core.WithTenant(t.Context(), "sample"))
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(chunks), 2)
+}
+
+func checkCandidateLimit(t *testing.T, manager *rdb.RdbManager) {
+	grid := historyGrid()
+	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
+	require.NoError(t, db.Exec(`INSERT INTO measurement_events
+		(tenant_id, device_token, event_id, payload_id, occurred_time, event_type, name, unit, data_type, value)
+		SELECT 'sample', 'meter', int4send(i), int4send(i), ?, 1, 'power', 'kW', 'DOUBLE', i
+		FROM generate_series(1, CAST(? AS integer)) i`, grid.To, fleetseries.MaxReadings+1).Error)
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, grid)
+	require.Nil(t, got)
+	refusal, ok := limit.As(err)
+	require.True(t, ok, "expected a candidate refusal, got %v", err)
+	require.Equal(t, fleetseries.MaxReadings+1, refusal.Got)
+}
+
+func TestIntegrationGroupHistoryReplicas(t *testing.T) {
+	holder, grid := historyReplica(t, historyManager(t))
+	peer, _ := historyReplica(t, historyManager(t))
+	other := viewer(t)
+	claims, _ := auth.ClaimsFromContext(other)
+	claims.Tenant = "other"
+	other = core.WithTenant(other, claims.Tenant)
+	for _, interrupt := range []string{"cancel", "terminate"} {
+		t.Run(interrupt, func(t *testing.T) {
+			// Stop inside the first tenant query on the actual snapshot backend.
+			pause := handoffqual.ArmCheckpoint(handoffqual.AfterBegin)
+			var pid int
+			query := holder.Database.Database.Callback().Query()
+			const hook = "test:history-snapshot"
+			require.NoError(t, query.Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Model.(*rdb.PurgedTenant); !ok {
+					return
+				}
+				ctx := tx.Statement.Context
+				if err := tx.Statement.ConnPool.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					tx.AddError(err)
+					return
+				}
+				tx.AddError(pause.Hit(ctx, handoffqual.Mark{Point: handoffqual.AfterBegin}))
+			}))
+			defer query.Remove(hook)
+			ctx, cancel := context.WithCancel(viewer(t))
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				_, err := holder.Series(ctx, "room", grid)
+				done <- err
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			wait, stop := context.WithTimeout(t.Context(), budget)
+			defer stop()
+			require.NoError(t, pause.Wait(wait))
+
+			got, err := peer.Series(viewer(t), "room", grid)
+			require.Nil(t, got)
+			require.ErrorIs(t, err, fleetBusy{})
+			_, err = peer.Series(other, "room", grid)
+			require.NoError(t, err)
+
+			if interrupt == "cancel" {
+				cancel()
+			} else {
+				var killed bool
+				observer := peer.Database.Database.WithContext(core.WithSystemContext(t.Context()))
+				require.NoError(t, observer.Raw("SELECT pg_terminate_backend(?, 5000)", pid).Scan(&killed).Error)
+				require.True(t, killed)
+				// The old request is still paused. The dead session has lost its slot.
+				_, err = peer.Series(viewer(t), "room", grid)
+				require.NoError(t, err)
+				require.NoError(t, pause.Release())
+			}
+			require.ErrorIs(t, <-done, ErrUnverified)
+			_, err = peer.Series(viewer(t), "room", grid)
+			require.NoError(t, err)
+		})
+	}
 }
