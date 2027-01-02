@@ -536,95 +536,95 @@ type IntentPreview {
     oversizeCount: Int
 }
 
-"""Preview. A tenant's intent promotion policy."""
+"""(Preview: may change in a minor release.) A tenant's intent promotion policy."""
 type IntentActuationPolicy {
-  """Whether this tenant allows requests and human reviews. Defaults to false."""
+  """(Preview: may change in a minor release.) Whether this tenant allows requests and human reviews. Defaults to false."""
   enabled: Boolean!
-  """Whether this release can let an approved intent act. Off for each instance and tenant until turned on."""
+  """(Preview: may change in a minor release.) Whether this release can let an approved intent act. Off for each instance and tenant until turned on."""
   activationServed: Boolean!
 }
 
-"""Preview. The exact shadow evidence available for human review."""
+"""(Preview: may change in a minor release.) The exact shadow evidence available for human review."""
 type IntentActivationPreview {
-  """Digest of the pinned evidence and publication. Pass it when opening a review."""
+  """(Preview: may change in a minor release.) Digest of the pinned evidence and publication. Pass it when opening a review."""
   digest: String!
-  """The published version covered by the evidence."""
+  """(Preview: may change in a minor release.) The published version covered by the evidence."""
   version: Int!
-  """The lifecycle epoch covered by the evidence, in decimal."""
+  """(Preview: may change in a minor release.) The lifecycle epoch covered by the evidence, in decimal."""
   epoch: String!
-  """Digest of the compiled spec, including the key, typed value and intent limits."""
+  """(Preview: may change in a minor release.) Digest of the compiled spec, including the key, typed value and intent limits."""
   specDigest: String!
-  """The compiler build that produced the evidence."""
+  """(Preview: may change in a minor release.) The compiler build that produced the evidence."""
   compilerBuild: String!
-  """Digest of the observed cohort and desired configuration."""
+  """(Preview: may change in a minor release.) Digest of the observed cohort and desired configuration."""
   observationDigest: String!
-  """Members of the pinned shadow cohort."""
+  """(Preview: may change in a minor release.) Members of the pinned shadow cohort."""
   cohortSize: Int!
-  """Distinct qualified reviewers required for this cohort."""
+  """(Preview: may change in a minor release.) Distinct qualified reviewers required for this cohort."""
   requiredApprovals: Int!
-  """Maximum devices per future wave covered by this review."""
+  """(Preview: may change in a minor release.) Maximum devices per future wave covered by this review."""
   maxDevicesPerWave: Int!
-  """Maximum future wave starts per rolling hour covered by this review."""
+  """(Preview: may change in a minor release.) Maximum future wave starts per rolling hour covered by this review."""
   maxWavesPerHour: Int!
-  """Maximum concurrent future waves covered by this review."""
+  """(Preview: may change in a minor release.) Maximum concurrent future waves covered by this review."""
   maxOpenWaves: Int!
-  """The pinned 24-hour shadow report. A saved report records historical evidence and makes no claim about current journal retention."""
+  """(Preview: may change in a minor release.) The pinned 24-hour shadow report. A saved report records historical evidence and makes no claim about current journal retention."""
   shadowReport: IntentShadowReport!
-  """The saved review receipt, present when an approval digest was supplied."""
+  """(Preview: may change in a minor release.) The saved review receipt, present when an approval digest was supplied."""
   approval: IntentApproval
 }
 
-"""Preview. What device-management holds after the terms were handed over."""
+"""(Preview: may change in a minor release.) What device-management holds after the terms were handed over."""
 type IntentExecutionTerms {
-  """OFFERED until a person starts it. Open vocabulary."""
+  """(Preview: may change in a minor release.) OFFERED until a person starts it. Open vocabulary."""
   state: String!
-  """The digest startIntentExecution on device-management asks for."""
+  """(Preview: may change in a minor release.) The digest startIntentExecution on device-management asks for."""
   termsDigest: String!
 }
 
-"""Preview. A human review receipt for a pinned intent publication."""
+"""(Preview: may change in a minor release.) A human review receipt for a pinned intent publication."""
 type IntentApproval {
-  """The reviewed evidence digest, shared by all renewal rounds."""
+  """(Preview: may change in a minor release.) The reviewed evidence digest, shared by all renewal rounds."""
   digest: String!
-  """The exact published version."""
+  """(Preview: may change in a minor release.) The exact published version."""
   version: Int!
-  """The round to include when voting, starting at one."""
+  """(Preview: may change in a minor release.) The round to include when voting, starting at one."""
   round: Int!
-  """REQUESTED, APPROVED, EXPIRED, or REVOKED. A change to the reviewed intent, plan, or policy ends the review."""
+  """(Preview: may change in a minor release.) REQUESTED, APPROVED, EXPIRED, or REVOKED. A change to the reviewed intent, plan, or policy ends the review."""
   state: String!
-  """The person who requested the current review round."""
+  """(Preview: may change in a minor release.) The person who requested the current review round."""
   requestedBy: String!
-  """When the current round started."""
+  """(Preview: may change in a minor release.) When the current round started."""
   requestedAt: String!
-  """When the current round stops accepting votes."""
+  """(Preview: may change in a minor release.) When the current round stops accepting votes."""
   reviewBy: String!
-  """When the current round's approval expires. Set once it has quorum."""
+  """(Preview: may change in a minor release.) When the current round's approval expires. Set once it has quorum."""
   expiresAt: String
-  """When the approval was revoked, if applicable."""
+  """(Preview: may change in a minor release.) When the approval was revoked, if applicable."""
   revokedAt: String
-  """The distinct reviewers who voted in this round."""
+  """(Preview: may change in a minor release.) The distinct reviewers who voted in this round."""
   reviewers: [String!]!
-  """When standing was last confirmed for all counted reviewers in this round. Any future activation must check each reviewer again."""
+  """(Preview: may change in a minor release.) When standing was last confirmed for all counted reviewers in this round. Any future activation must check each reviewer again."""
   standingCheckedAt: String
-  """The unexpired approval while renewal is pending."""
+  """(Preview: may change in a minor release.) The unexpired approval while renewal is pending."""
   priorApproval: IntentPriorApproval
 }
 
-"""An approval still in effect while its renewal is pending."""
+"""(Preview: may change in a minor release.) An approval still in effect while its renewal is pending."""
 type IntentPriorApproval {
-  """The approved round."""
+  """(Preview: may change in a minor release.) The approved round."""
   round: Int!
-  """When the approval expires."""
+  """(Preview: may change in a minor release.) When the approval expires."""
   expiresAt: String!
-  """The distinct reviewers who voted in the approved round."""
+  """(Preview: may change in a minor release.) The distinct reviewers who voted in the approved round."""
   reviewers: [String!]!
 }
 
-"""Preview. Intent reviews that wait for the caller's own vote."""
+"""(Preview: may change in a minor release.) Intent reviews that wait for the caller's own vote."""
 type IntentApprovalsWaiting {
-  """The open reviews the caller may vote in, soonest deadline first."""
+  """(Preview: may change in a minor release.) The open reviews the caller may vote in, soonest deadline first."""
   reviews: [IntentReviewWaiting!]!
-  """True when the tenant holds more stored reviews than one read looks at, so more may wait."""
+  """(Preview: may change in a minor release.) True when the tenant holds more stored reviews than one read looks at, so more may wait."""
   limited: Boolean!
   """(Preview: may change in a minor release.) Outcome reviews awaiting your vote. Empty while Preview or tenant opt-in is off. Null on read failure."""
   outcomes: OutcomeApprovalsWaiting
@@ -638,15 +638,15 @@ type OutcomeApprovalsWaiting {
   limited: Boolean!
 }
 
-"""Preview. One open review. Read previewIntentActivation with the approval's version and digest for its evidence."""
+"""(Preview: may change in a minor release.) One open review. Read previewIntentActivation with the approval's version and digest for its evidence."""
 type IntentReviewWaiting {
-  """The intent's token."""
+  """(Preview: may change in a minor release.) The intent's token."""
   token: String!
-  """Members of the pinned shadow cohort."""
+  """(Preview: may change in a minor release.) Members of the pinned shadow cohort."""
   cohortSize: Int!
-  """Distinct qualified reviewers required for this cohort."""
+  """(Preview: may change in a minor release.) Distinct qualified reviewers required for this cohort."""
   requiredApprovals: Int!
-  """The review receipt, with the version, digest and round to vote with."""
+  """(Preview: may change in a minor release.) The review receipt, with the version, digest and round to vote with."""
   approval: IntentApproval!
   """(Preview: may change in a minor release.) The frozen trial for an outcome approval. Null for fixed intents."""
   reviewedEvidence: OutcomeTrial
@@ -907,7 +907,7 @@ type Query {
   ): OutcomeIntentCheck!
 
   """
-  Preview. Lists the intent reviews that wait for the caller's own vote. Leaves out reviews the caller may not vote in:
+  (Preview: may change in a minor release.) Lists the intent reviews that wait for the caller's own vote. Leaves out reviews the caller may not vote in:
   as requester, owner, publisher or draft author, or after voting in the current round. Empty while the tenant's opt-in is off.
   Requires a person with tenant-wide intent:read, device:read, device:write and fleet:operate.
   """
@@ -929,19 +929,19 @@ type Query {
     """(Preview: may change in a minor release.) The proposal's token."""
     token: String!
   ): AgentProposal!
-  """Preview. Reads the caller's tenant policy. Requires tenant-wide intent:read."""
+  """(Preview: may change in a minor release.) Reads the caller's tenant policy. Requires tenant-wide intent:read."""
   intentActuationPolicy: IntentActuationPolicy!
   """
-  Preview. Builds current qualifying evidence when approvalDigest is omitted. The journal must cover the full 24-hour evidence window.
+  (Preview: may change in a minor release.) Builds current qualifying evidence when approvalDigest is omitted. The journal must cover the full 24-hour evidence window.
   With approvalDigest, reads a saved review and its historical evidence regardless of current journal retention.
   Requires tenant-wide intent:read and device:read.
   """
   previewIntentActivation(
-    """The intent's token."""
+    """(Preview: may change in a minor release.) The intent's token."""
     token: String!
-    """The exact published version to review."""
+    """(Preview: may change in a minor release.) The exact published version to review."""
     version: Int!
-    """The saved approval digest, when reopening a pinned review."""
+    """(Preview: may change in a minor release.) The saved approval digest, when reopening a pinned review."""
     approvalDigest: String
   ): IntentActivationPreview!
   """Observe desired records and last accepted configuration reports for a published intent's frozen group, optionally filtered by current profile. Requires tenant-wide intent:read and device:read."""
@@ -1259,40 +1259,40 @@ type Mutation {
         """(Preview: may change in a minor release.) Why, at most 512 bytes."""
         note: String
     ): AgentProposal!
-    """Preview. Records tenant opt-in for promotion review. Requires tenant-wide intent:actuation-policy and a person's own session.
+    """(Preview: may change in a minor release.) Records tenant opt-in for promotion review. Requires tenant-wide intent:actuation-policy and a person's own session.
     Disabling also stops every acting intent of the tenant before it answers. When that is not confirmed, review is
     off and the call is refused WITHDRAWAL_UNCONFIRMED: repeat it."""
     setIntentActuationPolicy(
-        """Whether the tenant allows new reviews. Disabling invalidates prior approvals for future use."""
+        """(Preview: may change in a minor release.) Whether the tenant allows new reviews. Disabling invalidates prior approvals for future use."""
         enabled: Boolean!
     ): IntentActuationPolicy!
     """
-    Preview. Opens a review against a pinned shadow report. A new review requires journal coverage of the full 24-hour evidence window.
+    (Preview: may change in a minor release.) Opens a review against a pinned shadow report. A new review requires journal coverage of the full 24-hour evidence window.
     Repeated requests and renewals reuse the saved report and still check the live subject.
     Requires a person with tenant-wide intent:write and device:read.
     """
     requestIntentActivation(
-        """The intent's token."""
+        """(Preview: may change in a minor release.) The intent's token."""
         token: String!
-        """The exact current published version."""
+        """(Preview: may change in a minor release.) The exact current published version."""
         version: Int!
-        """The preview digest for a new request, or the existing approval digest for renewal."""
+        """(Preview: may change in a minor release.) The preview digest for a new request, or the existing approval digest for renewal."""
         evidenceDigest: String!
-        """Open a new review round on the same digest."""
+        """(Preview: may change in a minor release.) Open a new review round on the same digest."""
         renew: Boolean! = false
     ): IntentApproval!
     """
-    Preview. Records a qualified human vote on the saved report and checks the live subject.
+    (Preview: may change in a minor release.) Records a qualified human vote on the saved report and checks the live subject.
     Requires tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP.
     """
     approveIntentActivation(
-        """The intent's token."""
+        """(Preview: may change in a minor release.) The intent's token."""
         token: String!
-        """The exact current published version."""
+        """(Preview: may change in a minor release.) The exact current published version."""
         version: Int!
-        """The digest of the pinned evidence reviewed by the caller."""
+        """(Preview: may change in a minor release.) The digest of the pinned evidence reviewed by the caller."""
         approvalDigest: String!
-        """The review round the caller read."""
+        """(Preview: may change in a minor release.) The review round the caller read."""
         round: Int!
     ): IntentApproval!
     """
@@ -1300,37 +1300,37 @@ type Mutation {
     person with tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP.
     """
     declineOutcomeReview(
-        """The outcome intent's token."""
+        """(Preview: may change in a minor release.) The outcome intent's token."""
         token: String!
-        """The reviewed publication version."""
+        """(Preview: may change in a minor release.) The reviewed publication version."""
         version: Int!
-        """The exact tagged digest of the outcome review."""
+        """(Preview: may change in a minor release.) The exact tagged digest of the outcome review."""
         approvalDigest: String!
-        """The pending review round."""
+        """(Preview: may change in a minor release.) The pending review round."""
         round: Int!
     ): IntentApproval!
     """
-    Preview. Hands the terms of an approved review to device-management. It lets nothing act: a tenant
+    (Preview: may change in a minor release.) Hands the terms of an approved review to device-management. It lets nothing act: a tenant
     administrator then reads intentExecution there and starts exactly those terms with startIntentExecution.
     The approval must be current and every reviewer still qualified. Refused by device-management while
     acting intents are off for this instance or tenant. Requires a person with tenant-wide
     intent:actuation-policy.
     """
     prepareIntentExecution(
-        """The intent's token."""
+        """(Preview: may change in a minor release.) The intent's token."""
         token: String!
-        """The exact current published version."""
+        """(Preview: may change in a minor release.) The exact current published version."""
         version: Int!
-        """The digest of the approved review."""
+        """(Preview: may change in a minor release.) The digest of the approved review."""
         approvalDigest: String!
     ): IntentExecutionTerms!
-    """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write.
+    """(Preview: may change in a minor release.) Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write.
     When it is not confirmed that what acts under the review of an outcome intent has stopped, the review is withdrawn
     and the call is refused WITHDRAWAL_UNCONFIRMED: repeat it."""
     revokeIntentApproval(
-        """The intent's token."""
+        """(Preview: may change in a minor release.) The intent's token."""
         token: String!
-        """The digest of the approval to revoke."""
+        """(Preview: may change in a minor release.) The digest of the approval to revoke."""
         approvalDigest: String!
     ): IntentApproval!
     """
