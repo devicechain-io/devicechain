@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 3,
+  "frame": {
+    "id": "1", "token": "site", "revision": 1,
+    "latitude": 47, "longitude": 8,
+    "elevationMeters": 0, "yawDegrees": 0
+  },
+  "floors": [
+    {
+      "key": "g",
+      "name": "Ground", "short": "G",
+      "order": 0, "z": 0, "height": 3,
+      "backdrop": {
+        "pictureToken": "pic", "widthPx": 100, "heightPx": 100,
+        "origin": [0, 100], "metresPerPixel": 0.1, "turnDegrees": 0
+      },
+      "rooms": [
+        {
+          "key": "office",
+          "name": "Office",
+          "kind": "ROOM",
+          "polygon": [[0, 0], [4, 0], [4, 4], [0, 4]],
+          "area": { "id": "1", "token": "west" }
+        }
+      ]
+    },
+    {
+      "key": "upper",
+      "name": "First", "short": "1",
+      "order": 1, "z": 3, "height": 3,
+      "backdrop": {
+        "pictureToken": "pic", "widthPx": 100, "heightPx": 100,
+        "origin": [0, 100], "metresPerPixel": 0.1, "turnDegrees": 0
+      },
+      "rooms": [
+        {
+          "key": "lab",
+          "name": "Lab",
+          "kind": "ROOM",
+          "polygon": [[5, 1], [9, 1], [9, 5], [5, 5]]
+        }
+      ]
+    }
+  ],
+  "equipment": [
+    {
+      "key": "feed",
+      "label": "Feed",
+      "kind": "pump",
+      "floorKey": "g",
+      "roomKey": "office",
+      "base": [1, 1, 0],
+      "yawDegrees": 90,
+      "size": [1, 1, 1],
+      "binding": {
+        "device": { "id": "1", "token": "mine" },
+        "metricKey": "rpm.avg",
+        "onAt": 0,
+        "thresholds": [
+          {
+            "value": 0,
+            "level": "warning"
+          },
+          {
+            "value": 2,
+            "level": "normal"
+          }
+        ],
+        "staleAfterSeconds": 60
+      }
+    },
+    {
+      "key": "valve",
+      "label": "Return",
+      "kind": "valve",
+      "floorKey": "g",
+      "roomKey": "office",
+      "base": [3, 3, 0],
+      "yawDegrees": 0,
+      "size": [0.5, 0.5, 1],
+      "binding": {
+        "metricKey": "",
+        "onAt": 1,
+        "thresholds": [],
+        "staleAfterSeconds": 180
+      }
+    }
+  ],
+  "pipes": [
+    {
+      "key": "line",
+      "label": "Supply",
+      "floorKey": "g",
+      "diameter": 0.05,
+      "from": {
+        "equipmentKey": "feed",
+        "port": "out"
+      },
+      "to": {
+        "equipmentKey": "valve",
+        "port": "in"
+      },
+      "bends": [[2, 1, 0.5], [2, 2.75, 0.5]],
+      "binding": {
+        "metricKey": "",
+        "onAt": 1,
+        "thresholds": [],
+        "staleAfterSeconds": 180
+      }
+    }
+  ]
+}
