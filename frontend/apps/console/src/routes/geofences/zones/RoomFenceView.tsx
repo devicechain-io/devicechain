@@ -19,7 +19,7 @@ export default function RoomFenceView({ fence, owner }: { fence: GeoFence; owner
   const zone = zoneOf(fence.geometry);
   return (
     <div className="space-y-4">
-      <Notice title={t('fenceOwned', { room: owner.roomName, floor: owner.floorName, building: recordName({ token: owner.buildingToken, name: owner.buildingName }) })} action={<Button size="sm" variant="outline" asChild><Link to={roomPath(owner)}>{t('fenceToBuilding')}</Link></Button>}>{t('fenceOwnedText')}</Notice>
+      <Notice title={t('fenceOwned', { room: owner.roomName, floor: owner.floorName, building: recordName({ token: owner.buildingToken, name: owner.buildingName }) })} action={<Button size="sm" variant="outline" asChild><Link to={roomPath(owner.buildingToken, fence.token)}>{t('fenceToBuilding')}</Link></Button>}>{t('fenceOwnedText')}</Notice>
       {zone && <ZoneView zone={zone} />}
     </div>
   );

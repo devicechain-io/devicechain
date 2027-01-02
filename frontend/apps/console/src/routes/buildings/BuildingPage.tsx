@@ -52,7 +52,7 @@ function Building({ token }: { token: string }) {
   const { t } = useTranslation('buildings');
   const { claims } = useAuth();
   const [params] = useSearchParams();
-  const room = params.get('room');
+  const fence = params.get('fence');
   const [session] = useState(thisSession);
   const query = useQuery(() => readBuilding(token, session), [token, session]);
   useRefresh(query.refetch);
@@ -67,13 +67,13 @@ function Building({ token }: { token: string }) {
     >
       {typeof data === 'string' ? <EmptyState description={t(data)} />
         : !data ? (query.current === null ? <NotFoundState id={token} /> : <PendingRecord id={token} query={query} />)
-          : 'building' in data ? <Plan key={room} room={room} plan={data} stale={query.refreshError !== null} session={session} />
+          : 'building' in data ? <Plan key={fence} fence={fence} plan={data} stale={query.refreshError !== null} session={session} />
             : <EmptyState description={t('noVersion')} />}
     </PageShell>
   );
 }
 
-function Plan({ room, plan, stale, session }: { room: string | null; plan: BuildingPlan; stale: boolean; session: Session }) {
+function Plan({ fence, plan, stale, session }: { fence: string | null; plan: BuildingPlan; stale: boolean; session: Session }) {
   const { t } = useTranslation('buildings');
   const { placements, positionWithheld, equipment, pipes } = plan;
   const floors = useMemo(() => byElevation(plan.floors), [plan]);
@@ -81,7 +81,11 @@ function Plan({ room, plan, stale, session }: { room: string | null; plan: Build
   const [wanted, choose] = useState<FloorSelection | null>(null);
   const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);
   const pieces = useMemo(() => [...equipment, ...pipes], [equipment, pipes]);
-  // Follow the published key across floors until the reader makes another choice.
+  // Follow the geofence to its room until the reader makes another choice. Only an answer about the
+  // version on screen counts: in another one the same key can be another room.
+  const version = plan.building.publishedVersion;
+  const { current: owned, error: unread } = useQuery(async () => (fence ? (await import('@/lib/api/room-fences')).roomOfFence(plan.building.token, fence, session) : null), [fence, session, version]);
+  const room = owned?.version === version ? owned.roomKey : undefined;
   const target = room && !wanted ? floors.find((of) => of.rooms.some((r) => r.key === room)) : undefined;
   const chosen = settled(target && room ? { floor: target.key, room } : wanted, floors, spots, pieces);
   const floor = floors.find(({ key }) => key === chosen.floor)!;
@@ -119,7 +123,7 @@ function Plan({ room, plan, stale, session }: { room: string | null; plan: Build
 
   return (
     <div className="space-y-4">
-      {room && !wanted && !target && <Notice role="status">{t('roomUnavailable')}</Notice>}
+      {fence && !wanted && !target && (owned?.version === version || unread) && <Notice role="status">{t('roomUnavailable')}</Notice>}
       {stale && <Notice role="status">{t('stale')}</Notice>}
       {positionWithheld && <Notice>{t('withheld')}</Notice>}
       <LiveNotices live={live} />

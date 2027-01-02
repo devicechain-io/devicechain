@@ -10,6 +10,7 @@ import { listGeoFences, getGeoFence, getGeoFenceKinds, deleteGeoFence, type GeoF
 import { ROOM_TOKEN } from '@/lib/room-link';
 import type { RoomOwner } from '@/lib/api/room-fences';
 import { buildingsHere } from '@/lib/buildings-here';
+import { tenantSessionSignal } from '@/auth/tenantSession';
 import { isScoped } from '@devicechain/client';
 import { RouteSuspense } from '@/components/RouteSuspense';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
@@ -50,9 +51,10 @@ export type OwnedFence = GeoFence & { owner?: RoomOwner | null };
 
 /** The room that owns a geofence. One that cannot be read is left out: the server still refuses a change of it. */
 async function ownerOf(token: string): Promise<RoomOwner | null> {
+  // Whose page this is. A switch of tenant during the waits below must not send the token for the next one.
+  const signal = tenantSessionSignal();
   if (!ROOM_TOKEN.test(token) || await buildingsHere() !== 'on') return null;
-  const { roomOwnersOf } = await import('@/lib/api/room-fences');
-  return roomOwnersOf([token]).then((owners) => owners.get(token) ?? null).catch(() => null);
+  return import('@/lib/api/room-fences').then((m) => m.roomOwnerOf(token, signal)).catch(() => null);
 }
 
 async function loadFence(token: string): Promise<OwnedFence | null> {

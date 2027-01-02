@@ -8,7 +8,7 @@ import { GraphQLRequestError, gql, isForbiddenError } from '@devicechain/client'
 import { graphql } from '@/gql/buildings';
 import type { PreviewBuildingPublicationQuery, RoomFenceRequest, RoomOwnerQuery, RuleRoomsQuery, ZoneConfirmation } from '@/gql/buildings/graphql';
 import { serverErrorCode } from '@/i18n/signInError';
-import { thisSession, type Building, type Session } from './buildings';
+import { sessionOf, type Building, type Session } from './buildings';
 import { getGeoFenceKinds } from './geofences';
 import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 
@@ -105,13 +105,11 @@ const PUBLISH_ROOMS = graphql(`
 
 // Apart from the geofence itself, which an older server must still show.
 const ROOM_OWNER = graphql(`
-  query RoomOwner($tokens: [String!]!) {
-    geoFencesByToken(tokens: $tokens) {
-      token
+  query RoomOwner($token: String!) {
+    geoFencesByToken(tokens: [$token]) {
       roomOwner {
         buildingToken
         buildingName
-        roomKey
         roomName
         floorName
       }
@@ -169,12 +167,12 @@ const confirmationOf = ({ roomKey: _, geometry: __, ...confirmation }: RoomChang
 export const publishRooms = async ({ token, updatedAt }: Building, placementEpoch: string, changes: RoomChange[], session: Session) =>
   (await gql('device-management', PUBLISH_ROOMS, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch, roomConfirmations: changes.map(confirmationOf) }, session)).publishBuilding.version;
 
-/** Missing, retired and withheld rooms all have no entry. */
-export async function roomOwnersOf(tokens: string[]): Promise<Map<string, RoomOwner>> {
-  const { geoFencesByToken } = await gql('device-management', ROOM_OWNER, { tokens }, thisSession());
-  const owners = new Map<string, RoomOwner>();
-  for (const { token, roomOwner } of geoFencesByToken) {
-    if (roomOwner) owners.set(token, roomOwner);
-  }
-  return owners;
+/** The published room that owns a geofence, or null: nobody does, or this person is not told. Older servers refuse the question. */
+export const roomOwnerOf = async (token: string, signal: AbortSignal): Promise<RoomOwner | null> =>
+  (await gql('device-management', ROOM_OWNER, { token }, sessionOf(signal))).geoFencesByToken[0]?.roomOwner ?? null;
+
+/** The room a geofence belongs to now, and the version of the plan that says so. A key alone may be that of a later room. */
+export async function roomOfFence(building: string, fence: string, session: Session): Promise<{ version: number | null; roomKey: string | undefined }> {
+  const plan = (await gql('device-management', RULE_ROOMS, { token: building }, session)).publishedBuilding;
+  return { version: plan?.building.publishedVersion ?? null, roomKey: plan?.roomFences.find((of) => of.fenceToken === fence)?.roomKey };
 }

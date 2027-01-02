@@ -99,7 +99,7 @@ const inRules = [['store', 'Store', 'room-00000000000000aa'], ['plant', 'Plant r
 /** 3D zones off. It also leaves out the heat map, whose tab makes the strip of tabs of a geofence scroll on a phone. */
 const flatOnly = () => ({ geoFenceKinds: ['POLYGON_2D'] });
 const ruled: typeof answers = {
-  RoomOwner: () => ({ geoFencesByToken: [{ token: inRules[0][2], roomOwner: { buildingToken: building.token, buildingName: building.name, roomKey: inRules[0][0], roomName: inRules[0][1], floorName: 'Ground floor' } }] }),
+  RoomOwner: () => ({ geoFencesByToken: [{ roomOwner: { buildingToken: building.token, buildingName: building.name, roomName: inRules[0][1], floorName: 'Ground floor' } }] }),
   RuleRooms: () => ({ publishedBuilding: {
     building, roomFences: inRules.map(([roomKey, roomName, fenceToken]) => ({ roomKey, roomName, fenceToken })),
     floors: plan().publishedBuilding.floors,
@@ -112,13 +112,9 @@ const ruled: typeof answers = {
   GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D', 'PRISM_3D'] }),
   GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
 };
-/** An alarm whose rule was made from a room, and the device profiles such a rule can go to. */
-const roomAlarms: typeof answers = {
+/** The device profiles a rule made from a room can go to. */
+const roomProfiles: typeof answers = {
   ...ruled,
-  Alarms: (variables) => {
-    const { alarms } = answers.Alarms(variables) as { alarms: { results: Json[] } };
-    return { alarms: { ...alarms, results: alarms.results.map((alarm, i) => (i === 0 ? { ...alarm, alarmKey: inRules[0][2] } : alarm)) } };
-  },
   DeviceProfiles: () => ({ deviceProfiles: pages([{ id: '1', token: 'badges', name: 'Staff badges', description: null, category: null, activeVersion: 1, deviceTypeCount: 1, metadata: null, location: null, createdAt: building.updatedAt }]) }),
 };
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
@@ -301,14 +297,14 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: 'Publish' }).click();
   }, says: /6 devices lose their place/ },
   { name: 'rules-rooms', over: ruled, go: (page) => edit(page, 'Rooms'), says: /Usable in rules/ },
-  { name: 'rules-create', over: roomAlarms, go: async (page) => {
+  { name: 'rules-create', over: roomProfiles, go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Create rule for Store' }).click();
     await page.getByRole('button', { name: /Choose a profile/ }).click();
     await page.getByText('Staff badges').click();
     await page.getByRole('button', { name: 'Create rule', exact: true }).click();
     await expect(page.getByLabel(/^Alarm key/)).toHaveValue(inRules[0][2]);
-  }, says: /Keep the alarm key/ },
+  }, says: /publish the device profile/ },
   { name: 'rules-use', over: ruled, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Use Battery room in rules' }).click(); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /in alarm rules\?/ },
   { name: 'rules-publish', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => { await reviewed(page); await page.getByRole('checkbox', { name: /Store/ }).click(); }, says: /2 rooms used in alarm rules/ },
   { name: 'rules-stale', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => {
@@ -425,17 +421,15 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 }
 
 // The other languages where they are longest.
-for (const language of ['en', 'de']) for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`an alarm leads to its room in ${language}, ${width} ${theme}`, async ({ page, baseURL }) => {
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a geofence leads to its room, ${width} ${theme}`, async ({ page, baseURL }) => {
   if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
-  await serve(page, baseURL!, theme, width, language, roomAlarms);
-  await page.goto('/alarms');
-  const room = page.getByRole('link', { name: 'Juniper House · Ground floor · Store' });
-  await expect(room).toHaveCount(1);
-  await fullPageShot(page, shots, `room-alarm-${language}-${width}-${theme}`);
-  expect(await faults(page)).toEqual([]);
-  await room.click();
-  await expect(page).toHaveURL(/juniper-house\?room=store$/);
+  await serve(page, baseURL!, theme, width, 'en', { ...ruled, GeoFenceKinds: flatOnly });
+  await page.goto(`/geofences/${inRules[0][2]}`);
+  await page.getByRole('link', { name: 'Open the building' }).click();
+  await expect(page).toHaveURL(new RegExp(`juniper-house\\?fence=${inRules[0][2]}$`));
   await expect(page.getByRole('button', { name: /^Store/, pressed: true }).first()).toBeVisible();
+  await fullPageShot(page, shots, `geofence-room-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
 });
 for (const width of [1440, 390]) test(`a sample value in de, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'dark', width, 'de', { BuildingDraft: linked, ...motors });

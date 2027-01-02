@@ -84,7 +84,7 @@ beforeEach(() => {
     PublishBuilding: () => { building = { ...building, publishedVersion: 4 }; return { publishBuilding: { version: 4 } }; },
     GeoFenceKinds: () => ({ geoFenceKinds: ['PRISM_3D'] }),
     GeoFenceByToken: ({ tokens }) => ({ geoFencesByToken: [{ id: '1', token: tokens[0], name: null, description: null, kind: 'PRISM_3D', geometry: zone(live, 'cold') }] }),
-    RoomOwner: ({ tokens: [token] }) => ({ geoFencesByToken: [{ token, roomOwner: token === COLD ? { buildingToken: 'hq', buildingName: 'Juniper House', roomKey: 'cold', roomName: 'Cold store', floorName: 'Ground floor' } : null }] }),
+    RoomOwner: ({ token }) => ({ geoFencesByToken: [{ roomOwner: token === COLD ? { buildingToken: 'hq', buildingName: 'Juniper House', roomName: 'Cold store', floorName: 'Ground floor' } : null }] }),
     LocalFrames: () => ({ localFrames: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } }),
   };
   setAuthTokenGetter(async () => 'ann');
@@ -612,7 +612,7 @@ it('opens a new rule by keyboard with the live fence in both condition and alarm
 it('the geofence of a room names its building and offers no change', async () => {
   show(`/geofences/${COLD}`);
   expect(await screen.findByText('This geofence belongs to “Cold store, Ground floor” in Juniper House')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Open the building' }).getAttribute('href')).toBe('/buildings/hq?room=cold');
+  expect(screen.getByRole('link', { name: 'Open the building' }).getAttribute('href')).toBe(`/buildings/hq?fence=${COLD}`);
   expect(screen.queryByRole('button', { name: /Delete|Save|Review/ })).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
 });
