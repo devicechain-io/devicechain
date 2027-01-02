@@ -194,7 +194,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/event-management/processor/backfill/tail.go":   {"TailSweeper.sweep", "TailSweeper.refreshWithLock"},
 	"backend/services/event-management/processor/backfill/hourly.go": {"hourlyDBProgress.scoped"},
 	// Parquet discovery picks a candidate across tenants. The sampler returns only instance aggregates.
-	"backend/services/event-management/processor/parquet/worker.go": {"Worker.RunOnce"},
+	"backend/services/event-management/processor/parquet/worker.go":  {"Worker.RunOnce"},
+	"backend/services/event-management/processor/parquet/metrics.go": {"Metrics.sample"},
 	// The DETECT engine is a per-Instance singleton. At startup it holds no tenant and
 	// must rebuild its rule set, dead-man arming and dynamic-threshold view from every
 	// tenant's rows, so each of these four reads the whole projection. They are the only

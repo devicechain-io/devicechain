@@ -71,7 +71,9 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 	}
 	// Discovery spans tenants. Next switches to the claimed tenant before running the turn.
 	sys := w.api.RDB.DB(core.WithSystemContext(ctx))
+	claimed := false
 	err := w.pod.Next(sys, core.RandomHexToken(), func(t *Turn, pin model.ParquetRun) error {
+		claimed = true
 		x := &export{Turn: t, api: w.api, pin: pin, store: w.store}
 		x.DB = w.api.RDB.DB(t.ctx)
 		err := x.resume(w)
@@ -86,6 +88,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		}
 		return x.park(err)
 	})
+	w.pod.metrics.recordTurn(err, claimed)
 	switch {
 	case err == nil, errors.Is(err, ErrYield), errors.Is(err, model.ErrParquetLeaseLost):
 		return nil
@@ -365,6 +368,7 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 				yield(nil, err)
 				return
 			}
+			x.pod.metrics.recordRows(len(rows))
 			// The next page starts after the last row read, kept or skipped.
 			var end model.MeasurementKey
 			if len(rows) > 0 {

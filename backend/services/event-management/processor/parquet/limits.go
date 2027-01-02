@@ -23,6 +23,7 @@ var (
 // Pod is shared by all export workers in one process. Each callback must
 // finish a single checkout (including closing rows) before it returns.
 type Pod struct {
+	metrics     *Metrics
 	pressure    func() bool
 	read, state sync.Mutex
 }

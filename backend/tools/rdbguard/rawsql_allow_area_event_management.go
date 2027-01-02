@@ -6,6 +6,11 @@ package rdbguard
 var rawAllowEventManagement = rawAreaAllowList{
 	sql: []siteEntry{
 		{
+			Path: "backend/services/event-management/processor/parquet/metrics.go", Func: "Metrics.sample", Count: 4,
+			Why: "read-only instance totals under system context for delivery, settlement, backlog and marker storage. " +
+				"Membership joins include tenant_id. Only aggregates by fixed delivery state leave the sampler.",
+		},
+		{
 			Path: "backend/services/event-management/model/parquet_capture.go", Func: "requireParquetCapture", Count: 1,
 			Why: "reads the trigger catalog of the measurements table; touches no rows of it",
 		},
