@@ -3082,6 +3082,16 @@ jobs:
           PY
       - name: Python device SDK unit tests
         run: python -m unittest discover -s tests -v
+      # The same script release.yml's pypi job publishes from: sdist and wheel, twine check,
+      # and an import of the installed wheel. It publishes nothing. The build tools go in a
+      # venv of their own so that the step above keeps testing against requirements-ci.txt.
+      - name: Build the package that would be published
+        working-directory: .
+        run: |
+          python -m venv "$RUNNER_TEMP/build-venv"
+          "$RUNNER_TEMP/build-venv/bin/python" -m pip install --require-hashes -r sdks/python/requirements-build.txt
+          "$RUNNER_TEMP/build-venv/bin/python" hack/build-python-sdk.py --self-test
+          "$RUNNER_TEMP/build-venv/bin/python" hack/build-python-sdk.py --tag v0.0.0-rc.1 --out "$RUNNER_TEMP/pypi-dist"
 
   # ---------------------------------------------------------------------------
   # C# SDK (sdks/csharp): restore, build both TFMs (netstandard2.1 + net8.0), test.

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 WORKFLOWS = Path(".github/workflows")
 PUBLISH_ACTION = "./.github/actions/stamped-publication"
-PUBLISHERS = ("npm-packages", "nuget", "cli", "edge-agent", "simulator",
+PUBLISHERS = ("npm-packages", "nuget", "pypi", "cli", "edge-agent", "simulator",
               "replay-manifest-sign", "provenance", "publish-manifest")
 CANDIDATE = "v2.0.0-rc.1"
 DIGEST = "sha256:" + "a" * 64

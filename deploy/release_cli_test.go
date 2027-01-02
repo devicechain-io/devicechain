@@ -394,6 +394,7 @@ func TestCandidateRouting(t *testing.T) {
 				"(needs.guard.outputs.candidate == 'true' && " + candOK + "))"},
 		"npm-packages": {[]string{"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "candidate-verdict"}, ordPub},
 		"nuget":        {[]string{"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "candidate-verdict"}, ordPub},
+		"pypi":         {[]string{"guard", "loadtest-gate", "upgrade-gate", "verify-signatures", "release-indexes", "candidate-verdict"}, ordPub},
 	} {
 		job := jobs[name]
 		var deps []string
@@ -513,7 +514,7 @@ func TestCandidateSkipDoesNotSkipTheRelease(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"cli", "upgrade-gate", "npm-packages", "nuget", "edge-agent", "simulator",
+	for _, name := range []string{"cli", "upgrade-gate", "npm-packages", "nuget", "pypi", "edge-agent", "simulator",
 		"replay-manifest", "replay-manifest-sign", "replay-manifest-verify", "provenance", "publish-manifest"} {
 		if !downstream[name] {
 			t.Errorf("%s is not downstream of a candidate-only job; the graph changed under this test", name)
@@ -521,7 +522,7 @@ func TestCandidateSkipDoesNotSkipTheRelease(t *testing.T) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(downstream)) {
 		switch name {
-		case "cli", "upgrade-gate", "npm-packages", "nuget":
+		case "cli", "upgrade-gate", "npm-packages", "nuget", "pypi":
 			continue // their candidate routing is checked in full by TestCandidateRouting
 		}
 		if strings.HasPrefix(name, "candidate-") {

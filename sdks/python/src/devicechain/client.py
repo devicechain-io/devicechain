@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import math
 import ssl
+import sys
 from collections import OrderedDict
 from collections.abc import Callable
 from copy import deepcopy
@@ -88,6 +89,7 @@ class DeviceClient:
         self._started = self._closed = self._ready = False
         self._grant = 0
         self._failure: str | None = None
+        self._attempt_error: str | None = None
         self._subscription: int | None = None
         self._commands: OrderedDict[str, Command] = OrderedDict()
         self._running: str | None = None
@@ -100,6 +102,7 @@ class DeviceClient:
         self._mqtt.reconnect_delay_set(min_delay=1, max_delay=60)
         self._mqtt.max_queued_messages_set(_CAPACITY)
         self._mqtt.on_connect = self._on_connect
+        self._mqtt.on_connect_fail = self._on_connect_fail
         self._mqtt.on_subscribe = self._on_subscribe
         self._mqtt.on_disconnect = self._on_disconnect
         self._mqtt.on_message = self._on_message
@@ -136,15 +139,27 @@ class DeviceClient:
             if not self._state.wait_for(
                 lambda: self._ready or self._closed or self._failure is not None, self._timeout
             ):
-                raise TimeoutError("MQTT command subscription not confirmed")
+                message = "MQTT command subscription not confirmed"
+                if self._attempt_error:
+                    message += f"; the last connection attempt failed: {self._attempt_error}"
+                raise TimeoutError(message)
             if not self._ready:
                 raise ConnectionError(self._failure or "session closed")
+
+    def _on_connect_fail(self, client: Client, userdata: object) -> None:
+        # Paho calls this from the except block of a failed TCP or TLS attempt and passes
+        # no reason, so read it from there. It is retried, so keep it for wait_ready.
+        error = sys.exc_info()[1]
+        with self._state:
+            self._attempt_error = str(error) if error else None
+        _log.warning("MQTT connection attempt failed: %s", error)
 
     def _on_connect(self, client: Client, userdata: object, flags: object,
                     reason: ReasonCode, properties: object) -> None:
         with self._state:
             self._ready = False
             self._subscription = None
+            self._attempt_error = None
             if self._closed:
                 return
             if reason.is_failure:

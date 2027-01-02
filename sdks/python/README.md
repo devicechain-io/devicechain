@@ -5,19 +5,29 @@ SPDX-License-Identifier: Apache-2.0
 
 # DeviceChain Python device SDK
 
-> **Preview.** The API may change in a minor release and is not covered by the versioning
-> policy. A live-broker interoperability check against a running DeviceChain instance is pending.
+> **Preview (beta).** The API may change in a minor release and is not covered by the
+> [versioning policy](https://docs.devicechain.io/deployment/versioning-policy).
 
 Connect one device to the DeviceChain MQTT 3.1.1 listener over TLS. Requires Python 3.10+
 and `paho-mqtt` 2.1 or later in the 2.x series. Importing `devicechain` opens no connections.
 
-## Quickstart
+## Install
 
-From the repository root, install the local package in a virtual environment.
+From DeviceChain v2.3, install the package from PyPI in a virtual environment.
 
 ```sh
-python -m pip install ./sdks/python
+python -m pip install devicechain-device
 ```
+
+Release candidates are installed only when you ask for them, with `--pre`. To install from
+source instead, for example to use an unreleased change:
+
+```sh
+git clone https://github.com/devicechain-io/devicechain.git
+python -m pip install ./devicechain/sdks/python
+```
+
+## Quickstart
 
 Use a test device with the default `PUBLISH` command channel. Set `DEVICECHAIN_MQTT_HOST`
 to the hostname on the broker certificate, `DEVICECHAIN_ACCESS_TOKEN` to the device's
@@ -53,12 +63,15 @@ with DeviceClient(
 For an X.509 device, replace `access_token=...` with
 `cert_file="device.pem", key_file="device-key.pem"`. Pass `key_password` for an encrypted key. The certificate
 chain goes in the certificate file, leaf first. The SDK checks the broker hostname and
-uses system trust roots unless you supply `ca_file`. The SDK default port is `1883`; the Helm chart exposes MQTT over TLS on `8883`, so pass `port=8883` there.
+uses system trust roots unless you supply `ca_file`. The default port is `1883`, which a local
+install serves over TLS. A cloud instance that accepts devices from outside uses `8883`, so pass
+`port=8883` there.
 
 ## Delivery and shutdown
 
 - `connect()` waits for the broker to grant the command subscription. A refusal raises
-  `ConnectionError`. The default timeout is 30 seconds. The client uses a persistent
+  `ConnectionError`. The default timeout is 30 seconds. If no connection is made in that time
+  (for example a wrong CA or host name), `TimeoutError` names the last failed attempt. The client uses a persistent
   session keyed by `instance:tenant:device`. To run another session for this device,
   give it a different stable `discriminator`.
 - The MQTT username is `tenant:accessToken` with an empty password or `tenant:@x509`
@@ -85,13 +98,15 @@ This release covers device MQTT. HTTP telemetry, HTTP command pull, user login,
 GraphQL and parallel command lanes are outside this package. Neither this SDK nor
 the C# MQTT session handles desired/reported configuration.
 
-See the [Python SDK guide](../../docs/docs/reference/python-sdk.md) and
-[device protocol](../../docs/docs/reference/device-protocol.md).
+See the [Python SDK guide](https://docs.devicechain.io/reference/python-sdk), the
+[device protocol](https://docs.devicechain.io/reference/device-protocol) and the
+[source](https://github.com/devicechain-io/devicechain/tree/main/sdks/python).
 
 ## Tests
 
-After installation, run `python -m unittest discover -s sdks/python/tests -v` from the
-repository root. The unit tests use server fixtures and simulated MQTT callbacks.
+The tests are in the source repository. With the package installed from a checkout, run
+`python -m unittest discover -s sdks/python/tests -v` from the checkout's top directory. The unit
+tests use server fixtures and simulated MQTT callbacks.
 
 Run the live smoke test with `python -m unittest discover -s sdks/python/tests -p test_broker.py -v`.
 It skips unless `DEVICECHAIN_MQTT_HOST` is set. Use a dedicated test device on the `PUBLISH`
