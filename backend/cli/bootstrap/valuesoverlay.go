@@ -159,6 +159,8 @@ var tunableValues = []string{
 	"intentExecutionPreview.enabled",
 	// Preview: bulk changes of device group membership may run. Off by default.
 	"fleetMembershipPreview.enabled",
+	// Preview: enable the alarm owner directory in both services together.
+	"alarmOwnersPreview.enabled",
 	// Preview: a customer's members may propose alarm acknowledgements. Off by default. It reaches
 	// user-management alone, which device-management asks for each decision.
 	"delegatedAlarmAckPreview.enabled",

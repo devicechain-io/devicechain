@@ -1383,6 +1383,10 @@ intentExecutionPreview:
 fleetMembershipPreview:
   enabled: false
 
+# Preview. Enable after both services have completed the v2.3 rollout.
+alarmOwnersPreview:
+  enabled: false
+
 # Preview. Let a customer's members propose alarm acknowledgements for a second person to
 # approve. It is user-management's setting: device-management asks user-management for each
 # decision. Turn it on in an upgrade of its own, after every user-management and
