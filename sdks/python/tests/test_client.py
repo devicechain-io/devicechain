@@ -62,6 +62,21 @@ class ClientTests(unittest.TestCase):
         message = SimpleNamespace(topic=topic, payload=json.dumps(body).encode())
         self.mqtt.on_message(self.mqtt, None, message)
 
+    def test_timeout_names_the_failed_connection_attempt(self):
+        # A wrong CA or host name never reaches CONNACK; paho only retries.
+        def fail():
+            try:
+                raise ssl.SSLCertVerificationError("certificate verify failed")
+            except OSError:
+                self.mqtt.on_connect_fail(self.mqtt, None)
+            return 0
+
+        self.mqtt.loop_start.side_effect = fail
+        device = self.client(timeout=0.05)
+        with self.assertLogs("devicechain.client", "WARNING"), \
+                self.assertRaisesRegex(TimeoutError, "attempt failed: .*certificate verify failed"):
+            device.connect()
+
     def test_token_tls_and_shutdown(self):
         # services/device-management/processor/callout_test.go, TestParseDeviceCredential
         device = self.client()
