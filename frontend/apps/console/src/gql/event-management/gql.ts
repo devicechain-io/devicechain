@@ -35,6 +35,11 @@ type Documents = {
     "\n  query FailedEventReplay($id: ID!) {\n    failedEventReplay(id: $id) {\n      ...ReplayJob\n    }\n  }\n": typeof types.FailedEventReplayDocument,
     "\n  query FailedEventReplays($limit: Int!) {\n    failedEventReplays(limit: $limit) {\n      id\n      createdAt\n      requestedBy\n      complete\n      counts {\n        status\n        count\n      }\n    }\n  }\n": typeof types.FailedEventReplaysDocument,
     "\n  query LocalDwellGrid(\n    $deviceTokens: [String!]!\n    $startTime: String!\n    $endTime: String!\n    $frame: PathFrameInput!\n    $minX: Float!\n    $maxX: Float!\n    $minY: Float!\n    $maxY: Float!\n    $cellSize: Float!\n    $band: DwellBandInput!\n  ) {\n    localDwellGrid(\n      deviceTokens: $deviceTokens\n      startTime: $startTime\n      endTime: $endTime\n      frame: $frame\n      minX: $minX\n      maxX: $maxX\n      minY: $minY\n      maxY: $maxY\n      cellSize: $cellSize\n      band: $band\n    ) {\n      cells {\n        x\n        y\n        deviceSeconds\n      }\n      creditedSeconds\n      coverage\n      excluded {\n        unsupported\n        longGap\n        invalidFix\n        outsideXY\n        outsideZ\n      }\n    }\n  }\n": typeof types.LocalDwellGridDocument,
+    "\n  query ParquetAvailable { parquetExport { available } }\n": typeof types.ParquetAvailableDocument,
+    "\n  query ParquetExport($after: String, $withGaps: Boolean!, $gapAfter: String) {\n    parquetExport {\n      available expected state schedule holdReason\n      target { endpoint region bucket credentialConfigured tested }\n      runs(first: 1, after: $after) {\n        nodes {\n          cycle state finishedAt readings published missing rootKey\n          gaps(after: $gapAfter) @include(if: $withGaps) {\n            nodes { earliest latest expected missing }\n            nextCursor\n          }\n        }\n        nextCursor\n      }\n    }\n  }\n": typeof types.ParquetExportDocument,
+    "\n  mutation SaveParquetDestination($expected: String!, $target: ParquetTargetInput!, $credential: ParquetCredentialInput!) {\n    saveParquetDestination(expected: $expected, target: $target, credential: $credential) { expected }\n  }\n": typeof types.SaveParquetDestinationDocument,
+    "\n  mutation TestParquetDestination($expected: String!) {\n    testParquetDestination(expected: $expected) { result }\n  }\n": typeof types.TestParquetDestinationDocument,
+    "\n  mutation SetParquetExport($expected: String!, $action: ParquetAction!, $schedule: ParquetSchedule) {\n    setParquetExport(expected: $expected, action: $action, schedule: $schedule) { expected }\n  }\n": typeof types.SetParquetExportDocument,
 };
 const documents: Documents = {
     "\n  query Events($criteria: EventSearchCriteria!) {\n    events(criteria: $criteria) {\n      results {\n        id\n        deviceToken\n        eventType\n        occurredTime\n        source\n      }\n      pagination {\n        pageStart\n        pageEnd\n        hasMore\n        totalRecords\n      }\n    }\n  }\n": types.EventsDocument,
@@ -57,6 +62,11 @@ const documents: Documents = {
     "\n  query FailedEventReplay($id: ID!) {\n    failedEventReplay(id: $id) {\n      ...ReplayJob\n    }\n  }\n": types.FailedEventReplayDocument,
     "\n  query FailedEventReplays($limit: Int!) {\n    failedEventReplays(limit: $limit) {\n      id\n      createdAt\n      requestedBy\n      complete\n      counts {\n        status\n        count\n      }\n    }\n  }\n": types.FailedEventReplaysDocument,
     "\n  query LocalDwellGrid(\n    $deviceTokens: [String!]!\n    $startTime: String!\n    $endTime: String!\n    $frame: PathFrameInput!\n    $minX: Float!\n    $maxX: Float!\n    $minY: Float!\n    $maxY: Float!\n    $cellSize: Float!\n    $band: DwellBandInput!\n  ) {\n    localDwellGrid(\n      deviceTokens: $deviceTokens\n      startTime: $startTime\n      endTime: $endTime\n      frame: $frame\n      minX: $minX\n      maxX: $maxX\n      minY: $minY\n      maxY: $maxY\n      cellSize: $cellSize\n      band: $band\n    ) {\n      cells {\n        x\n        y\n        deviceSeconds\n      }\n      creditedSeconds\n      coverage\n      excluded {\n        unsupported\n        longGap\n        invalidFix\n        outsideXY\n        outsideZ\n      }\n    }\n  }\n": types.LocalDwellGridDocument,
+    "\n  query ParquetAvailable { parquetExport { available } }\n": types.ParquetAvailableDocument,
+    "\n  query ParquetExport($after: String, $withGaps: Boolean!, $gapAfter: String) {\n    parquetExport {\n      available expected state schedule holdReason\n      target { endpoint region bucket credentialConfigured tested }\n      runs(first: 1, after: $after) {\n        nodes {\n          cycle state finishedAt readings published missing rootKey\n          gaps(after: $gapAfter) @include(if: $withGaps) {\n            nodes { earliest latest expected missing }\n            nextCursor\n          }\n        }\n        nextCursor\n      }\n    }\n  }\n": types.ParquetExportDocument,
+    "\n  mutation SaveParquetDestination($expected: String!, $target: ParquetTargetInput!, $credential: ParquetCredentialInput!) {\n    saveParquetDestination(expected: $expected, target: $target, credential: $credential) { expected }\n  }\n": types.SaveParquetDestinationDocument,
+    "\n  mutation TestParquetDestination($expected: String!) {\n    testParquetDestination(expected: $expected) { result }\n  }\n": types.TestParquetDestinationDocument,
+    "\n  mutation SetParquetExport($expected: String!, $action: ParquetAction!, $schedule: ParquetSchedule) {\n    setParquetExport(expected: $expected, action: $action, schedule: $schedule) { expected }\n  }\n": types.SetParquetExportDocument,
 };
 
 /**
@@ -139,6 +149,26 @@ export function graphql(source: "\n  query FailedEventReplays($limit: Int!) {\n 
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query LocalDwellGrid(\n    $deviceTokens: [String!]!\n    $startTime: String!\n    $endTime: String!\n    $frame: PathFrameInput!\n    $minX: Float!\n    $maxX: Float!\n    $minY: Float!\n    $maxY: Float!\n    $cellSize: Float!\n    $band: DwellBandInput!\n  ) {\n    localDwellGrid(\n      deviceTokens: $deviceTokens\n      startTime: $startTime\n      endTime: $endTime\n      frame: $frame\n      minX: $minX\n      maxX: $maxX\n      minY: $minY\n      maxY: $maxY\n      cellSize: $cellSize\n      band: $band\n    ) {\n      cells {\n        x\n        y\n        deviceSeconds\n      }\n      creditedSeconds\n      coverage\n      excluded {\n        unsupported\n        longGap\n        invalidFix\n        outsideXY\n        outsideZ\n      }\n    }\n  }\n"): typeof import('./graphql').LocalDwellGridDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query ParquetAvailable { parquetExport { available } }\n"): typeof import('./graphql').ParquetAvailableDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query ParquetExport($after: String, $withGaps: Boolean!, $gapAfter: String) {\n    parquetExport {\n      available expected state schedule holdReason\n      target { endpoint region bucket credentialConfigured tested }\n      runs(first: 1, after: $after) {\n        nodes {\n          cycle state finishedAt readings published missing rootKey\n          gaps(after: $gapAfter) @include(if: $withGaps) {\n            nodes { earliest latest expected missing }\n            nextCursor\n          }\n        }\n        nextCursor\n      }\n    }\n  }\n"): typeof import('./graphql').ParquetExportDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation SaveParquetDestination($expected: String!, $target: ParquetTargetInput!, $credential: ParquetCredentialInput!) {\n    saveParquetDestination(expected: $expected, target: $target, credential: $credential) { expected }\n  }\n"): typeof import('./graphql').SaveParquetDestinationDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation TestParquetDestination($expected: String!) {\n    testParquetDestination(expected: $expected) { result }\n  }\n"): typeof import('./graphql').TestParquetDestinationDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation SetParquetExport($expected: String!, $action: ParquetAction!, $schedule: ParquetSchedule) {\n    setParquetExport(expected: $expected, action: $action, schedule: $schedule) { expected }\n  }\n"): typeof import('./graphql').SetParquetExportDocument;
 
 
 export function graphql(source: string) {

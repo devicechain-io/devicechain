@@ -76,7 +76,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarmOwners', 'alarms', 'approvals', 'approvalsInbox', 'assistant', 'audit', 'automationPackages', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'buildings', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'outcomeIntents', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions', 'zones'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarmOwners', 'alarms', 'approvals', 'approvalsInbox', 'assistant', 'audit', 'automationPackages', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'buildings', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'outcomeIntents', 'parquet', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions', 'zones'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -100,6 +100,7 @@ export const NAMESPACES = [
   'zones',
   'bulkChanges',
   'outcomeIntents',
+  'parquet',
   'common',
   'home',
   'login',

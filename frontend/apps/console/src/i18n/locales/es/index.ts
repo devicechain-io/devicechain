@@ -49,6 +49,7 @@ import esAudit from './audit.json';
 import esIdentities from './identities.json';
 import esRoles from './roles.json';
 import esMembers from './members.json';
+import esParquet from './parquet.json';
 import esSecurity from './security.json';
 import esAiProviders from './aiProviders.json';
 import esIdentityProviders from './identityProviders.json';
@@ -112,6 +113,7 @@ const es = {
     versions: esVersions,
     updates: esUpdates,
     members: esMembers,
+    parquet: esParquet,
     security: esSecurity,
     explorer: esExplorer,
 } as const;

@@ -90,6 +90,31 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "packageProblem",
 		Why:    "An older pod runs nothing and packageProblem says that the upgrade is in progress. The first try returns to the comparison; a repeat after a lost answer keeps its request ID, so it can never add a second rule.",
 	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#ParquetAvailable": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "The sidebar hides the link when an older pod refuses the availability check.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#ParquetExport": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the page read. The Console offers no controls during the upgrade.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#SaveParquetDestination": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the mutation before execution. The Console reports the upgrade and never repeats the write.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#TestParquetDestination": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the mutation before execution. The Console reports the upgrade and never repeats the write.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#SetParquetExport": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the mutation before execution. The Console reports the upgrade and never repeats the write.",
+	},
 	"frontend/apps/console/src/gql/event-management/graphql.ts#LocalDwellGrid": {
 		Probe:  "frontend/apps/console/src/lib/api/local-dwell.ts",
 		Symbol: "servedAfterUpgrade",
