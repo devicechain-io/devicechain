@@ -1,0 +1,25 @@
+{
+  "source": "example workshop",
+  "complete": true,
+  "count": 3,
+  "advisories": [
+    {
+      "id": "blue",
+      "aliases": ["sky", "lake"],
+      "revision": "draft-two",
+      "published": "2026-01-02T03:04:05Z",
+      "severity": "high",
+      "affected": ["pkg:example/madeup@1", "pkg:example/madeup@2"],
+      "fix": "try the next build"
+    },
+    {
+      "id": "blue",
+      "aliases": ["lake", "sky"],
+      "revision": "draft-two",
+      "published": "2026-01-02T03:04:05Z",
+      "severity": "high",
+      "affected": ["pkg:example/MADEUP@1"],
+      "fix": "try the next build"
+    }
+  ]
+}
