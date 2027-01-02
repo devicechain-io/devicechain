@@ -1,0 +1,113 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package grouphistory resolves today's device group for a historical read.
+package grouphistory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/callerread"
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/deviceidentity"
+)
+
+const MaxMembers = 1000
+
+var (
+	ErrTooLarge   = fmt.Errorf("group exceeds %d devices", MaxMembers)
+	ErrUnverified = errors.New("could not verify group membership")
+)
+
+// Reader holds only the configured peer and a redirect-refusing client.
+type Reader struct {
+	url    string
+	client *http.Client
+}
+
+func NewReader(dm config.DeviceManagementConfiguration) (*Reader, error) {
+	endpoint := dm.Endpoint()
+	if !endpoint.Configured() {
+		return nil, ErrUnverified
+	}
+	return newReader(endpoint.GraphQLURL()), nil
+}
+
+func newReader(url string) *Reader {
+	return &Reader{url: url, client: callerread.NewHTTPClient()}
+}
+
+// The fleet read resolves static edges or the active published selector in
+// one snapshot. Paging entityGroupsByToken.members would read the draft and
+// could splice together memberships that never existed at the same time.
+const rosterQuery = `query GroupRoster($target: FleetMeasurementMembersTargetInput!, $cap: Int!) {
+	fleetMeasurementMembers(target: $target, cap: $cap) { token id }
+}`
+
+// Members returns the complete current device token -> registry ID mapping.
+// The same identities apply throughout the requested history range.
+func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, error) {
+	if err := auth.Authorize(ctx, auth.EventRead); err != nil {
+		return nil, err
+	}
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) || claims.Tenant != tenant || !auth.IsAlarmOwnerSession(claims) {
+		return nil, auth.ErrForbidden
+	}
+	bearer, ok := auth.BearerFromContext(ctx)
+	if !ok {
+		return nil, auth.ErrUnauthenticated
+	}
+	if core.ValidateToken(group) != nil {
+		return nil, ErrUnverified
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var data struct {
+		Members []struct{ Token, ID string } `json:"fleetMeasurementMembers"`
+	}
+	vars := map[string]any{"target": map[string]string{"groupToken": group}, "cap": MaxMembers}
+	err := callerread.Post(ctx, r.client, "device-management", r.url, bearer, rosterQuery, vars, &data)
+	if err != nil {
+		// Discard transport details and any text echoed by the peer.
+		var refusal *callerread.ResponseError
+		if errors.As(err, &refusal) && len(refusal.Errors) == 1 {
+			switch refusal.Errors[0].Extensions["code"] {
+			case fmt.Sprintf("FLEET_LIMIT_%d", MaxMembers):
+				return nil, ErrTooLarge
+			case "FORBIDDEN":
+				return nil, auth.ErrForbidden
+			}
+		}
+		return nil, ErrUnverified
+	}
+	if data.Members == nil {
+		return nil, ErrUnverified
+	}
+	if len(data.Members) > MaxMembers {
+		return nil, ErrTooLarge
+	}
+
+	members := make(map[string]uint64, len(data.Members))
+	seen := make(map[uint64]bool, len(data.Members))
+	for _, member := range data.Members {
+		id, err := deviceidentity.ParseID(member.ID)
+		if err != nil || seen[id] || core.ValidateToken(member.Token) != nil || members[member.Token] != 0 {
+			return nil, ErrUnverified
+		}
+		members[member.Token] = id
+		seen[id] = true
+	}
+	return members, nil
+}
