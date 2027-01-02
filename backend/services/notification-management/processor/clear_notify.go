@@ -246,6 +246,7 @@ func (n *PolicyNotifier) announceClearIn(ctx context.Context, tenant string, cle
 	}
 
 	tally := n.deliverAll(ctx, deliveries, renderNotification(clear), clear.AlarmToken, model.AttemptTriggerAlarm)
+	tally.countUnknown()
 	if tally.delivered > 0 {
 		if tally.retryable() > 0 {
 			return true, fmt.Errorf("%d of %d clear deliveries failed for alarm %q: %w",
