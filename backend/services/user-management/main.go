@@ -144,6 +144,14 @@ func configureDelegatedAlarmAck(manager *identity.Manager, service *admin.Servic
 	service.SetDelegatedAlarmAck(enabled)
 }
 
+// Either kind of device file makes the two diagnostic grants assignable. Sign-in and role
+// writes take the same answer, so a role can never carry a grant that sign-in refuses.
+func configureDiagnosticGrants(manager *identity.Manager, service *admin.Service, preview mscfg.DiagnosticsPreview) {
+	enabled := preview.CrashFiles || preview.RequestedLogs
+	manager.SetDiagnostics(enabled)
+	service.SetDiagnostics(enabled)
+}
+
 // lifecycleCallbacks is the service's whole lifecycle wiring, as a function so a test can build
 // the Microservice production builds rather than restate which callback runs when.
 func lifecycleCallbacks() core.LifecycleCallbacks {
@@ -463,6 +471,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	AdminService = newAdminService(newIAMStore(), Configuration.TenantPurgeSettle(),
 		Configuration.TenantPurgeTokenHold(), DeadLetterStore, serviceAccountKey, secretStore, IdentityManager)
 	AdminService.DiagnosticsPreview = diagnostics
+	configureDiagnosticGrants(IdentityManager, AdminService, diagnostics)
 	AdminService.SetAgentActuation(Configuration.AgentActuation.Enabled)
 	configureDelegatedAlarmAck(IdentityManager, AdminService)
 
