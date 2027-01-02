@@ -1,0 +1,22 @@
+{
+  "column": "Responsable",
+  "preview": "Vista previa",
+  "you": "Tú",
+  "nobody": "Sin responsable",
+  "assigned": "Asignada",
+  "unavailable": "No disponible",
+  "unknown": "Se desconoce",
+  "take": "Hacerme cargo",
+  "assign": "Asignar a…",
+  "release": "Liberar",
+  "change": "¿Cambiar de responsable?",
+  "replace": "¿Quieres sustituir a {{owner}} por {{name}}?",
+  "remove": "¿Quieres quitar a {{owner}} como responsable?",
+  "identifier": "Miembro {{reference}}",
+  "directory": "El directorio de miembros no está disponible.",
+  "changed": "No se ha cambiado el responsable como pediste o no se conoce el resultado. La lista muestra ahora el responsable actual.",
+  "failed": "No se pudo actualizar. Comprueba quién está a cargo antes de volver a intentarlo.",
+  "releaseHidden": "¿Quieres quitar al responsable actual?",
+  "choose": "Elige a la persona responsable.",
+  "empty": "En esta página no hay miembros que cumplan los requisitos."
+}
