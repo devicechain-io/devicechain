@@ -10,8 +10,8 @@ export async function openPage(page: Page, url: string) {
   await page.locator('main h1').waitFor({ state: 'visible', timeout: 30_000 });
 }
 
-/** What a person would call broken: sideways scrolling, cut-off text, a control the browser draws itself. */
-export const faults = (page: Page) => page.evaluate(() => {
+/** What a person would call broken: sideways scrolling, cut-off text, a control the browser draws itself. `within` is the part of the page to measure. */
+export const faults = (page: Page, within = 'main') => page.evaluate((within) => {
   const found: string[] = [];
   if (document.documentElement.scrollWidth > innerWidth) found.push(`the page is ${document.documentElement.scrollWidth} wide`);
   // A row of tabs that does not fit scrolls by itself.
@@ -20,7 +20,7 @@ export const faults = (page: Page) => page.evaluate(() => {
   for (const element of document.querySelectorAll('select,summary,progress,meter,input[type="checkbox"],input[type="radio"],input[type="date"],input[type="number"],input[type="range"],input[type="file"]')) {
     if (visible(element)) found.push(`native ${element.localName}`);
   }
-  for (const element of document.querySelectorAll<HTMLElement>('main *')) {
+  for (const element of document.querySelectorAll<HTMLElement>(`${within} *`)) {
     if (inTabs(element)) continue;
     const { overflowX, textOverflow } = getComputedStyle(element);
     // A text field scrolls by itself.
@@ -30,7 +30,7 @@ export const faults = (page: Page) => page.evaluate(() => {
     if (visible(element) && element.getBoundingClientRect().right > innerWidth + 1 && !element.closest('table') && !element.querySelector('table')) found.push(`${element.localName} ends outside the window: ${element.textContent?.slice(0, 40)}`);
   }
   return found;
-});
+}, within);
 
 /** A picture of the whole page, when a directory is given. */
 export async function fullPageShot(page: Page, directory: string | undefined, name: string) {
