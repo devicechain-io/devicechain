@@ -6,37 +6,92 @@
 // directory for pictures; STACK_MEASURE=1 also measures frames on a building at the limits.
 
 import { expect, test, type Page } from '@playwright/test';
+import { KINDS, MAX_EQUIPMENT, MAX_PIECES, MAX_PIPES } from '../src/routes/buildings/equipment';
+import { housingOf, partOf, trianglesOf } from '../src/routes/buildings/stack/bodies';
+import { DESKTOP, PHONE } from '../src/routes/buildings/stack/geometry';
 import { faults, fullPageShot, openPage } from './page-checks';
 import { expectPainted, painted, watchPainted } from './painted';
 
 const shots = process.env.STACK_SHOTS;
 
-interface Gl { frames: number; calls: number; triangles: number; dots: number }
+interface Gl {
+  // Cumulative, including repeated submissions without a clear.
+  frames: number;
+  draws: number;
+  mostCalls: number;
+  mostTriangles: number;
+  // Just the current frame.
+  calls: number;
+  triangles: number;
+  dots: number;
+  batches: { triangles: number; instances: number }[];
+}
 
 /** Counts what the page asks the graphics card for. */
 const countDrawing = (page: Page) => page.addInitScript(() => {
-  const gl: Gl = { frames: 0, calls: 0, triangles: 0, dots: 0 };
+  const empty = () => ({ calls: 0, triangles: 0, dots: 0, batches: [] });
+  const gl: Gl = { frames: 0, draws: 0, mostCalls: 0, mostTriangles: 0, ...empty() };
   Object.assign(window, { gl });
-  const { drawArrays, drawArraysInstanced, clear } = WebGL2RenderingContext.prototype;
-  WebGL2RenderingContext.prototype.clear = function (mask) { Object.assign(gl, { frames: gl.frames + 1, calls: 0, triangles: 0, dots: 0 }); clear.call(this, mask); };
-  WebGL2RenderingContext.prototype.drawArrays = function (mode, first, count) {
+  const proto = WebGL2RenderingContext.prototype;
+  const { drawArrays, drawArraysInstanced, drawElements, drawElementsInstanced, clear } = proto;
+  proto.clear = function (mask) {
+    gl.frames += 1;
+    Object.assign(gl, empty());
+    clear.call(this, mask);
+  };
+  function countDraw(context: WebGL2RenderingContext, mode: number, count: number, times?: number) {
+    gl.draws += 1;
     gl.calls += 1;
-    if (mode === this.TRIANGLES) gl.triangles += count / 3;
-    if (mode === this.POINTS) gl.dots += count;
+    const instances = times ?? 1;
+    const vertices = count * instances;
+    let triangles = 0;
+    if (mode === context.TRIANGLES) triangles = count / 3;
+    if (mode === context.TRIANGLE_STRIP || mode === context.TRIANGLE_FAN) triangles = Math.max(0, count - 2);
+    if (times !== undefined) gl.batches.push({ triangles, instances });
+    gl.triangles += triangles * instances;
+    if (mode === context.POINTS) gl.dots += vertices;
+    gl.mostCalls = Math.max(gl.mostCalls, gl.calls);
+    gl.mostTriangles = Math.max(gl.mostTriangles, gl.triangles);
+  }
+  proto.drawArrays = function (mode, first, count) {
+    countDraw(this, mode, count);
     drawArrays.call(this, mode, first, count);
   };
-  WebGL2RenderingContext.prototype.drawArraysInstanced = function (mode, first, count, times) {
-    gl.calls += 1;
-    gl.triangles += (count / 3) * times;
+  proto.drawArraysInstanced = function (mode, first, count, times) {
+    countDraw(this, mode, count, times);
     drawArraysInstanced.call(this, mode, first, count, times);
+  };
+  proto.drawElements = function (mode, count, type, offset) {
+    countDraw(this, mode, count);
+    drawElements.call(this, mode, count, type, offset);
+  };
+  proto.drawElementsInstanced = function (mode, count, type, offset, times) {
+    countDraw(this, mode, count, times);
+    drawElementsInstanced.call(this, mode, count, type, offset, times);
   };
 });
 const drawn = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { gl: Gl }).gl }));
-/** Waits until two looks in a row find the same number of frames. */
+/** Give the browser opportunities to draw, even when the scene has no work scheduled. */
+const afterFrames = (page: Page, count: number) => page.evaluate(async (n) => {
+  for (let i = 0; i < n; i++) await new Promise<number>((resolve) => { requestAnimationFrame(resolve); });
+  return { ...(window as unknown as { gl: Gl }).gl };
+}, count);
+
+/** For views that glide to a stop. Test the idle case separately, without waiting for quiet. */
 async function settled(page: Page): Promise<Gl> {
-  let before = -1;
-  await expect.poll(async () => { const { frames } = await drawn(page); const same = frames === before && frames > 0; before = frames; return same; }, { intervals: [250] }).toBe(true);
-  return drawn(page);
+  let last = await drawn(page);
+  await expect.poll(async () => {
+    const before = last;
+    last = await afterFrames(page, 4);
+    return last.calls > 0 && last.frames === before.frames && last.draws === before.draws;
+  }).toBe(true);
+  return last;
+}
+
+async function expectIdle(page: Page, before: Gl) {
+  const after = await afterFrames(page, 12);
+  expect(after.frames - before.frames, 'WebGL frames while idle').toBe(0);
+  expect(after.draws - before.draws, 'WebGL draw calls while idle').toBe(0);
 }
 
 const errors: string[] = [];
@@ -128,19 +183,66 @@ test('the floors are picked and listed from the lowest up', async ({ page }) => 
   expect(listed.filter((name) => /floor|Basement/i.test(name))).toEqual(['Basement', 'Ground floor', 'Floor 1', 'Floor 2']);
 });
 
-test('three.js is asked for when 3D is opened and not before', async ({ page }) => {
-  const asked: string[] = [];
-  page.on('request', (request) => { if (/three|scene\.js/.test(request.url())) asked.push(request.url()); });
-  await open(page, 'equipment&pipes', 'plan');
-  await page.getByRole('button', { name: /^Café fridge/ }).first().click();
-  await page.locator('[data-equipment="pipe-0"]').click();
-  await expect(page.locator('[data-pipe]')).toHaveCount(5);
-  await page.waitForLoadState('networkidle');
-  expect(asked).toEqual([]);
-  await show(page, 'stack');
-  await expect(page.locator('[data-floor="g"]')).toBeVisible();
-  expect(asked.some((url) => url.includes('three'))).toBe(true);
-});
+const screens = [
+  { width: 390, height: 844, limits: PHONE, calls: 150, triangles: 150_000 },
+  { width: 1920, height: 1080, limits: DESKTOP, calls: 500, triangles: 1_000_000 },
+];
+
+for (const { width, height } of screens) {
+  test(`the flat plan downloads neither scene.js nor three.js until Stacked floors opens, ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    // A fresh browser context for each width. Count requests from navigation,
+    // including preloads, even if a download has not finished yet.
+    const asked: string[] = [];
+    const scene = /\/buildings\/stack\/scene\.js$/;
+    const meshes = /\/buildings\/stack\/(bodies|pipes|walls)\.ts$/;
+    const three = /[/_.-]three[./_-]/i;
+    const viewport = /\/viewport3d\/viewport\.js$/;
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (scene.test(path) || meshes.test(path) || three.test(path) || viewport.test(path)) asked.push(path);
+    });
+    await open(page, 'equipment&pipes', 'plan');
+    await page.locator('[data-pin="fridge"]').press('Enter');
+    await page.locator('[data-equipment="pipe-0"]').click();
+    await expect(page.locator('[data-pipe]')).toHaveCount(5);
+    await expect(page.locator('[data-body="pipe-0"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('radio', { name: VIEWS.stack }).hover();
+    const flat = await afterFrames(page, 4);
+    expect(asked, '3D requests on the flat plan').toEqual([]);
+    expect(flat.draws).toBe(0);
+
+    await show(page, 'stack');
+    await expect(page.locator('[data-floor="g"]')).toBeVisible();
+    expect(asked).toEqual(expect.arrayContaining([expect.stringMatching(scene), expect.stringMatching(three)]));
+    expect((await drawn(page)).triangles).toBeGreaterThan(0);
+  });
+
+  test(`the idle stack draws zero frames and wakes on one arrow key, ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    // One step, without a glide. Give the initial resize and intersection
+    // observers a turn, then sample unconditionally, even for a perpetual loop.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await open(page, 'equipment&pipes');
+    const view = page.getByRole('application');
+    await view.focus();
+    const pin = page.locator('[data-pin="fridge"]');
+    const position = () => pin.evaluate((element) => element.style.transform);
+    const start = await afterFrames(page, 4);
+    expect(start.frames).toBeGreaterThan(0);
+    expect(start.triangles).toBeGreaterThan(0);
+    const before = await position();
+    await expectIdle(page, start);
+
+    await page.keyboard.press('ArrowRight');
+    const turned = await afterFrames(page, 4);
+    expect(turned.frames - start.frames, 'frames after one turn').toBeGreaterThan(0);
+    expect(turned.draws - start.draws, 'draws after one turn').toBeGreaterThan(0);
+    expect(turned.triangles).toBeGreaterThan(0);
+    expect(await position()).not.toBe(before);
+    await expectIdle(page, turned);
+  });
+}
 
 test('a room, a marker, a dot and a floor name are chosen with the mouse, and the choice stays from view to view', async ({ page }) => {
   await open(page);
@@ -441,10 +543,9 @@ test('nothing is drawn while equipment that runs just stands there', async ({ pa
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await open(page, 'equipment', 'full');
   await toFloor(page, 'B1');
-  const { frames } = await settled(page);
+  const before = await settled(page);
   await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
-  await page.waitForTimeout(1500);
-  expect((await drawn(page)).frames).toBe(frames);
+  await expectIdle(page, before);
 });
 
 for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) test(`two hundred pieces of equipment, ${view}, ${width}`, async ({ page }) => {
@@ -537,10 +638,9 @@ test('nothing is drawn while pipes flow', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await open(page, 'equipment&pipes', 'full');
   await toFloor(page, 'B1');
-  const { frames } = await settled(page);
+  const before = await settled(page);
   await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
-  await page.waitForTimeout(1500);
-  expect((await drawn(page)).frames).toBe(frames);
+  await expectIdle(page, before);
 });
 
 for (const width of [1440, 390]) for (const view of ['plan', 'stack', 'full'] as const) test(`two hundred pieces of equipment and a thousand pieces of pipe, ${view}, ${width}`, async ({ page }) => {
@@ -585,13 +685,12 @@ test('nothing is drawn while nothing changes, also when the plan was read again'
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   for (const view of ['stack', 'full'] as const) {
     await open(page, '', view);
-    const { frames } = await settled(page);
+    const before = await settled(page);
     await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
-    await page.waitForTimeout(1500);
-    expect((await drawn(page)).frames).toBe(frames);
+    await expectIdle(page, before);
     // It glides to a new choice, and stops there.
     await toFloor(page, '2');
-    await expect.poll(async () => (await drawn(page)).frames).toBeGreaterThan(frames + 5);
+    await expect.poll(async () => (await drawn(page)).frames).toBeGreaterThan(before.frames + 5);
     await settled(page);
   }
 });
@@ -688,19 +787,71 @@ test('the full view takes off the floors above the chosen one and stands the oth
   expect(await storeys()).toBeCloseTo(1, 0);
 });
 
-for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) test(`a building at the limits, ${view}, ${width}`, async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.setViewportSize({ width, height: 900 });
-  await open(page, 'size=limit', view);
+async function openPlant(page: Page) {
+  await open(page, `size=limit&equipment=${MAX_EQUIPMENT}&pipes=${MAX_PIPES}`, 'plan');
+  // Select in 2D so the first 3D frame already includes the plant on a phone.
   await toFloor(page, '30');
-  const { calls, triangles } = await settled(page);
-  const phone = width < 768;
-  expect(triangles).toBeLessThanOrEqual(phone ? 150_000 : 1_000_000);
-  expect(calls).toBeLessThanOrEqual(phone ? 150 : 500);
-  expect(await page.locator('[data-testid=stack] [data-pin]').count()).toBeLessThanOrEqual(phone ? 40 : 150);
-  if (!process.env.STACK_MEASURE) await expectPainted(page);
-  // Not the whole page: the list of 2,000 devices is longer than a picture can be.
-  if (shots) await page.screenshot({ path: `${shots}/limit-${view}-${width}.png` });
-  if (!process.env.STACK_MEASURE) return;
-  console.log(JSON.stringify({ view, width, calls, triangles, ...await turning(page) }));
-});
+  await expect(page.getByTestId('floors').getByRole('radio')).toHaveCount(60);
+  await expect(page.locator('main')).toHaveAttribute('data-rooms', '2000');
+  await expect(page.locator('main')).toHaveAttribute('data-devices', '2000');
+  const plan = page.getByTestId('plan');
+  await expect(plan.locator('[data-footprint]')).toHaveCount(MAX_EQUIPMENT);
+  const pipes = plan.locator('[data-pipe]');
+  await expect(pipes).toHaveCount(MAX_PIPES);
+  // Count pieces on the actual port-to-port paths, once per pipe.
+  const segments = await pipes.evaluateAll((runs) => runs.reduce((sum, run) =>
+    sum + run.querySelector('polyline')!.points.numberOfItems - 1, 0));
+  expect(segments).toBe(MAX_PIECES);
+  return segments;
+}
+
+function expectPlant(batches: Gl['batches'], segments: number) {
+  // The bare tower can fill its budget by itself. Count the two kinds of
+  // instanced mesh separately so a missing plant cannot buy more walls.
+  const housings = new Set(KINDS.map((kind) => trianglesOf(housingOf(kind))));
+  const tube = trianglesOf(partOf('tube'));
+  const bodies = batches.filter((b) => housings.has(b.triangles)).reduce((sum, b) => sum + b.instances, 0);
+  const tubes = batches.filter((b) => b.triangles === tube).reduce((sum, b) => sum + b.instances, 0);
+  expect(bodies, 'equipment housings drawn').toBe(MAX_EQUIPMENT);
+  // A dashed segment can take several tubes.
+  expect(tubes, 'straight pieces drawn').toBeGreaterThanOrEqual(segments);
+  return { bodies, tubes };
+}
+
+for (const screen of screens) for (const view of ['stack', 'full'] as const) for (const plant of [false, true]) {
+  const { width, height, limits } = screen;
+  const title = `a building at the limits${plant ? ' with equipment and pipes' : ''}, ${view}, ${width}x${height}`;
+  test(title, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height });
+    let segments = 0;
+    if (plant) {
+      segments = await openPlant(page);
+      await show(page, view);
+    } else {
+      // Keep the original case, including a change of floor in the open view.
+      await open(page, 'size=limit', view);
+      await toFloor(page, '30');
+    }
+    await expect(page.locator('[data-floor="f30"]')).toBeVisible({ timeout: 20_000 });
+    const stack = page.getByTestId('stack');
+    await expect(stack.locator('[data-floor]')).toHaveCount(60);
+    const { calls, triangles, batches, dots, mostCalls, mostTriangles } = await settled(page);
+    const equipment = plant ? expectPlant(batches, segments) : undefined;
+    expect(triangles).toBeGreaterThan(0);
+    expect(calls).toBeGreaterThan(0);
+    // Cap the busiest frame from opening through rest. Raising the renderer's
+    // own allowance must not raise the published ceiling with it.
+    expect(mostTriangles).toBeLessThanOrEqual(Math.min(limits.triangles, screen.triangles));
+    expect(mostCalls).toBeLessThanOrEqual(screen.calls);
+    const pins = await stack.locator('[data-pin]').count();
+    expect(pins).toBeGreaterThan(0);
+    expect(pins).toBeLessThanOrEqual(limits.pins);
+    if (view === 'stack' && limits.everywhere) expect(pins + dots).toBe(2000);
+    if (!process.env.STACK_MEASURE) await expectPainted(page);
+    // Not the whole page: the list of 2,000 devices is longer than a picture can be.
+    if (shots) await page.screenshot({ path: `${shots}/limit-${view}-${width}${plant ? '-plant' : ''}.png` });
+    if (!process.env.STACK_MEASURE) return;
+    console.log(JSON.stringify({ view, width, height, calls, triangles, mostCalls, mostTriangles, equipment, pins, dots, ...await turning(page) }));
+  });
+}
