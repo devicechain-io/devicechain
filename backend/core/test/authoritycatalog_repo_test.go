@@ -17,10 +17,6 @@ import (
 // stale), so the table cannot outlive what it describes. The tier of every authority stays
 // the reviewed declaration in core/auth; this gate never derives one.
 var authorityExemptions = []authorityExemption{
-	{Authority: string(auth.DiagnosticRead), Kind: "future",
-		Reason: "staged for the device diagnostics file reader"},
-	{Authority: string(auth.DiagnosticRequest), Kind: "future",
-		Reason: "staged for the device diagnostics collection request"},
 	// The proposal authorities for the agent actions that have not shipped. Each is already
 	// DERIVED onto an agent's token by its act:* OAuth ceiling (auth/oauth.go), so a client can
 	// be registered and consented for it today; what is missing is the proposal mutation that

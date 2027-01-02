@@ -212,15 +212,15 @@ type AuditEvent struct {
 	Proposal *string
 }
 
-// A service that records restricted events adds this nullable column to its own
-// journal. Other services still write AuditEvent against the common schema.
-type restrictedAuditEvent struct {
+// RestrictedAuditEvent is also used for explicit decisions without a mutation.
+// Only journals with the nullable read_authority column support these writes.
+type RestrictedAuditEvent struct {
 	AuditEvent
 	ReadAuthority auth.Authority
 }
 
-func (restrictedAuditEvent) TableName() string { return auditEventsTable }
-func (restrictedAuditEvent) AuditExempt() bool { return true }
+func (RestrictedAuditEvent) TableName() string { return auditEventsTable }
+func (RestrictedAuditEvent) AuditExempt() bool { return true }
 
 type auditReadAuthorityKey struct{}
 
@@ -390,7 +390,7 @@ func auditCallback(operation string) func(*gorm.DB) {
 		session := db.Session(&gorm.Session{NewDB: true, Context: db.Statement.Context})
 		var event any = row
 		if authority, _ := db.Statement.Context.Value(auditReadAuthorityKey{}).(auth.Authority); authority != "" {
-			event = &restrictedAuditEvent{AuditEvent: *row, ReadAuthority: authority}
+			event = &RestrictedAuditEvent{AuditEvent: *row, ReadAuthority: authority}
 		}
 		if err := session.Create(event).Error; err != nil {
 			_ = db.AddError(err)
