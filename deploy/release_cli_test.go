@@ -177,9 +177,9 @@ func TestProviderConsoleReceiptNeedsAFullRun(t *testing.T) {
 		}
 		return map[string]any{"session": session, "archive": "sha256:" + archive, "manifest": index, "retries": 0,
 			"checks": all("passed", "networkPolicy", "backendTLS", "ordinary", "interrupt", "retry", "publication"),
-			"judges": all("passed", "exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases"),
+			"judges": all("passed", "exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases", "clusters"),
 			"controls": all("rejected", "early-console", "early-issuer", "wrong-leaf", "bad-callback", "extra-grant",
-				"surviving-grant", "changed-spec", "skip-empty"),
+				"surviving-grant", "changed-spec", "skip-empty", "owner-login", "missing-bundle"),
 			"images": images}
 	}
 	with := func(edit func(m map[string]any)) map[string]any {
@@ -219,6 +219,8 @@ bash hack/stamped-candidate.sh provider-console
 		{"a control missing", real, with(func(m map[string]any) { delete(m["controls"].(map[string]string), "skip-empty") }), "0", false, false},
 		{"a control skipped", real, skipped("controls", "wrong-leaf"), "0", false, false},
 		{"a judge skipped", real, skipped("judges", "databases"), "0", false, false},
+		{"the cluster stage skipped", real, skipped("judges", "clusters"), "0", false, false},
+		{"a cluster control missing", real, with(func(m map[string]any) { delete(m["controls"].(map[string]string), "missing-bundle") }), "0", false, false},
 		{"a check skipped", real, skipped("checks", "publication"), "0", false, false},
 		{"an image missing", real, with(func(m map[string]any) { delete(m["images"].(map[string]any), "frontend") }), "0", false, false},
 		{"an extra key", real, with(func(m map[string]any) { m["cookie"] = "private" }), "0", false, false},
