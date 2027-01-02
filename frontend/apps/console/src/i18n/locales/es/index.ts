@@ -8,6 +8,7 @@ import zones from './zones.json';
 // ../catalogLoaders.ts) instead of folding ~70 kB gzip into the first download.
 
 import esCommon from './common.json';
+import esAssistant from './assistant.json';
 import esHome from './home.json';
 import consoleSearch from './consoleSearch.json';
 import esLogin from './login.json';
@@ -63,6 +64,7 @@ const es = {
     alarmMaintenance,
     zones,
     common: esCommon,
+    assistant: esAssistant,
     home: esHome,
   consoleSearch,
     login: esLogin,
