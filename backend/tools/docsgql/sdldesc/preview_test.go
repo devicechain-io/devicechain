@@ -30,7 +30,8 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 			"DelegatedAlarmAckPreview", "DelegatedAlarmAckReceipt", "DelegatedAlarmAckReceiptPage",
 			"PaginationInput", "SearchResultsPagination",
 			"Alarm.assignment", "AlarmSearchCriteria.owner", "AlarmCountCriteria.owner", "AlarmOwnerFilter",
-			"AlarmAssignment",
+			"Query.alarmAssignmentHistory", "Mutation.setAlarmOwner", "AlarmOwnerTarget", "AlarmAssignment",
+			"AlarmAssignmentHistoryPage", "AlarmAssignmentChange",
 		},
 	}
 	surfaces["user-management"] = append(surfaces["user-management"],
