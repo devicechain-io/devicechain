@@ -22,6 +22,7 @@ import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { LoadingState } from '@/components/ui/loading-state';
 import { EmbeddedReview } from '../ReviewFrame';
 import { UntrustedText } from '../UntrustedText';
+import { ASSISTANT_CLIENT } from './awaits';
 import { itemKey, parseChangeId, parseIntentId, SOURCE_OF, type ApprovalKind, type WaitingItem } from './model';
 import { REVIEWS } from './reviews';
 import { useWaiting } from './useWaiting';
@@ -130,7 +131,7 @@ function Summary({ item }: { item: WaitingItem }) {
       {item.scope !== undefined && <span>{t('scope', { count: item.scope })}</span>}
       {approvals && <span>{t('approvals', approvals)}</span>}
     </div>
-    <p>{proposer.client ? t('proposedByClient', { client: proposer.client, name: proposer.name }) : t('proposedBy', { name: proposer.name })}
+    <p>{proposer.client ? t('proposedByClient', { client: proposer.client === ASSISTANT_CLIENT ? t('assistantClient') : proposer.client, name: proposer.name }) : t('proposedBy', { name: proposer.name })}
       {proposer.client && !proposer.attested && <Badge variant="warning" className="ms-2">{t('unverified')}</Badge>}</p>
     <p className="text-muted-foreground">
       {item.createdAt && <>{t('since', { when: formatTime(item.createdAt) })} · </>}
