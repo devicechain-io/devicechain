@@ -13,9 +13,12 @@
 package callerreadtest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +26,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/graphql"
 )
@@ -174,6 +178,140 @@ func (w *World) Bearers() []string {
 	got := w.bearers
 	w.bearers = nil
 	return got
+}
+
+// Reads is the reader under test, as one caller uses it.
+type Reads struct {
+	Devices      func(Caller, []string) ([]callerread.Device, error)
+	ListDevices  func(Caller) ([]callerread.Device, int, error)
+	DeviceStates func(Caller, []string) ([]callerread.DeviceState, error)
+	Measurements func(Caller, string) ([]callerread.Measurement, error)
+	Alarms       func(Caller) ([]callerread.Alarm, int, error)
+}
+
+// Check compares every read of every caller with the same read made directly. It goes round the
+// callers twice, so an answer or a token kept from one caller is met by another in both orders.
+func (w *World) Check(t *testing.T, reads Reads) {
+	t.Helper()
+	tokens := []string{"pump-1", "pump-2", "pump-3", "no-such-device"}
+	for round := range 2 {
+		for _, c := range w.Callers {
+			w.Bearers()
+			var devices callerread.DevicesData[callerread.Device]
+			refused := w.direct(t, c, callerread.Devices, map[string]any{"tokens": tokens}, &devices)
+			mustSee(t, c, refused, c.noDevices, names(devices.DevicesByToken))
+			got, err := reads.Devices(c, tokens)
+			same(t, round, c, "devices by token", got, devices.DevicesByToken, err, refused)
+
+			var list callerread.DeviceListData[callerread.Device]
+			refused = w.direct(t, c, callerread.DeviceList, map[string]any{"criteria": map[string]any{"pageNumber": 1, "pageSize": 25}}, &list)
+			mustSee(t, c, refused, c.noDevices, names(list.Devices.Results))
+			got, total, err := reads.ListDevices(c)
+			same(t, round, c, "device list", got, list.Devices.Results, err, refused)
+			if total != list.Devices.Pagination.TotalRecords {
+				t.Errorf("round %d, %s: total %d, want %d", round, c.Name, total, list.Devices.Pagination.TotalRecords)
+			}
+
+			var states callerread.DeviceStatesData[callerread.DeviceState]
+			refused = w.direct(t, c, callerread.DeviceStates, map[string]any{"deviceTokens": tokens}, &states)
+			if refused != c.noState || (!refused && len(states.DeviceStatesByDeviceToken) != len(c.names)) {
+				t.Fatalf("%s: the direct state read gave refused=%v %+v", c.Name, refused, states)
+			}
+			gotStates, err := reads.DeviceStates(c, tokens)
+			same(t, round, c, "device states", gotStates, states.DeviceStatesByDeviceToken, err, refused)
+
+			var readings callerread.LatestMeasurementsData
+			refused = w.direct(t, c, callerread.LatestMeasurements, map[string]any{"deviceToken": "pump-1"}, &readings)
+			// Two readings of a pump-1 the caller can see, none of one outside their scope.
+			want := 0
+			if slices.Contains(c.names, "A north pump") || slices.Contains(c.names, "B pump") {
+				want = 2
+			}
+			if refused != c.noState || (!refused && len(readings.LatestMeasurements) != want) {
+				t.Fatalf("%s: the direct reading gave refused=%v %+v", c.Name, refused, readings)
+			}
+			gotReadings, err := reads.Measurements(c, "pump-1")
+			same(t, round, c, "latest measurements", gotReadings, readings.LatestMeasurements, err, refused)
+
+			var alarms callerread.AlarmListData
+			refused = w.direct(t, c, callerread.AlarmList, map[string]any{"criteria": map[string]any{"pageNumber": 1, "pageSize": 25, "state": "ACTIVE"}}, &alarms)
+			if refused != c.noAlarms || (!refused && len(alarms.Alarms.Results) != len(c.names)) {
+				t.Fatalf("%s: the direct alarm read gave refused=%v %+v", c.Name, refused, alarms)
+			}
+			gotAlarms, total, err := reads.Alarms(c)
+			same(t, round, c, "active alarms", gotAlarms, alarms.Alarms.Results, err, refused)
+			if total != alarms.Alarms.Pagination.TotalRecords {
+				t.Errorf("round %d, %s: %d alarms in all, want %d", round, c.Name, total, alarms.Alarms.Pagination.TotalRecords)
+			}
+
+			sent := w.Bearers()
+			if len(sent) == 0 {
+				t.Errorf("round %d, %s: the reader sent nothing", round, c.Name)
+			}
+			for _, bearer := range sent {
+				if bearer != c.Token {
+					t.Errorf("round %d, %s: a read carried a token that is not the caller's", round, c.Name)
+				}
+			}
+		}
+	}
+}
+
+func names(devices []callerread.Device) []string {
+	var out []string
+	for _, d := range devices {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+// mustSee holds the direct read itself to the answer written down for the caller, so a fake
+// area that stopped filtering could not agree with a reader that stopped forwarding.
+func mustSee(t *testing.T, c Caller, refused, wantRefused bool, got []string) {
+	t.Helper()
+	if refused != wantRefused || (!refused && !slices.Equal(got, c.names)) {
+		t.Fatalf("%s: the direct read gave refused=%v %v, want refused=%v %v", c.Name, refused, got, wantRefused, c.names)
+	}
+}
+
+func same[T any](t *testing.T, round int, c Caller, what string, got, want []T, err error, refused bool) {
+	t.Helper()
+	switch {
+	case refused && err == nil:
+		t.Errorf("round %d, %s: %s: the area refuses this caller, the reader answered %+v", round, c.Name, what, got)
+	case !refused && err != nil:
+		t.Errorf("round %d, %s: %s: %v", round, c.Name, what, err)
+	case !refused && (len(got) != len(want) || (len(got) > 0 && !reflect.DeepEqual(got, want))):
+		t.Errorf("round %d, %s: %s: got %+v, a direct read gives %+v", round, c.Name, what, got, want)
+	}
+}
+
+// direct asks the area without the client under test, and reports whether it refused.
+func (w *World) direct(t *testing.T, c Caller, document string, variables map[string]any, out any) (refused bool) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"query": document, "variables": variables})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	w.handler.ServeHTTP(rec, req)
+	var answer struct {
+		Data   json.RawMessage
+		Errors []struct{ Message string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("direct read: HTTP %d %s", rec.Code, rec.Body)
+	}
+	if len(answer.Errors) > 0 {
+		return true
+	}
+	if err := json.Unmarshal(answer.Data, out); err != nil {
+		t.Fatal(err)
+	}
+	return false
 }
 
 type resolver struct{}

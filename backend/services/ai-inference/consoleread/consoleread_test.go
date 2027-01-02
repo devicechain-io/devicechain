@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/devicechain-io/dc-microservice/callerread/callerreadtest"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
@@ -21,6 +22,33 @@ import (
 func as(t *testing.T, c callerreadtest.Caller) context.Context {
 	ctx := auth.WithClaims(core.WithTenant(t.Context(), c.Claims.Tenant), c.Claims)
 	return auth.WithBearer(ctx, c.Token)
+}
+
+// Each person gets from the assistant's reads exactly what they get by asking the areas
+// themselves, across two tenants and members limited to one customer. The MCP server's device
+// tools are held to the same contract.
+func TestConsoleReadsAnswerAsADirectReadDoes(t *testing.T) {
+	world := callerreadtest.New(t)
+	r := NewAt(world.URL)
+	world.Check(t, callerreadtest.Reads{
+		Devices: func(c callerreadtest.Caller, tokens []string) ([]callerread.Device, error) {
+			return r.Devices(as(t, c), tokens)
+		},
+		ListDevices: func(c callerreadtest.Caller) ([]callerread.Device, int, error) {
+			page, err := r.ListDevices(as(t, c), 1, DeviceFilter{})
+			return page.Devices, page.Total, err
+		},
+		DeviceStates: func(c callerreadtest.Caller, tokens []string) ([]callerread.DeviceState, error) {
+			return r.DeviceStates(as(t, c), tokens)
+		},
+		Measurements: func(c callerreadtest.Caller, token string) ([]callerread.Measurement, error) {
+			return r.Measurements(as(t, c), token)
+		},
+		Alarms: func(c callerreadtest.Caller) ([]callerread.Alarm, int, error) {
+			page, err := r.ActiveAlarms(as(t, c), 1, "")
+			return page.Alarms, page.Total, err
+		},
+	})
 }
 
 // A request without a caller's token, and one that asks for too much or for nothing, is refused
