@@ -54,6 +54,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/purge"
+	umschema "github.com/devicechain-io/dc-user-management/schema"
 )
 
 const (
@@ -212,6 +213,11 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 			victim, bystander)
 	}
 
+	// An instance that prepared its audit stream has two tables the ordinary chain leaves out.
+	require.NoError(t, umschema.PrepareAuditDelivery(db))
+	t.Cleanup(func() {
+		mustExec(t, db, `DROP TABLE "user-management".audit_stream_pending, "user-management".audit_stream_state`)
+	})
 	seedShared(t, db)
 	seedTenant(t, db, victim, 1000)
 	seedTenant(t, db, bystander, 2000)
