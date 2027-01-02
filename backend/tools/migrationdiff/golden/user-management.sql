@@ -564,16 +564,6 @@ CREATE SEQUENCE "user-management".iam_saml_certificates_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
- START WITH 1
- INCREMENT BY 1
- NO MINVALUE
- NO MAXVALUE
- CACHE 1;
- START WITH 1
- INCREMENT BY 1
- NO MINVALUE
- NO MAXVALUE
- CACHE 1;
 CREATE SEQUENCE "user-management".iam_service_account_secrets_id_seq
  START WITH 1
  INCREMENT BY 1
