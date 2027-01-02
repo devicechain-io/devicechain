@@ -243,8 +243,8 @@
       "translationSha256": "d110b1d92489a2e0a8d302ae5faffa0b56170454ecc4854ec9d7370c38741fc2"
     },
     "guides/building-an-updatable-device.md": {
-      "sourceSha256": "e5f732865146f1ea80e94d4b3cfe945df4bf8f5a81492b8a9bb04958e483b32f",
-      "translationSha256": "530bf59d154bc7cbc4f0cf601cdcb87cd4d0369a9f526941b6e49feb4d811708"
+      "sourceSha256": "ffc30cbc4d54830723b72854aa916a6ac76f3216d971c8ccfc4dbccb15d091af",
+      "translationSha256": "cba37c6901076d41ef4a66a5ed3c7110d4f86c6847efd888fc357b47c462bfef"
     },
     "guides/bulk-changes.md": {
       "sourceSha256": "12eb4f235e47ec102a555b756e0adcdc09e81744443786172a1e7acfcae66c58",
@@ -263,8 +263,8 @@
       "translationSha256": "e0612c22967b7eb84af41b3dcdb27bf312ee60004c47b816f9c35f0ca273b149"
     },
     "guides/connecting-a-device.md": {
-      "sourceSha256": "c3c58bf132f8c82bdc9fbd3b1dcd9e05c0c788784e30896d68b8b52faa9d2ccd",
-      "translationSha256": "e2b0a6243a723c08b0a65e434cb45413e273f2f6b54d19af9eda8fa93c845c9a"
+      "sourceSha256": "af9b26032f9359253d87a30853eb3d059eb71df27ac4846ccafacc62c6f653d1",
+      "translationSha256": "ff33450e7ff24bd7e32b8924092af68e89404f6671b787fcff5f57e8062966c0"
     },
     "guides/control-holds.md": {
       "sourceSha256": "d7a8d206eabb9cc28b4d32ef37c27ed05cb30c6ab87ca0b4a74b766d17614915",

@@ -270,15 +270,13 @@ El broker habla TLS, así que `--cafile` necesita el certificado de la CA de la 
 kubectl -n dci-devicechain get secret dc-nats-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > instance-ca.crt
 ```
 
-En un clúster kind local el broker está en `localhost:1883`, pero su certificado no se emite para `localhost` ni `host.docker.internal`, así que la verificación falla por el nombre de host. Solo para pruebas locales, añade `--insecure` a `mosquitto_pub` para omitir la comprobación del nombre de host:
+En un clúster kind local el broker está en `localhost:1883`, y su certificado se emite para `localhost`, así que la verificación funciona si te conectas con ese nombre:
 
 ```bash
-mosquitto_pub --cafile instance-ca.crt --insecure -h localhost -p 1883 ...
+mosquitto_pub --cafile instance-ca.crt -h localhost -p 1883 ...
 ```
 
-:::warning Solo para pruebas locales
-`--insecure` desactiva la verificación del nombre de host, así que la conexión ya no demuestra que llegó a tu broker. No lo uses nunca en producción; conéctate a un nombre de host que el certificado cubra.
-:::
+El certificado no cubre `127.0.0.1` ni `host.docker.internal`, así que con esos nombres la verificación falla.
 
 ### Calidad de servicio {#quality-of-service}
 
