@@ -95,6 +95,8 @@ it('fits the drawing to the space left after the hint and coverage note wrap', a
   try {
     mount(source({ main: 1000, pool: 600, library: { total: 300, minutes: 30 } }));
     const region = await screen.findByRole('region', { name: 'Main' });
+    // The region is on the page a moment before the widget starts to watch its size.
+    await vi.waitFor(() => expect(observers.has(region)).toBe(true));
     expect(screen.getByText('Library: readings for 50% of the time range.')).toBeTruthy();
     expect(screen.getByText(words.hint)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Show as table' })).toBeTruthy();
