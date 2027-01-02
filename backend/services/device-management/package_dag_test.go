@@ -37,6 +37,7 @@ import (
 // Paths are relative to the module root; "." is the module root (package main).
 var frozenPackages = []string{
 	".",
+	"alarmowners",
 	"automationreview",
 	"buildingpictures",
 	"config",
