@@ -257,3 +257,43 @@ func TestSetupBuildsTheInstanceRunThroughTheBootstrapFlags(t *testing.T) {
 		t.Fatal("an unknown area was planned")
 	}
 }
+
+// A compact install leaves cert-manager out, so its instance is served over plain HTTP:
+// the instance screens and the review say that, rather than offering TLS the run drops.
+func TestSetupOffersNoTLSOnAClusterWithoutCertManager(t *testing.T) {
+	t.Cleanup(func() {
+		if _, _, err := setupBootstrapRun([]string{"dcctl", "bootstrap", "local", "reset"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, tc := range []struct {
+		flags map[string]string
+		want  bool
+	}{{map[string]string{"compact": "true"}, true}, {nil, false}} {
+		var got installtui.Setup
+		withSetup(t, eligibleTerminal, func(_ context.Context, s installtui.Setup) installtui.SetupResult {
+			got = s
+			return installtui.SetupResult{Cluster: installtui.PhaseSucceeded, Instance: installtui.PhaseSucceeded}
+		})
+		for name, value := range tc.flags {
+			if err := setupLocalCmd.Flags().Set(name, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := setupLocalCmd.RunE(setupLocalCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		// Both before the install resolves its options and after.
+		before := got.Instance().Setup.Instance.NoCertManager
+		if _, err := got.Cluster.(*bootstrap.InstallEngine).ResolveOptions(); err != nil {
+			t.Fatal(err)
+		}
+		if after := got.Instance().Setup.Instance.NoCertManager; before != tc.want || after != tc.want {
+			t.Fatalf("%v: no cert-manager %v then %v, want %v", tc.flags, before, after, tc.want)
+		}
+	}
+	// A compact install that keeps TLS keeps cert-manager.
+	if setupTargetOf(bootstrap.InstallOptions{Compact: true}).NoCertManager {
+		t.Fatal("compact with TLS was taken to have no cert-manager")
+	}
+}

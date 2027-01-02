@@ -144,7 +144,8 @@ func runSetupLocal(cmd *cobra.Command, _ []string) error {
 	// engine that actually ran resolved say which, whatever the screens changed on the way.
 	var ranMu sync.Mutex
 	eff := prepared.Effective
-	ran := setupTarget{KubeContext: eff.KubeContext, Cluster: kindClusterName(eff.Cluster), Compact: eff.Compact, HA: eff.HA}
+	ran := setupTarget{KubeContext: eff.KubeContext, Cluster: kindClusterName(eff.Cluster), Compact: eff.Compact, HA: eff.HA,
+		NoCertManager: !bootstrap.InstallInstallsCertManager(eff.Compact, eff.NoTLS)}
 	record := func(eng installflow.Engine) installflow.Engine {
 		ie, ok := eng.(*bootstrap.InstallEngine)
 		if !ok || ie.ResolveOptions == nil {
@@ -224,10 +225,13 @@ type setupTarget struct {
 	KubeContext string
 	Cluster     string
 	Compact, HA bool
+	// NoCertManager is a cluster installed with nothing to issue a certificate with.
+	NoCertManager bool
 }
 
 func setupTargetOf(o bootstrap.InstallOptions) setupTarget {
-	return setupTarget{KubeContext: o.KubeContext, Cluster: kindClusterName(o.Cluster), Compact: o.Compact, HA: o.HA}
+	return setupTarget{KubeContext: o.KubeContext, Cluster: kindClusterName(o.Cluster), Compact: o.Compact, HA: o.HA,
+		NoCertManager: !bootstrap.InstallInstallsCertManager(o.Compact, o.NoTLS)}
 }
 
 // args are the target's flags for dcctl bootstrap, one word each.
@@ -303,7 +307,7 @@ func setupInstanceScreens(t setupTarget) *installtui.BootstrapScreens {
 		Setup: installtui.BootstrapSetup{
 			Version: Version, Target: t.label(), TargetArgs: t.args(),
 			Instance: installtui.InstanceSeed{
-				FromFlag: map[string]bool{}, ClusterShape: t.shape(),
+				FromFlag: map[string]bool{}, ClusterShape: t.shape(), NoCertManager: t.NoCertManager,
 				ValidateName:  bootstrap.ValidateInstanceName,
 				ValidateAreas: validateInstanceAreas,
 			},

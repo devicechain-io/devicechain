@@ -27,6 +27,9 @@ type InstanceSeed struct {
 	Name, Host, Profile, ObjectStore string
 	Areas                            []string
 	NoTLS                            bool
+	// NoCertManager says the cluster has nothing to issue a certificate with: TLS
+	// is then off, whatever NoTLS says, and cannot be ticked.
+	NoCertManager bool
 	// FromFlag names each flag the command line supplied, by its flag name
 	// ("profile", "host", "enable-area", "no-tls", "object-store"; "name" for the
 	// positional instance name). Those values are labelled "from --flag", and the
@@ -95,6 +98,9 @@ func newTextField(value string) textinput.Model {
 }
 
 func newInstanceModel(seed InstanceSeed) *instanceModel {
+	// The run serves such a cluster over plain HTTP, so that is what the screen,
+	// the review and the command start from.
+	seed.NoTLS = seed.NoTLS || seed.NoCertManager
 	m := &instanceModel{seed: seed, noTLS: seed.NoTLS, errs: map[instanceField]string{}}
 	m.name = newTextField(seed.Name)
 	m.host = newTextField(seed.Host)
@@ -164,7 +170,9 @@ func (m *instanceModel) keys() []key.Binding {
 	case fieldProfile, fieldObjectStore:
 		out = append(out, bsKeyChoose)
 	case fieldTLS:
-		out = append(out, bsKeyToggle)
+		if !m.seed.NoCertManager {
+			out = append(out, bsKeyToggle)
+		}
 	}
 	return append(out, bsKeyEnter, bsKeyBack, bsKeyHelp)
 }
@@ -202,7 +210,7 @@ func (m *instanceModel) update(msg tea.Msg) tea.Cmd {
 	case "down", "right":
 		m.cycle(1)
 	case "space", " ":
-		if m.focus == fieldTLS {
+		if m.focus == fieldTLS && !m.seed.NoCertManager {
 			m.noTLS = !m.noTLS
 			return nil
 		}
@@ -336,7 +344,10 @@ func (m *instanceModel) screen(t bsTheme) bsScreen {
 	row(fieldProfile, "Profile", choiceText(t, bootstrapProfiles, m.profile), "profile")
 	row(fieldAreas, "Extra areas", text(fieldAreas, m.areas, "none"), "enable-area")
 	tls := t.check(!m.noTLS) + " serve HTTPS with a self-signed certificate"
-	if m.noTLS {
+	switch {
+	case m.seed.NoCertManager:
+		tls = t.check(false) + " not available: this cluster was installed without cert-manager"
+	case m.noTLS:
 		tls += " (off: --no-tls)"
 	}
 	row(fieldTLS, "TLS", tls, "no-tls")
