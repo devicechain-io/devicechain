@@ -17,6 +17,13 @@ export type AlarmOwnerCandidatesQueryVariables = Exact<{
 
 export type AlarmOwnerCandidatesQuery = { alarmOwnerCandidates: { hasMore: boolean, members: Array<{ reference: string, displayName: string | null, available: boolean }> } };
 
+export type AlarmOwnerMembersQueryVariables = Exact<{
+  references: Array<string> | string;
+}>;
+
+
+export type AlarmOwnerMembersQuery = { alarmOwnerMembers: Array<{ reference: string, displayName: string | null }> };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -56,3 +63,11 @@ export const AlarmOwnerCandidatesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AlarmOwnerCandidatesQuery, AlarmOwnerCandidatesQueryVariables>;
+export const AlarmOwnerMembersDocument = new TypedDocumentString(`
+    query AlarmOwnerMembers($references: [String!]!) {
+  alarmOwnerMembers(references: $references) {
+    reference
+    displayName
+  }
+}
+    `) as unknown as TypedDocumentString<AlarmOwnerMembersQuery, AlarmOwnerMembersQueryVariables>;

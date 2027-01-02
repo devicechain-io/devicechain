@@ -24,5 +24,13 @@
   "member": "选择成员…",
   "activeOnly": "负责人筛选仅适用于活动告警。",
   "pick": "请选择要查看其告警的成员。",
-  "filterFailed": "无法按负责人筛选。请重试或选择“全部”。"
+  "filterFailed": "无法按负责人筛选。请重试或选择“全部”。",
+  "history": "指派记录",
+  "historyFailed": "无法加载指派记录。",
+  "noChanges": "暂无负责人变更记录。",
+  "handoff": "负责人从{{from}}变更为{{to}}。",
+  "by": "操作人：{{actor}} · {{time}}",
+  "anonymous": "一名成员",
+  "someone": "某人",
+  "more": "加载更多"
 }

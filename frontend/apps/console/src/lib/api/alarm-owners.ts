@@ -7,7 +7,7 @@ import type { AlarmAssignmentsQuery, AlarmOwnerFilter, AlarmOwnerTarget } from '
 import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import type { listAlarms } from './alarms';
-import { ownerAccess } from './alarm-directory';
+import { ownerAccess, ownerNames } from './alarm-directory';
 
 const ASSIGNMENTS = graphql(`
   query AlarmAssignments($tokens: [String!]!) {
@@ -73,4 +73,28 @@ const FILTERED = graphql(`
 
 export async function listOwnedAlarms(options: Parameters<typeof listAlarms>[0], owner: AlarmOwnerFilter, raisedDuringSuppression?: boolean) {
   return (await gql('device-management', FILTERED, { ...options, owner, raisedDuringSuppression })).alarms;
+}
+
+const HISTORY = graphql(`
+  query AlarmOwnerHistory($token: String!, $after: String, $first: Int!) {
+    alarmAssignmentHistory(token: $token, after: $after, first: $first) {
+      results { cycleId revision changedAt actor previousOwner newOwner }
+      endCursor hasMore
+    }
+  }
+`);
+
+export async function ownerHistory(token: string, after: string | null, members: boolean) {
+  const session = tenantSessionSignal();
+  const { alarmAssignmentHistory: page } = await gql('device-management', HISTORY, { token, after, first: 50 });
+  const references = new Set<string>();
+  if (members && !session.aborted) {
+    for (const { actor, previousOwner, newOwner } of page.results) {
+      if (actor) references.add(actor);
+      if (previousOwner) references.add(previousOwner);
+      if (newOwner) references.add(newOwner);
+    }
+  }
+  const names = await ownerNames([...references]);
+  return { ...page, names };
 }
