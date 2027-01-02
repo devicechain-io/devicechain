@@ -319,13 +319,50 @@ func TestRoomFenceManualPrefix(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestRoomFenceActiveRule(t *testing.T) {
+func TestRoomFenceRetirementOpenAlarm(t *testing.T) {
 	api, ctx, f := ownedRoom(t)
+	alarms := attachAlarmFixture(t, api, "acme")
 	seedProfileWithRule(t, api, ctx, "p", "r", true)
-	_, err := publishZoneRule(api, ctx, fmt.Sprintf("geo.inFence(%q)", f.Token), "raiseAlarm")
+	def := fmt.Sprintf(`{"name":"test","type":"threshold","severity":"major","when":{"cel":%q},"actions":[{"type":"raiseAlarm","raiseAlarm":{"alarmKey":%q}}]}`,
+		fmt.Sprintf("geo.inFence(%q)", f.Token), f.Token)
+	_, err := api.UpdateDetectionRule(ctx, "r", &DetectionRuleUpdateRequest{Definition: dcgraphql.OptionalStringOf(def)})
 	require.NoError(t, err)
+	_, err = api.PublishDeviceProfile(ctx, "p", nil, nil, "publisher")
+	require.NoError(t, err)
+	// A published reference blocks retirement even after the switch goes
+	// off. Removing it from the draft alone is insufficient.
+	const rule = "p/r"
+	raiseEdge(t, api, ctx, f.Token, rule, "MAJOR", 1)
+	open := loadAlarm(t, api, ctx, f.Token)
+	require.Equal(t, string(AlarmStateActive), open.State)
 	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
 	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), ErrEntityInUse)
+	_, err = api.UpdateDetectionRule(ctx, "r", &DetectionRuleUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+	require.NoError(t, err)
+	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), ErrEntityInUse)
+	_, err = api.PublishDeviceProfile(ctx, "p", nil, nil, "publisher")
+	require.NoError(t, err)
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+
+	// The same row, before any delivery could have made it again.
+	kept := loadAlarm(t, api, ctx, f.Token)
+	require.Equal(t, open.ID, kept.ID)
+	require.Equal(t, open.State, kept.State)
+	require.JSONEq(t, string(open.Contributors), string(kept.Contributors))
+
+	// Re-delivery of the original rise after retirement leaves one active
+	// contributor. Neither admin operation contributes a falling edge.
+	raiseEdge(t, api, ctx, f.Token, rule, "MAJOR", 1)
+	require.Equal(t, string(AlarmStateActive), loadAlarm(t, api, ctx, f.Token).State)
+	require.Len(t, alarms.events, 1)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "true")
+	_, err = api.PublishBuilding(ctx, "hq", roomDraft(t, api, ctx, "renamed"), 0, "author")
+	require.NoError(t, err)
+	require.Equal(t, string(AlarmStateActive), loadAlarm(t, api, ctx, f.Token).State)
+	resolveEdge(t, api, ctx, f.Token, rule, 2)
+	raiseEdge(t, api, ctx, f.Token, rule, "MAJOR", 1)
+	require.Equal(t, string(AlarmStateCleared), loadAlarm(t, api, ctx, f.Token).State)
+	require.Len(t, alarms.events, 2)
 }
 
 func TestRoomFenceStaleFrame(t *testing.T) {
