@@ -63,27 +63,7 @@ type Engine struct {
 
 // Compile rejects an unsupported definition before creating any live state.
 func Compile(d Definition) (*Engine, error) {
-	if d.Semantics != SemanticsV1 || d.Lateness < 0 || d.ProfileVersionToken == "" {
-		return nil, errors.New("invalid threshold semantics, lateness or profile version")
-	}
-	for _, token := range []string{d.Tenant, d.Device, d.RuleToken} {
-		if err := platform.ValidateToken(token); err != nil {
-			return nil, err
-		}
-	}
-	r, err := rules.Decode([]byte(d.RuleJSON))
-	if err != nil {
-		return nil, err
-	}
-	if r.Type != rules.TypeThreshold || r.When.CEL != "" || r.When.Threshold == nil || r.When.ThresholdAttr != "" {
-		return nil, errors.New("expected a structured threshold with a literal bound")
-	}
-	if len(r.Actions) != 1 || r.Actions[0].RaiseAlarm == nil ||
-		r.Actions[0].Guard != "" || r.Actions[0].RaiseAlarm.AlarmKeyTemplate != "" {
-		return nil, errors.New("expected one unconditional raiseAlarm with a default or literal key")
-	}
-	r.ID = runtime.PublishedRuleID(d.Tenant, d.ProfileVersionToken, d.RuleToken)
-	compiled, err := rules.Compile(r, rules.DefaultLimits())
+	compiled, err := compileThreshold(d)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +77,42 @@ func Compile(d Definition) (*Engine, error) {
 		registry:   registry,
 		engine:     core.NewEngine(registry.Cores(), d.Lateness),
 	}, nil
+}
+
+// Eligibility and activation must agree on the exact subset the agent runs.
+func compileThreshold(d Definition) (*rules.CompiledRule, error) {
+	if d.Semantics != SemanticsV1 || d.Lateness < 0 || d.ProfileVersionToken == "" {
+		return nil, errors.New("invalid threshold semantics, lateness or profile version")
+	}
+	for _, token := range []string{d.Tenant, d.Device, d.RuleToken} {
+		if err := platform.ValidateToken(token); err != nil {
+			return nil, err
+		}
+	}
+	r, err := rules.Decode([]byte(d.RuleJSON))
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case r.Type != rules.TypeThreshold:
+		return nil, refusal("unsupported_kind")
+	case r.When.CEL != "":
+		return nil, refusal("raw_expression")
+	case r.When.ThresholdAttr != "":
+		return nil, refusal("attribute_bound")
+	case r.When.Threshold == nil:
+		return nil, refusal("missing_literal")
+	case len(r.Actions) != 1:
+		return nil, refusal("action_count")
+	case r.Actions[0].Type != rules.ActionRaiseAlarm || r.Actions[0].RaiseAlarm == nil:
+		return nil, refusal("unsupported_action")
+	case r.Actions[0].Guard != "":
+		return nil, refusal("guard")
+	case r.Actions[0].RaiseAlarm.AlarmKeyTemplate != "":
+		return nil, refusal("key_template")
+	}
+	r.ID = runtime.PublishedRuleID(d.Tenant, d.ProfileVersionToken, d.RuleToken)
+	return rules.Compile(r, rules.DefaultLimits())
 }
 
 // Process evaluates the whole message in entry order under one sequence.
