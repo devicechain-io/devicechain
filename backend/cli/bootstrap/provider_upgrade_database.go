@@ -58,6 +58,7 @@ type providerUpgradeSchema struct {
 // released, a migration added to either database joins it, here and in hack/provider-upgrade-rig.py.
 var providerSchemasFromV22 = [2]providerUpgradeSchema{{added: []string{
 	"20270622000101",
+	"20270622000102",
 }}, {}}
 
 func (r *providerRollout) upgradePreflightDB(ctx context.Context, run *providerRun, key string) (provider.DatabaseReport, error) {

@@ -81,3 +81,33 @@ func TestTheSamlSwitchIsItsOwnAndStartsOff(t *testing.T) {
 	require.False(t, base)
 	require.Error(t, db.Exec(`UPDATE iam_idp_connections SET enabled = true`).Error, "an earlier pod could take the connection for its own")
 }
+
+// A connection made before this migration accepts nobody until somebody says how people have to
+// authenticate, and an assertion is stored once and goes with its connection's trust.
+func TestTheSamlAssertionsMigrationKeepsWhatIsThere(t *testing.T) {
+	db := newFKMigratedDBBefore(t, NewSamlAssertionsMigration().ID)
+	require.NoError(t, db.Exec(`INSERT INTO iam_idp_connections (id, token, name, kind, protocol, issuer, client_id) VALUES (1, 'c', 'C', 'tenant', 'saml', 'e', '')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO iam_idp_connection_tenants (connection_id, tenant_id) VALUES (1, 'acme')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO iam_saml_connections (connection_id, tenant_id, tenant_incarnation, trust_revision) VALUES (1, 'acme', 1, 7)`).Error)
+	for range 2 {
+		require.NoError(t, NewSamlAssertionsMigration().Migrate(db))
+		var allowed string
+		var revision int
+		require.NoError(t, db.Raw(`SELECT allowed_authn_contexts, trust_revision FROM iam_saml_connections`).Row().Scan(&allowed, &revision))
+		require.Equal(t, "[]", allowed)
+		require.Equal(t, 7, revision)
+	}
+	insert := func(connection int, tenant string) error {
+		return db.Exec(`INSERT INTO iam_saml_assertions (connection_id, tenant_id, assertion_id, expires_at) VALUES (?, ?, 'a', CURRENT_TIMESTAMP)`, connection, tenant).Error
+	}
+	require.NoError(t, insert(1, "acme"))
+	require.Error(t, insert(1, "acme"), "the same assertion twice")
+	require.Error(t, insert(2, "acme"), "a connection that is not there")
+	require.NoError(t, db.Exec(`DELETE FROM iam_idp_connection_tenants`).Error)
+	var left int64
+	require.NoError(t, db.Raw(`SELECT COUNT(*) FROM iam_saml_assertions`).Scan(&left).Error)
+	require.Zero(t, left)
+	for _, stray := range []string{"saml_connection_answers", "saml_assertions"} {
+		require.False(t, db.Migrator().HasTable(stray), stray)
+	}
+}

@@ -43,6 +43,7 @@ LEDGERS = {"rig-provider-identity": "user_management_migrations", "rig-provider-
 # What the upgrade adds to each ledger, as providerSchemasFromV22 has it.
 ADDED = {"rig-provider-identity": [
     "20270622000101",
+    "20270622000102",
 ], "rig-provider-fleet": []}
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
