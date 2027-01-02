@@ -7,6 +7,8 @@ SELECT device_esim.* FROM "device-management"."devices" JOIN device_esim ON devi
 SELECT * FROM "device-management"."device_types" WHERE "device_types"."id" = $1$ AND "device_types"."tenant_id" = $2$ AND "device_types"."deleted_at" IS NULL
 SELECT * FROM "device-management"."devices" WHERE token IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
 SELECT device_esim.* FROM "device-management"."devices" JOIN device_esim ON device_esim.tenant_id = devices.tenant_id AND device_esim.device_id = devices.id WHERE devices.id IN ($1$) AND "devices"."tenant_id" = $2$ AND "devices"."deleted_at" IS NULL
+SELECT "tenant_id" FROM "device-management"."devices" WHERE id = $1$ AND "devices"."tenant_id" = $2$
+SELECT * FROM "diagnostic_quotas" WHERE tenant_id = $1$ AND "diagnostic_quotas"."tenant_id" = $2$ FOR UPDATE
 SELECT "building_id" FROM "device-management"."placements" WHERE device_id = $1$ AND "placements"."tenant_id" = $2$ LIMIT $3$
 SELECT "device-management".dc_entity_attr_lock('device', $1$)
 SELECT set_config('devicechain.attr_protocol', '1', true), set_config('devicechain.attr_device', CAST(CAST($1$ AS bigint) AS text), true)
@@ -35,6 +37,7 @@ DELETE FROM "device-management"."device_configuration_revisions" WHERE device_id
 DELETE FROM "device-management"."device_configuration_states" WHERE device_id = $1$ AND "device_configuration_states"."tenant_id" = $2$
 SELECT "id" FROM "fleet_operation_lines" WHERE (target_id = $1$ AND redacted_at IS NULL) AND "fleet_operation_lines"."tenant_id" = $2$ ORDER BY id LIMIT $3$ FOR UPDATE
 SELECT "id" FROM "device-management"."devices" WHERE (tenant_id = $1$ AND token = $2$) AND "devices"."id" = $3$ AND "devices"."tenant_id" = $4$ ORDER BY "devices"."id" LIMIT $5$ FOR UPDATE
+SELECT * FROM "device-management"."diagnostic_requests" WHERE device_id = $1$ AND "diagnostic_requests"."tenant_id" = $2$
 INSERT INTO "device-management"."audit_events" ("occurred_time","tenant_id","category","actor","table_name","operation","entity_pk","entity_label","rows_affected","client_id","session_id","on_behalf_of","proposal") VALUES ($1$,$2$,$3$,$4$,$5$,$6$,$7$,$8$,$9$,$10$,$11$,$12$,$13$) RETURNING "id"
 DELETE FROM "device-management"."devices" WHERE (id = $1$ AND tenant_id = $2$ AND token = $3$) AND "devices"."tenant_id" = $4$
 SELECT * FROM "device-management"."purged_tenants" WHERE completed_at IS NULL AND token IN ($1$) LIMIT $2$

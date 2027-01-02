@@ -30,7 +30,8 @@ func (replacementDeleteTrace) ParamsFilter(_ context.Context, sql string, _ ...a
 
 // Captured before the delete guard, at 50a92b9d9, then re-captured after deletes were
 // pinned to the resolved ID, tenant and token (the row lock and the final DELETE carry the
-// token and tenant predicates). Compare all statements, including the device locks, in order. Line endings differ across checkouts.
+// token and tenant predicates), then with the diagnostics clean-up: a delete takes the tenant quota row, if any,
+// and queues stored files even with the Previews off. Compare all statements, including the device locks, in order. Line endings differ across checkouts.
 //
 //go:embed testdata/replacement_delete_dormant.txt
 var dormantReplacementDelete string
