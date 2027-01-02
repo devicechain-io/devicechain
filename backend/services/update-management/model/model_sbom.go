@@ -87,4 +87,6 @@ type SBOMImportAttempt struct {
 	State         string `gorm:"not null;size:32"`
 	RejectionCode string `gorm:"not null;size:64"`
 	FinishedAt    *time.Time
+	LeaseID       string `gorm:"type:text"`
+	BodyDigest    string `gorm:"type:text"`
 }

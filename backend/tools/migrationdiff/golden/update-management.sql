@@ -409,7 +409,9 @@ CREATE TABLE "update-management".sbom_import_attempts (
  reserved_bytes bigint NOT NULL,
  state character varying(32) NOT NULL,
  rejection_code character varying(64) NOT NULL,
- finished_at timestamp with time zone
+ finished_at timestamp with time zone,
+ lease_id text,
+ body_digest text
 );
 CREATE TABLE "update-management".sbom_revisions (
  tenant_id character varying(128) NOT NULL,

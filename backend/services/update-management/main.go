@@ -253,7 +253,9 @@ func startSweeper() error {
 func startDeletionSweep() error {
 	ctx := context.Background()
 	DeletionSweep = core.NewPeriodicTask("update-management", "deletion-sweep", 5*time.Second,
-		Api.SweepDeviceDeletions, core.NewNoOpLifecycleCallbacks(), DeletionPassMetrics)
+		func(ctx context.Context) error {
+			return errors.Join(Api.SweepDeviceDeletions(ctx), Api.SweepFeedLeases(ctx))
+		}, core.NewNoOpLifecycleCallbacks(), DeletionPassMetrics)
 	if err := DeletionSweep.Initialize(ctx); err != nil {
 		return err
 	}
@@ -278,6 +280,7 @@ func registerDownloadHandler() {
 // registerUploadHandler mounts the artifact content endpoint on the microservice's OWN
 // mux (never http.DefaultServeMux, which no server here serves).
 func registerUploadHandler() {
+	upload.RegisterFeed(Microservice.Mux(), Api, Microservice.Readiness.Validator, Microservice.Readiness.AudiencePolicy)
 	upload.Register(Microservice.Mux(), Api, Microservice.Readiness.Validator, Microservice.Readiness.AudiencePolicy, Configuration.Updates.MaxConcurrentUploads)
 }
 

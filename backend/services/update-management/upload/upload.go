@@ -354,15 +354,33 @@ type streamReader struct {
 	rc       *http.ResponseController
 	idle     time.Duration
 	deadline time.Time
+	renew    func() error
+	nextBeat time.Time
+	stopped  error
 }
 
 func (s *streamReader) Read(p []byte) (int, error) {
+	if s.stopped != nil {
+		return 0, s.stopped
+	}
+	n, err := s.read(p)
+	s.stopped = err
+	return n, err
+}
+
+func (s *streamReader) read(p []byte) (int, error) {
 	if err := s.ctx.Err(); err != nil {
 		return 0, err
 	}
 	now := time.Now()
 	if now.After(s.deadline) {
 		return 0, errDeadline
+	}
+	if s.renew != nil && !now.Before(s.nextBeat) {
+		if err := s.renew(); err != nil {
+			return 0, err
+		}
+		s.nextBeat = now.Add(model.FeedRenewal)
 	}
 	// Re-arm the idle deadline, never past the whole-upload one. A recorder that cannot
 	// set a deadline is served without.
