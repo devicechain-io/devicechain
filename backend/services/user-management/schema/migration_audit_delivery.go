@@ -53,6 +53,11 @@ type auditStateSnapshot struct {
 	StoppedAt  *time.Time `gorm:"type:timestamptz"`
 	Generation int64      `gorm:"not null;default:0"`
 	BatchIDs   *string    `gorm:"type:bigint[]"`
+	Sequence   int64      `gorm:"not null;default:0"`
+	Attempt    int64      `gorm:"not null;default:0"`
+	LeaseUntil *time.Time
+	RetryAt    *time.Time
+	Failures   int `gorm:"not null;default:0"`
 	// The bound receiver, its settings revision and the revision last tested.
 	Destination    *string
 	Revision       int64 `gorm:"not null;default:0"`

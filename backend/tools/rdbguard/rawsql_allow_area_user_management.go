@@ -7,6 +7,8 @@ const (
 	umMigration     = "backend/services/user-management/schema/migration_"
 	umAuditCapture  = "backend/services/user-management/auditstream/capture.go"
 	umAuditReceiver = "backend/services/user-management/auditstream/destination.go"
+	umAuditQueue    = "backend/services/user-management/auditstream/queue.go"
+	umAuditWorker   = "backend/services/user-management/auditstream/worker.go"
 	providerFence   = "the provider holds the lease check and migration chain in one outer transaction, so the helper cannot own or retry it"
 )
 
@@ -30,6 +32,10 @@ var rawAllowUserManagement = rawAreaAllowList{
 		{umAuditCapture, "verify", 1, "names the journal only to look up its trigger in the catalog, beside the instance-wide state row. It reads no journal rows."},
 		{umAuditReceiver, "Manager.edit", 3, "the instance's one receiver setting and, to refuse a change while rows wait, whether the queue is empty. Both tables' tenant_id is always NULL."},
 		{umAuditReceiver, "Manager.probe", 2, "the instance's one receiver setting, whose tenant_id is always NULL."},
+		{umAuditQueue, "Batch.selectPending", 1, "ordered journal IDs only from the instance queue, whose tenant_id is always NULL."},
+		{umAuditQueue, "Worker.claim", 2, "reserve an attempt or defer selection on the locked instance singleton, whose tenant_id is always NULL."},
+		{umAuditQueue, "Worker.finish", 4, "conditional retry or acceptance on the singleton and exact pending IDs. Both tables constrain tenant_id to NULL."},
+		{umAuditWorker, "Worker.transmit", 1, "check the attempt against the instance singleton and backlog, both constrained to NULL tenant_id."},
 
 		// --- control-plane ---
 		{

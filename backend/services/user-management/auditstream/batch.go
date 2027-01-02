@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 // Batch identifies the saved journal selection. IncludeActors requires explicit
@@ -40,13 +41,21 @@ func (b Batch) Encode(ctx context.Context, db *rdb.RdbManager) ([]byte, error) {
 		return nil, errors.New("incomplete audit batch")
 	}
 
+	out, err := b.read(db.DB(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func (b Batch) read(db *gorm.DB) (envelope, error) {
 	columns := []string{"id", "occurred_time", "tenant_id", "category", "operation", "table_name", "rows_affected"}
 	if b.IncludeActors {
 		columns = append(columns, "actor")
 	}
-	rows, err := rdb.FindByIds[rdb.AuditEvent](db.DB(ctx).Select(columns), b.IDs)
+	rows, err := rdb.FindByIds[rdb.AuditEvent](db.Select(columns), b.IDs)
 	if err != nil {
-		return nil, err
+		return envelope{}, err
 	}
 	byID := make(map[uint]*rdb.AuditEvent, len(rows))
 	for _, row := range rows {
@@ -57,12 +66,12 @@ func (b Batch) Encode(ctx context.Context, db *rdb.RdbManager) ([]byte, error) {
 	for _, id := range b.IDs {
 		row := byID[id]
 		if row == nil {
-			return nil, errors.New("missing or duplicate audit event")
+			return envelope{}, errors.New("missing or duplicate audit event")
 		}
 		out.Events = append(out.Events, exportEvent(row, b.IncludeActors))
 		delete(byID, id)
 	}
-	return json.Marshal(out)
+	return out, nil
 }
 
 func newEnvelope(incarnation string) envelope {

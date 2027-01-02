@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-microservice/webhooksig"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -42,11 +43,10 @@ func streamManager(t *testing.T) (context.Context, Manager, Destination) {
 
 func setupReceiver(t *testing.T, db *gorm.DB) (context.Context, Manager, Destination) {
 	t.Helper()
-	require.NoError(t, db.Exec(`CREATE TABLE audit_stream_state (singleton boolean PRIMARY KEY,
-		destination text, revision bigint DEFAULT 0, tested_revision bigint, generation bigint DEFAULT 0,
-		batch_ids bigint[], started_at timestamp, stopped_at timestamp)`).Error)
+	for _, table := range schema.AuditDeliveryTablesV1() {
+		require.NoError(t, db.Migrator().CreateTable(table))
+	}
 	require.NoError(t, db.Exec("INSERT INTO audit_stream_state (singleton) VALUES (true)").Error)
-	require.NoError(t, db.Exec("CREATE TABLE audit_stream_pending (event_id bigint PRIMARY KEY)").Error)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
 	kp, err := secrets.NewInstanceKeyProvider(make([]byte, 32))
@@ -114,7 +114,7 @@ func TestNoRetargetWithBacklog(t *testing.T) {
 	for _, query := range []string{
 		"UPDATE audit_stream_state SET started_at = CURRENT_TIMESTAMP",
 		"UPDATE audit_stream_state SET stopped_at = CURRENT_TIMESTAMP, batch_ids = '{1}'",
-		"INSERT INTO audit_stream_pending VALUES (1)",
+		"INSERT INTO audit_stream_pending (event_id, admitted_at) VALUES (1, CURRENT_TIMESTAMP)",
 		"UPDATE audit_stream_state SET batch_ids = NULL",
 	} {
 		require.NoError(t, m.DB.Exec(query).Error)
