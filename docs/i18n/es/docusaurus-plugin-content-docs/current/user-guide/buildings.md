@@ -112,6 +112,8 @@ Elige **Dibujar una sala** y haz clic en sus esquinas, una tras otra. Para termi
 la primera esquina o elige **Cerrar sala**, y ponle un nombre. Las esquinas se ajustan a las paredes de
 las salas vecinas. También puedes usar las flechas e Intro, o escribir las esquinas en metros.
 
+También puedes tomar las salas [de un archivo IFC](#ifc) del edificio.
+
 Las salas pueden compartir una pared, pero no superponerse, y las paredes de una sala no pueden cruzarse.
 Una sala que hay que corregir queda marcada, y el plano no se puede guardar ni publicar hasta corregirla.
 
@@ -144,6 +146,56 @@ Si la instancia permite varias plantas, **Imagen y escala** tiene los botones **
   **Necesita un lugar**.
 
 Al guardar y publicar se incluye siempre el edificio completo, con todas sus plantas.
+
+## Salas de un archivo IFC {#ifc}
+
+Si tienes el edificio como archivo IFC, por ejemplo del estudio de arquitectura, puedes tomar sus salas de ahí
+sin tener que calcarlas. La consola lee el archivo en tu navegador. El archivo nunca se sube.
+
+Necesitas un archivo IFC2x3 o IFC4 con la extensión `.ifc`, de hasta 25 MB, en el que las salas figuren como
+espacios (`IfcSpace`) de una planta. Cada sala necesita una sola forma vertical con paredes rectas. Las
+puertas, las paredes, los muebles y los dispositivos del archivo no se leen. La lectura se detiene a los 30
+segundos; si ocurre, exporta una parte más pequeña del edificio.
+
+### Llevar salas al borrador {#ifc-import}
+
+1. Abre **Imagen y escala** con la planta baja elegida. En **Salas de un archivo del edificio**, elige
+   **Elegir un archivo IFC**. Si acabas de elegir otra imagen de la planta, fija antes su escala.
+2. Elige qué planta del archivo es la planta baja.
+3. Si la instancia permite [varias plantas](#floors), marca en **Llevar también otras plantas** cuáles más
+   quieres. Cada una se convierte en una planta nueva o va a la planta que indica la página.
+4. Si el plano ya tiene una imagen o salas, fija dos **puntos de referencia**: lugares que encuentras tanto en
+   el archivo como en el plano, lejos uno del otro, como dos esquinas exteriores. Haz clic en ellos en los dos
+   dibujos o escríbelos en metros. Deciden dónde quedan las salas. En un plano vacío no hacen falta.
+5. Comprueba qué entra y qué queda fuera. Cada sala que queda fuera lleva su motivo, como un hueco, una pared
+   curva u otra sala en el mismo lugar. No se repara ni se adivina nada.
+6. Elige el botón que añade las salas al borrador. Revísalas en **Salas** y después elige **Guardar**. Hasta
+   que guardes no se almacena nada, y solo al [publicar](#publish) cambia el plano en vigor.
+
+Las plantas entran todas juntas o no entra ninguna. Si alguna aún no está lista, la página dice cuál. Todas las
+plantas siguen necesitando una [imagen](#picture) para poder publicar.
+
+### Cuando hay un archivo más reciente {#ifc-again}
+
+Elige el archivo nuevo de la misma manera, con los puntos de referencia en los mismos lugares que la última vez. La
+consola reconoce las salas por su ID en el archivo, no por su nombre, y muestra las diferencias:
+
+- **Las salas nuevas** entran cuando las añades.
+- **Las salas que difieren del archivo** conservan tu nombre y tu contorno si no marcas los del archivo. El
+  vínculo con un [área](#areas) siempre se conserva.
+- **Las salas que ya no están en el archivo** se quedan si no marcas que se quiten.
+- **Las salas que dibujaste tú** y las del archivo de otro edificio no se tocan.
+
+Una sala que ahora está en otra planta se queda donde está. Para moverla, quítala en **Salas** e importa el
+archivo de nuevo. Pierde su vínculo con un área, y hay que volver a colocar sus dispositivos.
+
+### Sobre el lector {#ifc-reader}
+
+La consola lee los archivos IFC con [web-ifc](https://github.com/ThatOpen/engine_web-ifc) 0.0.79, que tiene la
+Mozilla Public License 2.0. DeviceChain lo ha modificado: algunas de sus funciones de geometría se sustituyen por
+funciones propias, con la misma licencia, y se ha quitado una que nada usaba. El resto de web-ifc no cambia.
+Tu consola ofrece el aviso completo en `/building-import/web-ifc-notice.txt`, con la lista de cambios, dónde
+obtener su código fuente y las licencias de las bibliotecas que contiene.
 
 ## Guardar, publicar y volver atrás {#publish}
 
@@ -384,6 +436,7 @@ Solo una persona que ha iniciado sesión puede cambiar un edificio. Las cuentas 
 | Dispositivos de un edificio, con los que necesitan un lugar | 2000 |
 | Equipos de un edificio | 200, y 100 tuberías con 1000 tramos rectos en total |
 | Altura de una planta | de 0,1 a 10 000 metros |
+| Archivo IFC | 25 MB, 200 plantas, 10 000 salas |
 | Archivo de imagen | PNG o JPEG, 20 MB, 20 millones de píxeles, lado más largo de 16 384 píxeles |
 | Imágenes guardadas de todos los edificios de un inquilino | 256 MiB |
 | Tamaño del dibujo, sin sus imágenes | 1 MiB |
@@ -406,6 +459,9 @@ defecto:
 | `buildingsPreview.v2Writes` | Permite además guardar y publicar planos con varias plantas. Necesita `buildingsPreview.enabled`. |
 | `buildingsPreview.v3Writes` | Permite además guardar y publicar planos con equipos. Necesita `buildingsPreview.v2Writes`. |
 | `buildingsPreview.roomFences` | Permite además [usar salas en reglas de alarma](#room-alarms). Necesita `buildingsPreview.v3Writes`, también para planos sin equipos, y `zones3dPreview.enabled`; sin ellos, la actualización se rechaza. |
+
+Importar [salas de un archivo IFC](#ifc) no tiene un ajuste propio: está disponible cuando los planos de edificios están
+activados, y se pueden llevar otras plantas cuando `buildingsPreview.v2Writes` está activado.
 
 Antes de empezar:
 
