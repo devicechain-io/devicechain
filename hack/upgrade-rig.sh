@@ -5242,6 +5242,35 @@ bc_old_copy() {
   }
 }
 
+# bc_snapshot_scale_off: a baseline whose buildings need the snapshot bulk-change Preview leaves that Preview on.
+# An opted-in pod posts nothing while any pod of another release runs, by design, and this phase keeps one
+# running throughout. So the upgraded pods go back to the default path, which is what it measures. Buildings stay on.
+bc_snapshot_scale_off() {
+  local ns deploy json left end name=DC_FLEET_SNAPSHOT_SCALE_PREVIEW
+  ns="$(instance_namespace)"
+  deploy="$(kubectl --context "$kube_context" -n "$ns" get deployments \
+    -l "devicechain.io/functional-area=device-management,!$oldpod_label" -o jsonpath='{.items[0].metadata.name}')" || deploy=""
+  [[ -n "$deploy" ]] || fail "this instance runs no device-management Deployment"
+  json="$(kubectl --context "$kube_context" -n "$ns" get deployment "$deploy" -o json)" || fail "could not read deployment $deploy"
+  jq -e --arg n "$name" 'any(.spec.template.spec.containers[].env[]?; .name == $n)' <<<"$json" >/dev/null || return 0
+  kubectl --context "$kube_context" -n "$ns" set env "deployment/$deploy" "$name-" >/dev/null ||
+    fail "could not turn the snapshot bulk-change Preview off on $deploy"
+  kubectl --context "$kube_context" -n "$ns" rollout status "deployment/$deploy" --timeout=300s >/dev/null ||
+    fail "$deploy did not become ready without the snapshot bulk-change Preview"
+  # rollout status does not wait for the replaced pods to finish, and a port-forward could still pick one.
+  end=$((SECONDS + 180))
+  while :; do
+    left="$(kubectl --context "$kube_context" -n "$ns" get pods \
+      -l "devicechain.io/functional-area=device-management" -o json |
+      jq --arg n "$name" '[.items[] | select(any(.spec.containers[].env[]?; .name == $n))] | length')" ||
+      fail "could not list the device-management pods"
+    [[ "$left" != 0 ]] || break
+    ((SECONDS < end)) || fail "$left device-management pod(s) still run with the snapshot bulk-change Preview"
+    sleep 2
+  done
+  note "snapshot bulk-change Preview turned off for this phase: it posts nothing beside a $baseline_tag pod ✓"
+}
+
 # bc_wait <token> <tenth-posted|half-posted|dispatched|closed> <timeout> waits, through the upgraded pod and in one
 # apiprobe process (one sign-in for the whole wait), until the change reaches that point. A change that
 # PAUSES fails at once: nothing in this drill should trip a threshold or a dependency.
@@ -5404,6 +5433,7 @@ cmd_bulkchange() {
   email="$(jq -r '.identity.email' "$receipt")"
   pw="$(jq -r '.identity.password' "$receipt")"
   [[ "$api_scheme" == https ]] && tls=(--tls)
+  bc_snapshot_scale_off
   # Read through the ingress BEFORE the baseline copy exists: the copy keeps the live pods' labels, and a
   # baseline pod could answer the readiness query.
   out="$("$target_dcctl" bulk-change readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$bc_tenant" \
@@ -8728,6 +8758,44 @@ devicechain_other_broker_probe_total{result="refused"} 9'
   rm -rf "${d:?}"
 }
 
+# selftest_bc_snapshot_off runs the real switch-off against a recorded cluster: on, already off, and a cluster
+# whose Deployment never loses the switch.
+selftest_bc_snapshot_off() (
+  local out rc=0 state
+  state="$(mktemp -d)"
+  trap 'rm -rf "${state:?}"' EXIT
+  kube_context=self baseline_tag=v2.2.0
+  instance_namespace() { echo ns; }
+  sleep() { SECONDS=$((SECONDS + 200)); }
+  kubectl() {
+    local env='[{"name":"DC_BUILDINGS_PREVIEW","value":"true"}]'
+    [[ ! -e "$state/on" ]] || env='[{"name":"DC_FLEET_SNAPSHOT_SCALE_PREVIEW","value":"true"}]'
+    case "$*" in
+    *"get deployments"*) echo device-management ;;
+    *"get deployment device-management"*) printf '{"spec":{"template":{"spec":{"containers":[{"env":%s}]}}}}' "$env" ;;
+    *"set env deployment/device-management DC_FLEET_SNAPSHOT_SCALE_PREVIEW-"*)
+      echo set >>"$state/calls"
+      [[ -e "$state/stuck" ]] || rm -f "$state/on"
+      ;;
+    *"rollout status"*) ;;
+    *"get pods"*) printf '{"items":[{"spec":{"containers":[{"env":%s}]}}]}' "$env" ;;
+    *) return 9 ;;
+    esac
+  }
+  out="$(bc_snapshot_scale_off)" || fail "SELF-TEST FAILED: an instance without the snapshot Preview was refused"
+  [[ -z "$out" && ! -e "$state/calls" ]] || fail "SELF-TEST FAILED: the snapshot Preview was switched off where it was not on"
+  : >"$state/on"
+  out="$(bc_snapshot_scale_off)" || fail "SELF-TEST FAILED: the snapshot Preview could not be switched off"
+  [[ "$out" == *"turned off for this phase"* && ! -e "$state/on" ]] || fail "SELF-TEST FAILED: the snapshot Preview stayed on for the bulkchange phase"
+  : >"$state/on"
+  : >"$state/stuck"
+  out="$(bc_snapshot_scale_off 2>&1)" || rc=$?
+  [[ "$rc" != 0 && "$out" == *"still run with the snapshot"* ]] || fail "SELF-TEST FAILED: a pod still opted in was accepted (rc=$rc: $out)"
+  declare -f cmd_bulkchange | awk '/bc_snapshot_scale_off/ { off = NR } /bc_old_copy/ && !old { old = NR } END { exit !(off && off < old) }' ||
+    fail "SELF-TEST FAILED: the bulkchange phase does not switch the snapshot Preview off before its $baseline_tag pod starts"
+  note "the bulkchange phase runs without the snapshot Preview, and refuses a pod that keeps it ✓"
+)
+
 # selftest_bulkchange covers the pure halves of the bulkchange phase: the fail-never-skip gate, the
 # expectation (including the build constant it reads from the tree), the baseline's protocol and capture
 # detection, the device selections and the delete choice. Each is handed the input it must refuse as well
@@ -11065,6 +11133,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_baseline_writable
   selftest_v19
   selftest_bulkchange
+  selftest_bc_snapshot_off
   selftest_claims
   selftest_unscoped
   selftest_automation
