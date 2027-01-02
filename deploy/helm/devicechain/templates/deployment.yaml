@@ -413,6 +413,12 @@ spec:
             - name: DC_GATEWAY_DESIRED_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "event-management") (($root.Values.fleetHistoryPreview | default dict).enabled) }}
+            - name: DC_FLEET_HISTORY_PREVIEW
+              value: "true"
+            - name: DC_FLEET_HISTORY_TENANTS
+              value: {{ join "," ($root.Values.fleetHistoryPreview.tenants | default list) | quote }}
+            {{- end }}
             {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.liveAveragesPreview | default dict).enabled) }}
             - name: DC_LIVE_AVERAGES_PREVIEW
               value: "true"
@@ -680,6 +686,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if has (get $e "name") (list "DC_FLEET_HISTORY_PREVIEW" "DC_FLEET_HISTORY_TENANTS") }}
+            {{- fail "Use fleetHistoryPreview to configure fleet history. Remove it from extraEnv." }}
             {{- end }}
             {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
             {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}

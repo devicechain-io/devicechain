@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -47,9 +46,15 @@ func newReader(url string) *Reader {
 // The fleet read resolves static edges or the active published selector in
 // one snapshot. Paging entityGroupsByToken.members would read the draft and
 // could splice together memberships that never existed at the same time.
-const rosterQuery = `query GroupRoster($target: FleetMeasurementMembersTargetInput!, $cap: Int!) {
-	fleetMeasurementMembers(target: $target, cap: $cap) { token id }
+const rosterQuery = `query GroupRoster($groupToken: String!, $cap: Int!) {
+	fleetMeasurementRoster(groupToken: $groupToken, cap: $cap) { groupId version epoch members { token id } }
 }`
+
+type roster struct {
+	GroupID, Epoch string
+	Version        *int32
+	Members        map[string]uint64
+}
 
 // Raw SQL bypasses model scoping. Require the same tenant-wide viewer on
 // both sides of the roster / event store boundary.
@@ -62,7 +67,7 @@ func historyTenant(ctx context.Context) (string, error) {
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || core.IsSystemContext(ctx) || claims.Tenant != tenant || !auth.IsAlarmOwnerSession(claims) {
+	if !ok || core.IsSystemContext(ctx) || claims.Tenant != tenant || !auth.IsHumanSession(claims) {
 		return "", auth.ErrForbidden
 	}
 	return tenant, nil
@@ -70,7 +75,7 @@ func historyTenant(ctx context.Context) (string, error) {
 
 // Members returns the complete current device token -> registry ID mapping.
 // The same identities apply throughout the requested history range.
-func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, error) {
+func (r *Reader) Members(ctx context.Context, group string) (*roster, error) {
 	if _, err := historyTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -82,13 +87,17 @@ func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, 
 		return nil, ErrUnverified
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	var data struct {
-		Members []struct{ Token, ID string } `json:"fleetMeasurementMembers"`
+	var envelope struct {
+		FleetMeasurementRoster struct {
+			GroupID, Epoch string
+			Version        *int32
+			Members        []struct{ Token, ID string }
+		}
 	}
-	vars := map[string]any{"target": map[string]string{"groupToken": group}, "cap": MaxMembers}
-	err := callerread.Post(ctx, r.client, "device-management", r.url, bearer, rosterQuery, vars, &data)
+	vars := map[string]any{"groupToken": group, "cap": MaxMembers}
+	err := callerread.Post(ctx, r.client, "device-management", r.url, bearer, rosterQuery, vars, &envelope)
 	if err != nil {
 		// Discard transport details and any text echoed by the peer.
 		var refusal *callerread.ResponseError
@@ -102,7 +111,9 @@ func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, 
 		}
 		return nil, ErrUnverified
 	}
-	if data.Members == nil {
+	data := envelope.FleetMeasurementRoster
+	if _, err := deviceidentity.ParseID(data.GroupID); err != nil || data.Epoch == "" ||
+		data.Version == nil || *data.Version < 0 || data.Members == nil {
 		return nil, ErrUnverified
 	}
 	if len(data.Members) > MaxMembers {
@@ -119,5 +130,5 @@ func (r *Reader) Members(ctx context.Context, group string) (map[string]uint64, 
 		members[member.Token] = id
 		seen[id] = true
 	}
-	return members, nil
+	return &roster{data.GroupID, data.Epoch, data.Version, members}, nil
 }

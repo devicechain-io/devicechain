@@ -43,7 +43,7 @@ func registry(t *testing.T) (*dm.Api, *Reader) {
 	t.Helper()
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&dm.Device{}, &dm.EntityGroup{}, &dm.EntityGroupVersion{},
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &dm.Device{}, &dm.EntityGroup{}, &dm.EntityGroupVersion{},
 		&dm.EntityRelationship{}, &dm.EntityRelationshipType{}, &dm.EntityAttribute{}))
 	api := dm.NewApi(&rdb.RdbManager{Database: db})
 	schema := gqlcore.MustParseSchema(dmgql.SchemaContent, &dmgql.SchemaResolver{})
@@ -94,7 +94,7 @@ func TestStaticGroup(t *testing.T) {
 	}
 	got, err := reader.Members(ctx, "room")
 	require.NoError(t, err)
-	require.Equal(t, map[string]uint64{"meter": 1}, got)
+	require.Equal(t, map[string]uint64{"meter": 1}, got.Members)
 }
 
 func TestPublishedDynamicGroup(t *testing.T) {
@@ -119,7 +119,7 @@ func TestPublishedDynamicGroup(t *testing.T) {
 
 	got, err := reader.Members(viewer(t), "room")
 	require.NoError(t, err)
-	require.Equal(t, map[string]uint64{"published": 1}, got)
+	require.Equal(t, map[string]uint64{"published": 1}, got.Members)
 
 	require.NoError(t, db.Model(&group).Update("active_version", nil).Error)
 	got, err = reader.Members(viewer(t), "room")
@@ -140,8 +140,8 @@ func TestRosterLimit(t *testing.T) {
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct {
 					Variables struct {
-						Cap    int
-						Target map[string]string
+						Cap        int
+						GroupToken string
 					}
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -149,11 +149,11 @@ func TestRosterLimit(t *testing.T) {
 					return
 				}
 				vars := body.Variables
-				if vars.Cap != 1000 || len(vars.Target) != 1 || vars.Target["groupToken"] != "room" {
+				if vars.Cap != 1000 || vars.GroupToken != "room" {
 					t.Error("expected only the group and a cap of 1000")
 				}
 				// Even a peer that ignores the requested cap must fail closed.
-				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"fleetMeasurementMembers": rows}})
+				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"fleetMeasurementRoster": map[string]any{"groupId": "1", "epoch": "first", "version": 0, "members": rows}}})
 			}))
 			defer peer.Close()
 			got, err := newReader(peer.URL).Members(viewer(t), "room")
@@ -163,7 +163,7 @@ func TestRosterLimit(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, want, got)
+			require.Equal(t, want, got.Members)
 		})
 	}
 }
@@ -175,9 +175,9 @@ func TestMembershipChangesBetweenPages(t *testing.T) {
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch calls.Add(1) {
 		case 1:
-			fmt.Fprint(w, `{"data":{"fleetMeasurementMembers":[{"token":"a","id":"1"},{"token":"b","id":"2"}]}}`)
+			fmt.Fprint(w, `{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[{"token":"a","id":"1"},{"token":"b","id":"2"}]}}}`)
 		case 2:
-			fmt.Fprint(w, `{"data":{"fleetMeasurementMembers":[{"token":"b","id":"3"},{"token":"c","id":"4"}]}}`)
+			fmt.Fprint(w, `{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[{"token":"b","id":"3"},{"token":"c","id":"4"}]}}}`)
 		default:
 			t.Error("unexpected page")
 		}
@@ -187,7 +187,7 @@ func TestMembershipChangesBetweenPages(t *testing.T) {
 	for i, want := range []map[string]uint64{{"a": 1, "b": 2}, {"b": 3, "c": 4}} {
 		got, err := reader.Members(viewer(t), "room")
 		require.NoError(t, err)
-		require.Equal(t, want, got)
+		require.Equal(t, want, got.Members)
 		require.Equal(t, int32(i+1), calls.Load())
 	}
 }
@@ -225,13 +225,13 @@ func TestRosterRefusesUnverifiedResponse(t *testing.T) {
 	}{
 		{`{"errors":[{"extensions":{"code":"FLEET_LIMIT_1000"}}]}`, ErrTooLarge},
 		{`{"errors":[{"message":"Bearer pretend","extensions":{"code":"FORBIDDEN"}}]}`, auth.ErrForbidden},
-		{`{"data":{"fleetMeasurementMembers":[]},"errors":[{"message":"Bearer pretend"}]}`, ErrUnverified},
+		{`{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[]}},"errors":[{"message":"Bearer pretend"}]}`, ErrUnverified},
 		{`{"data":{}}`, ErrUnverified},
-		{`{"data":{"fleetMeasurementMembers":null}}`, ErrUnverified},
-		{`{"data":{"fleetMeasurementMembers":[null]}}`, ErrUnverified},
-		{`{"data":{"fleetMeasurementMembers":[{"token":"a","id":"0"}]}}`, ErrUnverified},
-		{`{"data":{"fleetMeasurementMembers":[{"token":"a","id":"1"},{"token":"a","id":"2"}]}}`, ErrUnverified},
-		{`{"data":{"fleetMeasurementMembers":[{"token":"a","id":"1"},{"token":"b","id":"1"}]}}`, ErrUnverified},
+		{`{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":null}}}`, ErrUnverified},
+		{`{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[null]}}}`, ErrUnverified},
+		{`{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[{"token":"a","id":"0"}]}}}`, ErrUnverified},
+		{`{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[{"token":"a","id":"1"},{"token":"a","id":"2"}]}}}`, ErrUnverified},
+		{`{"data":{"fleetMeasurementRoster":{"groupId":"1","epoch":"first","version":0,"members":[{"token":"a","id":"1"},{"token":"b","id":"1"}]}}}`, ErrUnverified},
 	} {
 		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, tc.body)
