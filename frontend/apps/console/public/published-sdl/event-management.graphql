@@ -1484,3 +1484,77 @@ type ParquetGap {
     """Preview: may change in a minor release. Readings missing from the source."""
     missing: Float!
 }
+
+extend type Mutation {
+    """Preview: may change in a minor release. Save or rotate a write-only credential for the reviewed destination. Requires event:export."""
+    saveParquetDestination(
+        """Preview: may change in a minor release. Reviewed export precondition."""
+        expected: String!
+        """Preview: may change in a minor release. Operator-approved origin and bucket."""
+        target: ParquetTargetInput!
+        """Preview: may change in a minor release. Supply through a variable."""
+        credential: ParquetCredentialInput!
+    ): ParquetExport!
+    """Preview: may change in a minor release. Check conditional writes and visibility using the saved credential. Requires event:export."""
+    testParquetDestination(
+        """Preview: may change in a minor release. Reviewed export precondition."""
+        expected: String!
+    ): ParquetTest!
+    """Preview: may change in a minor release. Change delivery for the whole tenant. Requires event:export."""
+    setParquetExport(
+        """Preview: may change in a minor release. Reviewed export precondition."""
+        expected: String!
+        """Preview: may change in a minor release. Requested transition."""
+        action: ParquetAction!
+        """Preview: may change in a minor release. Only on ENABLE. Defaults to HOURLY."""
+        schedule: ParquetSchedule
+    ): ParquetExport!
+}
+
+"""Preview: may change in a minor release. Object storage destination."""
+input ParquetTargetInput {
+    """Preview: may change in a minor release. Allowed HTTPS origin."""
+    endpoint: String!
+    """Preview: may change in a minor release. Signing region."""
+    region: String!
+    """Preview: may change in a minor release. Storage bucket."""
+    bucket: String!
+}
+
+"""Preview: may change in a minor release. Write-only storage credentials."""
+input ParquetCredentialInput {
+    """Preview: may change in a minor release. Access key identifier."""
+    accessKeyId: String!
+    """Preview: may change in a minor release. Secret access key."""
+    secretAccessKey: String!
+}
+
+"""Preview: may change in a minor release. Probe outcome and current enrollment."""
+type ParquetTest {
+    """Preview: may change in a minor release. OK, OVERWRITE, MISMATCH, MISSING or FAILED."""
+    result: String!
+    """Preview: may change in a minor release. Export after the test."""
+    export: ParquetExport!
+}
+
+"""Preview: may change in a minor release. Delivery change."""
+enum ParquetAction {
+    """Preview: may change in a minor release. Start coverage with the tested destination."""
+    ENABLE
+    """Preview: may change in a minor release. Suspend delivery while capturing readings."""
+    PAUSE
+    """Preview: may change in a minor release. Resume paused delivery, or retry a held run at once in ACTIVE, PAUSED or DRAINING."""
+    RESUME
+    """Preview: may change in a minor release. End coverage and drain pending readings. A held run blocks draining until RESUME or ABANDON."""
+    STOP
+    """Preview: may change in a minor release. Stop capture and discard pending work after restore or when a run is on HOLD in ACTIVE, PAUSED or DRAINING. Published files and receipts remain."""
+    ABANDON
+}
+
+"""Preview: may change in a minor release. UTC publication cadence."""
+enum ParquetSchedule {
+    """Preview: may change in a minor release. Every hour."""
+    HOURLY
+    """Preview: may change in a minor release. Every day."""
+    DAILY
+}
