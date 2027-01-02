@@ -3,9 +3,10 @@
 
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/alarm-owners';
-import type { AlarmAssignmentsQuery, AlarmOwnerTarget } from '@/gql/alarm-owners/graphql';
+import type { AlarmAssignmentsQuery, AlarmOwnerFilter, AlarmOwnerTarget } from '@/gql/alarm-owners/graphql';
 import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 import { tenantSessionSignal } from '@/auth/tenantSession';
+import type { listAlarms } from './alarms';
 import { ownerAccess } from './alarm-directory';
 
 const ASSIGNMENTS = graphql(`
@@ -25,8 +26,8 @@ const SET_OWNER = graphql(`
 export type Assignment = NonNullable<AlarmAssignmentsQuery['alarmsByToken'][number]['assignment']>;
 export type { AlarmOwnerTarget };
 
-// Both alarm views use this batch as the probe. Even after a positive answer, the next
-// request can hit an older pod. Keep all Preview fields out of list and export documents.
+// Both views probe separately. An older pod can still refuse a later filtered
+// read. Only an explicit choice sends the owner condition.
 export async function readOwners(tokens: string[], needAccess: boolean) {
   if (!tokens.length) return null;
   let rows;
@@ -52,4 +53,24 @@ export async function changeOwner(token: string, { cycleId, revision }: Assignme
     token, cycleId, expectedRevision: revision, target,
   }, { ownsSession: () => !session.aborted });
   return result.setAlarmOwner?.token === token;
+}
+
+export type { AlarmOwnerFilter };
+
+// A literal owner field forces validation even on a previous pod. Both maintenance
+// choices and the ordinary list use this document once an owner has been chosen.
+const FILTERED = graphql(`
+  query AlarmsByOwner($pageNumber: Int!, $pageSize: Int!, $owner: AlarmOwnerFilter!, $state: String, $severity: String, $acknowledged: Boolean, $raisedDuringSuppression: Boolean) {
+    alarms(criteria: { pageNumber: $pageNumber, pageSize: $pageSize, owner: $owner, state: $state, severity: $severity, acknowledged: $acknowledged, raisedDuringSuppression: $raisedDuringSuppression }) {
+      results {
+        id token originatorType originatorId originatorToken alarmKey metricKey state acknowledged severity
+        raisedTime clearedTime acknowledgedTime acknowledgedBy lastValue
+      }
+      pagination { pageStart pageEnd totalRecords }
+    }
+  }
+`);
+
+export async function listOwnedAlarms(options: Parameters<typeof listAlarms>[0], owner: AlarmOwnerFilter, raisedDuringSuppression?: boolean) {
+  return (await gql('device-management', FILTERED, { ...options, owner, raisedDuringSuppression })).alarms;
 }

@@ -2,18 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { DeviceAlarmsPanel } from '@/routes/devices/DeviceAlarmsPanel';
+import { downloadCsv } from '@/lib/csv';
 import AlarmsPage from './AlarmsPage';
 
 const h = vi.hoisted(() => ({ gql: vi.fn(), toast: vi.fn(), authorities: ['*'] as string[] }));
 vi.mock('@devicechain/client', async original => ({ ...await original<typeof import('@devicechain/client')>(), gql: h.gql }));
+vi.mock('@/lib/csv', async original => ({ ...await original<typeof import('@/lib/csv')>(), downloadCsv: vi.fn() }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { authorities: h.authorities, scopeAnchors: [] } }) }));
-vi.mock('@/lib/hooks/use-alarm-stream', () => ({ useAlarmStream: () => ({ status: 'live' }) }));
+let reconnect: () => void;
+vi.mock('@/lib/hooks/use-alarm-stream', () => ({ useAlarmStream: (_event: unknown, reload: () => void) => {
+  reconnect = reload;
+  return { status: 'live' };
+} }));
 
 const vacant = {
   cycleId: 'cycle-a', revision: '9007199254740993', state: 'NOBODY', availability: 'UNKNOWN',
@@ -25,26 +31,33 @@ const alarm = {
   metricKey: 'temp', state: 'ACTIVE', severity: 'MAJOR', acknowledged: false, raisedTime: '2026-01-01T00:00:00Z',
 };
 let assignment: Record<string, unknown> | null;
-let mode: 'normal' | 'old' | 'stale' | 'lost' | 'partial' | 'denied' | 'directory' | 'unreachable';
+let mode: 'normal' | 'noMembers' | 'old' | 'stale' | 'lost' | 'partial' | 'denied' | 'directory' | 'unreachable';
 let state: string;
+let total: number;
 const writes = () => h.gql.mock.calls.filter(([, doc]) => String(doc).includes('mutation SetAlarmOwner'));
 const reads = () => h.gql.mock.calls.filter(([, doc]) => /query Alarms\b/.test(String(doc)));
 const button = (name: string) => screen.queryByRole('button', { name });
 const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
-const show = (device = false) => render(<MemoryRouter>
+const show = (device = false, search = '') => render(<MemoryRouter initialEntries={[`/alarms${search}`]}>
   {device ? <DeviceAlarmsPanel deviceToken="pump" /> : <AlarmsPage />}
 </MemoryRouter>);
 
 beforeEach(() => {
   h.authorities = ['*'];
   state = 'ACTIVE';
+  total = 1;
   assignment = vacant;
   mode = 'normal';
   h.toast.mockClear();
+  vi.mocked(downloadCsv).mockClear();
+  filtered.mockReset().mockResolvedValue(page());
   h.gql.mockReset().mockImplementation(async (_service, doc, vars) => {
     switch (/(?:query|mutation)\s+(\w+)/.exec(String(doc))?.[1]) {
+      case 'AlarmMaintenanceWindows': return { alarmSuppressionWindows: page() };
+      case 'AlarmMaintenanceHistory': return page();
+      case 'AlarmsByOwner': return filtered(vars);
       case 'Alarms':
-        return { alarms: { results: [{ ...alarm, state }], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } } };
+        return { alarms: { results: [{ ...alarm, state }], pagination: { pageStart: 1, pageEnd: 1, totalRecords: total } } };
       case 'AlarmAssignments': {
         if (mode === 'unreachable' && writes().length) throw new TypeError('offline');
         if (mode === 'old') {
@@ -55,7 +68,7 @@ beforeEach(() => {
       }
       case 'AlarmOwnerAccess':
         if (mode === 'directory') throw new TypeError('offline');
-        return { alarmOwnerSession: { canWrite: mode !== 'denied', canReadMembers: true } };
+        return { alarmOwnerSession: { canWrite: mode !== 'denied', canReadMembers: mode !== 'noMembers' } };
       case 'AlarmOwnerCandidates':
         return { alarmOwnerCandidates: vars.pageNumber === 1 ? { members: [], hasMore: true } :
           { members: [{ reference: 't:2', displayName: 'Bea', available: true }], hasMore: false } };
@@ -93,6 +106,8 @@ it.each(['old', 'off'] as const)('isolates the probe when the server is %s', asy
     expect(vars.criteria).not.toHaveProperty('owner');
   }
   expect(screen.queryByText(/Owner/)).toBeNull();
+  expect(button('Owner · All')).toBeNull();
+  expect(h.gql.mock.calls.some(([, d]) => /query AlarmsByOwner/.test(String(d)))).toBe(false);
   expect(button('Take')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
 });
@@ -221,4 +236,141 @@ it('writes the membership reference directly on an unowned alarm', async () => {
   expect(await screen.findByText('Ana')).toBeTruthy();
   expect(button('Take')).toBeNull();
   expect(h.toast).not.toHaveBeenCalled();
+});
+
+const filtered = vi.fn();
+const page = (results = [alarm], totalRecords = results.length) => ({
+  alarms: { results, pagination: { pageStart: 1, pageEnd: results.length, totalRecords } },
+});
+const filter = async (name: string) => {
+  await click('Owner · All');
+  await click(name);
+};
+
+it('resets the page and clears bulk selection even when the same token still matches', async () => {
+  total = 2;
+  show();
+  await screen.findByText('Nobody');
+  await click('Next');
+  await waitFor(() => expect(reads()[1]?.[2].criteria.pageNumber).toBe(2));
+  await screen.findByText('Nobody');
+  fireEvent.click(screen.getByRole('checkbox', { name: /Select alarm overheat/ }));
+  await screen.findByText('Acknowledge 1 selected');
+  await filter('Mine');
+  await screen.findByText('overheat');
+  expect(filtered.mock.calls.map(([v]) => [v.pageNumber, v.owner])).toEqual([[1, { mine: true }]]);
+  expect(button('Acknowledge 1 selected')).toBeNull();
+  expect(screen.getByRole('checkbox', { name: /Select alarm overheat/ }).getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(screen.getByRole('checkbox', { name: /Select alarm overheat/ }));
+  await screen.findByText('Acknowledge 1 selected');
+  await click('Owner · Mine');
+  await click('All');
+  await waitFor(() => expect(reads()).toHaveLength(3));
+  await screen.findByText('overheat');
+  expect(button('Acknowledge 1 selected')).toBeNull();
+  expect(reads()[2][2].criteria).not.toHaveProperty('owner');
+});
+
+it.each(['ordinary', 'maintenance'] as const)('keeps the owner through both CSV pages on the %s path', async path => {
+  const maintenance = path === 'maintenance';
+  show(false, '?severity=MAJOR&ack=false' + (maintenance ? '&maintenance=false' : ''));
+  await filter('Nobody');
+  await screen.findByText('overheat');
+  filtered.mockImplementation(async ({ pageNumber, pageSize }) =>
+    page(Array(pageNumber === 1 ? pageSize : 1).fill(alarm), pageSize + 1));
+  await click('Export CSV');
+  await waitFor(() => expect(downloadCsv).toHaveBeenCalledOnce());
+  expect(filtered.mock.calls.map(([v]) => [v.pageNumber, v.owner, v.raisedDuringSuppression, v.severity, v.acknowledged]))
+    .toEqual([1, 1, 2].map(n => [n, { nobody: true }, maintenance ? false : undefined, 'MAJOR', false]));
+  expect(vi.mocked(downloadCsv).mock.calls[0][1]).not.toMatch(/Owner|Membership|t:1/);
+});
+
+it.each(['old pod', 'directory offline'])('keeps a refused filter closed with Retry on %s', async failure => {
+  const message = failure === 'old pod' ? 'Field "owner" is not defined by type "AlarmSearchCriteria".' : 'alarm owner directory unavailable';
+  filtered.mockRejectedValueOnce(new GraphQLRequestError(message, 200, [{ message }]));
+  const maintenance = failure === 'old pod';
+  show(false, maintenance ? '?maintenance=true' : '');
+  await filter('Mine');
+  await screen.findByText(/Couldn’t filter by owner/);
+  expect(screen.queryByText('overheat')).toBeNull();
+  expect(reads()).toHaveLength(maintenance ? 0 : 1);
+  expect(h.gql.mock.calls.filter(([, d]) => String(d).includes('query AlarmMaintenanceHistory('))).toHaveLength(maintenance ? 1 : 0);
+  await click('Retry');
+  await screen.findByText('overheat');
+  expect(filtered.mock.calls.map(([v]) => v.owner)).toEqual([{ mine: true }, { mine: true }]);
+});
+
+it('lets a reader filter by member through the paged picker without writing', async () => {
+  h.authorities = ['alarm:read', 'member:read'];
+  show();
+  await filter('Choose a member…');
+  fireEvent.click(await within(screen.getByRole('dialog')).findByRole('button', { name: 'Next' }));
+  await click('Bea');
+  await waitFor(() => expect(filtered).toHaveBeenCalledWith(expect.objectContaining({ owner: { member: 't:2' } })));
+  expect(await screen.findByRole('button', { name: 'Owner · Bea' })).toBeTruthy();
+  expect(writes()).toHaveLength(0);
+});
+
+it('keeps the filter available to clear when nobody matches', async () => {
+  filtered.mockResolvedValue(page([]));
+  show();
+  await filter('Mine');
+  await click('Owner · Mine');
+  await click('All');
+  await screen.findByText('overheat');
+  expect(reads()).toHaveLength(2);
+});
+
+it('does not offer the picker after live member access is denied', async () => {
+  mode = 'noMembers';
+  show();
+  await click('Owner · All');
+  expect(button('Choose a member…')).toBeNull();
+});
+
+it('retries the selected filter after a later refresh fails, with no stale rows', async () => {
+  show();
+  await filter('Mine');
+  await screen.findByText('overheat');
+  filtered.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => reconnect());
+  await screen.findByText(/Couldn’t filter by owner/);
+  expect(screen.queryByText('overheat')).toBeNull();
+  await click('Retry');
+  await screen.findByText('overheat');
+  expect(filtered.mock.calls.map(([v]) => v.owner)).toEqual(Array(3).fill({ mine: true }));
+});
+
+it('stops a maintenance export at a refusal on page two without downloading', async () => {
+  show(false, '?maintenance=true');
+  await filter('Mine');
+  await screen.findByText('overheat');
+  filtered.mockImplementationOnce(async ({ pageSize }) => page(Array(pageSize).fill(alarm), pageSize + 1))
+    .mockRejectedValueOnce(new Error('offline'));
+  await click('Export CSV');
+  await screen.findByText(/Export failed/);
+  expect(filtered.mock.calls.map(([v]) => v.raisedDuringSuppression)).toEqual([true, true, true]);
+  expect(downloadCsv).not.toHaveBeenCalled();
+  expect(reads()).toHaveLength(0);
+});
+
+it('keeps the filter and the column in place while the next rows are probed', async () => {
+  filtered.mockResolvedValue(page([{ ...alarm, token: 'b' }]));
+  show();
+  await filter('Mine');
+  await waitFor(() => expect(filtered).toHaveBeenCalled());
+  await screen.findByText('overheat');
+  const answer = h.gql.getMockImplementation()!;
+  let finish = () => {};
+  h.gql.mockImplementation((area, doc, vars) => String(doc).includes('query AlarmAssignments')
+    ? new Promise(resolve => { finish = () => resolve(answer(area, doc, vars)); }) : answer(area, doc, vars));
+  await click('Owner · Mine');
+  await click('All');
+  await waitFor(() => expect(reads()).toHaveLength(2));
+  await screen.findByText('overheat');
+  expect(button('Owner · All')).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: /Owner/ })).toBeTruthy();
+  expect(screen.queryByText('Nobody')).toBeNull();
+  await act(async () => finish());
+  await screen.findByText('Nobody');
 });

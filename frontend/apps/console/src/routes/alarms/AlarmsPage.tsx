@@ -30,7 +30,8 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useMetricUnits } from '@/lib/hooks/use-metric-units';
-import { useAlarmOwners, OwnerCell } from '@/routes/alarms/AlarmOwners';
+import { listOwnedAlarms } from '@/lib/api/alarm-owners';
+import { useAlarmOwners, OwnerCell, OwnerFilter, type OwnerChoice } from '@/routes/alarms/AlarmOwners';
 import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
 import { OriginatorLink, alarmDisplayName, formatAlarmValue, originatorLabel } from './alarmDisplay';
 import { useToast } from '@/components/ui/toast';
@@ -111,7 +112,7 @@ export default function AlarmsPage() {
   const historyOptions = [{ value: 'true', label: t('alarmMaintenance:historyYes') }, { value: 'false', label: t('alarmMaintenance:historyNo') }];
 
   const [pageNumber, setPageNumber] = useState(1);
-  // The filters live in the address, so the home page can link here narrowed to a severity and
+  // The public filters live in the address, so the home page can link here narrowed to a severity and
   // Back, Forward and a shared link all land on the same list. A value that is not one of the
   // choices reads as no filter.
   const [params, setParams] = useSearchParams();
@@ -132,11 +133,16 @@ export default function AlarmsPage() {
       },
       { replace: true },
     );
-  const clearFilters = () => setParams((prev) => {
-    const next = new URLSearchParams(prev);
-    for (const key of [STATE_PARAM, SEVERITY_PARAM, ACK_PARAM, HISTORY_PARAM]) next.delete(key);
-    return next;
-  }, { replace: true });
+  // Keep directory names and membership references out of shared URLs.
+  const [owner, setOwner] = useState<OwnerChoice>();
+  function clearFilters() {
+    changeOwnerFilter();
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      for (const key of [STATE_PARAM, SEVERITY_PARAM, ACK_PARAM, HISTORY_PARAM]) next.delete(key);
+      return next;
+    }, { replace: true });
+  }
   const capability = useQuery(() => listWindows({ pageNumber: 1, pageSize: 1 }));
   const history = fromAddress(HISTORY_PARAM, ['true', 'false']);
   const [version, bumpVersion] = useReload();
@@ -164,32 +170,38 @@ export default function AlarmsPage() {
 
   const acknowledged = ack === '' ? undefined : ack === 'true';
 
+  function changeOwnerFilter(next?: OwnerChoice) {
+    setPageNumber(1);
+    setOwner(next);
+  }
+
+  // One path for the list, live refreshes and every page of an export.
+  function fetchPage(pageNumber: number, pageSize: number) {
+    const options = {
+      pageNumber, pageSize, state: state || undefined, severity: severity || undefined, acknowledged,
+    };
+    if (owner) return listOwnedAlarms(options, owner.filter, history ? history === 'true' : undefined);
+    return history ? listHistoryAlarms(options, history === 'true') : listAlarms(options);
+  }
+
   // Reset to the first page whenever a filter changes so the view never lands on an
   // out-of-range page.
   useEffect(() => setPageNumber(1), [state, severity, ack, history]);
-  useEffect(() => setSelected(new Set()), [state, severity, ack, history, pageNumber]);
+  useEffect(() => setSelected(new Set()), [state, severity, ack, history, owner, pageNumber]);
 
   const list = useQuery(
     async () => {
       reading.current = true;
-      const options = {
-        pageNumber,
-        pageSize,
-        state: state || undefined,
-        severity: severity || undefined,
-        acknowledged,
-      };
-      if (history) {
-        const filtered = await listHistoryAlarms(options, history === 'true');
-        if (filtered) return filtered;
+      const page = await fetchPage(pageNumber, pageSize);
+      if (!page && !owner && history) {
         setFilter(HISTORY_PARAM)('');
         capability.refetch();
         return null;
       }
-      return listAlarms(options);
+      return page;
     },
-    [pageNumber, state, severity, ack, history, version],
-    [state, severity, ack, history],
+    [pageNumber, state, severity, ack, history, owner, version],
+    [state, severity, ack, history, owner],
   );
 
   const { data, loading, error, refetch } = list;
@@ -316,7 +328,15 @@ export default function AlarmsPage() {
   const results: Alarm[] = data?.results ?? [];
   const { suppressions, historyMarks } = useSuppressions(results.map(a => a.token), data);
   const owners = useAlarmOwners(results, list, reload);
-  const supported = !!owners.page;
+  // An owner filter can return zero rows. Keep the control available to clear
+  // it even when there are no active tokens left to probe, or a later pod refuses.
+  // A probe under way keeps the column and the control from blinking on every page.
+  const [probed, setProbed] = useState<typeof owners.session>();
+  useEffect(() => {
+    if (owners.page) setProbed(owners.session);
+  }, [owners.page, owners.session]);
+  const supported = !!owners.page || (probed === owners.session &&
+    (!!owner || owners.loading || !results.some(row => row.state === 'ACTIVE')));
   const namesOf = useAlarmNames(results.map((a) => a.token), data);
   const unitOf = useMetricUnits(results.map((a) => (a.originatorType.toLowerCase() === 'device' ? a.originatorToken : null)));
   const selectable = results.filter(canAcknowledge);
@@ -345,7 +365,7 @@ export default function AlarmsPage() {
   // prior data while re-fetching, so gate the full-screen states on data absence, not
   // the loading flag — otherwise every live event or poll would blink the list to a
   // spinner.
-  const showTable = data != null;
+  const showTable = data != null && !(owner && error);
 
   return (
     <PageShell
@@ -364,7 +384,7 @@ export default function AlarmsPage() {
         </div>
       }
       filters={
-          <ListFilters values={[state, severity, ack, history]}>
+          <ListFilters values={[state, severity, ack, history, !!owner]}>
             <Combobox
               filter
               placeholder={t('allStates')}
@@ -395,23 +415,17 @@ export default function AlarmsPage() {
               value={history} onChange={setFilter(HISTORY_PARAM)}
               options={historyOptions}
             />}
+            {supported && <OwnerFilter choice={owner} change={changeOwnerFilter} members={owners.assignable} />}
           </ListFilters>
       }
       action={
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
-            scopeKey={`${state}|${severity}|${ack}|${history}`}
+            scopeKey={JSON.stringify([state, severity, ack, history, owner?.filter])}
+            disabled={!!owner && !list.current}
             fetchPage={async (pageNumber, pageSize) => {
-              const options = {
-                pageNumber,
-                pageSize,
-                state: state || undefined,
-                severity: severity || undefined,
-                acknowledged,
-              };
-              if (!history) return listAlarms(options);
-              const page = await listHistoryAlarms(options, history === 'true');
+              const page = await fetchPage(pageNumber, pageSize);
               if (!page) throw new Error(t('alarmMaintenance:historyUnavailable'));
               return page;
             }}
@@ -421,9 +435,9 @@ export default function AlarmsPage() {
       {!showTable && loading ? (
         <LoadingState description={t('loading')} />
       ) : !showTable && error ? (
-        <ErrorState description={error} onRetry={refetch} />
+        <ErrorState description={owner ? t('alarmOwners:filterFailed') : error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} onClearFilters={state || severity || ack || history ? clearFilters : undefined} />
+        <EmptyState description={t('empty')} onClearFilters={state || severity || ack || history || owner ? clearFilters : undefined} />
       ) : (
         <>
           {canWrite && chosen.length > 0 && (

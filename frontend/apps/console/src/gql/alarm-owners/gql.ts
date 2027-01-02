@@ -17,10 +17,12 @@ import * as types from './graphql';
 type Documents = {
     "\n  query AlarmAssignments($tokens: [String!]!) {\n    alarmsByToken(tokens: $tokens) {\n      token\n      assignment { cycleId revision owner ownerName mine state availability }\n    }\n  }\n": typeof types.AlarmAssignmentsDocument,
     "\n  mutation SetAlarmOwner($token: String!, $cycleId: String!, $expectedRevision: String!, $target: AlarmOwnerTarget!) {\n    setAlarmOwner(token: $token, cycleId: $cycleId, expectedRevision: $expectedRevision, target: $target) { token }\n  }\n": typeof types.SetAlarmOwnerDocument,
+    "\n  query AlarmsByOwner($pageNumber: Int!, $pageSize: Int!, $owner: AlarmOwnerFilter!, $state: String, $severity: String, $acknowledged: Boolean, $raisedDuringSuppression: Boolean) {\n    alarms(criteria: { pageNumber: $pageNumber, pageSize: $pageSize, owner: $owner, state: $state, severity: $severity, acknowledged: $acknowledged, raisedDuringSuppression: $raisedDuringSuppression }) {\n      results {\n        id token originatorType originatorId originatorToken alarmKey metricKey state acknowledged severity\n        raisedTime clearedTime acknowledgedTime acknowledgedBy lastValue\n      }\n      pagination { pageStart pageEnd totalRecords }\n    }\n  }\n": typeof types.AlarmsByOwnerDocument,
 };
 const documents: Documents = {
     "\n  query AlarmAssignments($tokens: [String!]!) {\n    alarmsByToken(tokens: $tokens) {\n      token\n      assignment { cycleId revision owner ownerName mine state availability }\n    }\n  }\n": types.AlarmAssignmentsDocument,
     "\n  mutation SetAlarmOwner($token: String!, $cycleId: String!, $expectedRevision: String!, $target: AlarmOwnerTarget!) {\n    setAlarmOwner(token: $token, cycleId: $cycleId, expectedRevision: $expectedRevision, target: $target) { token }\n  }\n": types.SetAlarmOwnerDocument,
+    "\n  query AlarmsByOwner($pageNumber: Int!, $pageSize: Int!, $owner: AlarmOwnerFilter!, $state: String, $severity: String, $acknowledged: Boolean, $raisedDuringSuppression: Boolean) {\n    alarms(criteria: { pageNumber: $pageNumber, pageSize: $pageSize, owner: $owner, state: $state, severity: $severity, acknowledged: $acknowledged, raisedDuringSuppression: $raisedDuringSuppression }) {\n      results {\n        id token originatorType originatorId originatorToken alarmKey metricKey state acknowledged severity\n        raisedTime clearedTime acknowledgedTime acknowledgedBy lastValue\n      }\n      pagination { pageStart pageEnd totalRecords }\n    }\n  }\n": types.AlarmsByOwnerDocument,
 };
 
 /**
@@ -31,6 +33,10 @@ export function graphql(source: "\n  query AlarmAssignments($tokens: [String!]!)
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation SetAlarmOwner($token: String!, $cycleId: String!, $expectedRevision: String!, $target: AlarmOwnerTarget!) {\n    setAlarmOwner(token: $token, cycleId: $cycleId, expectedRevision: $expectedRevision, target: $target) { token }\n  }\n"): typeof import('./graphql').SetAlarmOwnerDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query AlarmsByOwner($pageNumber: Int!, $pageSize: Int!, $owner: AlarmOwnerFilter!, $state: String, $severity: String, $acknowledged: Boolean, $raisedDuringSuppression: Boolean) {\n    alarms(criteria: { pageNumber: $pageNumber, pageSize: $pageSize, owner: $owner, state: $state, severity: $severity, acknowledged: $acknowledged, raisedDuringSuppression: $raisedDuringSuppression }) {\n      results {\n        id token originatorType originatorId originatorToken alarmKey metricKey state acknowledged severity\n        raisedTime clearedTime acknowledgedTime acknowledgedBy lastValue\n      }\n      pagination { pageStart pageEnd totalRecords }\n    }\n  }\n"): typeof import('./graphql').AlarmsByOwnerDocument;
 
 
 export function graphql(source: string) {
