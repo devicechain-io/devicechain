@@ -26,6 +26,31 @@ import (
 	"gorm.io/datatypes"
 )
 
+func TestWriterCensusStartup(t *testing.T) {
+	host, port := startEmbeddedNats(t)
+	db := putest.NewSQLiteDB(t, evictionTables()...)
+	for _, tc := range []struct {
+		name, buildings, bulk string
+	}{
+		{"defaults", "", ""},
+		{"buildings alone", "true", "false"},
+		{"bulk alone", "false", "true"},
+		{"both", "true", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(model.EnvBuildingsPreview, tc.buildings)
+			t.Setenv(model.EnvSnapshotScalePreview, tc.bulk)
+			nmgr := startNatsManager(t, host, port, fmt.Sprintf("writers%d", time.Now().UnixNano()))
+			api, _, err := buildApis(nmgr, &rdb.RdbManager{Database: db}, dmtest.DeviceSecretKey(), dmtest.EnrollmentKeys(), dmconfig.NewDeviceManagementConfiguration())
+			require.NoError(t, err)
+			require.Equal(t, tc.buildings == "true" || tc.bulk == "true", api.WriterCensusEnabled())
+			require.Equal(t, tc.bulk == "true", api.SnapshotScalePreview(), "bulk changes require their own switch")
+			require.False(t, api.SnapshotCapabilities().StartActivated)
+			require.False(t, api.FleetScalePacing())
+		})
+	}
+}
+
 func TestBuildingsPreviewInvalidStopsStartup(t *testing.T) {
 	host, port := startEmbeddedNats(t)
 	db := putest.NewSQLiteDB(t, evictionTables()...)
@@ -120,7 +145,7 @@ func TestBuildingPicturesSharedStore(t *testing.T) {
 	require.NoError(t, err)
 
 	checked := false
-	api.EnableSnapshotScalePreview("self", func(context.Context) ([]model.SnapshotScalePod, error) {
+	api.EnableBuildingCensus("self", func(context.Context) ([]model.SnapshotScalePod, error) {
 		checked = true
 		return nil, nil
 	})

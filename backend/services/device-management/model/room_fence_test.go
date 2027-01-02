@@ -27,8 +27,12 @@ func roomAuthor(t *testing.T, api *Api, tenant string) context.Context {
 	enableBuildingV3(t)
 	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "true")
 	api.Zones3D = true
-	c, _ := censusRoute(t, api)
-	c.inventory = func(context.Context) ([]SnapshotScalePod, error) { return []SnapshotScalePod{scalePod("self")}, nil }
+	pod := scalePod("self")
+	pod.OptedIn, pod.Buildings = false, true
+	api.EnableBuildingCensus("self", func(context.Context) ([]SnapshotScalePod, error) { return []SnapshotScalePod{pod}, nil })
+	c, clock := newScaleCensus()
+	api.buildingCensus.now = c.now
+	settle(t, api.buildingCensus, clock, []SnapshotScalePod{pod})
 	ctx := core.WithTenant(ruleActionClaims(auth.LocationRead, auth.CommandWrite), tenant)
 	claims, _ := auth.ClaimsFromContext(ctx)
 	claims.Tenant, claims.Username, claims.SessionID = tenant, "operator", "session"
@@ -112,10 +116,10 @@ func TestRoomRetireWithoutV3(t *testing.T) {
 	c.Authorities = []string{string(auth.DeviceWrite)}
 	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), auth.ErrForbidden)
 	c.Authorities = rights
-	pods := api.snapshotScale.inventory
-	api.snapshotScale.inventory = func(context.Context) ([]SnapshotScalePod, error) { return nil, errors.New("no inventory") }
+	pods := api.buildingCensus.inventory
+	api.buildingCensus.inventory = func(context.Context) ([]SnapshotScalePod, error) { return nil, errors.New("no inventory") }
 	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), auth.ErrForbidden)
-	api.snapshotScale.inventory = pods
+	api.buildingCensus.inventory = pods
 	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
 }
 
@@ -131,7 +135,7 @@ func TestRoomRules(t *testing.T) {
 	require.False(t, api.RoomRules(ctx), "3D zones")
 	api.Zones3D = true
 	require.True(t, api.RoomRules(ctx))
-	api.snapshotScale.inventory = func(context.Context) ([]SnapshotScalePod, error) { return nil, errors.New("no inventory") }
+	api.buildingCensus.inventory = func(context.Context) ([]SnapshotScalePod, error) { return nil, errors.New("no inventory") }
 	require.False(t, api.RoomRules(ctx), "write census")
 }
 

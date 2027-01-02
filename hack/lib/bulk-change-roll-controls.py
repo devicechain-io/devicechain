@@ -21,8 +21,8 @@ POST_FENCE = PLANNER["POST_FENCE"]
 # migrated PG16/17 fixtures below.
 UNIT = {
     "N03-mixed-census": ("TestSnapshotScaleCensusRefusesAnyOtherWriter/previous_release", "fleet_snapshot_scale_preview.go",
-                        "if !p.OptedIn || p.Image != own.Image || p.ImageID != own.ImageID {",
-                        "if !p.OptedIn {"),
+                        "if !optedIn || p.Image != own.Image || p.ImageID != own.ImageID {",
+                        "if !optedIn {"),
     "N04-lease-expiry": ("TestSnapshotLeaseExpiryClosesBeforeARenewal", "fleet_snapshot_lease.go",
                         "if !cur.open || now.Before(cur.until) {", "if cur != nil {"),
     "N05-lease-generation": ("TestSnapshotLeaseReopeningBeforeTheDeadlineIsANewGeneration",

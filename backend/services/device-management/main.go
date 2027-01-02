@@ -672,9 +672,6 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err = model.BuildingsPreviewEnabled(os.Getenv); err != nil {
-		return nil, nil, err
-	}
 	if _, err = model.BuildingV2WritesEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}

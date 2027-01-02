@@ -34,7 +34,7 @@ func TestRoomFenceRetirementRollbackPostgres(t *testing.T) {
 			require.NoError(t, err)
 
 			retire := func(api *Api) error {
-				api.snapshotScale = f.api.snapshotScale
+				api.buildingCensus = f.api.buildingCensus
 				return api.retireRoomFence(ctx, officeRoom, fence.Token)
 			}
 			rollback := func(api *Api) error {

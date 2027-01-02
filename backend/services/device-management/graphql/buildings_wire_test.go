@@ -66,7 +66,7 @@ func TestBuildingEquipmentAccess(t *testing.T) {
 	const version = `{buildingVersion(token:"hq",version:2)}`
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		stamp := func() string {
 			b, err := api.BuildingByToken(ctx, "hq")
@@ -147,7 +147,7 @@ func TestBuildingDeviceLockConflict(t *testing.T) {
 	}))
 	t.Cleanup(func() { require.NoError(t, q.Remove("test:building-lock")) })
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		const publish = `mutation($ts:String!){publishBuilding(token:"hq",expectedUpdatedAt:$ts,expectedEpoch:"0"){version}}`
 		vars := map[string]any{"ts": *gql.FormatTime(b.UpdatedAt), "doc": equipped}
@@ -174,7 +174,7 @@ func TestBuildingPlacedElsewhere(t *testing.T) {
 	_, err = api.PublishBuilding(ctx, "annex", *gql.FormatTime(b.UpdatedAt), 0, "editor")
 	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		require.Empty(t, execServed(t, ctx, buildingPin, nil))
 		e := onlyError(t, execServed(t, ctx, strings.Replace(buildingPin, `"hq"`, `"annex"`, 1), nil))
@@ -279,7 +279,7 @@ func TestBuildingTenantAlias(t *testing.T) {
 
 // confirmBuildingPods lets the pod census confirm these pods. Call it inside synctest.
 func confirmBuildingPods(t *testing.T, ctx context.Context, api *model.Api, pods *[]model.SnapshotScalePod) {
-	api.EnableSnapshotScalePreview("self", func(context.Context) ([]model.SnapshotScalePod, error) { return *pods, nil })
+	api.EnableBuildingCensus("self", func(context.Context) ([]model.SnapshotScalePod, error) { return *pods, nil })
 	for range 8 {
 		require.NoError(t, api.RunSnapshotScaleCensus(ctx))
 		time.Sleep(model.SnapshotScaleCensusPeriod)
@@ -290,7 +290,7 @@ func TestBuildingPinReply(t *testing.T) {
 	ctx, api := buildingWire(t)
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		for _, c := range []*auth.Claims{
 			{TokenType: auth.TokenTypeAccess, Authorities: []string{"device:write"}},
@@ -354,7 +354,7 @@ func TestBuildingPreview(t *testing.T) {
 	require.NotEmpty(t, s.Exec(ctx, buildingPin, "", nil).Errors)
 	require.Empty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		require.Empty(t, s.Exec(ctx, buildingPin, "", nil).Errors)
 		unpin := `mutation {unplaceDevice(request:{building:"hq",version:1,expectedEpoch:"1",deviceToken:"meter"})}`
@@ -381,7 +381,7 @@ func TestBuildingSingleFloorRefusal(t *testing.T) {
 	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		doc := strings.Replace(buildingDoc, `"order":0`, `"order":2`, 1)
 		resp := s.Exec(ctx, `mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token}}`, "", map[string]any{"doc": doc})
@@ -400,7 +400,7 @@ func TestBuildingLimitRefusal(t *testing.T) {
 	two := strings.Replace(buildingDoc, `"schemaVersion":1`, `"schemaVersion":2`, 1)
 	two = strings.Replace(two, `"floors":[`, `"floors":[{"key":"up","name":"Up","short":"1","order":1,"z":3,"height":3,"backdrop":{"pictureToken":"none","widthPx":1,"heightPx":1,"origin":[0,0],"metresPerPixel":1,"turnDegrees":0},"rooms":[]},`, 1)
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		for reason, doc := range map[string]string{
 			"a building holds at most 2000":        strings.Replace(buildingDoc, room, room+strings.Repeat(","+room, 2000), 1),
@@ -428,7 +428,7 @@ func TestBuildingRoomRefusal(t *testing.T) {
 	}
 	good := room("a", "[0,0],[4,0],[4,4],[0,4]")
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		for name, c := range map[string]struct{ rooms, key, reason string }{
 			"two corners":        {room("b", "[0,0],[4,0]"), "b", "CORNERS"},
@@ -519,7 +519,7 @@ func TestBuildingLargePlanRoundTrip(t *testing.T) {
 	require.NoError(t, json.Unmarshal(res.Data, &reply))
 	at := reply.BuildingDraft.UpdatedAt
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		for name, read := range map[string]string{"draft": reply.BuildingDraft.Document, "version": reply.BuildingVersion} {
 			res := s.Exec(ctx, `mutation($at:String!,$doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$at,document:$doc){updatedAt}}`, "", map[string]any{"at": at, "doc": read})
@@ -586,7 +586,7 @@ func TestDeleteBuildingPreviewOff(t *testing.T) {
 	args := map[string]any{"at": *gql.FormatTime(b.UpdatedAt)}
 	require.NotEmpty(t, s.Exec(ctx, remove, "", args).Errors)
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		require.NotEmpty(t, s.Exec(withAuthorities(ctx, auth.DeviceRead), remove, "", args).Errors)
 		require.NotEmpty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
