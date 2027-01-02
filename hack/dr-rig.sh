@@ -123,8 +123,9 @@
 # DC_DRRIG_BUILDINGS=1 turns on the BUILDING VARIANT: the instance gets buildings (a preview) and a
 # volume for its objects. Before the disaster two versions of one building are published, each with its
 # own picture, and `dcctl backup` exports the objects to the off-site directory. After the restore the
-# judge (hack/lib/building-restore.py) must be red on both pictures while only the databases are back,
-# green once `dcctl restore --only object-store` has run, red on the older picture alone when that file
+# judge (hack/lib/building-restore.py) must find the lab in buildingView even while only the databases
+# are back. It must be red on both pictures then, green once `dcctl restore --only object-store`
+# has run, red on the older picture alone when that file
 # is taken away, and green after the same restore is run again. It needs python3.
 #
 # `all` is the one worth running. `restore` on its own reports a pass from a check
@@ -328,7 +329,7 @@ dr_variant_line() {
 # dr_buildings_line <1|nothing>: the same for the building variant.
 dr_buildings_line() {
   if [[ -n "${1:-}" ]]; then
-    echo "BUILDING VARIANT RAN: two published versions and both pictures judged, with both controls."
+    echo "BUILDING VARIANT RAN: two published versions, both pictures and the live lab judged, with both controls."
   else
     echo "BUILDING VARIANT DID NOT RUN (DC_DRRIG_BUILDINGS is not 1): this is NOT evidence about buildings."
   fi
@@ -1300,7 +1301,7 @@ restore_objects() {
 
 buildings_after_recovery() {
   [[ -n "$buildings" ]] || return 0
-  say "THE BUILDING DRILL — did both versions and both pictures survive?"
+  say "THE BUILDING DRILL — did both versions, both pictures and the live lab survive?"
   [[ -s "$building_record" && -s "$building_backup/manifest.json" ]] ||
     fail "no building record or object backup in $work; run 'up' with DC_DRRIG_BUILDINGS=1 first"
   wait_for_api device-management
