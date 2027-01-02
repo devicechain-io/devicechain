@@ -41,8 +41,10 @@ export interface Floor {
 
 /** A building is created before it can hold a picture, and its plan has to name one. */
 export const NO_PICTURE_YET = 'no-picture';
+/** Of a floor nobody has given a height. */
+export const NEW_HEIGHT = 3;
 
-const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
+export const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
 export const hasPicture = ({ backdrop }: Floor) => backdrop.pictureToken !== NO_PICTURE_YET;
 
 /** What a new building starts with: one floor in the frame someone chose, without rooms. */
@@ -51,7 +53,7 @@ export function newPlan({ id, token, revision, latitude, longitude, elevationMet
     schemaVersion: 1,
     frame: { id, token, revision, latitude, longitude, elevationMeters, yawDegrees },
     floors: [{
-      key: 'ground', name: floor, short: '0', order: 0, z: 0, height: 3,
+      key: 'ground', name: floor, short: '0', order: 0, z: 0, height: NEW_HEIGHT,
       backdrop: noPicture(), rooms: [],
     }],
   };
@@ -79,7 +81,7 @@ const byKey = (_: string, value: unknown) => (value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value);
 
 /** Compares what the plans say. The server gives a stored plan back with its fields in another order. */
-export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
+export const samePlan = <T extends PlanDocument | TracedRoom>(a: T, b: T) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
 
 /** Null for a plan this console does not know how to edit. */
 export function parsePlan(text: string): PlanDocument | null {
@@ -87,7 +89,7 @@ export function parsePlan(text: string): PlanDocument | null {
   return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 || plan.schemaVersion === 3 ? plan : null;
 }
 
-export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {
+export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Pick<Floor, 'backdrop'>): Backdrop {
   return { originX: origin[0], originY: origin[1], metresPerPixel, turnDegrees };
 }
 
