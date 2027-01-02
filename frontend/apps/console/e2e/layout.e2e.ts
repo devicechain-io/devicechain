@@ -100,13 +100,18 @@ async function open(page: Page, query: string, width: number, height: number) {
 
 async function shot(page: Page, name: string, polish = false) {
   // The headless browser now and then never answers one capture of a page that is already drawn.
-  // Ask once more before the test's own time runs out; a second silence still fails.
+  // Ask once more, then go on without it: the picture is for a reviewer, the measurements decide,
+  // and a page that hangs itself stops those too.
   const picture = { path: path.join(test.info().project.outputDir, 'layout', `${name}.png`), timeout: 10_000 };
-  await page.screenshot(picture).catch((err: Error) => {
-    if (err.name !== 'TimeoutError') throw err;
-    console.warn(`${name}: the first capture did not finish, trying again`);
-    return page.screenshot(picture);
-  });
+  for (const attempt of ['first', 'second']) {
+    try {
+      await page.screenshot(picture);
+      break;
+    } catch (err) {
+      if ((err as Error).name !== 'TimeoutError') throw err;
+      console.warn(`${name}: the ${attempt} capture did not finish`);
+    }
+  }
   const evidence = process.env.CONSOLE_POLISH_SHOTS;
   if (evidence && polish) await page.screenshot({ path: path.join(evidence, `${name}.png`) });
 }

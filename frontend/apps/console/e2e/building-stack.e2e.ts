@@ -6,7 +6,7 @@
 // directory for pictures; STACK_MEASURE=1 also measures frames on a building at the limits.
 
 import { expect, test, type Page } from '@playwright/test';
-import { faults, fullPageShot } from './page-checks';
+import { faults, fullPageShot, openPage } from './page-checks';
 import { expectPainted, painted, watchPainted } from './painted';
 
 const shots = process.env.STACK_SHOTS;
@@ -57,7 +57,7 @@ const show = (page: Page, view: keyof typeof VIEWS) => page.getByRole('radio', {
 const chosen = (page: Page) => page.locator('main').getAttribute('data-chosen');
 async function open(page: Page, query = '', view: keyof typeof VIEWS = 'stack') {
   await countDrawing(page);
-  await page.goto(`/e2e/page/building-stack.html?${query}`);
+  await openPage(page, `/e2e/page/building-stack.html?${query}`);
   await expect(page.getByTestId('plan')).toBeVisible();
   if (view === 'plan') return;
   await show(page, view);
