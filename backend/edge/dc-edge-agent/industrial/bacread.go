@@ -70,23 +70,33 @@ func (r bacRead) decode(frame []byte) (float64, error) {
 		return 0, bacMismatch
 	}
 
-	// [3] must contain exactly one application value followed by its close.
-	value := body[8:]
+	n, tail, err := r.scalar(body[8:])
+	if err != nil {
+		return 0, err
+	}
+	if len(tail) != 1 || tail[0] != 0x3f {
+		return 0, bacMalformed
+	}
+	return n, nil
+}
+
+// scalar consumes one application value. The caller checks the enclosing tags.
+func (r bacRead) scalar(value []byte) (float64, []byte, error) {
 	switch r.kind {
 	case bacAnalogInput, bacAnalogValue:
-		if len(value) != 6 || value[0] != 0x44 || value[5] != 0x3f {
-			return 0, bacMalformed
+		if len(value) < 5 || value[0] != 0x44 {
+			return 0, nil, bacMalformed
 		}
 		n := float64(math.Float32frombits(binary.BigEndian.Uint32(value[1:])))
 		if math.IsNaN(n) || math.IsInf(n, 0) {
-			return 0, bacFailure("non-finite BACnet REAL")
+			return 0, value[5:], bacFailure("non-finite BACnet REAL")
 		}
-		return n, nil
+		return n, value[5:], nil
 	case bacBinaryInput, bacBinaryValue:
-		if len(value) != 3 || value[0] != 0x91 || value[1] > 1 || value[2] != 0x3f {
-			return 0, bacMalformed
+		if len(value) < 2 || value[0] != 0x91 || value[1] > 1 {
+			return 0, nil, bacMalformed
 		}
-		return float64(value[1]), nil
+		return float64(value[1]), value[2:], nil
 	}
-	return 0, bacMalformed
+	return 0, nil, bacMalformed
 }
