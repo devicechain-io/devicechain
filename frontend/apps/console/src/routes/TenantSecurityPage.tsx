@@ -15,10 +15,30 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { useToast } from '@/components/ui/toast';
 import { getTenantMfa, setTenantMfaRequired } from '@/lib/api/mfa';
 import { useQuery } from '@/lib/hooks/use-query';
+import { mayManage } from '@/routes/assistant/access';
+import { AssistantSetting } from '@/routes/assistant/AssistantSetting';
 import { errMessage, useReload } from '@/routes/common';
 
-// Security settings of the tenant itself: whether its people's password sign-ins must use a
-// second factor. A member of the tenant (member:write, not limited to part of it) sets it.
+// The tenant's security settings: how its people sign in, and whether they may use the assistant,
+// which sends what they ask to a model provider. Each has a grant of its own.
+export default function TenantSecurityPage() {
+  const { t } = useTranslation('security');
+  const { claims } = useAuth();
+  const mfa = hasAuthority(claims, 'member:write') && !isScoped(claims);
+  const assistant = mayManage(claims);
+  return (
+    <PageShell title={t('tenantTitle')} description={t('tenantDescription')}>
+      <div className="max-w-2xl space-y-4">
+        {mfa && <MfaRequirement />}
+        {assistant && <AssistantSetting alone={!mfa} />}
+        {!mfa && !assistant && <p className="text-sm text-muted-foreground">{t('tenantNoPermission')}</p>}
+      </div>
+    </PageShell>
+  );
+}
+
+// Whether the tenant's people's password sign-ins must use a second factor. A member of the tenant
+// (member:write, not limited to part of it) sets it.
 //
 // The requirement is the OR of this setting and the tenant's TIER floor. A tenant admin can
 // turn their own setting on or off but cannot go below the floor, so when the tier requires it
@@ -27,32 +47,19 @@ import { errMessage, useReload } from '@/routes/common';
 //
 // Turning it on strands nobody: a member with no second factor can still sign in and is taken
 // to set one up. Single sign-on is governed by its connection's requirements, not by this.
-export default function TenantSecurityPage() {
+function MfaRequirement() {
   const { t } = useTranslation('security');
-  const { claims } = useAuth();
   const confirm = useConfirm();
   const { toast } = useToast();
   const [version, reload] = useReload();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const allowed = hasAuthority(claims, 'member:write') && !isScoped(claims);
   // `current`: the checkbox acts on this value, so it must be the answer to THIS read.
   const { current: tenant, loading, error: loadError, refetch } = useQuery(getTenantMfa, [version]);
 
-  if (!allowed) {
-    return (
-      <PageShell title={t('tenantTitle')} description={t('tenantDescription')}>
-        <p className="text-sm text-muted-foreground">{t('tenantNoPermission')}</p>
-      </PageShell>
-    );
-  }
   if (!tenant) {
-    return (
-      <PageShell title={t('tenantTitle')} description={t('tenantDescription')}>
-        {loading ? <LoadingState description={t('loading')} /> : <ErrorState description={loadError ?? t('loadFailed')} onRetry={refetch} />}
-      </PageShell>
-    );
+    return loading ? <LoadingState description={t('loading')} /> : <ErrorState description={loadError ?? t('loadFailed')} onRetry={refetch} />;
   }
 
   const byTier = tenant.mfaRequiredByTier;
@@ -85,21 +92,19 @@ export default function TenantSecurityPage() {
   };
 
   return (
-    <PageShell title={t('tenantTitle')} description={t('tenantDescription')}>
-      <div className="max-w-2xl space-y-4">
-        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
-        <SectionPanel title={t('tenantPanelTitle')}>
-          <CheckboxField
-            data-shot="tenant-mfa-toggle"
-            label={t('tenantRequireLabel')}
-            hint={byTier ? t('tenantLockedByTier') : t('tenantRequireHelp')}
-            checked={checked}
-            disabled={busy || byTier}
-            onChange={(v) => void change(v)}
-          />
-          <p className="mt-4 text-sm text-muted-foreground">{t('tenantSsoNote')}</p>
-        </SectionPanel>
-      </div>
-    </PageShell>
+    <>
+      {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
+      <SectionPanel title={t('tenantPanelTitle')}>
+        <CheckboxField
+          data-shot="tenant-mfa-toggle"
+          label={t('tenantRequireLabel')}
+          hint={byTier ? t('tenantLockedByTier') : t('tenantRequireHelp')}
+          checked={checked}
+          disabled={busy || byTier}
+          onChange={(v) => void change(v)}
+        />
+        <p className="mt-4 text-sm text-muted-foreground">{t('tenantSsoNote')}</p>
+      </SectionPanel>
+    </>
   );
 }
