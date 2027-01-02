@@ -19,7 +19,8 @@ import (
 
 const checkInput = `{"source":"demo","tenant":"one","options":[],"expected":{"DEVICE":1,"DEVICE_PROFILE":1},"mapping":{"` + fixtureID + `":"demo"}}`
 
-func TestCheckOnlyDryRun(t *testing.T) {
+func schemaHandler(t *testing.T, serve func(http.ResponseWriter, *http.Request, string, object)) http.Handler {
+	t.Helper()
 	schemas := map[string]*graphql.Schema{}
 	manifests := map[string]string{}
 	for _, area := range []string{"user-management", "device-management"} {
@@ -32,21 +33,10 @@ func TestCheckOnlyDryRun(t *testing.T) {
 		schemas[path] = graphql.MustParseSchema(sdl, nil, graphql.UseFieldResolvers(), graphql.MaxDepth(15), graphql.MaxQueryLength(100000))
 	}
 
-	dir := t.TempDir()
-	put(t, dir, "device_profile/"+fixtureID+".json", document("DEVICE_PROFILE", `"name":"demo"`))
-	body := document("DEVICE", `"deviceProfileId":{"id":"`+fixtureID+`"},"name":"private-canary"`)
-	put(t, dir, device, body)
-	tenant, caller, grants := "one", "operator", "device:read,device:write"
-	created := "2026-01-01T00:00:00Z"
-	outcome, present, redirect := "CREATED", true, false
-	dryRuns := 0
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s := schemas[r.URL.Path]
-		if redirect {
-			if s == nil {
-				t.Error("redirect followed")
-			}
-			http.Redirect(w, r, "/private-canary", http.StatusTemporaryRedirect)
+		if s == nil {
+			t.Error("unexpected redirect")
 			return
 		}
 		if r.Method == http.MethodOptions {
@@ -57,34 +47,49 @@ func TestCheckOnlyDryRun(t *testing.T) {
 			Query     string
 			Variables object
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || s == nil || len(s.ValidateWithVariables(req.Query, req.Variables)) != 0 {
-			t.Error("document or variables failed served schema validation")
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(s.ValidateWithVariables(req.Query, req.Variables)) != 0 {
+			t.Errorf("invalid document or variables: %v", s.ValidateWithVariables(req.Query, req.Variables))
+			return
+		}
+		serve(w, r, req.Query, req.Variables)
+	})
+}
+
+func TestCheckOnlyDryRun(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "device_profile/"+fixtureID+".json", document("DEVICE_PROFILE", `"name":"demo"`))
+	body := document("DEVICE", `"deviceProfileId":{"id":"`+fixtureID+`"},"name":"private-canary"`)
+	put(t, dir, device, body)
+	tenant, caller, grants := "one", "operator", "device:read,device:write"
+	created := "2026-01-01T00:00:00Z"
+	outcome, present, redirect := "CREATED", true, false
+	dryRuns := 0
+	srv := httptest.NewTLSServer(schemaHandler(t, func(w http.ResponseWriter, r *http.Request, query string, variables object) {
+		if redirect {
+			http.Redirect(w, r, "/private-canary", http.StatusTemporaryRedirect)
 			return
 		}
 		var data object
+		if data = loginData(query, caller, tenant, grants); data != nil {
+			_ = json.NewEncoder(w).Encode(object{"data": data})
+			return
+		}
 		switch {
-		case strings.Contains(req.Query, "login("):
-			data = object{"login": object{"identityToken": "demo"}}
-		case strings.Contains(req.Query, "selectTenant("):
-			raw, _ := json.Marshal(object{"sub": caller, "email": caller, "tenant": tenant, "typ": "access", "authorities": strings.Split(grants, ",")})
-			data = object{"selectTenant": object{"accessToken": "demo." + base64.RawURLEncoding.EncodeToString(raw) + ".demo", "expiresAt": "2099-01-01T00:00:00Z"}}
-		case req.Query == identity:
-			data = object{"tenant": object{"token": tenant}, "me": object{"email": caller, "scope": []object{}}}
-		case req.Query == "query { tenantGovernance { incarnation } }":
+		case query == incarnationQuery:
 			if created == "denied" {
 				_ = json.NewEncoder(w).Encode(object{"errors": []object{{"message": "forbidden"}}})
 				return
 			}
 			data = object{"tenantGovernance": object{"incarnation": created}}
-		case req.Query == types:
+		case query == types:
 			found := []object{}
 			if present {
-				found = append(found, object{"token": req.Variables["tokens"].([]any)[0], "id": "one"})
+				found = append(found, object{"token": variables["tokens"].([]any)[0], "id": "one"})
 			}
 			data = object{"deviceTypesByToken": found}
-		case req.Query == preview && strings.Contains(req.Query, "dryRun:true") && strings.Contains(req.Query, "mode:NONE"):
+		case query == preview && strings.Contains(query, "dryRun:true") && strings.Contains(query, "mode:NONE"):
 			dryRuns++
-			rows := req.Variables["rows"].([]any)
+			rows := variables["rows"].([]any)
 			row := obj(rows[0])
 			if len(rows) != 1 || len(row) != 3 || row["name"] != "private-canary" || row["deviceTypeToken"] == nil {
 				t.Error("wrong preview row")
@@ -169,12 +174,12 @@ func TestCheckOnlyDryRun(t *testing.T) {
 		t.Fatal("unknown response approved")
 	}
 	grants = "device:read"
-	if _, err := dest.Check(t.Context(), dir, strings.NewReader(checkInput), "demo", nil); err == nil {
+	if _, err := dest.Check(t.Context(), dir, strings.NewReader(checkInput), "demo", nil); err != permission {
 		t.Fatal("read-only permissions accepted")
 	}
 	grants = "device:read,device:write"
 	redirect = true
-	if _, err := dest.Check(t.Context(), dir, strings.NewReader(checkInput), "demo", nil); err == nil || strings.Contains(err.Error(), "private-canary") {
+	if _, err := dest.Check(t.Context(), dir, strings.NewReader(checkInput), "demo", nil); err != unreachable || strings.Contains(err.Error(), "private-canary") {
 		t.Fatal("unsafe redirect handling")
 	}
 }
@@ -192,4 +197,18 @@ func TestKnownLossFields(t *testing.T) {
 	if err != nil || r.Totals["unknown field"] != 0 || r.Totals["notification"] != 2 || r.Totals["dashboard sharing"] != 1 {
 		t.Fatal("incorrect loss accounting")
 	}
+}
+
+func loginData(query, caller, tenant, grants string) object {
+	var data object
+	switch {
+	case strings.Contains(query, "login("):
+		data = object{"login": object{"identityToken": "demo"}}
+	case strings.Contains(query, "selectTenant("):
+		raw, _ := json.Marshal(object{"sub": caller, "email": caller, "tenant": tenant, "typ": "access", "authorities": strings.Split(grants, ",")})
+		data = object{"selectTenant": object{"accessToken": "demo." + base64.RawURLEncoding.EncodeToString(raw) + ".demo", "expiresAt": "2099-01-01T00:00:00Z"}}
+	case query == identity:
+		data = object{"tenant": object{"token": tenant}, "me": object{"email": caller, "scope": []object{}}}
+	}
+	return data
 }

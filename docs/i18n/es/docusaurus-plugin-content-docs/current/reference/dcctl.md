@@ -3755,7 +3755,14 @@ para todo el inquilino. Usa un destino HTTPS de confianza. La simulación envía
 nombres e identificadores propuestos. Revisa el manifiesto y las pérdidas y
 repite con --approve RESUMEN y --journal ARCHIVO en un directorio privado fuera
 de la exportación. Con --check y --journal puedes verificar una aprobación.
-Vuelve a comprobar las filas pendientes tras crear los tipos. La comprobación solo simula la importación.
+Para crear modelos, añade "metrics" al manifiesto revisado. Para cada ID de perfil
+de origen, indica una lista vacía o entradas con key, dataType y, opcionalmente,
+unit. Usa DOUBLE, INT, BOOLEAN o STRING. Revisa nombres, descripciones, claves y
+unidades por si contienen información privada. Mantén el acceso exclusivo al
+inquilino de pruebas durante la creación y la recuperación. Repite --check con
+--journal y --create-model para crear y publicar una sola vez y simular todas las
+filas pendientes. Conserva el diario para reanudar el proceso. La creación de
+dispositivos se realizará en otro paso.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3764,18 +3771,19 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string         Approve the reviewed check digest
-      --check[=true|false]     Check the destination over HTTPS with dry runs
-      --email string           Destination sign-in email
-  -h, --help[=true|false]      help for entities
-  -i, --instance string        instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string         Private local approval file
-      --json[=true|false]      Genera el informe de pérdidas en JSON
-      --otp string             one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]   Activa la evaluación (vista previa)
-  -s, --server string          Destination host and optional port
-  -t, --tenant string          Exact destination tenant ID
-      --tls[=true|false]       Require HTTPS for the destination (default true)
+      --approve string              Approve the reviewed check digest
+      --check[=true|false]          Check the destination over HTTPS with dry runs
+      --create-model[=true|false]   Crea el modelo aprobado con acceso exclusivo al inquilino
+      --email string                Destination sign-in email
+  -h, --help[=true|false]           help for entities
+  -i, --instance string             instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string              Private local approval file
+      --json[=true|false]           Genera el informe de pérdidas en JSON
+      --otp string                  one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]        Activa la evaluación (vista previa)
+  -s, --server string               Destination host and optional port
+  -t, --tenant string               Exact destination tenant ID
+      --tls[=true|false]            Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

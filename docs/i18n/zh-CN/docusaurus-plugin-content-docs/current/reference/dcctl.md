@@ -3738,7 +3738,12 @@ dcctl ha verify-db [flags]
 device:write 权限。请选择可信的 HTTPS 端点。试运行会发送设备名称和拟用的标识。
 核查清单和损失后，添加 --approve 摘要和 --journal 文件再次执行。
 请将文件保存在导出目录之外的私有目录中。使用 --check 和 --journal 可验证审批。
-创建类型后请重新检查待处理的行。检查仅模拟导入。
+若要创建模型，请在审核清单中添加以源设备配置 ID 为键的 "metrics"。
+每个值为空列表或包含 key、dataType 和可选 unit 的条目列表。类型可选 DOUBLE、
+INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私密信息。
+创建和恢复期间请独占测试租户。再次运行 --check 并带上 --journal 和
+--create-model，即可创建模型、发布一次并试运行所有待处理行。
+请保留日志以便恢复。设备将在后续步骤中创建。
 
 ```
 dcctl import entities <folder> [flags]
@@ -3747,18 +3752,19 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string         Approve the reviewed check digest
-      --check[=true|false]     Check the destination over HTTPS with dry runs
-      --email string           Destination sign-in email
-  -h, --help[=true|false]      help for entities
-  -i, --instance string        instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string         Private local approval file
-      --json[=true|false]      以 JSON 格式输出损失报告
-      --otp string             one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]   启用评估（预览）
-  -s, --server string          Destination host and optional port
-  -t, --tenant string          Exact destination tenant ID
-      --tls[=true|false]       Require HTTPS for the destination (default true)
+      --approve string              Approve the reviewed check digest
+      --check[=true|false]          Check the destination over HTTPS with dry runs
+      --create-model[=true|false]   独占租户时创建已批准的模型
+      --email string                Destination sign-in email
+  -h, --help[=true|false]           help for entities
+  -i, --instance string             instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string              Private local approval file
+      --json[=true|false]           以 JSON 格式输出损失报告
+      --otp string                  one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]        启用评估（预览）
+  -s, --server string               Destination host and optional port
+  -t, --tenant string               Exact destination tenant ID
+      --tls[=true|false]            Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

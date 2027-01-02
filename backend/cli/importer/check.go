@@ -22,8 +22,12 @@ import (
 	"github.com/devicechain-io/dc-microservice/httptransport"
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/apiclient"
+	"github.com/devicechain-io/dcctl/product"
 	"github.com/devicechain-io/dcctl/sim"
+	"github.com/google/uuid"
 )
+
+const incarnationQuery = `query { tenantGovernance { incarnation } }`
 
 const identity = `query { tenant { token } me { email scope { token } } }`
 const types = `query($tokens:[String!]!) { deviceTypesByToken(tokens:$tokens) { token id createdAt updatedAt } }`
@@ -34,18 +38,42 @@ const preview = `mutation($rows:[DeviceImportRow!]!) {
 // Keep type lookups and device previews within the same reviewed batch size.
 const checkBatch = 250
 
-var refusedCheck = errors.New("destination check refused")
+var (
+	refusedCheck = errors.New("destination response could not be verified")
+	signIn       = errors.New("sign-in refused")
+	unreachable  = errors.New("destination unreachable or not trusted")
+	permission   = errors.New("missing permission")
+)
+
+func destinationError(err, fallback error) error {
+	var status *userclient.StatusError
+	var gql *userclient.GraphQLError
+	switch {
+	case err == nil:
+		return fallback
+	case userclient.IsUnauthorized(err), userclient.AllHaveCode(err, "UNAUTHENTICATED"):
+		return signIn
+	case userclient.AllHaveCode(err, "FORBIDDEN"), errors.As(err, &status) && status.StatusCode == http.StatusForbidden:
+		return permission
+	case errors.As(err, &gql):
+		return fallback
+	default:
+		return unreachable
+	}
+}
 
 type Destination struct {
 	Server, Tenant, Email string
 	transport             *http.Transport
+	Journal               *Journal
+	Save                  func(Journal) error
 }
 
 func (d Destination) Check(ctx context.Context, dir string, input io.Reader, password string, otp userclient.OTPFunc) (Report, error) {
 	u, err := url.Parse("https://" + d.Server)
 	if err != nil || u.Hostname() == "" || u.Host != d.Server || u.User != nil ||
 		core.ValidateToken(d.Tenant) != nil || d.Email == "" || password == "" {
-		return Report{}, refusedCheck
+		return Report{}, unreachable
 	}
 	m, err := readManifest(input)
 	if err != nil {
@@ -84,15 +112,21 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 	}
 	access, err := session.AccessToken(ctx)
-	if err != nil || session.Query(ctx, ep.UserGraphQL, identity, nil, &who) != nil || who.Tenant.Token != d.Tenant ||
+	if err != nil {
+		return Report{}, destinationError(err, signIn)
+	}
+	if err := session.Query(ctx, ep.UserGraphQL, identity, nil, &who); err != nil {
+		return Report{}, destinationError(err, permission)
+	}
+	if who.Tenant.Token != d.Tenant ||
 		!strings.EqualFold(who.Me.Email, d.Email) || who.Me.Scope == nil || len(who.Me.Scope) != 0 {
-		return Report{}, refusedCheck
+		return Report{}, permission
 	}
 	// Inspect the session issued over verified TLS for review only. The destination
 	// authenticates the bearer and enforces permissions on each operation.
 	parts := strings.Split(access, ".")
 	if len(parts) != 3 {
-		return Report{}, refusedCheck
+		return Report{}, signIn
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	var claims auth.Claims
@@ -100,17 +134,13 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		claims.Tenant != who.Tenant.Token || claims.Email != who.Me.Email || claims.Subject == "" ||
 		auth.Authorize(auth.WithClaims(ctx, &claims), auth.DeviceRead) != nil ||
 		auth.Authorize(auth.WithClaims(ctx, &claims), auth.DeviceWrite) != nil {
-		return Report{}, refusedCheck
+		return Report{}, permission
 	}
 
 	// Tenant tokens can be reused. A destination that withholds the creation
 	// time from tenant sessions can still preview rows, but cannot be approved.
-	var binding struct {
-		TenantGovernance struct{ Incarnation string }
-	}
-	err = session.Query(ctx, ep.UserGraphQL, "query { tenantGovernance { incarnation } }", nil, &binding)
-	incarnation := binding.TenantGovernance.Incarnation
-	if err != nil || strings.TrimSpace(incarnation) == "" {
+	incarnation := tenantIncarnation(ctx, session, ep.UserGraphQL)
+	if incarnation == "" {
 		report.add(Finding{Kind: "TENANT"}, "tenant ID only", 1)
 	}
 
@@ -118,7 +148,11 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	slices.Sort(claims.Authorities)
-	if enc.Encode([]any{"check-v2", m, ep.UserGraphQL, ep.DeviceMgmtGraphQL, who.Tenant.Token, incarnation,
+	version := "check-v2"
+	if m.Metrics != nil {
+		version = "check-model-v2"
+	}
+	if enc.Encode([]any{version, m, ep.UserGraphQL, ep.DeviceMgmtGraphQL, who.Tenant.Token, incarnation,
 		who.Me.Email, claims.Subject, claims.Authorities, claims.ActingAsSuperuser}) != nil {
 		return Report{}, refusedCheck
 	}
@@ -133,11 +167,35 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 			want[target] = true
 		}
 	}
+	var modelRun *model
+	if m.Metrics != nil || d.Journal != nil {
+		j := d.Journal
+		if j == nil {
+			j = &Journal{}
+		}
+		if j.Run == "" {
+			if len(j.Steps) != 0 {
+				return Report{}, uncertainModel
+			}
+			j.Run = uuid.NewString()
+		} else if uuid.Validate(j.Run) != nil {
+			return Report{}, uncertainModel
+		}
+		b, err := m.model(items, j.Run)
+		if err != nil {
+			return Report{}, err
+		}
+		modelRun = &model{bundle: b, client: session, ep: product.Endpoints{DeviceManagement: ep.DeviceMgmtGraphQL},
+			options: product.Options{Label: j.Run}, journal: j}
+		if err := modelRun.load(ctx); err != nil {
+			return Report{}, err
+		}
+	}
 	existing := map[string]object{}
 	for tokens := range slices.Chunk(slices.Sorted(maps.Keys(want)), checkBatch) {
 		var data struct{ DeviceTypesByToken []object }
-		if session.Query(ctx, ep.DeviceMgmtGraphQL, types, object{"tokens": tokens}, &data) != nil || data.DeviceTypesByToken == nil {
-			return Report{}, refusedCheck
+		if err := session.Query(ctx, ep.DeviceMgmtGraphQL, types, object{"tokens": tokens}, &data); err != nil || data.DeviceTypesByToken == nil {
+			return Report{}, destinationError(err, refusedCheck)
 		}
 		for _, typ := range data.DeviceTypesByToken {
 			token, _ := typ["token"].(string)
@@ -148,11 +206,26 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 			existing[token] = typ
 		}
 	}
-	if enc.Encode(existing) != nil || m.checkRows(ctx, session, ep.DeviceMgmtGraphQL, items, existing, &report) != nil {
+	if modelRun != nil {
+		// Reconstruct the reviewed absence only for types with verified receipts.
+		for target := range want {
+			stamp := modelRun.live.Stamps[product.KindDeviceType][target]
+			t := existing[target]
+			if stamp.ID != "" && (t["id"] != stamp.ID || t["createdAt"] != stamp.CreatedAt || t["updatedAt"] != stamp.UpdatedAt) ||
+				stamp.ID == "" && t != nil {
+				return Report{}, uncertainModel
+			}
+			delete(existing, target)
+		}
+	}
+	if enc.Encode(existing) != nil {
 		return Report{}, refusedCheck
 	}
+	if err := m.checkRows(ctx, session, ep.DeviceMgmtGraphQL, items, existing, &report); err != nil {
+		return Report{}, err
+	}
 	if last, err := session.AccessToken(ctx); err != nil || last != access {
-		return Report{}, refusedCheck
+		return Report{}, destinationError(err, changedApproval)
 	}
 	report.sortFindings()
 	if !report.Blocked {
@@ -161,7 +234,56 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 		report.Approval = fmt.Sprintf("%x", h.Sum(nil))
 	}
+	if d.Journal == nil {
+		return report, nil
+	}
+	if d.Save != nil {
+		// Read authority again after the plan and dry runs, using the same reviewed bearer.
+		who.Tenant.Token, who.Me.Email, who.Me.Scope = "", "", nil
+		if err := session.Query(ctx, ep.UserGraphQL, identity, nil, &who); err != nil {
+			return Report{}, destinationError(err, permission)
+		}
+		if who.Tenant.Token != d.Tenant || who.Me.Email != claims.Email || who.Me.Scope == nil || len(who.Me.Scope) != 0 {
+			return Report{}, permission
+		}
+		if last, err := session.AccessToken(ctx); err != nil || last != access ||
+			tenantIncarnation(ctx, session, ep.UserGraphQL) != incarnation {
+			return Report{}, destinationError(err, changedApproval)
+		}
+	}
+	if report.Approval == "" || report.Approval != d.Journal.Approval {
+		return Report{}, changedApproval
+	}
+	if d.Save == nil && len(d.Journal.Steps) < len(modelRun.plan.Changes) {
+		return report, nil
+	}
+	if d.Save != nil {
+		if err := modelRun.create(ctx, d.Save); err != nil {
+			return Report{}, err
+		}
+	}
+	for _, typ := range modelRun.bundle.DeviceTypes {
+		existing[typ.Token] = object{"id": modelRun.live.Stamps[product.KindDeviceType][typ.Token].ID}
+	}
+	if err := m.checkRows(ctx, session, ep.DeviceMgmtGraphQL, items, existing, &report); err != nil {
+		return Report{}, err
+	}
+	report.sortFindings()
+	if report.Blocked {
+		report.Approval = ""
+	}
 	return report, nil
+}
+
+// tenantIncarnation returns "" when the destination withholds it or cannot be asked.
+func tenantIncarnation(ctx context.Context, session *userclient.TenantSession, endpoint string) string {
+	var binding struct {
+		TenantGovernance struct{ Incarnation string }
+	}
+	if session.Query(ctx, endpoint, incarnationQuery, nil, &binding) != nil {
+		return ""
+	}
+	return strings.TrimSpace(binding.TenantGovernance.Incarnation)
 }
 
 func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSession, endpoint string, items []Item, existing map[string]object, report *Report) error {
@@ -174,6 +296,8 @@ func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSessi
 		case "DEVICE_PROFILE":
 			if existing[m.Mapping[item.ID]] == nil {
 				reasons[id] = "pending type"
+			} else if m.Metrics != nil {
+				reasons[id] = "model verified"
 			}
 		case "DEVICE":
 			profile, _ := obj(entity["deviceProfileId"])["id"].(string)
@@ -202,7 +326,7 @@ func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSessi
 		err := session.Query(ctx, endpoint, preview, object{"rows": batch}, &result)
 		got := result.ImportDevices
 		if err != nil || !got.DryRun || len(got.Rows) != len(batch) {
-			return refusedCheck
+			return destinationError(err, refusedCheck)
 		}
 		for i, row := range got.Rows {
 			if row.Row != i+1 || row.Token != batch[i]["token"] {
@@ -223,7 +347,7 @@ func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSessi
 		}
 	}
 	for i, f := range report.Findings {
-		if reason := reasons[f.ID]; f.Reason == "registry" && reason != "" {
+		if reason := reasons[f.ID]; (f.Reason == "registry" || f.Status == "pending") && reason != "" {
 			report.Totals[f.Reason]--
 			report.classify(&report.Findings[i], reason)
 		}

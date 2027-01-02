@@ -100,7 +100,7 @@ func TestImportJournalOutsideExport(t *testing.T) {
 	}
 	run := func(path string) error {
 		c := newImportEntities()
-		c.SetArgs([]string{"--preview", "--check", "--journal", path, "--server", "demo.invalid", export})
+		c.SetArgs([]string{"--preview", "--check", "--journal", path, "--approve", "demo", "--server", "demo.invalid", export})
 		c.SetIn(strings.NewReader("{}"))
 		return c.Execute()
 	}

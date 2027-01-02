@@ -4,15 +4,18 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/devicechain-io/dcctl/importer"
 )
 
-var errApproval = errors.New("cannot confirm destination approval")
+var errApproval = errors.New("destination approval missing or changed")
 
 // Resolve the parent even for a new journal. Compare directory identities so
 // aliases of the export and its descendants cannot receive the lock either.
@@ -47,6 +50,15 @@ func confirmImport(path, approve, current string) error {
 	if current == "" || (approve != "" && approve != current) {
 		return errApproval
 	}
+	return withImportJournal(path, approve, func(j *importer.Journal) error {
+		if current != j.Approval {
+			return errApproval
+		}
+		return nil
+	})
+}
+
+func withImportJournal(path, approve string, use func(*importer.Journal) error) error {
 	lock, err := lockJournal(path)
 	if err != nil {
 		return errApproval
@@ -54,7 +66,7 @@ func confirmImport(path, approve, current string) error {
 	defer lock.Close()
 	info, err := lstatPinned(path)
 	if errors.Is(err, os.ErrNotExist) && approve != "" {
-		if saveJournal(path, current) != nil {
+		if saveJournal(path, approve) != nil {
 			return errApproval
 		}
 		return nil
@@ -66,11 +78,21 @@ func confirmImport(path, approve, current string) error {
 	if err != nil {
 		return errApproval
 	}
-	defer f.Close()
-	body, err := io.ReadAll(io.LimitReader(f, 128))
-	want, _ := json.Marshal(current)
-	if err != nil || string(body) != string(want)+"\n" {
+	const limit = 32 << 20
+	body, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if f.Close() != nil || err != nil || len(body) > limit {
 		return errApproval
 	}
-	return nil
+	var j importer.Journal
+	var record any = &j
+	if json.Unmarshal(body, &j.Approval) == nil {
+		record = j.Approval // original digest-only approval
+	} else if json.Unmarshal(body, &j) != nil {
+		return errApproval
+	}
+	want, _ := json.Marshal(record)
+	if j.Approval == "" || !bytes.Equal(body, append(want, '\n')) {
+		return errApproval
+	}
+	return use(&j)
 }

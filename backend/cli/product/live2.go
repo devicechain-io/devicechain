@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 )
 
@@ -97,6 +98,7 @@ func (a apiProfile) toLive() (*LiveProfile, error) {
 		}
 		v.sort()
 		lp.Published = v
+		lp.Version, lp.Label, lp.PublishedAt = a.Active.Version, a.Active.Label, a.Active.PublishedAt
 	}
 	if err := joinErrs(errs); err != nil {
 		return nil, err
@@ -141,6 +143,11 @@ func publishedViewOf(p Profile) *PublishedView {
 	}
 	v.sort()
 	return v
+}
+
+// MatchesPublication checks the complete device-visible projection of a reviewed draft.
+func (p *LiveProfile) MatchesPublication(want Profile) bool {
+	return reflect.DeepEqual(p.Published, publishedViewOf(want))
 }
 
 func (l *Live) loadIntegrations(ctx context.Context, c Client, ep Endpoints) error {

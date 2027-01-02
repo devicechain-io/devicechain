@@ -36,7 +36,14 @@ para todo el inquilino. Usa un destino HTTPS de confianza. La simulación envía
 nombres e identificadores propuestos. Revisa el manifiesto y las pérdidas y
 repite con --approve RESUMEN y --journal ARCHIVO en un directorio privado fuera
 de la exportación. Con --check y --journal puedes verificar una aprobación.
-Vuelve a comprobar las filas pendientes tras crear los tipos. La comprobación solo simula la importación.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+Para crear modelos, añade "metrics" al manifiesto revisado. Para cada ID de perfil
+de origen, indica una lista vacía o entradas con key, dataType y, opcionalmente,
+unit. Usa DOUBLE, INT, BOOLEAN o STRING. Revisa nombres, descripciones, claves y
+unidades por si contienen información privada. Mantén el acceso exclusivo al
+inquilino de pruebas durante la creación y la recuperación. Repite --check con
+--journal y --create-model para crear y publicar una sola vez y simular todas las
+filas pendientes. Conserva el diario para reanudar el proceso. La creación de
+dispositivos se realizará en otro paso.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
 必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
 请妥善保管两者，检查后将其删除。
 
@@ -54,8 +61,14 @@ Vuelve a comprobar las filas pendientes tras crear los tipos. La comprobación s
 device:write 权限。请选择可信的 HTTPS 端点。试运行会发送设备名称和拟用的标识。
 核查清单和损失后，添加 --approve 摘要和 --journal 文件再次执行。
 请将文件保存在导出目录之外的私有目录中。使用 --check 和 --journal 可验证审批。
-创建类型后请重新检查待处理的行。检查仅模拟导入。`},
+若要创建模型，请在审核清单中添加以源设备配置 ID 为键的 "metrics"。
+每个值为空列表或包含 key、dataType 和可选 unit 的条目列表。类型可选 DOUBLE、
+INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私密信息。
+创建和恢复期间请独占测试租户。再次运行 --check 并带上 --journal 和
+--create-model，即可创建模型、发布一次并试运行所有待处理行。
+请保留日志以便恢复。设备将在后续步骤中创建。`},
 	{"Enable the assessment (Preview)", "Activa la evaluación (vista previa)", "启用评估（预览）"},
+	{"Create the approved model with exclusive tenant access", "Crea el modelo aprobado con acceso exclusivo al inquilino", "独占租户时创建已批准的模型"},
 	{"Write the loss report as JSON", "Genera el informe de pérdidas en JSON", "以 JSON 格式输出损失报告"},
 	{mqttWebSocketUsage, "ofrece MQTT por WebSocket en wss://HOST/mqtt (vista previa). Requiere una puerta de enlace HTTPS y un nombre DNS completo. Desactivado de forma predeterminada. Omite la opción para conservar la elección guardada o usa =false para desactivarla. Los cambios requieren actualizar la infraestructura", "通过 wss://HOST/mqtt 提供 MQTT over WebSocket（预览版）。需要 HTTPS 网关和完整的 DNS 名称。默认关闭。省略此选项可保留已记录的设置，使用 =false 可关闭。更改此设置需要更新基础设施"},
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},

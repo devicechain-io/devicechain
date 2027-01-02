@@ -69,6 +69,11 @@ var decisions = map[string]decision{
 	"dashboard":                  {"loss", "Rebuild the board privately"},
 	"widget":                     {"loss", "Review data bindings"},
 	"alias":                      {"loss", "Resolve targets"},
+	"transport":                  {"loss", "Configure the transport separately"},
+	"provisioning":               {"loss", "Review provisioning separately"},
+	"decoder":                    {"loss", "Rebuild the decoder separately"},
+	"unmapped keys":              {"loss", "Declare reviewed metric keys, types and units"},
+	"model verified":             {"review", "Verified the published model and adopting type"},
 	"pending type":               {"pending", "Review the missing device type"},
 	"pending row":                {"pending", "Check again after type creation"},
 	"dry run":                    {"review", "Would create this device"},
@@ -147,7 +152,10 @@ func (r Report) Write(out io.Writer, asJSON bool) error {
 		}
 		line := "  " + f.Kind
 		if f.SourceID != "" {
-			line += fmt.Sprintf(" %s %q", f.SourceID, f.Name)
+			line += " " + f.SourceID
+			if f.Name != "" {
+				line += fmt.Sprintf(" %q", f.Name)
+			}
 		}
 		if f.Count > 0 {
 			line += fmt.Sprintf(" read=%d", f.Count)

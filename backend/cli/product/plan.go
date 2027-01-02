@@ -131,6 +131,14 @@ func (p *Plan) Fprint(w io.Writer) {
 	}
 }
 
+// RunStep executes one reviewed change so a caller can checkpoint and verify its effect.
+func (p *Plan) RunStep(ctx context.Context, i int) error {
+	if len(p.Blockers) != 0 || i < 0 || i >= len(p.steps) {
+		return errors.New("invalid or blocked plan step")
+	}
+	return p.steps[i].run(ctx)
+}
+
 // Apply runs the plan's steps in order. A failure stops it and says how far it got; apply is
 // idempotent, so running it again converges from wherever it stopped.
 func (p *Plan) Apply(ctx context.Context, w io.Writer) error {
@@ -138,7 +146,7 @@ func (p *Plan) Apply(ctx context.Context, w io.Writer) error {
 		return fmt.Errorf("refusing to apply: %s", strings.Join(p.Blockers, "; "))
 	}
 	for i, s := range p.steps {
-		if err := s.run(ctx); err != nil {
+		if err := p.RunStep(ctx, i); err != nil {
 			return fmt.Errorf("%s: %w (%d of %d step(s) done; apply is idempotent, so fix the cause and run it again)", s.desc, err, i, len(p.steps))
 		}
 		fmt.Fprintln(w, "done:", s.desc)

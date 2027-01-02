@@ -95,21 +95,21 @@ type pagination struct {
 
 const (
 	qDeviceTypes = `query ProductDeviceTypes($criteria:DeviceTypeSearchCriteria!){` +
-		`deviceTypes(criteria:$criteria){results{token name description imageUrl icon backgroundColor ` +
-		`foregroundColor borderColor profile{token} maintenanceWindow{token} manufacturer model metadata} ` +
-		`pagination{totalRecords}}}`
+		`deviceTypes(criteria:$criteria){results{` + typeFields + `} pagination{totalRecords}}}`
+	typeFields = `id createdAt updatedAt token name description imageUrl icon backgroundColor ` +
+		`foregroundColor borderColor profile{token} maintenanceWindow{token} manufacturer model metadata`
 
 	qProfiles = `query ProductProfiles($criteria:DeviceProfileSearchCriteria!){` +
-		`deviceProfiles(criteria:$criteria){results{token name description category metadata activeVersion ` +
+		`deviceProfiles(criteria:$criteria){results{` + profileFields + `} pagination{totalRecords}}}`
+	profileFields = `id createdAt updatedAt token name description category metadata activeVersion ` +
 		`location{expectedAccuracyMeters expectedUpdateIntervalSeconds} ` +
 		`configurationDeclaration{key valueType description} decoder{document} outcome ` +
-		`metricDefinitions{token metricKey name description dataType unit minValue maxValue enum descriptor metadata expression calculated} ` +
+		`metricDefinitions{id createdAt updatedAt token metricKey name description dataType unit minValue maxValue enum descriptor metadata expression calculated} ` +
 		`commandDefinitions{token commandKey name description parameterSchema impact metadata} ` +
 		`detectionRules{token name description definition authoringGraph enabled metadata entityGroupToken entityGroupVersion} ` +
-		`activeProfileVersion{version configurationDeclaration{key valueType description} decoder{document} outcome ` +
+		`activeProfileVersion{version label publishedAt configurationDeclaration{key valueType description} decoder{document} outcome ` +
 		`metrics{metricKey dataType unit minValue maxValue allowedValues calculated} ` +
-		`commands{commandKey name description parameterSchema impact}}} ` +
-		`pagination{totalRecords}}}`
+		`commands{commandKey name description parameterSchema impact}}`
 
 	qIntegrations = `query ProductIntegrations($criteria:IntegrationSearchCriteria!){` +
 		`integrations(criteria:$criteria){results{token name description metadata type enabled identity ` +
@@ -208,7 +208,9 @@ type pubCommand struct {
 type LiveProfile struct {
 	Profile
 	// Published is nil until the profile's first publish.
-	Published *PublishedView
+	Published          *PublishedView
+	Version            int
+	Label, PublishedAt string
 }
 
 // LiveConnector is a connector as the tenant holds it, with what apply needs beyond the
@@ -233,8 +235,16 @@ type LiveDashboard struct {
 	Published           bool
 }
 
+// ModelStamp identifies an incarnation and its revision independently of its editable token.
+type ModelStamp struct {
+	ID, CreatedAt, UpdatedAt string
+}
+
 // Live is a read of the tenant's product. Only the kinds asked for are populated.
 type Live struct {
+	Stamps          map[Kind]map[string]ModelStamp
+	IncompleteModel bool
+
 	DeviceTypes  map[string]DeviceType
 	Profiles     map[string]*LiveProfile
 	Integrations map[string]Integration
@@ -258,6 +268,7 @@ type Live struct {
 // definition costs a call each, so a plan reads only the ones its bundle carries.
 func Load(ctx context.Context, c Client, ep Endpoints, kinds KindSet, tolerant bool, dashboards map[string]bool) (*Live, error) {
 	l := &Live{
+		Stamps:      map[Kind]map[string]ModelStamp{KindDeviceType: {}, KindProfile: {}, KindMetric: {}},
 		DeviceTypes: map[string]DeviceType{}, Profiles: map[string]*LiveProfile{},
 		Integrations: map[string]Integration{}, Connectors: map[string]*LiveConnector{},
 		Dashboards: map[string]*LiveDashboard{},
@@ -288,6 +299,7 @@ func Load(ctx context.Context, c Client, ep Endpoints, kinds KindSet, tolerant b
 }
 
 type apiDeviceType struct {
+	ModelStamp
 	Token             string                  `json:"token"`
 	Name              *string                 `json:"name"`
 	Description       *string                 `json:"description"`
@@ -315,24 +327,13 @@ func (l *Live) loadDeviceTypes(ctx context.Context, c Client, ep Endpoints) erro
 		if err := c.Query(ctx, ep.DeviceManagement, qDeviceTypes, vars, &out); err != nil {
 			return 0, nil, areaErr("device-types", err)
 		}
+		if total := out.R.Pagination.TotalRecords; out.R.Results == nil || total == nil || *total < 0 || len(out.R.Results) == 0 && *total > 0 {
+			l.IncompleteModel = true
+		}
 		for _, a := range out.R.Results {
-			md, err := canonText(a.Metadata)
-			if err != nil {
-				return 0, nil, fmt.Errorf("device type %q metadata: %w", a.Token, err)
+			if err := l.recordDeviceType(a); err != nil {
+				return 0, nil, err
 			}
-			t := DeviceType{
-				Kind: string(KindDeviceType), Token: a.Token, Name: deref(a.Name), Description: deref(a.Description),
-				ImageURL: deref(a.ImageURL), Icon: deref(a.Icon), BackgroundColor: deref(a.BackgroundColor),
-				ForegroundColor: deref(a.ForegroundColor), BorderColor: deref(a.BorderColor),
-				Manufacturer: deref(a.Manufacturer), Model: deref(a.Model), Metadata: md,
-			}
-			if a.Profile != nil {
-				t.Profile = a.Profile.Token
-			}
-			if a.MaintenanceWindow != nil {
-				t.MaintenanceWindow = a.MaintenanceWindow.Token
-			}
-			l.DeviceTypes[t.Token] = t
 		}
 		return len(out.R.Results), out.R.Pagination.TotalRecords, nil
 	}))
@@ -361,6 +362,7 @@ func configKeys(in []apiConfigKey) []ConfigKey {
 }
 
 type apiProfile struct {
+	ModelStamp
 	Token         string         `json:"token"`
 	Name          *string        `json:"name"`
 	Description   *string        `json:"description"`
@@ -372,6 +374,7 @@ type apiProfile struct {
 	Decoder       *apiDecoder    `json:"decoder"`
 	Outcome       *string        `json:"outcome"`
 	MetricDefs    []struct {
+		ModelStamp
 		Token       string   `json:"token"`
 		MetricKey   string   `json:"metricKey"`
 		Name        *string  `json:"name"`
@@ -407,6 +410,8 @@ type apiProfile struct {
 		EntityGroupVersion *int    `json:"entityGroupVersion"`
 	} `json:"detectionRules"`
 	Active *struct {
+		Label, PublishedAt string
+
 		Version    int            `json:"version"`
 		ConfigDecl []apiConfigKey `json:"configurationDeclaration"`
 		Decoder    *apiDecoder    `json:"decoder"`
@@ -448,13 +453,82 @@ func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
 		if err != nil {
 			return 0, nil, areaErr("profiles", err)
 		}
+		if total := out.R.Pagination.TotalRecords; out.R.Results == nil || total == nil || *total < 0 || len(out.R.Results) == 0 && *total > 0 {
+			l.IncompleteModel = true
+		}
 		for _, a := range out.R.Results {
-			p, err := a.toLive()
-			if err != nil {
-				return 0, nil, fmt.Errorf("profile %q: %w", a.Token, err)
+			if err := l.recordProfile(a); err != nil {
+				return 0, nil, err
 			}
-			l.Profiles[p.Token] = p
 		}
 		return len(out.R.Results), out.R.Pagination.TotalRecords, nil
 	})
+}
+
+func (l *Live) recordDeviceType(a apiDeviceType) error {
+	md, err := canonText(a.Metadata)
+	if err != nil {
+		return fmt.Errorf("device type %q metadata: %w", a.Token, err)
+	}
+	t := DeviceType{
+		Kind: string(KindDeviceType), Token: a.Token, Name: deref(a.Name), Description: deref(a.Description),
+		ImageURL: deref(a.ImageURL), Icon: deref(a.Icon), BackgroundColor: deref(a.BackgroundColor),
+		ForegroundColor: deref(a.ForegroundColor), BorderColor: deref(a.BorderColor),
+		Manufacturer: deref(a.Manufacturer), Model: deref(a.Model), Metadata: md,
+	}
+	if a.Profile != nil {
+		t.Profile = a.Profile.Token
+	}
+	if a.MaintenanceWindow != nil {
+		t.MaintenanceWindow = a.MaintenanceWindow.Token
+	}
+	l.DeviceTypes[t.Token] = t
+	l.Stamps[KindDeviceType][t.Token] = a.ModelStamp
+	return nil
+}
+
+func (l *Live) recordProfile(a apiProfile) error {
+	if (a.Active == nil) != (a.ActiveVersion == nil) || a.Active != nil && a.Active.Version != *a.ActiveVersion {
+		l.IncompleteModel = true
+	}
+	p, err := a.toLive()
+	if err != nil {
+		return fmt.Errorf("profile %q: %w", a.Token, err)
+	}
+	l.Profiles[p.Token] = p
+	l.Stamps[KindProfile][p.Token] = a.ModelStamp
+	for _, m := range a.MetricDefs {
+		l.Stamps[KindMetric][m.Token] = m.ModelStamp
+	}
+	return nil
+}
+
+// RefreshModel reads back one create or publish, including the profile's definitions.
+// A missing or ambiguous answer cannot confirm a write.
+func (l *Live) RefreshModel(ctx context.Context, c Client, ep Endpoints, ch Change) error {
+	const readType = `query($tokens:[String!]!){deviceTypesByToken(tokens:$tokens){` + typeFields + `}}`
+	const readProfile = `query($tokens:[String!]!){deviceProfilesByToken(tokens:$tokens){` + profileFields + `}}`
+	token := ch.Token
+	if ch.Kind == KindMetric {
+		token = ch.Parent
+	}
+	vars := map[string]any{"tokens": []string{token}}
+	if ch.Kind == KindDeviceType {
+		var out struct{ DeviceTypesByToken []apiDeviceType }
+		if err := c.Query(ctx, ep.DeviceManagement, readType, vars, &out); err != nil {
+			return err
+		}
+		if len(out.DeviceTypesByToken) == 1 && out.DeviceTypesByToken[0].Token == token {
+			return l.recordDeviceType(out.DeviceTypesByToken[0])
+		}
+	} else {
+		var out struct{ DeviceProfilesByToken []apiProfile }
+		if err := c.Query(ctx, ep.DeviceManagement, readProfile, vars, &out); err != nil {
+			return err
+		}
+		if len(out.DeviceProfilesByToken) == 1 && out.DeviceProfilesByToken[0].Token == token {
+			return l.recordProfile(out.DeviceProfilesByToken[0])
+		}
+	}
+	return errors.New("cannot verify model write")
 }

@@ -32,6 +32,7 @@ type manifest struct {
 	Options        []string
 	Expected       map[string]*int
 	Mapping        map[string]string
+	Metrics        map[string][]declarationMetric `json:",omitempty"`
 }
 
 var options = []string{"attributes", "relations", "credentials", "calculatedFields"}
@@ -106,9 +107,10 @@ func readManifest(input io.Reader) (manifest, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var m manifest
-	var keys map[string]json.RawMessage
+	decFields := json.NewDecoder(bytes.NewReader(raw))
+	decFields.DisallowUnknownFields()
 	if err != nil || len(raw) > limit || !utf8.Valid(raw) || !scan(dec, nil, 8) ||
-		json.Unmarshal(raw, &keys) != nil || len(keys) != 5 || json.Unmarshal(raw, &m) != nil ||
+		decFields.Decode(&m) != nil || decFields.Decode(new(any)) != io.EOF ||
 		core.ValidateToken(m.Source) != nil || core.ValidateToken(m.Tenant) != nil ||
 		m.Options == nil || len(m.Expected) == 0 || m.Mapping == nil {
 		return manifest{}, errors.New("invalid or incomplete inventory manifest")
@@ -228,6 +230,20 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		}
 		profile := section(entity["profileData"])
 		unknownFields(profile, "alarms configuration provisionConfiguration transportConfiguration")
+		if item.Kind == "DEVICE_PROFILE" {
+			if entity["transportType"] != nil || profile["transportConfiguration"] != nil {
+				counts["transport"]++
+			}
+			if entity["provisionType"] != nil || profile["provisionConfiguration"] != nil {
+				counts["provisioning"]++
+			}
+			if obj(profile["configuration"])["type"] != nil {
+				counts["decoder"]++
+			}
+			if len(m.Metrics[item.ID]) == 0 && m.Mapping[item.ID] != "" {
+				counts["unmapped keys"]++
+			}
+		}
 		counts["legacy alarm"] += len(list(profile["alarms"]))
 		meta := section(doc["metaData"])
 		unknownFields(meta, "connections ruleChainConnections firstNodeIndex nodes")
