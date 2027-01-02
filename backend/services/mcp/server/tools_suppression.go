@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -17,9 +18,7 @@ type AlarmSuppression struct {
 	Until       string `json:"until" prov:"platform"`
 }
 
-var alarmSuppressionStatusQuery = newDocument("device-management", `query AlarmSuppressionStatus($tokens: [String!]!) {
- alarmSuppressionStatus(tokens: $tokens) { alarmToken suppression { windowToken until } }
-}`)
+var alarmSuppressionStatusQuery = newDocument("device-management", callerread.AlarmHolds)
 
 // enrichAlarmSuppression runs sequentially inside the tool's existing message
 // reservation and HTTP-bound context. As in GetDeviceCapabilities, the tool
@@ -39,12 +38,7 @@ func (t *Tools) enrichAlarmSuppression(ctx context.Context, token string, alarms
 		for _, a := range alarms[start:end] {
 			tokens = append(tokens, a.Token)
 		}
-		var resp struct {
-			Status []struct {
-				AlarmToken  string            `json:"alarmToken"`
-				Suppression *AlarmSuppression `json:"suppression"`
-			} `json:"alarmSuppressionStatus"`
-		}
+		var resp callerread.AlarmHoldsData[AlarmSuppression]
 		if err := t.gql.Query(ctx, alarmSuppressionStatusQuery, token, map[string]any{"tokens": tokens}, &resp); err != nil {
 			return true
 		}
