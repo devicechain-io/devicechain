@@ -10,7 +10,38 @@
 # profile publish so a profile carrying an uncompilable rule fails closed.
 #
 
+"""
+Preview: may change in a minor release. Usage at the last change in each partition. A partition
+that no process works on keeps its last figures: sampledAt shows how old the newest ones are.
+"""
+type LiveAverageUsage {
+    """Readings currently held."""
+    readings: Int!
+    """Tenant reading limit per partition."""
+    readingsAllowed: Int!
+    """Time windows currently held."""
+    windows: Int!
+    """Tenant window limit per partition."""
+    windowsAllowed: Int!
+    """Late readings included in later averages."""
+    late: Int!
+    """Readings too old to give an average."""
+    tooOld: Int!
+    """Readings lost when a window or tenant reached a limit."""
+    overLimit: Int!
+    """Readings refused because a window could not be opened."""
+    noRoom: Int!
+    """Newest sample that changed a stored row, in RFC3339 UTC. Null with no windows."""
+    sampledAt: String
+}
+
 type Query {
+    """
+    Preview: may change in a minor release. The caller's live averages across partitions.
+    Requires device:read. Null while disabled. Counts can fall when idle windows are dropped.
+    """
+    liveAverageUsage: LiveAverageUsage
+
     """
     Returns the identity of the event-processing service. Useful as a liveness check; it reads
     no tenant data.
@@ -185,6 +216,18 @@ type Query {
         """(Preview: may change in a minor release.) The profile, rules, recorded windows and expectations to compare."""
         input: CompareRuleVersionsInput!
     ): CompareRuleVersionsResult
+
+    """(Preview: may change in a minor release.) Only device-management may request export verdicts and a portable package as JSON."""
+    exportPackageSnapshot(
+        """(Preview: may change in a minor release.) Published rules and measurements as JSON."""
+        requestJson: String!
+    ): String!
+
+    """(Preview: may change in a minor release.) Only device-management may request a tested package plan as JSON. Saves nothing."""
+    planPackageSnapshot(
+        """(Preview: may change in a minor release.) Package, bindings and target snapshot as JSON."""
+        requestJson: String!
+    ): String!
 
     """
     (Preview: may change in a minor release.) Turns a solution recipe into the exact device bundle to approve,
