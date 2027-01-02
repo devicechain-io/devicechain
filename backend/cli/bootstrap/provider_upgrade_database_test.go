@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/providerdb"
 	"github.com/go-gormigrate/gormigrate/v2"
@@ -117,6 +118,9 @@ func TestProviderUpgradeLedger(t *testing.T) {
 			grants := pair.schemas[i].grants
 			if grants == nil {
 				grants = m.RuntimeGrants
+			}
+			if c.area == "fleet" {
+				require.Equal(t, provider.RuntimeGrantsV22(), grants, "a changed grant is not recorded")
 			}
 			ready, err = r.upgradeLedger(m, i, holds(ids, grants))
 			require.NoError(t, err)
