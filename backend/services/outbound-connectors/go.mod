@@ -4,7 +4,6 @@ go 1.27.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.51.2
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
 	github.com/aws/aws-sdk-go-v2/service/sns v1.50.3
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.55.3
 	github.com/devicechain-io/dc-event-processing v0.0.0-00010101000000-000000000000
@@ -32,6 +31,7 @@ require (
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.3 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.20 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20 // indirect
 	github.com/aws/smithy-go v1.32.1 // indirect

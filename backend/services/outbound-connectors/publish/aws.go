@@ -5,17 +5,15 @@ package publish
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	snstypes "github.com/aws/aws-sdk-go-v2/service/sns/types"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 
+	"github.com/devicechain-io/dc-microservice/egress/awscfg"
 	"github.com/devicechain-io/dc-outbound-connectors/connectorspec"
 )
 
@@ -28,34 +26,11 @@ import (
 // its own error, and the connection's stays the backstop for headers and TLS records.
 const maxAWSResponseBytes = 256 << 10
 
-var errAWSBodyCap = errors.New("publish: the AWS endpoint sent a response larger than a send can need")
-
-// awsConfig builds the literal configuration for one SNS or SQS send.
-//
-// It is LITERAL on purpose: config.LoadDefaultConfig is never called, so nothing is read
-// from the pod — no AWS_* environment variables (including AWS_ENDPOINT_URL*), no shared
-// config or credentials files, no instance metadata, no STS. The only credential is the
-// connector's; the only destination is the regional endpoint or the connector's override,
-// dialed through the guarded dial. The returned transport is closed by the caller.
 func (s *Sender) awsConfig(log *dialLog, a connectorspec.AWSTarget) (aws.Config, *http.Transport) {
-	tr := s.guard.Transport()
+	cfg, tr := awscfg.New(s.guard, a.Region, a.AccessKeyID, a.SecretAccessKey, a.Endpoint, maxAWSResponseBytes)
 	tr.DialContext = s.dial(log)
-	tr.Proxy = nil
-	// A gzip response would otherwise be inflated by the transport underneath the body cap.
-	tr.DisableCompression = true
-	cfg := aws.Config{
-		Region: a.Region,
-		Credentials: aws.NewCredentialsCache(
-			credentials.NewStaticCredentialsProvider(a.AccessKeyID, a.SecretAccessKey, "")),
-		HTTPClient: &http.Client{
-			Transport: bodyCap{next: tr},
-			// A redirect would re-send a signed request to wherever the response pointed.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}
-	if a.Endpoint != nil {
-		cfg.BaseEndpoint = aws.String(a.Endpoint.String())
-	}
+	h := cfg.HTTPClient.(*http.Client)
+	h.Transport = bodyCap{next: h.Transport}
 	return cfg, tr
 }
 
@@ -87,39 +62,10 @@ func (s *Sender) sendSQS(ctx context.Context, log *dialLog, t connectorspec.SQST
 	return err
 }
 
-// bodyCap limits every response body to maxAWSResponseBytes, erroring past it.
+// Keep the connector send site in the command delivery sink inventory.
+// The shared transport owns the cap and the dialer records this send's refusals.
 type bodyCap struct{ next http.RoundTripper }
 
 func (b bodyCap) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := b.next.RoundTrip(r)
-	if err != nil || resp.Body == nil {
-		return resp, err
-	}
-	resp.Body = &cappedBody{rc: resp.Body, left: maxAWSResponseBytes}
-	return resp, nil
+	return b.next.RoundTrip(r)
 }
-
-type cappedBody struct {
-	rc   io.ReadCloser
-	left int64
-}
-
-func (c *cappedBody) Read(p []byte) (int, error) {
-	if c.left <= 0 {
-		// One more byte decides it: exactly the cap is allowed, past it is not.
-		var one [1]byte
-		n, err := c.rc.Read(one[:])
-		if n > 0 {
-			return 0, errAWSBodyCap
-		}
-		return 0, err
-	}
-	if int64(len(p)) > c.left {
-		p = p[:c.left]
-	}
-	n, err := c.rc.Read(p)
-	c.left -= int64(n)
-	return n, err
-}
-
-func (c *cappedBody) Close() error { return c.rc.Close() }
