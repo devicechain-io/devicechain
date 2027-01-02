@@ -93,7 +93,9 @@ var reportShape = shape{
 	"credentials": {"eid": nil, "iccid": nil, "activeProfile": nil, "connectivityProvider": nil},
 	"agent": {"version": nil, "os": nil, "arch": nil, "startedAt": nil, "everySeconds": nil,
 		"backlogEvents": nil, "backlogBytes": nil, "droppedEvents": nil, "commandsEnabled": nil, "waitingCommands": nil,
-		"storeId": nil, "connected": nil},
+		"storeId": nil, "connected": nil,
+		"edgeRules": {"gatewayId": nil, "installation": nil, "epoch": nil, "semantics": nil,
+			"outcome": {"generation": nil, "digest": nil, "status": nil, "reason": nil}}},
 	// The assignment and download kinds (assignment.go) share the envelope too.
 	"url": nil, "expiresAt": nil, "trust": nil, "opensAt": nil, "closesAt": nil, "syncId": nil,
 	"signature": nil, "keyId": nil, "algorithm": nil,

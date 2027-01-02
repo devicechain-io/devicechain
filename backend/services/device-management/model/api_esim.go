@@ -392,9 +392,8 @@ func (api *Api) recordESIMObservation(ctx context.Context, deviceID uint, observ
 		// A late report can be newer than the swap even with perfect clocks.
 		// Read the journal only after the lock wait. Older writers insert here
 		// too, and their insert trigger clears inventory in the same transaction.
-		var latest DeviceReplacement
-		if err := tx.Select("id", "occurred_time", "prior_unit_enabled", "prior_unit_released_at").Where("device_id = ?", deviceID).
-			Order("id DESC").Limit(1).Find(&latest).Error; err != nil {
+		latest, err := latestReportingUnit(tx, deviceID)
+		if err != nil {
 			return err
 		}
 		if observation.Source == ESIMDeviceReport {
@@ -505,4 +504,11 @@ func (e esimStoreFailure) Unwrap() error { return e.cause }
 // the hardware, so they become free for whichever device it is fitted to next.
 func clearESIMOnTx(tx *gorm.DB, deviceID uint) error {
 	return tx.Where("device_id = ?", deviceID).Delete(&DeviceESIM{}).Error
+}
+
+func latestReportingUnit(tx *gorm.DB, deviceID uint) (DeviceReplacement, error) {
+	var latest DeviceReplacement
+	err := tx.Select("id", "occurred_time", "prior_unit_enabled", "prior_unit_released_at").Where("device_id = ?", deviceID).
+		Order("id DESC").Limit(1).Find(&latest).Error
+	return latest, err
 }

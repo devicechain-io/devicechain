@@ -4,6 +4,8 @@
 package agent
 
 import (
+	"fmt"
+	"runtime"
 	"testing"
 	"time"
 
@@ -38,6 +40,46 @@ func TestTheAgentReportsItsStatus(t *testing.T) {
 			}
 		case <-time.After(15 * time.Second):
 			t.Fatal("no status report")
+		}
+	}
+}
+
+func TestEdgeStatusBytesRequireBothOptIns(t *testing.T) {
+	for _, site := range []bool{false, true} {
+		r := newCmdRigAgent(t, nil, func(c *config.Configuration) {
+			c.EdgeAlarms.Enabled = site
+			c.Status.Disabled = true
+			c.Commands.Enabled = false
+		}, func(a *Agent) {
+			a.uplink.preview = make(chan ota.EdgePreview, 1)
+		})
+		a := r.a
+		legacy := fmt.Sprintf(`{"v":1,"kind":"edge.status","agent":{"version":%q,"os":%q,"arch":%q,`+
+			`"startedAt":%q,"everySeconds":%d,"backlogEvents":0,"backlogBytes":0,"droppedEvents":0,`+
+			`"commandsEnabled":false,"waitingCommands":0,"connected":true}}`,
+			a.Version, runtime.GOOS, runtime.GOARCH, a.startedAt.Format(time.RFC3339Nano), a.cfg.Status.IntervalSeconds)
+		for _, fleet := range []bool{false, true, false} {
+			if fleet {
+				a.uplink.preview <- ota.EdgePreview{GatewayID: 7, StartedAt: a.startedAt, Until: time.Now().Add(time.Minute)}
+			}
+			body, err := a.statusBody(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !site || !fleet {
+				if string(body) != legacy {
+					t.Fatalf("site=%t fleet=%t: changed legacy bytes: %s", site, fleet, body)
+				}
+				continue
+			}
+			rep, err := ota.DecodeDeviceReport(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ota.EdgeRulesStatus{GatewayID: 7, Installation: a.installId, Epoch: a.streamEpoch, Semantics: 1}
+			if got := rep.EdgeStatus.Agent.EdgeRules; got == nil || *got != want {
+				t.Fatalf("capability = %+v", got)
+			}
 		}
 	}
 }

@@ -778,6 +778,17 @@
         }
       }
     },
+    "edgeAlarmsPreview": {
+      "type": "object",
+      "description": "Preview opt-in for local alarm capability reports.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Ask participating gateways which local alarm rules they support. Enable in a separate upgrade after all pods run v2.4 or later."
+        }
+      }
+    },
     "liveAveragesPreview": {
       "type": "object",
       "description": "Preview opt-in for publishing averages over a time window.",

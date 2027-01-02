@@ -50,7 +50,8 @@ type EdgeAgentStatus struct {
 	// to one store, so an agent must name its own to be sent any.
 	StoreID string `json:"storeId,omitempty"`
 	// Connected marks the first report after the agent connected.
-	Connected bool `json:"connected,omitempty"`
+	Connected bool             `json:"connected,omitempty"`
+	EdgeRules *EdgeRulesStatus `json:"edgeRules,omitempty"`
 }
 
 var edgeStoreGrammar = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -78,5 +79,57 @@ func (r EdgeStatusReport) Validate() error {
 	case min(a.BacklogEvents, a.BacklogBytes, a.DroppedEvents, a.WaitingCommands) < 0:
 		return fmt.Errorf("ota: agent counts must not be negative")
 	}
+	if a.EdgeRules != nil {
+		if err := a.EdgeRules.Validate(); err != nil {
+			return err
+		}
+	}
 	return checkLen("agent version", a.Version, maxVersionLen)
+}
+
+// EdgePreview invites one status extension from this boot on the gateway's desired topic.
+type EdgePreview struct {
+	Kind      string    `json:"kind"`
+	GatewayID uint      `json:"gatewayId"`
+	StartedAt time.Time `json:"startedAt"`
+	Until     time.Time `json:"until"`
+}
+
+const KindEdgePreview = "edge.preview"
+
+// EdgeRulesStatus identifies the capture store even with commands disabled.
+// A zero semantics version means unknown, regardless of any configuration result.
+type EdgeRulesStatus struct {
+	GatewayID    uint             `json:"gatewayId"`
+	Installation string           `json:"installation"`
+	Epoch        string           `json:"epoch"`
+	Semantics    int              `json:"semantics,omitempty"`
+	Outcome      *EdgeRuleOutcome `json:"outcome,omitempty"`
+}
+
+type EdgeRuleOutcome struct {
+	Generation int64  `json:"generation"`
+	Digest     string `json:"digest"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+func (s EdgeRulesStatus) Validate() error {
+	if s.GatewayID == 0 || !edgeStoreGrammar.MatchString(s.Installation) || !edgeStoreGrammar.MatchString(s.Epoch) ||
+		s.Semantics < 0 || s.Semantics > 65535 {
+		return fmt.Errorf("ota: invalid edge rules capability")
+	}
+	if o := s.Outcome; o != nil {
+		if o.Generation < 1 || o.Generation > maxHaveRevision || o.Status != ConfigApplied && o.Status != ConfigRejected ||
+			(o.Status == ConfigRejected) != (o.Reason != "") || len(o.Reason) > maxConfigErrorLen {
+			return fmt.Errorf("ota: invalid edge rules outcome")
+		}
+		if o.Reason != "" {
+			if err := checkPrintable("reason", o.Reason); err != nil {
+				return err
+			}
+		}
+		return checkDigest("edge rules digest", o.Digest, true)
+	}
+	return nil
 }

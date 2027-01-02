@@ -41,6 +41,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.areas", `"device-management".areas`, "tenant_id = ?", 1},
 		{"device-management.gateway_bindings", `"device-management".gateway_bindings`, "tenant_id = ?", 1},
 		{"device-management.edge_agents", `"device-management".edge_agents`, "tenant_id = ?", 1},
+		{"device-management.edge_rule_reports", `"device-management".edge_rule_reports`, "tenant_id = ?", 1},
 		{"device-management.device_esim", `"device-management".device_esim`, "tenant_id = ?", 1},
 		{"device-management.devices", `"device-management".devices`, "tenant_id = ?", 1},
 		{"device-management.effect_permits", `"device-management".effect_permits`, "tenant_id = ?", 1},

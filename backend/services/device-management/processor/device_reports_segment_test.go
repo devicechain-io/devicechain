@@ -45,9 +45,8 @@ func (a *segmentReportsApi) ApplyEdgeAgentStatus(_ context.Context, token string
 	return nil
 }
 
-// A report on the topic a hardware replacement adds is the device's own, of every kind. Only the
-// eSIM report is told which unit sent it; the others are applied for the device, never refused as
-// an unknown one.
+// Reports on a hardware replacement topic retain the device token. Inventory
+// and rule support also carry the replacement proof.
 func TestReportsOnTheReplacementTopicAreTheDevices(t *testing.T) {
 	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-management"}
 	ms.UseMetricsRegistry(prometheus.NewRegistry())
@@ -76,5 +75,16 @@ func TestReportsOnTheReplacementTopicAreTheDevices(t *testing.T) {
 		if api.named[kind] != device {
 			t.Errorf("%s was applied for %q, want %q", kind, api.named[kind], device)
 		}
+	}
+	extended := strings.Replace(bodies["edge.status"], `"agent":{`,
+		`"agent":{"edgeRules":{"gatewayId":7,"installation":"00000000-0000-0000-0000-000000000001",`+
+			`"epoch":"00000000-0000-0000-0000-000000000002","semantics":1},`, 1)
+	msg := messaging.NewConsumedMessage("dc.acme.device-reports.dev-1~42", []byte(extended), 1, nil, &fakeAck{}).
+		WithOrigin(messaging.Origin{Suffix: streams.DeviceReports, Stream: "dc_device-reports",
+			Consumer: "dc_device-management_device-reports", Seq: 7})
+	msg.AppendTime = time.Now()
+	rc.handle(context.Background(), msg)
+	if api.named["edge.status"] != "dev-1~42" {
+		t.Fatal("rule status lost the replacement proof")
 	}
 }

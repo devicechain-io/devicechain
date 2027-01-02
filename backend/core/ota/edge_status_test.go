@@ -41,3 +41,16 @@ func TestEdgeStatusDecodes(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitEdgeSemantics(t *testing.T) {
+	const rules = `"edgeRules":{"gatewayId":7,"installation":"00000000-0000-0000-0000-000000000001",` +
+		`"epoch":"00000000-0000-0000-0000-000000000002","semantics":1}`
+	wire := strings.Replace(edgeStatus, `"connected":true`, rules, 1)
+	rep, err := DecodeDeviceReport([]byte(wire))
+	require.NoError(t, err)
+	require.Equal(t, 1, rep.EdgeStatus.Agent.EdgeRules.Semantics)
+	for _, edit := range []string{`"semantics":-1`, `"semantics":1,"semantics":2`, `"Semantics":1`, `"outcome":{"status":"APPLIED"}`} {
+		_, err := DecodeDeviceReport([]byte(strings.Replace(wire, `"semantics":1`, edit, 1)))
+		require.Error(t, err, edit)
+	}
+}

@@ -750,6 +750,8 @@ generated from the schema; do not edit it by hand.
 | `automationPackagesPreview.enabled` | boolean | `false` | Let people export alarm rules as a file and apply such a file to another profile. Turn it on after every device-management and event-processing pod runs a release that has it. |
 | `gatewayConfigPreview` | object | - | Preview opt-in for device configuration through a gateway. |
 | `gatewayConfigPreview.enabled` | boolean | `false` | Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent. |
+| `edgeAlarmsPreview` | object | - | Preview opt-in for local alarm capability reports. |
+| `edgeAlarmsPreview.enabled` | boolean | `false` | Ask participating gateways which local alarm rules they support. Enable in a separate upgrade after all pods run v2.4 or later. |
 | `liveAveragesPreview` | object | - | Preview opt-in for publishing averages over a time window. |
 | `liveAveragesPreview.enabled` | boolean | `false` | Let people publish profiles whose calculated metrics average over a time window. Turn it on in an upgrade of its own, after every pod runs v2.2 or later. Turning it off refuses the next publish; averages that are already published keep running. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |

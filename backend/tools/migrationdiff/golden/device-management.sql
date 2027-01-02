@@ -378,6 +378,10 @@ ALTER TABLE ONLY "device-management".edge_agents
  ADD CONSTRAINT edge_agents_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".edge_agents
  ADD CONSTRAINT fk_edge_agents_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
+ALTER TABLE ONLY "device-management".edge_rule_reports
+ ADD CONSTRAINT edge_rule_reports_pkey PRIMARY KEY (tenant_id, device_id);
+ALTER TABLE ONLY "device-management".edge_rule_reports
+ ADD CONSTRAINT fk_edge_rule_reports_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".effect_permits
  ADD CONSTRAINT effect_permits_pkey PRIMARY KEY (tenant_id, tenant_epoch, effect_id);
 ALTER TABLE ONLY "device-management".entity_attribute_generations
@@ -1697,6 +1701,7 @@ CREATE INDEX idx_devices_expected_provisioning_profile ON "device-management".de
 CREATE INDEX idx_devices_gateway ON "device-management".devices USING btree (tenant_id, gateway_id) WHERE ((gateway_id IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_dr_scope_ref_group ON "device-management".detection_rule_scope_refs USING btree (group_token, group_version);
 CREATE INDEX idx_edge_agents_device ON "device-management".edge_agents USING btree (device_id);
+CREATE INDEX idx_edge_rule_reports_device ON "device-management".edge_rule_reports USING btree (device_id);
 CREATE INDEX idx_egfr_group ON "device-management".entity_group_facet_refs USING btree (group_id, selector_version);
 CREATE INDEX idx_egfr_lookup ON "device-management".entity_group_facet_refs USING btree (facet_key, member_type);
 CREATE INDEX idx_egm_entity ON "device-management".entity_group_memberships USING btree (entity_type, entity_id);
@@ -3461,6 +3466,17 @@ CREATE TABLE "device-management".edge_agents (
  commands_enabled boolean NOT NULL,
  waiting_commands bigint NOT NULL,
  store_id character varying(36) NOT NULL
+);
+CREATE TABLE "device-management".edge_rule_reports (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ reported_at timestamp with time zone,
+ published_at timestamp with time zone,
+ replacement bigint,
+ installation text,
+ epoch text,
+ semantics bigint,
+ outcome text
 );
 CREATE TABLE "device-management".effect_permits (
  tenant_id character varying(128) NOT NULL,

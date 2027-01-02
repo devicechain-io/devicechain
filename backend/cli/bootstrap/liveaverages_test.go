@@ -178,3 +178,34 @@ func TestLiveAveragesValueReachesItsTwoAreas(t *testing.T) {
 		}
 	}
 }
+
+func TestEdgeAlarmsSwitchRelease(t *testing.T) {
+	const key = "DC_EDGE_ALARMS_PREVIEW"
+	st := automationChartState(t, "full")
+	reached := func() (names []string) {
+		for _, d := range renderChartDocs(t, shippedChart(t), authoringValues(st)) {
+			if d["kind"] != "Deployment" {
+				continue
+			}
+			if value, set := containerEnv(d)[key]; set {
+				names = append(names, d["metadata"].(map[string]interface{})["name"].(string)+"="+fmt.Sprint(value))
+			}
+		}
+		return names
+	}
+	if got := reached(); len(got) != 0 {
+		t.Fatalf("on by default: %v", got)
+	}
+	st.Instance = "i"
+	st.ValuesOverlay = map[string]any{"edgeAlarmsPreview": map[string]any{"enabled": true}}
+	if got := reached(); !slices.Equal(got, []string{"device-management=true"}) {
+		t.Fatal(got)
+	}
+	for _, tag := range []string{"v2.3.0", "v2.4.0"} {
+		typed := fake.NewSimpleClientset(skipAreaPod("area", "area", "area:"+tag, corev1.PodRunning))
+		err := precheckSwitchReleases(t.Context(), typed, st)
+		if (err == nil) != (tag == "v2.4.0") {
+			t.Fatalf("pods at %s: %v", tag, err)
+		}
+	}
+}

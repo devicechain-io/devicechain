@@ -215,6 +215,14 @@ func (up *Uplink) handleDesired(_ mqtt.Client, m mqtt.Message) {
 	}
 	var inbox chan []byte
 	switch header.Kind {
+	case ota.KindEdgePreview:
+		var p ota.EdgePreview
+		if up.preview != nil && json.Unmarshal(body, &p) == nil {
+			select {
+			case up.preview <- p:
+			default:
+			}
+		}
 	case ota.KindConfigRevision:
 		if up.config != nil {
 			inbox = up.config.inbox

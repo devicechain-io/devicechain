@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/governance"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
@@ -350,6 +351,7 @@ type Api struct {
 	// repairs a miss). Injected at wiring time and may be nil — in tests, or before wiring —
 	// which disables delivery without disabling the revision.
 	DeviceDesiredPublisher DeviceDesiredPublisher
+	EdgeAlarmsWriter       messaging.MessageWriter
 	GatewayDesiredInstance string
 	GatewayReply           func(subject string, body []byte) error
 

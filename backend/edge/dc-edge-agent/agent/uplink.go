@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/streams"
 )
 
@@ -87,6 +88,7 @@ type Uplink struct {
 	connected chan struct{}
 
 	// Separate bounded consumers share the gateway's confirmed subscription.
+	preview    chan ota.EdgePreview
 	desired    chan []byte
 	listening  chan struct{}
 	config     *gatewayConfig
@@ -361,7 +363,7 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 // listen subscribes to the gateway's own desired messages and tells those who wait for them. It
 // returns false when that is to be tried again.
 func (up *Uplink) listen(client mqtt.Client) bool {
-	if up.desired == nil && up.config == nil {
+	if up.desired == nil && up.config == nil && up.preview == nil {
 		return true
 	}
 	if err := messaging.SubscribeMqttConfirmed(client, up.desiredTopic(), 1, up.handleDesired, uplinkSubscribeTimeout); err != nil {
@@ -418,7 +420,7 @@ func (up *Uplink) waitUntilDisconnected(ctx context.Context) bool {
 	// A refusal must leave telemetry running and a success activates only once.
 	pending := up.bridge != nil
 	up.mu.RLock()
-	deaf := !up.subscribed && (up.desired != nil || up.config != nil)
+	deaf := !up.subscribed && (up.desired != nil || up.config != nil || up.preview != nil)
 	up.mu.RUnlock()
 	// A refusal can last until the platform is upgraded, so this one is asked less and less often.
 	wait := time.Second

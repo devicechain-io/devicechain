@@ -55,6 +55,11 @@ type Configuration struct {
 	// there. The platform must be on v2.1 or later to read it.
 	Status StatusConfiguration `json:"status"`
 
+	// EdgeAlarms opts this site into local alarm capability reports.
+	EdgeAlarms struct {
+		Enabled bool `json:"enabled"`
+	} `json:"edgeAlarms,omitempty"`
+
 	// Update lets the platform replace this agent with a newer signed version.
 	Update UpdateConfiguration `json:"update"`
 }

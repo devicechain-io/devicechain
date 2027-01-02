@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
@@ -49,7 +51,11 @@ func (api *Api) ApplyEdgeAgentStatus(ctx context.Context, gatewayToken string, s
 	if !ok {
 		return core.ErrNoTenant
 	}
-	id, err := api.reportingDeviceId(ctx, gatewayToken)
+	token, replacement, valid := messaging.ParseDeviceReportSegment(gatewayToken)
+	if !valid {
+		return refuseUnknownReporter(gorm.ErrRecordNotFound)
+	}
+	id, err := api.reportingDeviceId(ctx, token)
 	if err != nil {
 		return refuseUnknownReporter(err)
 	}
@@ -57,17 +63,39 @@ func (api *Api) ApplyEdgeAgentStatus(ctx context.Context, gatewayToken string, s
 		StartedAt: s.StartedAt.UTC(), ReportedAt: reportedAt.UTC(), EverySeconds: s.EverySeconds,
 		BacklogEvents: s.BacklogEvents, BacklogBytes: s.BacklogBytes, DroppedEvents: s.DroppedEvents,
 		CommandsEnabled: s.CommandsEnabled, WaitingCommands: s.WaitingCommands, StoreId: s.StoreID}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockConfigurationParent(tx, id); err != nil {
+	var invite bool
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		parent, err := lockEnabledParent(tx, id, "SHARE")
+		if err != nil {
 			return refuseUnknownReporter(err)
 		}
-		return tx.Clauses(clause.OnConflict{
+		if parent.Token != token {
+			return refuseUnknownReporter(gorm.ErrRecordNotFound)
+		}
+		result := tx.Clauses(clause.OnConflict{
 			Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}},
 			Where: clause.Where{Exprs: []clause.Expression{clause.Lt{
 				Column: clause.Column{Table: "edge_agents", Name: "reported_at"}, Value: row.ReportedAt}}},
 			UpdateAll: true,
-		}).Create(&row).Error
+		}).Create(&row)
+		if result.Error != nil || result.RowsAffected == 0 || api.EdgeAlarmsWriter == nil {
+			return result.Error
+		}
+		invite = true
+		if s.EdgeRules == nil {
+			return nil
+		}
+		return recordEdgeRules(ctx, tx, row, *s.EdgeRules, replacement)
 	})
+	if err == nil && invite {
+		// Best effort after commit. The next heartbeat retries a lost invitation.
+		body, err := json.Marshal(ota.EdgePreview{Kind: ota.KindEdgePreview, StartedAt: s.StartedAt,
+			GatewayID: id, Until: reportedAt.Add(2 * time.Duration(s.EverySeconds) * time.Second)})
+		if err == nil {
+			_ = api.EdgeAlarmsWriter.WriteToDevice(ctx, token, messaging.Message{Value: body})
+		}
+	}
+	return err
 }
 
 func refuseUnknownReporter(err error) error {
@@ -132,4 +160,79 @@ func (api *Api) EdgeGateways(ctx context.Context, page rdb.Pagination) (*EdgeGat
 		at[c.GatewayId].Devices = c.N
 	}
 	return out, nil
+}
+
+func EdgeAlarmsPreviewEnabled(getenv func(string) string) (bool, error) {
+	return fleetPreviewEnabled(getenv, "DC_EDGE_ALARMS_PREVIEW")
+}
+
+// EdgeRuleReport lives beside edge_agents so prepared SELECT * and upserts
+// on old connections retain their result shape. Only a matching heartbeat counts.
+type EdgeRuleReport struct {
+	TenantId     string `gorm:"primaryKey;size:128"`
+	DeviceId     uint   `gorm:"primaryKey;autoIncrement:false"`
+	ReportedAt   time.Time
+	PublishedAt  time.Time
+	Replacement  uint
+	Installation string
+	Epoch        string
+	Semantics    int
+	Outcome      *ota.EdgeRuleOutcome `gorm:"serializer:json"`
+}
+
+func (EdgeRuleReport) AuditExempt() bool { return true }
+
+func recordEdgeRules(ctx context.Context, tx *gorm.DB, row EdgeAgent, rules ota.EdgeRulesStatus, replacement uint) error {
+	at, _ := ctx.Value(deviceReportPublishTimeKey{}).(time.Time)
+	if rules.GatewayID != row.DeviceId || at.IsZero() || at.After(row.ReportedAt) {
+		return nil
+	}
+	latest, err := latestReportingUnit(tx, row.DeviceId)
+	if err != nil {
+		return err
+	}
+	proof := esimReportProof{replacementID: replacement, publishedAt: at}
+	if !proof.fromUnitAfter(latest) {
+		return nil
+	}
+	report := EdgeRuleReport{TenantId: row.TenantId, DeviceId: row.DeviceId, ReportedAt: row.ReportedAt,
+		PublishedAt: at.UTC(), Replacement: latest.ID, Installation: rules.Installation, Epoch: rules.Epoch,
+		Semantics: rules.Semantics, Outcome: rules.Outcome}
+	return tx.Clauses(clause.OnConflict{
+		Where: clause.Where{Exprs: []clause.Expression{clause.Lt{
+			Column: clause.Column{Table: "edge_rule_reports", Name: "published_at"}, Value: report.PublishedAt}}},
+		UpdateAll: true,
+	}).Create(&report).Error
+}
+
+// FreshEdgeRules returns nil for unknown support. Call under the enabled gateway
+// lock in the deployment transaction, before pinning the installation and epoch.
+func (api *Api) FreshEdgeRules(tx *gorm.DB, id uint, semantics int, clock func() time.Time) (*EdgeRuleReport, error) {
+	if api.EdgeAlarmsWriter == nil || semantics <= 0 {
+		return nil, nil
+	}
+	var a EdgeAgent
+	hb := tx.Where("device_id = ?", id).Clauses(clause.Locking{Strength: "UPDATE"}).Limit(1).Find(&a)
+	if hb.Error != nil || hb.RowsAffected == 0 {
+		return nil, hb.Error
+	}
+	var r EdgeRuleReport
+	q := tx.Where("device_id = ? AND reported_at = ?", id, a.ReportedAt).Limit(1).Find(&r)
+	if q.Error != nil || q.RowsAffected == 0 || r.Semantics != semantics || r.Installation == "" || r.Epoch == "" {
+		return nil, q.Error
+	}
+	latest, err := latestReportingUnit(tx, id)
+	if err != nil || r.Replacement != latest.ID {
+		return nil, err
+	}
+	// Broker publication precedes forwarding, even on redelivery after a backlog.
+	now, err := rdb.WallNow(tx, clock)
+	if err != nil {
+		return nil, err
+	}
+	a.ReportedAt = r.PublishedAt
+	if a.ReportedAt.IsZero() || a.ReportedAt.After(now) || a.Overdue(now) {
+		return nil, nil
+	}
+	return &r, nil
 }

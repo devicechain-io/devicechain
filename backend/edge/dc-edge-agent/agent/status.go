@@ -67,6 +67,18 @@ func (a *Agent) statusBody(connected bool) ([]byte, error) {
 		return nil, err
 	}
 	report.Agent.Connected = connected
+	// The fleet switch grants one response. Without another invitation
+	// even an opted-in site goes back to the original wire format.
+	if a.cfg.EdgeAlarms.Enabled {
+		select {
+		case p := <-a.uplink.preview:
+			if p.StartedAt.Equal(a.startedAt) && time.Now().Before(p.Until) && p.GatewayID != 0 {
+				report.Agent.EdgeRules = &ota.EdgeRulesStatus{GatewayID: p.GatewayID,
+					Installation: a.installId, Epoch: a.streamEpoch, Semantics: 1}
+			}
+		default:
+		}
+	}
 	return json.Marshal(report)
 }
 

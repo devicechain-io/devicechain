@@ -1061,6 +1061,13 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		Api.GatewayDesiredInstance = nmgr.Microservice.InstanceId
 	}
 	Api.DeviceDesiredPublisher = desired
+	alarms, err := model.EdgeAlarmsPreviewEnabled(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if alarms {
+		Api.EdgeAlarmsWriter = desiredpub
+	}
 
 	// Add the geofence-set writer and inject a publisher into the shared Api (ADR-078): a
 	// change to the fence SET — created, geometry edited, deleted — mints a new fence-set

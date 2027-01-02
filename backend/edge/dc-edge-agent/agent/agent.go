@@ -50,6 +50,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
@@ -294,6 +295,9 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
 		industrialDrivers: map[string]industrial.Driver{industrial.ModbusTCP: industrial.NewModbus()},
+	}
+	if cfg.EdgeAlarms.Enabled {
+		up.preview = make(chan ota.EdgePreview, 1)
 	}
 	up.onNotice = a.handleNotice
 	if cfg.ChildConfiguration {

@@ -219,10 +219,7 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 		done(core.ResultInvalid)
 		return
 	}
-	// A report on the topic a hardware replacement adds (token~replacementId) is the device's own:
-	// only a session of the unit that replacement put in the field is granted it. The eSIM report
-	// is the one that needs to know which unit sent it, so it alone takes the whole segment; every
-	// other kind, and every log line and letter, names the device.
+	// Inventory and rule capability also need proof of the physical unit.
 	segment := token
 	if device, _, ok := messaging.ParseDeviceReportSegment(segment); ok {
 		token = device
@@ -325,11 +322,15 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 		}
 	case rep.EdgeStatus != nil:
 		at := msg.AppendTime
+		reporter := token
 		if at.IsZero() {
 			at = time.Now()
+			rep.EdgeStatus.Agent.EdgeRules = nil
+		} else if rep.EdgeStatus.Agent.EdgeRules != nil {
+			reporter = segment
 		}
 		err := rc.held(msgctx, msg, func(c context.Context) error {
-			return rc.Api.ApplyEdgeAgentStatus(c, token, *rep.EdgeStatus.Agent, at)
+			return rc.Api.ApplyEdgeAgentStatus(c, reporter, *rep.EdgeStatus.Agent, at)
 		})
 		var refusal *model.ConfigurationReportRefusal
 		switch {
