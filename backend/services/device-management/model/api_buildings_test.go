@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -30,6 +31,8 @@ func buildingFixture(t *testing.T) (*Api, context.Context, string) {
 	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db))
 	require.NoError(t, schema.NewRoomIndexSchema().Migrate(db))
 	require.NoError(t, schema.NewRoomFencesSchema().Migrate(db))
+	require.NoError(t, schema.NewPlacementHistorySchema().Migrate(db))
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 	return api, ctx, buildingDocumentForTest(t, api, ctx)
 }
 

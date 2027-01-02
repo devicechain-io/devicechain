@@ -70,7 +70,6 @@ func pictureFixture(t *testing.T) (*PictureTarget, *pictureStore, *gorm.DB) {
 	t.Helper()
 	api, ctx, _ := readyBuilding(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 	store := &pictureStore{}
 	dst, err := api.PictureTarget(ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
 	require.NoError(t, err)
@@ -491,7 +490,6 @@ func TestDeleteBuildingStale(t *testing.T) {
 func TestDeleteBuildingPictures(t *testing.T) {
 	api, ctx, b := readyBuilding(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 	store := &pictureStore{}
 	storage := PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }}
 	dst, err := api.PictureTarget(ctx, "hq", storage)

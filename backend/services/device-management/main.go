@@ -1264,7 +1264,9 @@ const configurationReportMaintenanceInterval = 10 * time.Minute
 // conditional DELETEs count only their own removals, so no leader is required.
 func initConfigurationReportMaintenance() error {
 	ConfigurationReportMaintenance = core.NewPeriodicTask(Microservice.FunctionalArea, "configuration-report-maintenance", configurationReportMaintenanceInterval,
-		func(ctx context.Context) error { return Api.MaintainDeviceConfigurationReports(ctx) },
+		func(ctx context.Context) error {
+			return errors.Join(Api.MaintainDeviceConfigurationReports(ctx), Api.PrunePlacementHistory(ctx))
+		},
 		core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("configuration_report_maintenance"),
 		core.WithImmediateFirstPass())
 	return ConfigurationReportMaintenance.Initialize(context.Background())

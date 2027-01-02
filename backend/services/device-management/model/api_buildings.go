@@ -287,6 +287,9 @@ func (api *Api) DeleteBuilding(ctx context.Context, token, expectedUpdatedAt str
 		if b.PublishedVersion != nil {
 			return ErrEntityInUse
 		}
+		if err := removeBuildingPins(tx, b.ID); err != nil {
+			return err
+		}
 		if err := releaseBuildingPictures(tx, b, 0); err != nil {
 			return err
 		}

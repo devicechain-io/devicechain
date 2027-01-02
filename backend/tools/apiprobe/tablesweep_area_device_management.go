@@ -13,12 +13,13 @@ const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off,
 
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
-		"device-management.buildings":         buildingStorageOnly,
-		"device-management.building_versions": buildingStorageOnly,
-		"device-management.building_spaces":   buildingStorageOnly,
-		"device-management.room_fences":       buildingStorageOnly,
-		"device-management.placements":        buildingStorageOnly,
-		"device-management.building_pictures": buildingStorageOnly,
+		"device-management.buildings":                  buildingStorageOnly,
+		"device-management.building_versions":          buildingStorageOnly,
+		"device-management.building_spaces":            buildingStorageOnly,
+		"device-management.room_fences":                buildingStorageOnly,
+		"device-management.placements":                 buildingStorageOnly,
+		"device-management.building_placement_history": buildingStorageOnly,
+		"device-management.building_pictures":          buildingStorageOnly,
 
 		"device-management.building_picture_deletions": "The probe leaves Buildings Preview off, so it has no floor pictures " +
 			"to release and no pending object deletions.",

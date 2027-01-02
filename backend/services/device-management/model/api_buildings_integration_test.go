@@ -127,6 +127,60 @@ func TestPlacementConcurrentPostgres(t *testing.T) {
 	require.ErrorIs(t, <-done, ErrBuildingConflict)
 }
 
+func TestPlacementHistoryRacesPostgres(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+	for _, name := range []string{"move", "delete"} {
+		t.Run(name, func(t *testing.T) {
+			deleting := name == "delete"
+			f, edit, point := placementPgFixture(t)
+			was := unitWaitLimit
+			t.Cleanup(func() { unitWaitLimit = was })
+			unitWaitLimit = "20s"
+			epoch, err := f.api.PlaceDevice(f.ctx, edit, point)
+			require.NoError(t, err)
+			edit.Target.Epoch = epoch
+			sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+			creates := f.mgr.Database.Callback().Create()
+			done := make(chan error, 1)
+			ran := false
+			require.NoError(t, creates.After("gorm:create").Register("test:moving", func(tx *gorm.DB) {
+				if ran || tx.Statement.Table != "building_placement_history" || tx.Error != nil {
+					return
+				}
+				ran = true
+				writer := backendPID(t, tx)
+				go func() {
+					if deleting {
+						_, err := f.api.DeleteDevice(f.ctx, edit.DeviceToken)
+						done <- err
+					} else {
+						_, err := f.api.PlaceDevice(f.ctx, edit, point)
+						done <- err
+					}
+				}()
+				waitForRowWaiter(t, sys, done, "move", writer, "%buildings%FOR UPDATE%")
+			}))
+			point.XMm++
+			_, err = f.api.PlaceDevice(f.ctx, edit, point)
+			require.NoError(t, creates.Remove("test:moving"))
+			require.NoError(t, err)
+			require.True(t, ran)
+			if deleting {
+				require.NoError(t, <-done)
+			} else {
+				require.ErrorIs(t, <-done, ErrBuildingConflict)
+			}
+			rows := placementIntervals(t, f.api.RDB.DB(f.ctx), edit.DeviceId)
+			require.Len(t, rows, map[bool]int{false: 2, true: 3}[deleting])
+			require.Equal(t, deleting, rows[len(rows)-1].Removed)
+			require.Equal(t, point.XMm, *rows[1].XMm)
+			for i := 1; i < len(rows); i++ {
+				require.Equal(t, rows[i].ValidFrom, *rows[i-1].ValidTo)
+			}
+		})
+	}
+}
+
 func placementPgFixture(t *testing.T) (*pgFixture, PlacementEdit, PlacementPoint) {
 	t.Helper()
 	f := newPgFixture(t)

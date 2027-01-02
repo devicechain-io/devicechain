@@ -102,6 +102,7 @@ func TestPlacementTokenReuse(t *testing.T) {
 }
 
 func TestPlacementDeleteDevice(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
 	api, ctx, edit, point := placementFixture(t)
 	_, err := api.PlaceDevice(ctx, edit, point)
 	require.NoError(t, err)
@@ -110,6 +111,10 @@ func TestPlacementDeleteDevice(t *testing.T) {
 	require.True(t, ok)
 	var rows []Placement
 	require.NoError(t, api.RDB.DB(ctx).Find(&rows).Error)
+	history := placementIntervals(t, api.RDB.DB(ctx), edit.DeviceId)
+	require.Len(t, history, 2)
+	require.True(t, history[1].Removed)
+	require.Equal(t, history[1].ValidFrom, *history[0].ValidTo)
 	require.Empty(t, rows)
 	b, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
@@ -117,6 +122,7 @@ func TestPlacementDeleteDevice(t *testing.T) {
 }
 
 func TestPlacementReconcile(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
 	for name, change := range map[string][2]string{
 		"removed": {`"key":"a"`, `"key":"c"`},
 		"shrink":  {"[4,0],[4,4]", "[2,0],[2,4]"},
@@ -137,6 +143,10 @@ func TestPlacementReconcile(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, live.Placements, 1)
 				p := live.Placements[0]
+				history := placementIntervals(t, api.RDB.DB(ctx), edit.DeviceId)
+				require.Len(t, history, 2)
+				require.Nil(t, history[1].SpaceKey)
+				require.False(t, history[1].Removed)
 				require.Nil(t, p.SpaceKey)
 				require.Nil(t, p.XMm)
 				require.Nil(t, p.YMm)
@@ -154,6 +164,7 @@ func TestPlacementReconcile(t *testing.T) {
 }
 
 func TestPlacementConcurrent(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
 	api, ctx, edit, point := placementFixture(t)
 	// One SQLite connection serializes the two requests at transaction entry.
 	db, err := api.RDB.Database.DB()
@@ -179,6 +190,7 @@ func TestPlacementConcurrent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, live.Placements, 1)
 	require.EqualValues(t, 1, live.Building.PlacementEpoch)
+	require.Len(t, placementIntervals(t, api.RDB.DB(ctx), edit.DeviceId), 1)
 }
 
 func TestPlacementTransfer(t *testing.T) {

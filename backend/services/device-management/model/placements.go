@@ -114,20 +114,23 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 		if p.ID == 0 && (point == nil || edit.From != nil) {
 			return ErrBuildingConflict
 		}
-		if point == nil {
-			if p.InferredAt != nil {
-				plan, err := placementPlan(tx, source)
-				if err != nil {
-					return err
-				}
-				if err := changes.clear(tx, device, p, plan); err != nil {
-					return err
-				}
-			}
-			if err := tx.Delete(&p).Error; err != nil {
+		if point == nil && p.InferredAt != nil {
+			plan, err := placementPlan(tx, source)
+			if err != nil {
 				return err
 			}
-		} else if err := changes.writePlacement(tx, device, edit, point, &p); err != nil {
+			if err := changes.clear(tx, device, p, plan); err != nil {
+				return err
+			}
+		}
+		err = changePins(tx, []uint{device.ID}, edit.UpdatedBy, point == nil, func() ([]Placement, error) {
+			if point == nil {
+				return []Placement{p}, tx.Delete(&p).Error
+			}
+			err := changes.writePlacement(tx, device, edit, point, &p)
+			return []Placement{p}, err
+		})
+		if err != nil {
 			return err
 		}
 		for _, rev := range revisions {
@@ -235,7 +238,7 @@ func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Buil
 			return ErrBuildingConflict
 		}
 		if !p.fits(plan) {
-			lost = append(lost, p.ID)
+			lost = append(lost, p.DeviceId)
 		} else if p.InferredAt == nil || (old.Frame == plan.Frame && prior.Z == plan.floor(p.FloorKey).Z) {
 			continue
 		}
@@ -250,11 +253,20 @@ func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Buil
 		return nil
 	}
 	ground := plan.ground()
-	err = rdb.ForEachKeyBatch(lost, func(ids []uint) error {
-		return tx.Model(&Placement{}).Where("id IN ?", ids).Updates(map[string]any{
-			"floor_key": ground.Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "inferred_at": nil, "updated_by": actor,
-		}).Error
-	})
+	if len(lost) != 0 {
+		err = changePins(tx, lost, actor, false, func() ([]Placement, error) {
+			var pins []Placement
+			err := rdb.ForEachKeyBatch(lost, func(ids []uint) error {
+				var changed []Placement
+				err := tx.Model(&changed).Clauses(clause.Returning{}).Where("device_id IN ?", ids).Updates(map[string]any{
+					"floor_key": ground.Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "inferred_at": nil, "updated_by": actor,
+				}).Error
+				pins = append(pins, changed...)
+				return err
+			})
+			return pins, err
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -274,7 +286,15 @@ func lockPlacementParent(tx *gorm.DB, id uint) (uint, error) {
 
 func deleteDevicePlacement(tx *gorm.DB, id, locked uint) error {
 	var p Placement
-	if err := tx.Clauses(clause.Returning{}).Where("device_id = ?", id).Delete(&p).Error; err != nil {
+	remove := func() ([]Placement, error) {
+		err := tx.Clauses(clause.Returning{}).Where("device_id = ?", id).Delete(&p).Error
+		return []Placement{p}, err
+	}
+	var devices []uint
+	if locked != 0 {
+		devices = []uint{id}
+	}
+	if err := changePins(tx, devices, configurationActor(tx.Statement.Context), true, remove); err != nil {
 		return err
 	}
 	if p.BuildingId != locked {

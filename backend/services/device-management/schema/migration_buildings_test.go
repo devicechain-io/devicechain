@@ -29,9 +29,10 @@ func TestBuildingTenantColumns(t *testing.T) {
 	require.NoError(t, buildingsMigration(t).Migrate(db))
 	for range 2 {
 		require.NoError(t, NewBuildingPictureDeletionsSchema().Migrate(db))
+		require.NoError(t, NewPlacementHistorySchema().Migrate(db))
 	}
 	require.True(t, db.Migrator().HasColumn("building_picture_deletions", "size_bytes"))
-	for _, table := range []string{"building_picture_deletions", "buildings", "building_versions", "building_spaces", "placements", "building_pictures"} {
+	for _, table := range []string{"building_picture_deletions", "buildings", "building_versions", "building_spaces", "placements", "building_placement_history", "building_pictures"} {
 		var count int
 		require.NoError(t, db.Raw(`SELECT count(*) FROM pragma_table_info(?) WHERE name = 'tenant_id'
 			AND "notnull" AND lower(type) IN ('text','varchar','varchar(128)')`, table).Scan(&count).Error)

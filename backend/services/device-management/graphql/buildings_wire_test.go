@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
@@ -39,6 +40,8 @@ func buildingWire(t *testing.T) (context.Context, *model.Api) {
 	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db))
 	require.NoError(t, schema.NewRoomIndexSchema().Migrate(db))
 	require.NoError(t, schema.NewRoomFencesSchema().Migrate(db))
+	require.NoError(t, schema.NewPlacementHistorySchema().Migrate(db))
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
 	_, err := api.CreateLocalFrame(ctx, &model.LocalFrameCreateRequest{Token: "site"})
 	require.NoError(t, err)
 	b, err := api.CreateBuilding(ctx, "hq", "Headquarters", buildingDoc)

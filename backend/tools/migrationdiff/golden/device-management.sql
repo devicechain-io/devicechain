@@ -14,6 +14,7 @@ ALTER SEQUENCE "device-management".automation_review_policies_id_seq OWNED BY "d
 ALTER SEQUENCE "device-management".automation_review_policy_changes_id_seq OWNED BY "device-management".automation_review_policy_changes.id;
 ALTER SEQUENCE "device-management".automation_reviews_id_seq OWNED BY "device-management".automation_reviews.id;
 ALTER SEQUENCE "device-management".building_pictures_id_seq OWNED BY "device-management".building_pictures.id;
+ALTER SEQUENCE "device-management".building_placement_history_id_seq OWNED BY "device-management".building_placement_history.id;
 ALTER SEQUENCE "device-management".building_spaces_id_seq OWNED BY "device-management".building_spaces.id;
 ALTER SEQUENCE "device-management".building_versions_id_seq OWNED BY "device-management".building_versions.id;
 ALTER SEQUENCE "device-management".buildings_id_seq OWNED BY "device-management".buildings.id;
@@ -191,6 +192,9 @@ ALTER TABLE ONLY "device-management".building_pictures
 ALTER TABLE ONLY "device-management".building_pictures
  ADD CONSTRAINT fk_building_pictures_building FOREIGN KEY (tenant_id, building_id) REFERENCES "device-management".buildings(tenant_id, id);
 ALTER TABLE ONLY "device-management".building_pictures ALTER COLUMN id SET DEFAULT nextval('"device-management".building_pictures_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".building_placement_history
+ ADD CONSTRAINT building_placement_history_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".building_placement_history ALTER COLUMN id SET DEFAULT nextval('"device-management".building_placement_history_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".building_spaces
  ADD CONSTRAINT building_spaces_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".building_spaces
@@ -1218,6 +1222,15 @@ BEGIN
  RETURN OLD;
 END
 $$;
+CREATE FUNCTION "device-management".end_pin() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".building_placement_history SET valid_to = greatest(valid_from, clock_timestamp())
+ WHERE tenant_id = coalesce(OLD.tenant_id, NEW.tenant_id) AND device_id = coalesce(OLD.device_id, NEW.device_id) AND valid_to IS NULL;
+ RETURN NULL;
+END;
+$$;
 CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -1760,6 +1773,8 @@ CREATE INDEX ix_fleet_operations_ota_open ON "device-management".fleet_operation
 CREATE INDEX ix_fleet_ota_pending ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, next_attempt_at NULLS FIRST, id) WHERE (((posting)::text = 'DISPATCHING'::text) AND (redacted_at IS NULL));
 CREATE INDEX ix_geo_fences_list_order ON "device-management".geo_fences USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_outcome_budget ON "device-management".outcome_posts USING btree (tenant_id, incarnation, config_key, posted_at);
+CREATE INDEX ix_pin_expiry ON "device-management".building_placement_history USING btree (valid_to, tenant_id);
+CREATE INDEX ix_pin_time ON "device-management".building_placement_history USING btree (tenant_id, device_id, valid_from);
 CREATE INDEX ix_placements_space ON "device-management".placements USING btree (tenant_id, building_id, floor_key, space_key, device_id);
 CREATE INDEX ix_profile_decoder_healths_profile_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, window_start);
 CREATE INDEX ix_profile_decoder_healths_window_start ON "device-management".profile_decoder_healths USING btree (window_start);
@@ -1855,6 +1870,12 @@ CREATE SEQUENCE "device-management".automation_reviews_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".building_pictures_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".building_placement_history_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -2645,6 +2666,23 @@ CREATE TABLE "device-management".building_pictures (
  CONSTRAINT ck_picture_pixels CHECK (((width_px > 0) AND (height_px > 0) AND (((width_px)::bigint * height_px) <= 40000000))),
  CONSTRAINT ck_picture_size CHECK (((size_bytes >= 1) AND (size_bytes <= 20000000))),
  CONSTRAINT ck_picture_status CHECK (((((status)::text = 'PENDING'::text) AND (lease_until IS NOT NULL)) OR (((status)::text = 'READY'::text) AND (object_ref IS NOT NULL) AND (object_ref <> ''::text) AND (lease_until IS NULL))))
+);
+CREATE TABLE "device-management".building_placement_history (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ building_id bigint NOT NULL,
+ device_id bigint NOT NULL,
+ device_token character varying(128) NOT NULL,
+ floor_key character varying(128) NOT NULL,
+ space_key character varying(128),
+ x_mm integer,
+ y_mm integer,
+ z_mm integer,
+ actor character varying(128) NOT NULL,
+ removed boolean NOT NULL,
+ valid_from timestamp with time zone NOT NULL,
+ valid_to timestamp with time zone
 );
 CREATE TABLE "device-management".building_spaces (
  id bigint NOT NULL,
@@ -4412,6 +4450,7 @@ CREATE TRIGGER dc_refuse_pending_desired_delete BEFORE DELETE ON "device-managem
 CREATE TRIGGER dc_truncate_writer_registrations BEFORE TRUNCATE ON "device-management".control_writer_generations FOR EACH STATEMENT EXECUTE FUNCTION "device-management".dc_change_writer_registration();
 CREATE TRIGGER detach_alarm_cycles BEFORE DELETE ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".detach_alarm_cycles();
 CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
+CREATE TRIGGER end_pin AFTER INSERT OR DELETE OR UPDATE OF building_id, floor_key, space_key, x_mm, y_mm, z_mm, device_token, device_id, tenant_id ON "device-management".placements FOR EACH ROW EXECUTE FUNCTION "device-management".end_pin();
 CREATE TRIGGER flag_prior_unit_enabled AFTER UPDATE OF enabled ON "device-management".device_credentials FOR EACH ROW WHEN ((new.prior_unit AND new.enabled AND (NOT old.enabled))) EXECUTE FUNCTION "device-management".flag_prior_unit_enabled();
 CREATE TRIGGER forget_alarm_cycle AFTER DELETE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".forget_alarm_cycle();
 CREATE TRIGGER immutable_alarm_assignment_change BEFORE UPDATE ON "device-management".alarm_assignment_changes FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
@@ -4521,6 +4560,7 @@ CREATE UNIQUE INDEX uix_outcome_permit_open ON "device-management".outcome_offer
 CREATE UNIQUE INDEX uix_outcome_step ON "device-management".outcome_posts USING btree (tenant_id, permit_id, step_number);
 CREATE UNIQUE INDEX uix_package_receipts_request ON "device-management".package_receipts USING btree (tenant_id, request_id);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);
+CREATE UNIQUE INDEX uix_pin_open ON "device-management".building_placement_history USING btree (tenant_id, device_id) WHERE (valid_to IS NULL);
 CREATE UNIQUE INDEX uix_placements_device ON "device-management".placements USING btree (tenant_id, device_id);
 CREATE UNIQUE INDEX uix_placements_id ON "device-management".placements USING btree (tenant_id, id);
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);

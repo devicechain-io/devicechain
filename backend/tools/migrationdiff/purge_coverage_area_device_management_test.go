@@ -11,6 +11,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.room_fences", `"device-management".room_fences`, "tenant_id = ?", 1},
 		{"device-management.geo_fences", `"device-management".geo_fences`, "tenant_id = ?", 1},
 		{"device-management.placements", `"device-management".placements`, "tenant_id = ?", 1},
+		{"device-management.building_placement_history", `"device-management".building_placement_history`, "tenant_id = ?", 1},
 		{"device-management.building_picture_deletions", `"device-management".building_picture_deletions`, "tenant_id = ?", 1},
 		{"device-management.building_pictures", `"device-management".building_pictures`, "tenant_id = ?", 1},
 		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
