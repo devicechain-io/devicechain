@@ -90,6 +90,16 @@ type AlarmAssignmentHistoryPage struct {
 	HasMore   bool
 }
 
+// visibleAlarmCycles binds retained history to the visible live alarm by row
+// identity, even after token reuse. Use with assignmentCycle so both rows
+// independently pass the caller's scope and position checks.
+func (api *Api) visibleAlarmCycles(ctx context.Context, token string) func(*gorm.DB) *gorm.DB {
+	visible := api.RDB.DB(ctx).Model(&Alarm{}).Select("alarms.id").Where("alarms.token = ?", token)
+	return func(db *gorm.DB) *gorm.DB {
+		return db.Where("alarm_cycles.alarm_token = ? AND alarm_cycles.alarm_id IN (?)", token, visible)
+	}
+}
+
 // AlarmAssignmentHistory returns newest changes first across retained cycles.
 // Check the current alarm and the cycle in the same statement on every page.
 func (api *Api) AlarmAssignmentHistory(ctx context.Context, token, after string, first int32) (*AlarmAssignmentHistoryPage, error) {
@@ -99,12 +109,11 @@ func (api *Api) AlarmAssignmentHistory(ctx context.Context, token, after string,
 	if first <= 0 || first > 50 {
 		first = 50
 	}
-	visible := api.RDB.DB(ctx).Model(&Alarm{}).Select("alarms.id").Where("alarms.token = ?", token)
+	visible := api.visibleAlarmCycles(ctx, token)
 	filter := func(db *gorm.DB) *gorm.DB {
 		changes := clause.Table{Name: db.NamingStrategy.TableName("AlarmAssignmentChange")}
-		return db.Select("c.*").
-			Joins("JOIN ? AS c ON c.tenant_id = alarm_cycles.tenant_id AND c.cycle_id = alarm_cycles.cycle_id", changes).
-			Where("alarm_cycles.alarm_token = ? AND alarm_cycles.alarm_id IN (?)", token, visible)
+		return visible(db).Select("c.*").
+			Joins("JOIN ? AS c ON c.tenant_id = alarm_cycles.tenant_id AND c.cycle_id = alarm_cycles.cycle_id", changes)
 	}
 	rows, pag, end, err := rdb.FindKeysetPage(ctx, api.RDB, &assignmentCycle{}, filter, rdb.KeysetPage{
 		Feed: "alarm-assignment-history", Filters: token, After: after, PageSize: first,
