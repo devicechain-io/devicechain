@@ -7940,6 +7940,8 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """(Preview: may change in a minor release.) Read the tenant crash file opt-in or the current unit's opt-in. Requires diagnostic:read and device:read."""
+    crashFileConsent("""Omit for the tenant switch.""" deviceToken: String): Boolean!
     """Preview. Page building summaries. Requires tenant-wide device:read."""
     buildings("""Page to return.""" criteria: PaginationInput!): BuildingSearchResults!
     """Preview. Find building summaries, omitting unknown tokens. Requires tenant-wide device:read."""
@@ -9825,6 +9827,8 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """(Preview: may change in a minor release.) Change one crash file opt-in. Requires diagnostic:read, device:read and device:write."""
+    setCrashFileConsent("""Omit for the tenant switch.""" deviceToken: String, """Allow crash files at this scope.""" enabled: Boolean!): Boolean!
     """Preview. Create a draft. Requires a person with tenant-wide device:write."""
     createBuilding("""Building and initial plan.""" request: BuildingCreateRequest!): Building!
     """Delete a never-published building and its pictures, even when buildingsPreview is off, so its local frame can be removed. Requires a person with tenant-wide device:write and a confirmed single-release pod inventory. Returns false if absent."""
