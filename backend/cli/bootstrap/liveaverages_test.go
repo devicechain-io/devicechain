@@ -182,8 +182,13 @@ func TestLiveAveragesValueReachesItsTwoAreas(t *testing.T) {
 func TestFleetHistoryRequiresV24(t *testing.T) {
 	overlay := map[string]any{"fleetHistoryPreview": map[string]any{"enabled": true, "tenants": []any{"sample"}}}
 	for _, version := range []string{"v2.3.1", "v2.4.0"} {
-		typed := fake.NewSimpleClientset(skipAreaPod("event-management", "event-management", "events:"+version, corev1.PodRunning))
-		err := precheckSwitchReleases(t.Context(), typed, &State{Instance: "i", ValuesOverlay: overlay})
+		typed := fake.NewSimpleClientset(
+			skipAreaPod("new", "event-management", "events:v2.4.0", corev1.PodRunning),
+			skipAreaPod("peer", "event-management", "events:"+version, corev1.PodRunning),
+		)
+		// The declaration already advanced, even if the old replica is still serving.
+		st := &State{Instance: "i", ImageVersion: "v2.4.0", ValuesOverlay: overlay}
+		err := precheckSwitchReleases(t.Context(), typed, st)
 		if version == "v2.3.1" {
 			if err == nil || !strings.Contains(err.Error(), fleetHistoryValue) || !strings.Contains(err.Error(), "v2.4.0") {
 				t.Fatalf("expected fleet history refusal, got %v", err)

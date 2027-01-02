@@ -105,6 +105,17 @@ func TestFleetMeasurementSeries(t *testing.T) {
 		vars["from"] = end.Add(-time.Minute).Format(time.RFC3339)
 		require.Zero(t, calls.Load())
 	})
+	// The Console uses this exact wire message to offer the widget.
+	t.Run("Console availability probe", func(t *testing.T) {
+		const probe = `{ fleetMeasurementSeries(groupToken:"", name:"", unit:"",
+			from:"1970-01-01T00:00:00.000Z", to:"1970-01-01T00:00:00.000Z",
+			intervalSeconds:60, maxAgeSeconds:60) { calculatedAt } }`
+		resp := schema.Exec(ctx, probe, "", nil)
+		require.Len(t, resp.Errors, 1)
+		require.Equal(t, "invalid roster size, measurement name or unit", resp.Errors[0].Message)
+		require.JSONEq(t, `{"fleetMeasurementSeries":null}`, string(resp.Data))
+		require.Zero(t, calls.Load())
+	})
 	claims.ActingAsSuperuser = true
 	reply := schema.Exec(ctx, seriesQuery, "", vars)
 	require.Empty(t, reply.Errors)

@@ -505,6 +505,39 @@ func TestShareLinkIssuingRefusesAFleetTotalAndSaysWhy(t *testing.T) {
 	}
 }
 
+func TestFleetHistoryRefusesPublicLink(t *testing.T) {
+	e := newShareEnv(t)
+	const layout = `"layout":{"base":{"mode":"grid","col":0,"row":0,"cols":6,"rows":4}}`
+	const source = `"datasource":{"kind":"device","deviceToken":"pump-1","measurements":["temp"]}`
+	const gauge = `{"id":"ok","type":"gauge",` + layout + `,` + source + `}`
+	const chart = `{"id":"trend","type":"devicechain/fleet-history",` + layout + `,
+		"options":{"groupToken":"room","measurement":"temp","unit":"C","stat":"avg","interval":"60","maxAgeSeconds":60}`
+	// A hand-edited definition can also attach an otherwise publishable device binding.
+	for name, extra := range map[string]string{"normal": "", "edited": "," + source} {
+		def := `{"title":"room","canvas":{"grid":{"columns":12}},"widgets":[` + gauge + "," + chart + extra + `}]}`
+		e.publish(t, "tenant-a", name, def, "acme")
+		link, credential, err := e.api.CreateDashboardShareLink(e.admin("tenant-a"), name, "acme", 1, nil)
+		require.ErrorContains(t, err, `widget "trend" is a "devicechain/fleet-history", which a public link cannot show`)
+		require.Nil(t, link)
+		require.Empty(t, credential)
+	}
+}
+
+func TestPublicLinkRefusesFleetHistoryRead(t *testing.T) {
+	e := newShareEnv(t)
+	_, cred := e.issue(t, "tenant-a")
+	e.board(t, cred)
+	const query = `{ fleetMeasurementSeries(groupToken:"room", name:"temp", unit:"C",
+		from:"2026-01-01T00:00:00Z", to:"2026-01-01T00:01:00Z",
+		intervalSeconds:60, maxAgeSeconds:60) { points { count } } }`
+	body, err := json.Marshal(map[string]string{"query": query})
+	require.NoError(t, err)
+	for _, request := range []string{string(body), `{"id":"fleetMeasurementSeries"}`} {
+		require.Equal(t, http.StatusBadRequest, e.call(t, cred, request).status)
+	}
+	require.Empty(t, e.readings.asked)
+}
+
 // ---- reading -------------------------------------------------------------------------------
 
 func TestPublicShareServesEachTenantOnlyItsOwnLink(t *testing.T) {

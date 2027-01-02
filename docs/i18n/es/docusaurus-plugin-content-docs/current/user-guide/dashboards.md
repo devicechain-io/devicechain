@@ -326,6 +326,34 @@ estado actual, y un panel que lo contiene no puede tener un enlace público. Un 
 muestra como widget no compatible. En [Un edificio en un panel](./buildings.md#dashboard) encontrarás sus ajustes
 y los permisos que necesita quien lo ve.
 
+### Historial de flota (Vista previa) {#fleet-history}
+
+**Los miembros actuales se aplican a todo el período. Los resultados pueden cambiar al actualizar.**
+Si añades un contador hoy, sus lecturas de ayer pueden entrar en el total de ayer.
+Las lecturas tardías o corregidas también pueden cambiar puntos anteriores. Consulta la hora del cálculo debajo del gráfico.
+
+Inicia sesión y añade **Historial de flota** al panel. Elige un grupo estático o uno dinámico
+con un selector publicado, el nombre y la unidad exactos de la medición numérica y una estadística.
+Elige un intervalo de 1, 5, 15 o 60 minutos y una antigüedad máxima de 1 a 900 segundos.
+Usa hasta 120 intervalos completos de las últimas 24 horas.
+
+Al cierre de cada intervalo UTC, cada dispositivo aporta su última lectura si su antigüedad
+es inferior al máximo. **Recuento** indica cuántos dispositivos aportan datos. Un rombo indica
+cobertura parcial, incluso en una suma. Por ejemplo, un total de 487 kW de 97 de 100 contadores
+excluye dos con lecturas caducadas y uno sin lectura verificable en el período consultado.
+Pasa el cursor para ver la cobertura. Un hueco indica que ningún dispositivo aportó datos.
+
+La vista previa está desactivada de forma predeterminada. Una vez que todos los pods y visores
+estén en la versión 2.4, activa `fleetHistoryPreview.enabled` en otra actualización e incluye
+los inquilinos en `fleetHistoryPreview.tenants`. Se necesita una sesión de usuario con permisos
+`device:read` y `event:read` para todo el inquilino. Los enlaces públicos excluyen este gráfico.
+Los visores anteriores lo marcan como incompatible.
+
+Cada consulta admite 1000 dispositivos, 120 000 combinaciones de dispositivo y punto y 250 000 lecturas candidatas.
+Si supera un límite o tarda más de cinco segundos, acorta el período.
+Solo se ejecuta un cálculo a la vez por inquilino. Si coinciden dos paneles, el gráfico
+vuelve a intentarlo durante unos segundos. Deja al menos un minuto entre actualizaciones.
+
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 
 Con acceso de edición, configura el **Estilo del gráfico** de la serie temporal como **Barras** o **Área** para mostrar los intervalos almacenados de un dispositivo, agrupados por medición. **Comparar con** superpone la misma estadística por intervalo del **Período anterior**, de **24 horas antes** o de **168 horas antes**. El historial requiere `event:read`. Los intervalos y el CSV usan límites de minuto entero. Los valores anteriores conservan sus marcas de tiempo originales en la ayuda emergente y en el CSV. El gráfico marca los huecos y los intervalos parciales. Si los períodos se solapan o el desplazamiento no es un múltiplo entero del intervalo, solo se muestra el período actual.

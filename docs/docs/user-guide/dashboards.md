@@ -341,6 +341,33 @@ readings and alarms. Each viewer sees only the rooms and devices they may see. I
 a dashboard that holds one cannot get a public link. A viewer on an older release shows it as an unsupported
 widget. See [A building on a dashboard](./buildings.md#dashboard) for its settings and the rights a viewer needs.
 
+### Fleet history (Preview) {#fleet-history}
+
+**Current membership applies to the whole range. Results can change on refresh.**
+If you add a meter today, its readings from yesterday can enter yesterday’s total.
+Late or corrected readings can also change earlier points. Check the calculation time below the chart.
+
+On a signed-in dashboard, add **Fleet history**. Choose a static group or a dynamic group
+with a published selector, the exact numeric measurement name and unit, and a statistic.
+Choose an interval of 1, 5, 15 or 60 minutes and a maximum reading age of 1–900 seconds.
+Use up to 120 completed intervals within the last 24 hours.
+
+At each UTC endpoint each device contributes its latest reading younger than the maximum age.
+**Count** counts contributing devices. A diamond marks partial coverage, even for a sum.
+For example, 487 kW from 97 of 100 meters leaves two stale and one missing if two readings
+expired and one meter had no verifiable reading in the scan. Hover for coverage.
+A gap means no device contributed.
+
+Preview is off by default. After all pods and viewers reach v2.4, enable
+`fleetHistoryPreview.enabled` in a separate upgrade and list tenants in `fleetHistoryPreview.tenants`.
+Viewers need a human session with tenant-wide `device:read` and `event:read`.
+Public links cannot carry this chart. Older viewers show an unsupported widget.
+
+A read allows 1,000 devices, 120,000 device-points and 250,000 candidate readings.
+If it exceeds a limit or the five-second budget, try a shorter range.
+One history calculation runs per tenant at a time. If two dashboards compete,
+the chart retries briefly. Allow at least a minute between refreshes.
+
 ### Time-series styles and comparisons {#time-series-styles}
 
 With dashboard edit access, set the time-series **Chart style** to **Bar** or **Area** to plot stored buckets for one device grouped by measurement. **Compare with** overlays the same bucket statistic from **Previous period**, **24 hours earlier** or **168 hours earlier**. Chart history requires `event:read`. Buckets and CSV use whole-minute boundaries. The earlier values keep their original timestamps in the tooltip and CSV. The chart marks gaps and partial buckets. Overlapping windows or a shift that is not a whole number of buckets show only the current period.
