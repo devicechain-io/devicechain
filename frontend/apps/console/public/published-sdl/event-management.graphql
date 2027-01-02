@@ -1371,3 +1371,116 @@ type FailedEventReplayItem {
     """The numeric code of the new reason."""
     newReasonCode: Int
 }
+
+extend type Query {
+    """Preview: may change in a minor release. Whole-tenant Parquet delivery and evidence. Requires event:export even when disabled."""
+    parquetExport: ParquetExport!
+}
+
+"""Preview: may change in a minor release. Current enrollment. History stays readable while delivery is switched off."""
+type ParquetExport {
+    """Preview: may change in a minor release. Whether the instance switch is enabled on this server."""
+    available: Boolean!
+    """Preview: may change in a minor release. NONE, ACTIVE, PAUSED, DRAINING, CLOSED or RESTORE_HOLD. Retry ABANDON in RESTORE_HOLD after a timeout."""
+    state: String!
+    """Preview: may change in a minor release. Opaque precondition for the reviewed export and destination."""
+    expected: String!
+    """Preview: may change in a minor release. UTC enrollment boundary for capture, including later inserts of older readings."""
+    coverageStart: String
+    """Preview: may change in a minor release. UTC cadence of the current job, HOURLY or DAILY."""
+    schedule: String
+    """Preview: may change in a minor release. Next scheduled UTC boundary while the job exists."""
+    nextCycle: String
+    """Preview: may change in a minor release. Reading count on outstanding batch markers, including assigned batches."""
+    pendingReadings: Float!
+    """Preview: may change in a minor release. When true, read pendingReadings as at least this many."""
+    pendingReadingsAtLeast: Boolean!
+    """Preview: may change in a minor release. Saved object storage destination."""
+    target: ParquetTarget
+    """Preview: may change in a minor release. UTC time of the most recent verified publication in this export."""
+    lastPublishedAt: String
+    """Preview: may change in a minor release. Full bucket key of the last verified manifest, including the destination prefix and export folder."""
+    rootKey: String
+    """Preview: may change in a minor release. Lowercase hexadecimal SHA-256 of that verified root."""
+    rootSHA256: String
+    """Preview: may change in a minor release. Missing readings across published runs of this export."""
+    missingReadings: Float!
+    """Preview: may change in a minor release. Safe error class of a held run."""
+    holdReason: String
+    """Preview: may change in a minor release. Runs newest first by cycle and part."""
+    runs(
+        """Preview: may change in a minor release. Page size from 1 through 50."""
+        first: Int! = 10
+        """Preview: may change in a minor release. Continuation from this export."""
+        after: String
+    ): ParquetRuns!
+}
+
+"""Preview: may change in a minor release. Destination and current credential status."""
+type ParquetTarget {
+    """Preview: may change in a minor release. HTTPS origin."""
+    endpoint: String!
+    """Preview: may change in a minor release. Storage region."""
+    region: String!
+    """Preview: may change in a minor release. Destination bucket."""
+    bucket: String!
+    """Preview: may change in a minor release. Generated storage prefix before the export token."""
+    prefix: String!
+    """Preview: may change in a minor release. A credential is configured."""
+    credentialConfigured: Boolean!
+    """Preview: may change in a minor release. The current destination generation passed its probe."""
+    tested: Boolean!
+}
+
+"""Preview: may change in a minor release. One page of runs."""
+type ParquetRuns {
+    """Preview: may change in a minor release. Runs in this page."""
+    nodes: [ParquetRun!]!
+    """Preview: may change in a minor release. Continuation or null at the end."""
+    nextCursor: String
+}
+
+"""Preview: may change in a minor release. One bounded part of an export cycle."""
+type ParquetRun {
+    """Preview: may change in a minor release. Scheduled UTC boundary."""
+    cycle: String!
+    """Preview: may change in a minor release. ACTIVE, HOLD or PUBLISHED."""
+    state: String!
+    """Preview: may change in a minor release. Readings found so far, including those already published."""
+    readings: Float!
+    """Preview: may change in a minor release. New readings in the verified publication, zero until settlement."""
+    published: Float!
+    """Preview: may change in a minor release. Missing readings reconciled for this run."""
+    missing: Float!
+    """Preview: may change in a minor release. UTC settlement time."""
+    finishedAt: String
+    """Preview: may change in a minor release. Full bucket key of the published manifest, including the destination prefix and export folder."""
+    rootKey: String
+    """Preview: may change in a minor release. Recorded source losses in batch order."""
+    gaps(
+        """Preview: may change in a minor release. Page size from 1 through 50."""
+        first: Int! = 10
+        """Preview: may change in a minor release. Continuation from this run."""
+        after: String
+    ): ParquetGaps!
+}
+
+"""Preview: may change in a minor release. One page of missing batches."""
+type ParquetGaps {
+    """Preview: may change in a minor release. Gaps in this page."""
+    nodes: [ParquetGap!]!
+    """Preview: may change in a minor release. Continuation or null at the end."""
+    nextCursor: String
+}
+
+"""Preview: may change in a minor release. An affected batch. Its inclusive bounds describe the entire batch."""
+type ParquetGap {
+    """Preview: may change in a minor release. Earliest source timestamp in UTC."""
+    earliest: String!
+    """Preview: may change in a minor release. Latest source timestamp in UTC."""
+    latest: String!
+    """Preview: may change in a minor release. Original batch size."""
+    expected: Float!
+    """Preview: may change in a minor release. Readings missing from the source."""
+    missing: Float!
+}

@@ -142,7 +142,7 @@ func TestAuthorizeAnyAppliesTheTier(t *testing.T) {
 func TestEveryAuthorityDeclaresATier(t *testing.T) {
 	expected := []Authority{
 		UserRead, UserWrite, RoleRead, RoleWrite, TenantRead, TenantWrite, UsageRead,
-		DeviceRead, DeviceWrite, FleetOperate, FleetExportEvidence, ControlHold, EventRead, StateRead, StateDemote, LocationRead, LocationInstalledRead, AlarmRead, AlarmWrite,
+		DeviceRead, DeviceWrite, FleetOperate, FleetExportEvidence, ControlHold, EventRead, EventExport, StateRead, StateDemote, LocationRead, LocationInstalledRead, AlarmRead, AlarmWrite,
 		DeviceESIMIdentifiersRead,
 		CommandRead, CommandWrite, CommandClaim, CommandWake, CommandPark,
 		DashboardRead, DashboardWrite,

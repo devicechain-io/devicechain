@@ -199,7 +199,12 @@ const (
 
 	// Event history (event-management) + live state (device-state).
 	EventRead Authority = "event:read"
-	StateRead Authority = "state:read"
+
+	// EventExport permits a whole-tenant member to inspect and manage Parquet
+	// delivery, including its destination and publication evidence. Keep it
+	// separate from the viewer baseline and agent grants.
+	EventExport Authority = "event:export"
+	StateRead   Authority = "state:read"
 
 	// StateDemote permits returning a source's ASSERTED device-state rows to
 	// INFERRED — releasing a presence source's custody of devices it is no longer
@@ -605,6 +610,7 @@ var vocabulary = map[Authority]Tiers{
 	DeviceRead:  tenant,
 	DeviceWrite: tenant,
 	EventRead:   tenant,
+	EventExport: tenant,
 	StateRead:   tenant,
 
 	DeviceESIMIdentifiersRead: tenant,
