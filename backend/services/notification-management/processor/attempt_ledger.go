@@ -283,10 +283,15 @@ func attemptErrorCode(status string, err error) string {
 		if errors.Is(err, errChannelTimedOutThisPass) {
 			return model.AttemptErrorTimeout
 		}
+		if errors.Is(err, errSMSDailyLimit) {
+			return model.AttemptErrorDailyLimit
+		}
 		if err != nil {
 			return model.AttemptErrorSecretUnavailable
 		}
 		return model.AttemptErrorBudgetSpent
+	case model.AttemptStatusUnknown:
+		return model.AttemptErrorUnconfirmed
 	}
 	switch {
 	case errors.Is(err, errDispatchBudgetSpent):

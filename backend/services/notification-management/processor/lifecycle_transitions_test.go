@@ -165,7 +165,7 @@ func fencedApi(t *testing.T, fenced ...string) *model.Api {
 	}
 	if err := db.AutoMigrate(&model.NotificationChannel{}, &model.NotificationPolicy{},
 		&model.NotificationRule{}, &model.NotificationState{}, &model.NotificationDeferral{}, &rdb.PurgedTenant{},
-		&model.NotificationAttempt{}); err != nil {
+		&model.NotificationAttempt{}, &model.SMSSend{}, &model.SMSDaily{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	api := model.NewApi(&rdb.RdbManager{Database: db}, nil)
