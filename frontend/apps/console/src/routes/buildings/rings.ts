@@ -4,6 +4,7 @@
 // The outline of a room while it is drawn: where a point near a wall goes, and what is wrong with a
 // ring. The server decides in the end, but it does not say which room it refused. In whole
 // millimetres, as there, so that a shared wall is not an overlap.
+import { overlapping } from './ifc/overlapping';
 import { mm, type Point } from './transform';
 
 export type Ring = readonly Point[];
@@ -33,23 +34,13 @@ function within(ring: Ring, p: Point): 'in' | 'wall' | 'out' {
 /** Whether a point is in a room or on its wall. */
 export const holds = (ring: Ring, p: Point) => within(ring.map(whole), whole(p)) !== 'out';
 
-/** Some point well inside, for two rooms with the very same walls. */
-function middle(ring: Ring): Point {
-  const heights = [...new Set(ring.map(([, y]) => y))].sort((a, b) => a - b);
-  const y = (heights[0] + heights[1]) / 2;
-  const walls = edges(ring).filter(([a, b]) => a[1] > y !== b[1] > y)
-    .map(([a, b]) => a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1])).sort((a, b) => a - b);
-  return [(walls[0] + walls[1]) / 2, y];
-}
-
+/** Whether the second of two rooms lies over the first, as the server decides it. */
 function overlap(one: Ring, two: Ring): boolean {
   for (const axis of [0, 1]) {
     const [a, b] = [one, two].map((ring) => ring.map((p) => p[axis]));
     if (Math.max(...a) <= Math.min(...b) || Math.max(...b) <= Math.min(...a)) return false;
   }
-  if (edges(one).some(([a, b]) => edges(two).some(([c, d]) => cross(a, b, c, d)))) return true;
-  return [[one, two], [two, one]].some(([of, other]) =>
-    [...of, ...edges(of).map(([a, b]): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]), middle(of)].some((p) => within(other, p) === 'in'));
+  return overlapping([one, two]).has(1);
 }
 
 /** What keeps a closed ring from being a room beside the others. */
@@ -68,7 +59,7 @@ export function ringProblem(corners: Ring, others: readonly Ring[]): RingProblem
     return cross(a, b, c, d) || onEdge(a, b, c) || onEdge(a, b, d) || onEdge(c, d, a) || onEdge(c, d, b);
   }));
   if (crossing) return 'crosses';
-  return others.some((other) => !other.some(isBlank) && overlap(ring, other.map(whole))) ? 'overlaps' : null;
+  return others.some((other) => !other.some(isBlank) && overlap(other, corners)) ? 'overlaps' : null;
 }
 
 /** The place meant by a point close to other rooms: their corner, else their wall, else the line of the corners before and after it. */

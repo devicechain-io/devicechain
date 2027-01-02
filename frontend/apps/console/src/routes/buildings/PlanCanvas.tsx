@@ -4,7 +4,7 @@
 // The picture of the floor to draw on. A click and the drawing cursor do the same: Tab to the
 // drawing, arrows move the cursor (with Shift further), Enter sets a point, Backspace takes the last
 // one back, Escape stops. Every place leaves here in the plan's own measure, never in screen pixels.
-import { useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useId, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Maximize, ZoomIn, ZoomOut } from 'lucide-react';
 import { useElementSize } from '@devicechain/widget-sdk';
@@ -56,6 +56,7 @@ export interface PlanCanvasProps {
 
 export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, under = [], chosen, onChoose, drawing: begun, marks = [], pipes = [], onPoint, onLook, lookKeys, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
   const { t } = useTranslation('buildings');
+  const keys = useId();
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
   const area = { left: 0, top: 0, width: picture.widthPx, height: picture.heightPx };
@@ -162,7 +163,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
         ref={stage}
         role="application"
         aria-label={label}
-        aria-describedby="plan-keys"
+        aria-describedby={keys}
         tabIndex={0}
         data-testid="canvas"
         onPointerDown={press}
@@ -199,7 +200,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
         <IconButton label={t('zoomAll')} size="md" onClick={() => setZoom(whole)}><Maximize size={16} /></IconButton>
         <span aria-hidden className="text-xs tabular-nums text-muted-foreground">{cursor && placeText(cursor, metric, t)}</span>
         <span aria-live="polite" className="sr-only">{spoken}</span>
-        <p id="plan-keys" className="basis-full text-xs text-muted-foreground">{!onPoint && lookKeys ? lookKeys : t(!onPoint ? 'keysLook' : onUndo ? 'keysDraw' : 'keysPlace')}</p>
+        <p id={keys} className="basis-full text-xs text-muted-foreground">{!onPoint && lookKeys ? lookKeys : t(!onPoint ? 'keysLook' : onUndo ? 'keysDraw' : 'keysPlace')}</p>
       </div>
     </div>
   );
