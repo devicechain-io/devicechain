@@ -226,6 +226,7 @@ func TestAFailedSMSReservationLeavesNothing(t *testing.T) {
 func TestSMSIsNotReservedWhenItIsNotAllowed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		edit   *NotificationChannelUpdateRequest
+		legacy string
 		policy func(api *Api)
 	}{
 		"preview off":        {policy: func(api *Api) { api.SMS = nil }},
@@ -235,13 +236,19 @@ func TestSMSIsNotReservedWhenItIsNotAllowed(t *testing.T) {
 		"provider changed":   {policy: func(api *Api) { api.SMS.Tenants["A"] = SMSTenant{Origin: "https://other.example.com", DailyLimit: 5} }},
 		"disabled":           {edit: &NotificationChannelUpdateRequest{Enabled: dcgraphql.OptionalBool{Set: true, Value: new(bool)}}},
 		"consent withdrawn":  {edit: &NotificationChannelUpdateRequest{Secret: dcgraphql.OptionalString{Set: true}}},
-		"unchecked secret":   {edit: &NotificationChannelUpdateRequest{Secret: dcgraphql.OptionalStringOf(smsTestInput)}},
-		"unreadable secret":  {edit: &NotificationChannelUpdateRequest{Secret: dcgraphql.OptionalStringOf("x")}},
+		"unchecked secret":   {legacy: smsTestInput},
+		"unreadable secret":  {legacy: "x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, ctx, now := newTestApi(t), tenantCtx("A"), smsTestAt
 			allowSMS(ctx, api, 5)
 			ch := smsChannel(t, api, ctx, "phone")
+			// An old pod can still store an unchecked value directly.
+			if tc.legacy != "" {
+				ref, err := ChannelSecretRef(ctx, ch.ID)
+				require.NoError(t, err)
+				require.NoError(t, api.Secrets.Put(ctx, ref, []byte(tc.legacy)))
+			}
 			if tc.edit != nil {
 				_, err := api.UpdateNotificationChannel(ctx, "phone", tc.edit)
 				require.NoError(t, err)

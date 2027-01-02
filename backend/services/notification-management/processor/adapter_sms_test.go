@@ -222,7 +222,12 @@ func TestSMSAdapterRefusesBeforeSending(t *testing.T) {
 	require.Zero(t, p.posts())
 }
 
-// Until the channel API ships, nothing routes to the adapter.
-func TestSMSHasNoRegisteredAdapter(t *testing.T) {
-	require.NotContains(t, newAdapterRegistry(nil, nil), model.ChannelTypeSMS)
+func TestSMSRegistration(t *testing.T) {
+	api := &model.Api{}
+	registry := func() map[string]ChannelAdapter {
+		return NewPolicyNotifier(api, nil, 1, time.Second, nil, nil, NotifyMetrics{}).adapters
+	}
+	require.NotContains(t, registry(), model.ChannelTypeSMS)
+	api.SMS = &model.SMSPolicy{Tenants: map[string]model.SMSTenant{"acme": {Origin: "https://sms.example.com", DailyLimit: 1}}}
+	require.IsType(t, &smsAdapter{}, registry()[model.ChannelTypeSMS])
 }

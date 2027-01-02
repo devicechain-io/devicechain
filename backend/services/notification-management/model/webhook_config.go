@@ -163,6 +163,10 @@ func validateWebhookHeaders(token string, headers map[string]string) error {
 // time too. Native chat/paging types are judged by validateNativeChannel. Other types pass: SMTP's credential rule (a username needs a secret) is
 // judged by its adapter, before it dials.
 func validateChannelCredential(token, channelType string, config *string, secret *string, hasSecret bool) error {
+	if channelType == ChannelTypeSMS {
+		_, err := ParseSMSConfig(token, config)
+		return err
+	}
 	if IsNativeChannelType(channelType) {
 		return validateNativeChannel(token, channelType, config, secret, hasSecret)
 	}

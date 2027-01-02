@@ -15,10 +15,6 @@ import (
 )
 
 // ChannelTypeSMS sends an alarm as one text message to one consenting phone number (Preview).
-//
-// It is deliberately NOT in SupportedChannelTypes and has no entry in the adapter registry yet, so
-// no channel of this type can be created and nothing routes to one. A pod that predates this type
-// finds no adapter for it either and skips the channel.
 const ChannelTypeSMS = "sms"
 
 // The languages a text message is written in.
