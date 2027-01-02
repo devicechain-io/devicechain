@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,12 +95,14 @@ func TestReportedPositionsRefuseAnUnreadableAnswer(t *testing.T) {
 	require.Nil(t, api.ReportedPositions)
 }
 
-// During an upgrade a device-state pod of the previous release refuses the new field, and only
-// that refusal is asked again without it.
+// A device-state pod older than v2.2.0 refuses verticalAccuracy, and only that refusal is asked
+// again without it. The previous release serves the field, so the test renames it there.
 func TestReportedPositionsFromThePreviousRelease(t *testing.T) {
 	sdl, err := os.ReadFile("../../core/graphql/testdata/previous-release/device-state/schema.graphql")
 	require.NoError(t, err)
-	previous := graphql.MustParseSchema(string(sdl), nil)
+	older := strings.Replace(string(sdl), "verticalAccuracy: Float", "notServed: Float", 1)
+	require.NotEqual(t, string(sdl), older)
+	previous := graphql.MustParseSchema(older, nil)
 	ctx := auth.WithBearer(auth.WithClaims(t.Context(), &auth.Claims{TokenType: auth.TokenTypeAccess}), "t")
 	var queries []string
 	refuse := "" // An error to answer instead of what the previous schema says.
