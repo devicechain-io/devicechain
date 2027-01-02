@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dcctl/product"
+	"github.com/google/uuid"
 )
 
 var (
@@ -34,6 +35,11 @@ type Journal struct {
 	Steps         []Receipt
 	Devices       []DeviceReceipt `json:",omitempty"`
 	Attributes    []string        `json:",omitempty"`
+}
+
+// ValidRun distinguishes a persisted run from a bare approval or lost intent.
+func (j Journal) ValidRun() bool {
+	return uuid.Validate(j.Run) == nil && len(j.Steps) > 0
 }
 
 type Receipt struct {
@@ -87,7 +93,7 @@ func (m manifest) model(items []Item, run string) (product.Bundle, error) {
 
 func (m *model) load(ctx context.Context) error {
 	var err error
-	m.live, err = product.Load(ctx, m.client, m.ep, product.KindSet{"profiles": true, "device-types": true}, false, nil)
+	m.live, err = product.LoadImportModel(ctx, m.client, m.ep)
 	if err != nil || m.live.IncompleteModel || m.live.OutcomeUnserved {
 		return destinationError(err, refusedCheck)
 	}
@@ -124,7 +130,7 @@ func (m *model) verify() error {
 		if live == nil {
 			continue
 		}
-		if len(live.Outcome) != 0 {
+		if live.ImportExtras || len(live.Outcome) != 0 || len(live.Rules) != 0 || live.Location != nil {
 			return uncertainModel
 		}
 		if published[p.Token] {
@@ -167,7 +173,7 @@ func (j *Journal) fingerprint(fields any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func (m *model) create(ctx context.Context, save func(Journal) error) error {
+func (m *model) create(ctx context.Context, save func(Journal) error, recheck func() error) error {
 	j := m.journal
 	if len(j.Steps) > 0 && save(*j) != nil {
 		return uncertainModel
@@ -176,6 +182,15 @@ func (m *model) create(ctx context.Context, save func(Journal) error) error {
 		c := m.plan.Changes[i]
 		if c.Action != product.ActionCreate && c.Action != product.ActionPublish {
 			return uncertainModel
+		}
+		if err := recheck(); err != nil {
+			return err
+		}
+		// Other profiles and metrics may have been created since the last draft read.
+		if c.Action == product.ActionPublish {
+			if m.live.RefreshModel(ctx, m.client, m.ep, c) != nil || m.verify() != nil {
+				return uncertainModel
+			}
 		}
 		j.Steps = append(j.Steps, Receipt{Fingerprint: m.journal.fingerprint(c)})
 		if save(*j) != nil {

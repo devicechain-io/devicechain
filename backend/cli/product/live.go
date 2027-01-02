@@ -99,8 +99,15 @@ const (
 	typeFields = `id createdAt updatedAt token name description imageUrl icon backgroundColor ` +
 		`foregroundColor borderColor profile{token} maintenanceWindow{token} manufacturer model metadata`
 
-	qProfiles = `query ProductProfiles($criteria:DeviceProfileSearchCriteria!){` +
-		`deviceProfiles(criteria:$criteria){results{` + profileFields + `} pagination{totalRecords}}}`
+	profilePage = `query ProductProfiles($criteria:DeviceProfileSearchCriteria!){` +
+		`deviceProfiles(criteria:$criteria){results{`
+	profileEnd = `} pagination{totalRecords}}}`
+	qProfiles  = profilePage + profileFields + profileEnd
+
+	// Import requires evidence that the draft and publication have no bindings.
+	// Product commands retain their existing selection and release fallback.
+	importFields = profileFields + ` capabilityBindings{endpointKey} ` +
+		`activeProfileVersion{capabilityBindings{endpointKey}}`
 	profileFields = `id createdAt updatedAt token name description category metadata activeVersion ` +
 		`location{expectedAccuracyMeters expectedUpdateIntervalSeconds} ` +
 		`configurationDeclaration{key valueType description} decoder{document} outcome ` +
@@ -207,6 +214,9 @@ type pubCommand struct {
 // LiveProfile is a profile as the tenant holds it.
 type LiveProfile struct {
 	Profile
+	// ImportExtras flags declarations outside the importer's reviewed model.
+	ImportExtras bool
+
 	// Published is nil until the profile's first publish.
 	Published          *PublishedView
 	Version            int
@@ -242,6 +252,7 @@ type ModelStamp struct {
 
 // Live is a read of the tenant's product. Only the kinds asked for are populated.
 type Live struct {
+	importing       bool
 	Stamps          map[Kind]map[string]ModelStamp
 	IncompleteModel bool
 
@@ -278,7 +289,7 @@ func Load(ctx context.Context, c Client, ep Endpoints, kinds KindSet, tolerant b
 		do   func() error
 	}{
 		{"device-types", func() error { return l.loadDeviceTypes(ctx, c, ep) }},
-		{"profiles", func() error { return l.loadProfiles(ctx, c, ep) }},
+		{"profiles", func() error { return l.loadProfiles(ctx, c, ep, qProfiles) }},
 		{"integrations", func() error { return l.loadIntegrations(ctx, c, ep) }},
 		{"connectors", func() error { return l.loadConnectors(ctx, c, ep) }},
 		{"dashboards", func() error { return l.loadDashboards(ctx, c, ep, dashboards) }},
@@ -363,6 +374,8 @@ func configKeys(in []apiConfigKey) []ConfigKey {
 
 type apiProfile struct {
 	ModelStamp
+	CapabilityBindings []struct{}
+
 	Token         string         `json:"token"`
 	Name          *string        `json:"name"`
 	Description   *string        `json:"description"`
@@ -411,6 +424,7 @@ type apiProfile struct {
 	} `json:"detectionRules"`
 	Active *struct {
 		Label, PublishedAt string
+		CapabilityBindings []struct{}
 
 		Version    int            `json:"version"`
 		ConfigDecl []apiConfigKey `json:"configurationDeclaration"`
@@ -435,8 +449,18 @@ type apiProfile struct {
 	} `json:"activeProfileVersion"`
 }
 
-func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
-	document := qProfiles
+// LoadImportModel requires all profile fields checked by the importer, even
+// when older servers would allow a partial product export.
+func LoadImportModel(ctx context.Context, c Client, ep Endpoints) (*Live, error) {
+	l, err := Load(ctx, c, ep, KindSet{"device-types": true}, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	l.importing = true
+	return l, l.loadProfiles(ctx, c, ep, profilePage+importFields+profileEnd)
+}
+
+func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints, document string) error {
 	return paged(func(page int) (int, *int, error) {
 		var out struct {
 			R struct {
@@ -446,7 +470,7 @@ func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
 		}
 		vars := map[string]any{"criteria": map[string]any{"pageNumber": page, "pageSize": pageSize}}
 		err := c.Query(ctx, ep.DeviceManagement, document, vars, &out)
-		if !l.OutcomeUnserved && outcomeUnserved(err) {
+		if document == qProfiles && outcomeUnserved(err) {
 			l.OutcomeUnserved, document = true, qProfilesBeforeOutcome
 			err = c.Query(ctx, ep.DeviceManagement, document, vars, &out)
 		}
@@ -495,6 +519,10 @@ func (l *Live) recordProfile(a apiProfile) error {
 	if err != nil {
 		return fmt.Errorf("profile %q: %w", a.Token, err)
 	}
+	if l.importing {
+		p.ImportExtras = a.CapabilityBindings == nil || len(a.CapabilityBindings) != 0 ||
+			a.Active != nil && (a.Active.CapabilityBindings == nil || len(a.Active.CapabilityBindings) != 0)
+	}
 	l.Profiles[p.Token] = p
 	l.Stamps[KindProfile][p.Token] = a.ModelStamp
 	for _, m := range a.MetricDefs {
@@ -507,7 +535,6 @@ func (l *Live) recordProfile(a apiProfile) error {
 // A missing or ambiguous answer cannot confirm a write.
 func (l *Live) RefreshModel(ctx context.Context, c Client, ep Endpoints, ch Change) error {
 	const readType = `query($tokens:[String!]!){deviceTypesByToken(tokens:$tokens){` + typeFields + `}}`
-	const readProfile = `query($tokens:[String!]!){deviceProfilesByToken(tokens:$tokens){` + profileFields + `}}`
 	token := ch.Token
 	if ch.Kind == KindMetric {
 		token = ch.Parent
@@ -522,6 +549,11 @@ func (l *Live) RefreshModel(ctx context.Context, c Client, ep Endpoints, ch Chan
 			return l.recordDeviceType(out.DeviceTypesByToken[0])
 		}
 	} else {
+		fields := profileFields
+		if l.importing {
+			fields = importFields
+		}
+		readProfile := `query($tokens:[String!]!){deviceProfilesByToken(tokens:$tokens){` + fields + `}}`
 		var out struct{ DeviceProfilesByToken []apiProfile }
 		if err := c.Query(ctx, ep.DeviceManagement, readProfile, vars, &out); err != nil {
 			return err

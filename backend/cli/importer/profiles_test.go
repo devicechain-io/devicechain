@@ -21,6 +21,9 @@ type modelTenant struct {
 	recreate                      bool
 	revoke, loseMetric, denyLogin bool
 	interruptPublish              bool
+	recreateAfter, profileReads   int
+	editDraft, editPublished      string
+	collision                     bool
 	saved                         Journal
 }
 
@@ -37,7 +40,7 @@ func (f *modelTenant) serve(t *testing.T, w http.ResponseWriter, q string, v obj
 	created := stamp
 	if q == identity {
 		f.identities++
-		if f.recreate && f.identities > 1 {
+		if f.recreate && f.identities > 1 || f.recreateAfter > 0 && len(f.writes) >= f.recreateAfter {
 			created = "2099-01-01T00:00:00Z"
 		}
 	}
@@ -65,10 +68,27 @@ func (f *modelTenant) serve(t *testing.T, w http.ResponseWriter, q string, v obj
 	case q == types || strings.Contains(q, "deviceTypesByToken("):
 		data = object{"deviceTypesByToken": page(f.typ)["results"]}
 	case strings.Contains(q, "deviceProfilesByToken("):
+		if strings.Count(q, "capabilityBindings") != 2 {
+			t.Error("missing draft or published binding selection")
+		}
+		f.profileReads++
+		if f.profileReads == 3 && f.editDraft != "" {
+			switch f.editDraft {
+			case "capabilityBindings":
+				f.profile[f.editDraft] = []object{{"endpointKey": "demo"}}
+			case "location":
+				f.profile["location"] = object{}
+			case "detectionRules":
+				f.profile["detectionRules"] = []object{{"token": "demo", "definition": "{}"}}
+			default:
+				f.profile["description"] = "unreviewed"
+			}
+		}
 		data = object{"deviceProfilesByToken": page(f.profile)["results"]}
 	case strings.Contains(q, "createDeviceProfile("):
 		write("profile")
 		f.profile = request
+		f.profile["capabilityBindings"] = []object{}
 	case strings.Contains(q, "createMetricDefinition("):
 		write("metric")
 		if request["deviceProfileToken"] != f.profile["token"] {
@@ -82,8 +102,11 @@ func (f *modelTenant) serve(t *testing.T, w http.ResponseWriter, q string, v obj
 	case strings.Contains(q, "publishDeviceProfile("):
 		write("publish")
 		f.profile["activeVersion"], f.profile["updatedAt"] = 1, "2098-01-02T00:00:00Z"
-		f.profile["activeProfileVersion"] = object{"version": 1, "label": v["label"], "publishedAt": stamp,
+		f.profile["activeProfileVersion"] = object{"version": 1, "label": v["label"], "publishedAt": stamp, "capabilityBindings": []object{},
 			"metrics": []object{{"metricKey": "private-reading", "dataType": "DOUBLE", "unit": "m"}}}
+		if f.editPublished != "" {
+			obj(f.profile["activeProfileVersion"])[f.editPublished] = []object{{"endpointKey": "demo"}}
+		}
 	case strings.Contains(q, "createDeviceType("):
 		write("type")
 		request["profile"] = object{"token": request["profileToken"]}
@@ -91,7 +114,11 @@ func (f *modelTenant) serve(t *testing.T, w http.ResponseWriter, q string, v obj
 	case q == preview:
 		f.previews++
 		row := obj(v["rows"].([]any)[0])
-		data = object{"importDevices": object{"dryRun": true, "rows": []object{{"row": 1, "token": row["token"], "outcome": "CREATED"}}}}
+		outcome := "CREATED"
+		if f.collision {
+			outcome = "EXISTS"
+		}
+		data = object{"importDevices": object{"dryRun": true, "rows": []object{{"row": 1, "token": row["token"], "outcome": outcome}}}}
 	default:
 		t.Error("unexpected operation")
 	}
@@ -131,6 +158,75 @@ func approvedModel(t *testing.T) (*modelTenant, func() (Report, error)) {
 		}
 		f.identities = 0
 		return run()
+	}
+}
+
+func TestModelRefusesRenewalAtDispatch(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("dispatched under a replacement bearer")
+	}))
+	defer s.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer replacement")
+	transport := reviewedTransport{s.Client().Transport, s.URL, "reviewed"}
+	if _, err := transport.RoundTrip(req); err != changedApproval {
+		t.Fatal("expected refusal before dispatch", err)
+	}
+}
+
+func TestModelRechecksEachWrite(t *testing.T) {
+	for _, after := range []int{1, 2, 3} {
+		f, run := approvedModel(t)
+		f.recreateAfter = after
+		if _, err := run(); err != changedApproval || len(f.writes) != after || len(f.saved.Steps) != after {
+			t.Errorf("tenant replaced after %d writes: %v, writes %v, steps %d", after, err, f.writes, len(f.saved.Steps))
+		}
+	}
+}
+
+func TestModelRereadsDraftBeforePublish(t *testing.T) {
+	for _, field := range []string{"description", "location", "detectionRules"} {
+		f, run := approvedModel(t)
+		f.editDraft = field
+		if _, err := run(); err != uncertainModel || len(f.writes) != 2 || len(f.saved.Steps) != 2 {
+			t.Errorf("%s edited after metric readback: %v, writes %v", field, err, f.writes)
+		}
+	}
+}
+
+func TestModelRejectsCapabilityBindings(t *testing.T) {
+	for _, published := range []bool{false, true} {
+		f, run := approvedModel(t)
+		want := 2
+		if published {
+			f.editPublished = "capabilityBindings"
+			want = 3
+		} else {
+			f.editDraft = "capabilityBindings"
+		}
+		if _, err := run(); err != uncertainModel || len(f.writes) != want {
+			t.Errorf("binding on published=%v: %v, writes %v", published, err, f.writes)
+		}
+	}
+}
+
+func TestModelRunWithoutSteps(t *testing.T) {
+	f, run := approvedModel(t)
+	f.saved.Run = "00000000-0000-4000-8000-000000000001"
+	if _, err := run(); err != uncertainModel || len(f.writes) != 0 {
+		t.Fatal("accepted run without initial intent", err, f.writes)
+	}
+}
+
+func TestModelBlockedPreview(t *testing.T) {
+	f, run := approvedModel(t)
+	f.collision = true
+	r, err := run()
+	if err != nil || !r.Blocked || r.Approval != "" || r.Totals["collision"] != 1 || len(f.writes) != 4 {
+		t.Fatal("missing collision after model creation", err, r.Totals)
 	}
 }
 

@@ -103,6 +103,22 @@ type Destination struct {
 	SetAttributes         bool
 }
 
+// A tenant session can renew inside Query, even after the last identity check.
+// Never dispatch a device-management request under a replacement bearer.
+type reviewedTransport struct {
+	http.RoundTripper
+	endpoint, access string
+}
+
+func (t reviewedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.String() == t.endpoint {
+		if got, ok := auth.BearerToken(r.Header); !ok || got != t.access {
+			return nil, changedApproval
+		}
+	}
+	return t.RoundTripper.RoundTrip(r)
+}
+
 func (d Destination) Check(ctx context.Context, dir string, input io.Reader, password string, otp userclient.OTPFunc) (Report, error) {
 	if d.SetAttributes && (d.CreateDevices || d.Journal == nil || d.Save == nil || d.Journal.Run == "") {
 		return Report{}, changedApproval
@@ -209,7 +225,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 				return Report{}, uncertainModel
 			}
 			j.Run = uuid.NewString()
-		} else if uuid.Validate(j.Run) != nil {
+		} else if !j.ValidRun() {
 			return Report{}, uncertainModel
 		}
 		b, err := m.model(items, j.Run)
@@ -278,6 +294,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	if report.Approval == "" || report.Approval != d.Journal.Approval {
 		return Report{}, changedApproval
 	}
+	client.Transport = reviewedTransport{d.transport, ep.DeviceMgmtGraphQL, access}
 	recheck := func() error {
 		if report.Approval == "" || report.Approval != d.Journal.Approval {
 			return changedApproval
@@ -303,10 +320,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		return report, nil
 	}
 	if d.Save != nil && !d.CreateDevices && !d.SetAttributes {
-		if err := recheck(); err != nil {
-			return Report{}, err
-		}
-		if err := modelRun.create(ctx, d.Save); err != nil {
+		if err := modelRun.create(ctx, d.Save, recheck); err != nil {
 			return Report{}, err
 		}
 	}

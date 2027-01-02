@@ -6,6 +6,7 @@ package product
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -795,6 +796,9 @@ func TestEnvNameIsAValidVariable(t *testing.T) {
 type beforeOutcome struct{ *fakeTenant }
 
 func (b beforeOutcome) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if strings.Contains(query, "capabilityBindings") {
+		return errors.New("unexpected import fields in product read")
+	}
 	if strings.Contains(query, " outcome ") {
 		return &userclient.GraphQLError{Messages: []string{
 			`Cannot query field "outcome" on type "DeviceProfile".`, `Cannot query field "outcome" on type "DeviceProfileVersion".`}}

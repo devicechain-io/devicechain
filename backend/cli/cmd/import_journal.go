@@ -87,7 +87,7 @@ func withImportJournal(path, approve string, use func(*importer.Journal) error) 
 	var record any = &j
 	if json.Unmarshal(body, &j.Approval) == nil {
 		record = j.Approval // original digest-only approval
-	} else if json.Unmarshal(body, &j) != nil {
+	} else if json.Unmarshal(body, &j) != nil || !j.ValidRun() {
 		return errApproval
 	}
 	want, _ := json.Marshal(record)

@@ -4,11 +4,14 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
+	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/importer"
 	"github.com/devicechain-io/dcctl/internal/secretenv"
 )
@@ -59,6 +62,10 @@ func init() {
 }
 
 func newImportEntities() *cobra.Command {
+	return importEntitiesWithCheck(importer.Destination.Check)
+}
+
+func importEntitiesWithCheck(checkDestination func(importer.Destination, context.Context, string, io.Reader, string, userclient.OTPFunc) (importer.Report, error)) *cobra.Command {
 	var preview, asJSON, check, createModel bool
 	var dest importer.Destination
 	var journal, approve, otp string
@@ -107,7 +114,7 @@ func newImportEntities() *cobra.Command {
 					if createModel || dest.CreateDevices || dest.SetAttributes || j != nil && j.Run != "" {
 						dest.Journal = j
 					}
-					report, err = dest.Check(cmd.Context(), args[0], cmd.InOrStdin(), password, otpFunc(otp))
+					report, err = checkDestination(dest, cmd.Context(), args[0], cmd.InOrStdin(), password, otpFunc(otp))
 					if err == nil && !report.Blocked && j != nil && j.Approval != report.Approval {
 						return errApproval
 					}

@@ -5,7 +5,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/userclient"
+	"github.com/devicechain-io/dcctl/importer"
 	"github.com/devicechain-io/dcctl/internal/secretenv"
 )
 
@@ -178,6 +182,46 @@ func TestImportJournalReplacedBeforeOpen(t *testing.T) {
 			f.Close()
 			t.Fatal("opened a different regular file from the one inspected")
 		}
+	}
+}
+
+func TestImportJournalNeedsRunAndSteps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review")
+	const run = "00000000-0000-4000-8000-000000000001"
+	for _, j := range []importer.Journal{
+		{Approval: "demo", Run: run},
+		{Approval: "demo", Run: run, Steps: []importer.Receipt{}},
+		{Approval: "demo"},
+		{Approval: "demo", Steps: []importer.Receipt{{}}},
+	} {
+		if err := saveJournal(path, j); err != nil {
+			t.Fatal(err)
+		}
+		if confirmImport(path, "", "demo") != errApproval {
+			t.Errorf("accepted damaged journal %+v", j)
+		}
+	}
+}
+
+func TestImportBlockedAfterModelCreation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review")
+	if err := confirmImport(path, "demo", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	c := importEntitiesWithCheck(func(d importer.Destination, _ context.Context, _ string, _ io.Reader, _ string, _ userclient.OTPFunc) (importer.Report, error) {
+		if d.Save == nil || d.Journal == nil || d.Journal.Approval != "demo" {
+			t.Fatal("missing approved model writer")
+		}
+		return importer.Report{Blocked: true, Totals: map[string]int{"collision": 1}}, nil
+	})
+	var out bytes.Buffer
+	c.SetOut(&out)
+	c.SetErr(io.Discard)
+	c.SetArgs([]string{"--preview", "--check", "--server", "demo.invalid", "--journal", path, "--create-model", "--json", t.TempDir()})
+	err := c.Execute()
+	var r importer.Report
+	if err == nil || err == errApproval || json.Unmarshal(out.Bytes(), &r) != nil || !r.Blocked || r.Totals["collision"] != 1 {
+		t.Fatalf("expected collision report and failed exit, got %v, %s", err, out.String())
 	}
 }
 
