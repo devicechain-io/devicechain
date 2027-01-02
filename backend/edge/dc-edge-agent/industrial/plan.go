@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -36,6 +37,7 @@ const storedMagnitude = 1e12
 const (
 	ModbusTCP = config.DriverModbusTCP
 	OPCUA     = config.DriverOPCUA
+	BACnetIP  = config.DriverBACnetIP
 )
 
 // ErrUnsupported is the answer to a plan this build has no driver for.
@@ -81,6 +83,9 @@ type Point struct {
 	// address, type and the orders, which are Modbus only: an OPC UA value says its own type.
 	Namespace string `json:"namespace"`
 	Node      string `json:"node"`
+
+	// BACnet/IP points always select Present_Value. The site supplies the device instance.
+	Object *config.BACnetObject `json:"object,omitempty"`
 }
 
 func (p Point) node() config.OPCUANode { return config.OPCUANode{Namespace: p.Namespace, ID: p.Node} }
@@ -132,6 +137,8 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 			return fail(".endpoint is not a valid alias")
 		case endpoints[src.Endpoint]:
 			return fail(".endpoint is used twice")
+		case src.Driver == BACnetIP && drivers[src.Driver] == nil:
+			return fail(".driver bacnet-ip is not registered on this agent")
 		case drivers[src.Driver] == nil:
 			return fail(".driver is not one this agent has")
 		case src.IntervalSeconds < 1 || src.IntervalSeconds > MaxIntervalSeconds:
@@ -151,7 +158,11 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 			}
 			destinations[to] = true
 		}
-		perSecond += float64(src.requests()) / float64(src.IntervalSeconds)
+		rate := float64(src.requests()) / float64(src.IntervalSeconds)
+		if src.Driver == BACnetIP && rate > 5 {
+			return fail(" needs more than 5 requests a second for one BACnet controller")
+		}
+		perSecond += rate
 	}
 	if len(destinations) > MaxPoints {
 		return nil, fmt.Errorf("a plan has at most %d points", MaxPoints)
@@ -164,7 +175,10 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 
 // requests is how many requests one round takes.
 func (src Source) requests() int {
-	if src.Driver == OPCUA {
+	switch src.Driver {
+	case BACnetIP:
+		return len(src.Points) // reserve one Present_Value read per point even when batching
+	case OPCUA:
 		return (len(src.Points) + maxReadNodes - 1) / maxReadNodes
 	}
 	return len(registerReads(src.Points))
@@ -185,19 +199,37 @@ func (p *Point) check(gateway, driver string) error {
 		one := 1.0
 		p.Scale = &one
 	}
-	if driver == OPCUA {
+	if driver != BACnetIP && p.Object != nil {
+		return errors.New("object is for BACnet/IP only")
+	}
+	if driver == OPCUA || driver == BACnetIP {
 		if p.Unit != nil || p.Address != nil || p.Table+p.Type+p.ByteOrder+p.WordOrder != "" {
 			return errors.New("unit, table, address, type, byteOrder and wordOrder are for Modbus only")
 		}
+	}
+	if driver == OPCUA {
 		if p.node().Check() != nil {
 			return errors.New("namespace and node must be a namespace URI and i=, s=, g= or b= with an identifier in its standard form")
 		}
 		return nil
 	}
+	if p.Namespace+p.Node != "" {
+		return errors.New("namespace and node are for OPC UA only")
+	}
+	if driver == BACnetIP {
+		if p.Object == nil {
+			return errors.New("object is required")
+		}
+		if err := p.Object.Check(); err != nil {
+			return err
+		}
+		if strings.HasPrefix(p.Object.Type, "binary-") && (*p.Scale != 1 || p.Offset != 0) {
+			return errors.New("binary objects require scale 1 and offset 0")
+		}
+		return nil
+	}
 	order := func(s string) bool { return s == "" || s == "big" || s == "little" }
 	switch {
-	case p.Namespace+p.Node != "":
-		return errors.New("namespace and node are for OPC UA only")
 	case p.Unit == nil:
 		return errors.New("unit is required")
 	case p.Table != "holding" && p.Table != "input":

@@ -411,7 +411,7 @@ func (c *Configuration) Validate() error {
 	if s := c.Status.IntervalSeconds; s < ota.MinEdgeStatusSeconds || s > ota.MaxEdgeStatusSeconds {
 		return fmt.Errorf("status.intervalSeconds %d out of range %d..%d", s, ota.MinEdgeStatusSeconds, ota.MaxEdgeStatusSeconds)
 	}
-	if err := c.IndustrialReads.validate(c.Uplink.GatewayToken); err != nil {
+	if err := c.IndustrialReads.validate(c.Uplink.GatewayToken, localBACnetNetwork); err != nil {
 		return fmt.Errorf("industrialReads.%w", err)
 	}
 	if err := c.Update.validate(); err != nil {

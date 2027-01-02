@@ -20,6 +20,7 @@ import (
 const (
 	DriverModbusTCP = "modbus-tcp"
 	DriverOPCUA     = "opc-ua"
+	DriverBACnetIP  = "bacnet-ip"
 )
 
 // OPCUAPolicies are the security policies an OPC UA endpoint can name, all of them with signing and
@@ -52,6 +53,8 @@ type IndustrialEndpoint struct {
 	Registers []RegisterRange `json:"registers,omitempty"`
 	// OPCUA is required for OPC UA and refused for anything else.
 	OPCUA *OPCUAEndpoint `json:"opcua,omitempty"`
+	// BACnet pins one unicast controller and the children allowed to read its objects.
+	BACnet *BACnetEndpoint `json:"bacnet,omitempty"`
 }
 
 // OPCUAEndpoint is how the agent and one OPC UA server prove who they are to each other, and what
@@ -116,13 +119,13 @@ func (r RegisterRange) Covers(unit uint8, table string, first uint16, count int)
 }
 
 // validate runs whether or not reading is enabled, so a mistake is found when it is written.
-func (c *IndustrialReadsConfiguration) validate(gateway string) error {
+func (c *IndustrialReadsConfiguration) validate(gateway string, network func() (bacnetNetwork, error)) error {
 	if len(c.Endpoints) > MaxIndustrialEndpoints {
 		return fmt.Errorf("endpoints has more than %d entries", MaxIndustrialEndpoints)
 	}
 	names, addresses := map[string]bool{}, map[string]bool{}
 	for i, e := range c.Endpoints {
-		if err := e.validate(gateway); err != nil {
+		if err := e.validate(gateway, network); err != nil {
 			return fmt.Errorf("endpoints[%d].%w", i, err)
 		}
 		if names[e.Name] {
@@ -137,12 +140,12 @@ func (c *IndustrialReadsConfiguration) validate(gateway string) error {
 	return nil
 }
 
-func (e IndustrialEndpoint) validate(gateway string) error {
+func (e IndustrialEndpoint) validate(gateway string, network func() (bacnetNetwork, error)) error {
 	if core.ValidateToken(e.Name) != nil {
 		return fmt.Errorf("name %q must be letters, digits, hyphens and underscores", e.Name)
 	}
-	if e.Driver != DriverModbusTCP && e.Driver != DriverOPCUA {
-		return fmt.Errorf("driver %q unsupported (want %q or %q)", e.Driver, DriverModbusTCP, DriverOPCUA)
+	if e.Driver != DriverModbusTCP && e.Driver != DriverOPCUA && e.Driver != DriverBACnetIP {
+		return fmt.Errorf("driver %q unsupported (want %q, %q or %q)", e.Driver, DriverModbusTCP, DriverOPCUA, DriverBACnetIP)
 	}
 	to, err := netip.ParseAddrPort(e.Address)
 	if err != nil || to.String() != e.Address || to.Port() == 0 {
@@ -162,6 +165,15 @@ func (e IndustrialEndpoint) validate(gateway string) error {
 		if child == gateway {
 			return fmt.Errorf("children: %q is the gateway itself", child)
 		}
+	}
+	if e.Driver == DriverBACnetIP {
+		if e.BACnet == nil || e.OPCUA != nil || e.Registers != nil {
+			return errors.New("bacnet-ip needs bacnet and takes no opcua or registers")
+		}
+		return e.BACnet.validate(to, e.Children, network)
+	}
+	if e.BACnet != nil {
+		return fmt.Errorf("bacnet is only for driver %q", DriverBACnetIP)
 	}
 	if e.Driver == DriverOPCUA {
 		if e.OPCUA == nil || len(e.Registers) > 0 {
