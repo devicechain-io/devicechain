@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/ota"
@@ -208,17 +210,57 @@ func (p *platform) rangesOf(dev string) []string {
 
 func (p *platform) await(dev string, want ...ota.State) ota.Attempt {
 	p.t.Helper()
-	var a ota.Attempt
-	require.Eventuallyf(p.t, func() bool {
-		a = p.attempt(dev)
+	// Each chunk persists state before and after publishing. Bound a stall, not the
+	// sum of all those disk and broker round trips on a busy runner.
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	var lastSeq uint64
+	lastProgress := time.Now()
+	for {
+		a := p.attempt(dev)
 		for _, w := range want {
 			if a.State == w {
-				return true
+				return a
 			}
 		}
-		return false
-	}, 15*time.Second, 20*time.Millisecond, "device %s never reached %v; platform sees %+v", dev, want, p.attempt(dev))
-	return a
+		if a.LastSeq > lastSeq {
+			lastSeq = a.LastSeq
+			lastProgress = time.Now()
+		} else if time.Since(lastProgress) >= 15*time.Second {
+			p.t.Fatalf("device %s stalled waiting for %v; platform sees %+v", dev, want, a)
+		}
+		<-tick.C
+	}
+}
+
+// The wait starts while queued. Five reports reach the reducer before the original
+// deadline, but the sixth arrives afterwards. No individual step stalls.
+func TestAwaitFollowsAppliedReports(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := platformtest.NewClock(time.Now())
+		target := ota.Target{Version: "2.0.0", Digest: "sha256:" + strings.Repeat("a", 64), RequiresReboot: true}
+		a, err := ota.NewAttempt("att1", "asg-att1", "firmware", target, clock.Now())
+		require.NoError(t, err)
+		p := &platform{t: t, attempts: map[string]*platformtest.Platform{"dev-0": platformtest.New(clock, testPolicy, a)}}
+
+		for i, stage := range []ota.ReportStage{ota.StageReceived, ota.StageDownloading, ota.StageDownloading,
+			ota.StageDownloading, ota.StageDownloading, ota.StageRunning} {
+			r := ota.Report{V: ota.ReportVersion, Kind: ota.KindProgress, AttemptID: a.AttemptID,
+				AssignmentID: a.AssignmentID, Component: a.Component, ArtifactDigest: target.Digest,
+				Seq: uint64(i + 1), Stage: stage, BootID: "boot-1"}
+			if stage == ota.StageRunning {
+				r.BootID = "boot-2"
+				r.Running = &ota.Running{Version: target.Version, Digest: target.Digest}
+			}
+			frame, err := json.Marshal(r)
+			require.NoError(t, err)
+			time.AfterFunc(time.Duration(i+1)*2800*time.Millisecond, func() {
+				p.onPublish("", "inst/acme/device-reports/dev-0", frame)
+			})
+		}
+		got := p.await("dev-0", ota.StateUpdated)
+		require.Equal(t, uint64(6), got.LastSeq)
+	})
 }
 
 // fleet builds a fleet against the platform's broker and attaches n devices dev-0 .. dev-(n-1).
