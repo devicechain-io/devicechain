@@ -89,7 +89,9 @@ func (p *probe) Delete(ctx context.Context, ref blob.Ref) error {
 
 func fixture(t *testing.T) (Storage, *probe, model.DiagnosticRequest) {
 	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &rdb.PurgedTenant{}, &secrets.Secret{},
+	require.NoError(t, db.AutoMigrate(&model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+		&model.UnitReplacement{}, &model.DeviceESIM{}, &model.DiagnosticConsent{},
+		&model.Device{}, &rdb.PurgedTenant{}, &secrets.Secret{},
 		&model.DiagnosticQuota{}, &model.DiagnosticAttempt{}, &model.DiagnosticRequest{}, &model.DiagnosticDeletion{}))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
@@ -101,6 +103,7 @@ func fixture(t *testing.T) (Storage, *probe, model.DiagnosticRequest) {
 	kp, err := secrets.NewInstanceKeyProvider(make([]byte, 32))
 	require.NoError(t, err)
 	device := &model.Device{}
+	device.Token = "sender"
 	require.NoError(t, p.db.Create(device).Error)
 	size, digest := int64(len(sample)), fmt.Sprintf("%x", sha256.Sum256([]byte(sample)))
 	r := model.DiagnosticRequest{DeviceID: device.ID, UnitGeneration: 2, Kind: "crash", RequestID: "offer", RetryID: "retry",

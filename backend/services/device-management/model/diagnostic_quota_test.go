@@ -53,7 +53,7 @@ func TestDiagnosticPendingDeletionKeepsCharge(t *testing.T) {
 	require.EqualValues(t, 100, charged.ChargedFiles)
 	require.EqualValues(t, diagnosticCapacity, charged.ChargedBytes)
 	next, b := diagnosticInput(id, "second")
-	require.ErrorIs(t, reserveDiagnostic(db, next, b), errDiagnosticLimit)
+	require.ErrorIs(t, reserveDiagnostic(db, next, b), ErrDiagnosticLimit)
 	var job DiagnosticDeletion
 	require.NoError(t, db.Take(&job).Error)
 	require.EqualValues(t, 38, job.ChargedBytes)
@@ -70,9 +70,9 @@ func TestDiagnosticDatabaseExpiry(t *testing.T) {
 	r, a := diagnosticInput(id, "lease")
 	r.ExpiresAt = now.Add(time.Minute)
 	require.NoError(t, reserveDiagnostic(db, r, a))
-	require.ErrorIs(t, finishDiagnostic(db, a, expireDiagnostic), errDiagnosticStale)
+	require.ErrorIs(t, finishDiagnostic(db, a, expireDiagnostic), ErrDiagnosticStale)
 	now = r.ExpiresAt
-	require.ErrorIs(t, finishDiagnostic(db, a, confirmDiagnostic), errDiagnosticStale)
+	require.ErrorIs(t, finishDiagnostic(db, a, confirmDiagnostic), ErrDiagnosticStale)
 	require.NoError(t, finishDiagnostic(db, a, expireDiagnostic))
 }
 
@@ -85,7 +85,7 @@ func TestDiagnosticRetryDescription(t *testing.T) {
 	b.RequestID = r.RequestID
 	other := strings.Repeat("b", 64)
 	r.SHA256 = &other
-	require.ErrorIs(t, reserveDiagnostic(db, r, b), errDiagnosticStale)
+	require.ErrorIs(t, reserveDiagnostic(db, r, b), ErrDiagnosticStale)
 	r, _ = diagnosticInput(id, "offer")
 	require.NoError(t, reserveDiagnostic(db, r, b))
 	require.Error(t, finishDiagnostic(db, a, confirmDiagnostic))

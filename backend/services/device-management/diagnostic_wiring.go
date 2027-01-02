@@ -23,3 +23,15 @@ func wireDiagnosticStorage(ctx context.Context, api *model.Api, ms *core.Microse
 	s.Keys, err = secrets.NewFromConfig(ctx, ms.InstanceConfiguration.Infrastructure.Secrets, api.RDB.Database)
 	return s, err
 }
+
+func wireCrashOffers(ctx context.Context, api *model.Api, ms *core.Microservice) error {
+	if !api.DiagnosticsPreview.CrashFiles {
+		return nil
+	}
+	s, err := wireDiagnosticStorage(ctx, api, ms)
+	if err != nil {
+		return err
+	}
+	s.RegisterOffers(ms.Mux(), ms.InstanceId)
+	return nil
+}

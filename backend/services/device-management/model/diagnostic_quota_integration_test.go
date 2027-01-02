@@ -6,6 +6,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -78,7 +79,7 @@ func TestDiagnosticLastPlacePostgres(t *testing.T) {
 			t.Cleanup(func() { _ = cb.Remove("test:diagnostic") })
 			require.NoError(t, offer(x, "first", boundary == "day"))
 			require.True(t, started)
-			require.ErrorIs(t, <-done, errDiagnosticLimit)
+			require.ErrorIs(t, <-done, ErrDiagnosticLimit)
 		})
 	}
 }
@@ -137,7 +138,7 @@ func TestDiagnosticClockAfterLockPostgres(t *testing.T) {
 	// Set the deadline inside the wait, after the contender began.
 	require.NoError(t, tx.Model(&a).Update("lease_until", rdb.WallNowExpr(tx, tx.NowFunc)).Error)
 	require.NoError(t, tx.Commit().Error)
-	require.ErrorIs(t, <-done, errDiagnosticStale)
+	require.ErrorIs(t, <-done, ErrDiagnosticStale)
 }
 
 func TestDiagnosticPutExcludesDeletionPostgres(t *testing.T) {
@@ -152,4 +153,33 @@ func TestDiagnosticPutExcludesDeletionPostgres(t *testing.T) {
 	}
 	require.NoError(t, f.api.WithDiagnosticObject(f.ctx, f.tenant, write))
 	require.NoError(t, f.api.WithDiagnosticObject(f.ctx, f.tenant, func(*gorm.DB) error { return nil }))
+}
+
+func TestCrashOfferRacePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	api, db := f.api, f.mgr.DB(f.ctx)
+	api.DiagnosticsPreview.CrashFiles = true
+	d, err := api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "sample", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+	seedCredential(t, api, f.ctx, d.Token, "fixture-credential", "fixture-access-example", true, nil)
+	require.NoError(t, db.Create(&DiagnosticConsent{Enabled: true}).Error)
+	require.NoError(t, db.Create(&DiagnosticConsent{DeviceID: d.ID, Enabled: true}).Error)
+	send := func(key string) error {
+		_, err := sendCrashOffer(api, f.ctx, f.tenant, d.Token, CrashOffer{key, "crash", 42, strings.Repeat("a", 64)})
+		return err
+	}
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	done := make(chan error, 1)
+	cb := db.Callback().Create()
+	require.NoError(t, cb.After("gorm:create").Register("test:offer", func(tx *gorm.DB) {
+		if tx.Statement.Table == "diagnostic_attempts" {
+			pid := backendPID(t, tx)
+			go func() { done <- send("second") }()
+			waitForRowWaiter(t, sys, done, "replica", pid, "%diagnostic_quotas%")
+		}
+	}))
+	t.Cleanup(func() { _ = cb.Remove("test:offer") })
+	require.NoError(t, send("first"))
+	require.ErrorIs(t, <-done, ErrDiagnosticLimit)
+	require.EqualValues(t, 1, f.count(&DiagnosticAttempt{}))
 }

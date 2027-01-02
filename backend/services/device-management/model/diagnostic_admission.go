@@ -28,9 +28,19 @@ type DiagnosticIdentity struct {
 // compare with the identity saved by the server. Keep body and store IO outside.
 func (api *Api) AdmitCrash(ctx context.Context, tenant, token, bearer string, expected *DiagnosticIdentity,
 	accept func(*gorm.DB, DiagnosticIdentity) error) error {
+	if accept == nil {
+		return auth.ErrForbidden
+	}
+	return api.admitCrash(ctx, tenant, token, bearer, expected, func(tx *gorm.DB, id DiagnosticIdentity, _ *DiagnosticQuota, _ time.Time) error {
+		return accept(tx, id)
+	})
+}
+
+func (api *Api) admitCrash(ctx context.Context, tenant, token, bearer string, expected *DiagnosticIdentity,
+	accept func(*gorm.DB, DiagnosticIdentity, *DiagnosticQuota, time.Time) error) error {
 	owner, ok := core.TenantFromContext(ctx)
 	if !api.DiagnosticsPreview.CrashFiles || !ok || owner != tenant || tenant == "" || core.IsSystemContext(ctx) ||
-		token == "" || bearer == "" || accept == nil {
+		token == "" || bearer == "" {
 		return auth.ErrForbidden
 	}
 	db := api.RDB.DB(ctx)
@@ -50,7 +60,7 @@ func (api *Api) AdmitCrash(ctx context.Context, tenant, token, bearer string, ex
 	if device == nil || cred == nil || device.ID == 0 || cred.ID == 0 || device.Token != token || device.TenantId != tenant {
 		return auth.ErrForbidden
 	}
-	return diagnosticTx(db, epoch, device.ID, func(tx *gorm.DB, _ *DiagnosticQuota, _ time.Time) error {
+	return diagnosticTx(db, epoch, device.ID, func(tx *gorm.DB, q *DiagnosticQuota, _ time.Time) error {
 		// diagnosticTx holds the device SHARE lock. Pin the credential
 		// next and refuse a move, edit or withdrawal since authentication.
 		var d Device
@@ -102,6 +112,6 @@ func (api *Api) AdmitCrash(ctx context.Context, tenant, token, bearer string, ex
 		if err := checkExpiry(c, now); err != nil {
 			return err
 		}
-		return accept(tx, id)
+		return accept(tx, id, q, now.UTC())
 	})
 }

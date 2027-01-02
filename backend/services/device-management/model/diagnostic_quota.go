@@ -19,13 +19,14 @@ import (
 )
 
 const (
+	MaxCrashBytes      = 8 << 20
 	diagnosticCapacity = 256 << 20
 	diagnosticOverhead = 12 + 16 // GCM nonce and tag
 )
 
 var (
-	errDiagnosticLimit = errors.New("diagnostic quota exhausted")
-	errDiagnosticStale = errors.New("diagnostic reservation no longer valid")
+	ErrDiagnosticLimit = errors.New("diagnostic quota exhausted")
+	ErrDiagnosticStale = errors.New("diagnostic reservation no longer valid")
 )
 
 // All mutations serialize on quota, including the first two offers racing
@@ -85,14 +86,19 @@ func diagnosticTx(db *gorm.DB, epoch time.Time, device uint, run func(*gorm.DB, 
 // ReserveDiagnostic takes server-generated storage identities before body IO.
 // A released request can only be retried with a new attempt and the same content.
 func ReserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a *DiagnosticAttempt, keys secrets.SecretStore) error {
-	if r.DeviceID == 0 || r.RequestID == "" || r.RetryID == "" || r.SHA256 == nil || len(*r.SHA256) != 64 ||
-		r.SizeBytes == nil || *r.SizeBytes <= 0 || a.AttemptID == "" || a.ObjectRef == "" || a.SecretName == "" ||
-		(r.Kind != "log" && r.Kind != "crash") || *r.SizeBytes > 8<<20 || (r.Kind == "log" && *r.SizeBytes > 1<<20) {
-		return errDiagnosticStale
-	}
-	return diagnosticTx(db, r.TenantEpoch, r.DeviceID, func(tx *gorm.DB, q *DiagnosticQuota, now time.Time) error {
+	return diagnosticTx(db, r.TenantEpoch, r.DeviceID, diagnosticReservation(r, a, keys))
+}
+
+// Offers run the same effect inside admission, with the quota already locked.
+func diagnosticReservation(r DiagnosticRequest, a *DiagnosticAttempt, keys secrets.SecretStore) func(*gorm.DB, *DiagnosticQuota, time.Time) error {
+	return func(tx *gorm.DB, q *DiagnosticQuota, now time.Time) error {
+		if r.DeviceID == 0 || r.RequestID == "" || r.RetryID == "" || r.SHA256 == nil || len(*r.SHA256) != 64 ||
+			r.SizeBytes == nil || *r.SizeBytes <= 0 || a.AttemptID == "" || a.ObjectRef == "" || a.SecretName == "" ||
+			(r.Kind != "log" && r.Kind != "crash") || *r.SizeBytes > MaxCrashBytes || (r.Kind == "log" && *r.SizeBytes > 1<<20) {
+			return ErrDiagnosticStale
+		}
 		if (r.TenantId != "" && r.TenantId != q.TenantId) || (a.TenantId != "" && a.TenantId != q.TenantId) {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		var prior DiagnosticRequest
 		err := tx.Where("tenant_epoch = ? AND device_id = ? AND unit_generation = ? AND retry_id = ?",
@@ -108,12 +114,12 @@ func ReserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a *DiagnosticAttempt, k
 				!reflect.DeepEqual(prior.CommandToken, r.CommandToken) || !reflect.DeepEqual(prior.CommandID, r.CommandID) ||
 				!reflect.DeepEqual(prior.RequestedBy, r.RequestedBy) || prior.SizeBytes == nil || *prior.SizeBytes != *r.SizeBytes ||
 				prior.SHA256 == nil || *prior.SHA256 != *r.SHA256 || prior.AcceptedAt != nil || prior.CurrentAttemptID != nil {
-				return errDiagnosticStale
+				return ErrDiagnosticStale
 			}
 			req = prior
 		}
 		if !now.Before(req.ExpiresAt) {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		var active, own, daily int64
 		leases := tx.Model(&DiagnosticAttempt{}).Where("lease_until > ?", now).Session(&gorm.Session{})
@@ -128,14 +134,14 @@ func ReserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a *DiagnosticAttempt, k
 		}
 		charge := *r.SizeBytes + diagnosticOverhead
 		if active >= 2 || own != 0 || daily >= 3 || q.ChargedFiles >= 100 || q.ChargedBytes > diagnosticCapacity-charge {
-			return errDiagnosticLimit
+			return ErrDiagnosticLimit
 		}
 		var pending int64
 		if err := tx.Model(&DiagnosticDeletion{}).Where("attempt_id = ? OR object_ref = ?", a.AttemptID, a.ObjectRef).Count(&pending).Error; err != nil {
 			return err
 		}
 		if pending != 0 {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		until := now.Add(2 * time.Minute)
 		if req.ExpiresAt.Before(until) {
@@ -170,13 +176,13 @@ func ReserveDiagnostic(db *gorm.DB, r DiagnosticRequest, a *DiagnosticAttempt, k
 			return err
 		}
 		if !created {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		*a = attempt
 		q.ChargedFiles++
 		q.ChargedBytes += charge
 		return tx.Model(q).Select("charged_files", "charged_bytes").Updates(q).Error
-	})
+	}
 }
 
 func (a DiagnosticAttempt) SecretRef() secrets.SecretRef {
@@ -213,7 +219,7 @@ const (
 func finishDiagnostic(db *gorm.DB, a DiagnosticAttempt, action diagnosticAction) error {
 	return diagnosticTx(db, a.TenantEpoch, a.DeviceID, func(tx *gorm.DB, q *DiagnosticQuota, now time.Time) error {
 		if a.TenantId != q.TenantId || a.DeviceID == 0 {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		var held DiagnosticAttempt
 		if err := tx.Where("attempt_id = ? AND device_id = ? AND request_id = ?", a.AttemptID, a.DeviceID, a.RequestID).Take(&held).Error; err != nil {
@@ -225,13 +231,13 @@ func finishDiagnostic(db *gorm.DB, a DiagnosticAttempt, action diagnosticAction)
 		}
 		if held.UnitGeneration != a.UnitGeneration || held.CredentialID != a.CredentialID ||
 			!held.TenantEpoch.Equal(q.TenantEpoch) || !r.TenantEpoch.Equal(q.TenantEpoch) || held.LeaseUntil == nil {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		live := now.Before(*held.LeaseUntil) && now.Before(r.ExpiresAt)
 		switch action {
 		case confirmDiagnostic:
 			if !live {
-				return errDiagnosticStale
+				return ErrDiagnosticStale
 			}
 			r.Status, r.AcceptedAt = "ready", &now
 			if err := tx.Model(&held).Update("lease_until", nil).Error; err != nil {
@@ -239,14 +245,14 @@ func finishDiagnostic(db *gorm.DB, a DiagnosticAttempt, action diagnosticAction)
 			}
 		case releaseDiagnostic, expireDiagnostic:
 			if action == expireDiagnostic && live {
-				return errDiagnosticStale
+				return ErrDiagnosticStale
 			}
 			if err := queueDiagnosticDeletion(tx, held, now); err != nil {
 				return err
 			}
 			r.Status, r.CurrentAttemptID = "released", nil
 		default:
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		return tx.Model(&r).Select("*").Updates(&r).Error
 	})
@@ -269,7 +275,7 @@ func queueDiagnosticDeletion(tx *gorm.DB, a DiagnosticAttempt, now time.Time) er
 func ConfirmDiagnosticDeletion(db *gorm.DB, job DiagnosticDeletion) error {
 	return diagnosticTx(db, job.TenantEpoch, 0, func(tx *gorm.DB, q *DiagnosticQuota, now time.Time) error {
 		if job.TenantId != q.TenantId {
-			return errDiagnosticStale
+			return ErrDiagnosticStale
 		}
 		var stored DiagnosticDeletion
 		if err := tx.Where("attempt_id = ? AND object_ref = ? AND tenant_epoch = ?", job.AttemptID, job.ObjectRef, q.TenantEpoch).Take(&stored).Error; err != nil {

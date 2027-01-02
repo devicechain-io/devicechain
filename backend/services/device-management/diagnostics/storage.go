@@ -35,18 +35,29 @@ func object(tenant, id string) blob.Key {
 	return blob.Key{Tenant: tenant, Purpose: "diagnostics", ID: id}
 }
 
+func (s Storage) canReserve() bool {
+	objects := s.API.BuildingPictureStorage
+	return objects.Store != nil && objects.Instance != "" && objects.Backend != "" && s.Keys != nil
+}
+
+func (s Storage) newAttempt(tenant string, credential uint) model.DiagnosticAttempt {
+	k := object(tenant, rand.Text())
+	ref := s.API.BuildingPictureStorage.ObjectRef(k)
+	return model.DiagnosticAttempt{AttemptID: k.ID, CredentialID: credential, SecretName: "diagnostics/" + k.ID, ObjectRef: ref.String()}
+}
+
 // Save takes an admitted offer. The random attempt ID is also the opaque
 // object name. Neither a device nor a retry can choose an existing target.
 func (s Storage) Save(ctx context.Context, r model.DiagnosticRequest, credential uint, body io.Reader) (err error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	cfg, objects := s.API.DiagnosticsPreview, s.API.BuildingPictureStorage
 	enabled := r.Kind == "crash" && cfg.CrashFiles || r.Kind == "log" && cfg.RequestedLogs
-	if !ok || core.IsSystemContext(ctx) || !enabled || objects.Store == nil || objects.Instance == "" || objects.Backend == "" || s.Keys == nil {
+	if !ok || core.IsSystemContext(ctx) || !enabled || !s.canReserve() {
 		return errStorage
 	}
-	k := object(tenant, rand.Text())
+	a := s.newAttempt(tenant, credential)
+	k := object(tenant, a.AttemptID)
 	ref := objects.ObjectRef(k)
-	a := model.DiagnosticAttempt{AttemptID: k.ID, CredentialID: credential, SecretName: "diagnostics/" + k.ID, ObjectRef: ref.String()}
 	db := s.API.RDB.DB(ctx)
 	if err := model.ReserveDiagnostic(db, r, &a, s.Keys); err != nil {
 		return err
