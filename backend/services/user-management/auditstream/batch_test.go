@@ -42,6 +42,9 @@ func TestMistypedTenantNeverExported(t *testing.T) {
 	row := rdb.AuditEvent{Category: rdb.AuditCategoryAuth, Operation: rdb.AuditOpLoginFailed, TenantId: "someone@example.invalid"}
 	require.Nil(t, exportEvent(&row, true).Tenant)
 	row.TenantId = "green"
+	require.Nil(t, exportEvent(&row, true).Tenant)
+	require.Nil(t, exportEvent(&row, false).Tenant)
+	row.Operation = rdb.AuditOpLogin
 	require.Equal(t, new("green"), exportEvent(&row, true).Tenant)
 }
 

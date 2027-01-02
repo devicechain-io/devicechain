@@ -27,7 +27,8 @@ func signingSlots(ctx context.Context, store secrets.SecretStore) ([]string, err
 	return keys, nil
 }
 
-// Rotate starts an overlap. Return the new value once, after commit.
+// Rotate starts an overlap or replaces a lost, untested current key.
+// Return the new value once, after commit.
 func (m Manager) Rotate(ctx context.Context, revision int64) (string, error) {
 	return m.install(ctx, revision, nil)
 }
@@ -37,15 +38,17 @@ func (m Manager) install(ctx context.Context, revision int64, destination *Desti
 	if err != nil {
 		return "", ErrSigning
 	}
-	err = m.edit(ctx, revision, destination, func(store secrets.SecretStore) error {
+	err = m.edit(ctx, revision, destination, func(store secrets.SecretStore, tested bool) error {
 		current, previous := webhooksig.KeyNames(signingBase)
 		if destination == nil {
 			keys, err := signingSlots(ctx, store)
-			if err != nil || len(keys) != 1 {
+			if err != nil || (len(keys) == 2 && tested) {
 				return ErrSigning
 			}
-			if err := store.Put(ctx, signingRef(previous), []byte(keys[0])); err != nil {
-				return err
+			if len(keys) == 1 {
+				if err := store.Put(ctx, signingRef(previous), []byte(keys[0])); err != nil {
+					return err
+				}
 			}
 		} else if err := store.Delete(ctx, signingRef(previous)); err != nil {
 			return err
@@ -58,9 +61,12 @@ func (m Manager) install(ctx context.Context, revision int64, destination *Desti
 	return key, nil
 }
 
-// RevokePrevious ends the overlap, including when the old envelope is unreadable.
+// RevokePrevious ends the overlap only after the current revision passed a test.
 func (m Manager) RevokePrevious(ctx context.Context, revision int64) error {
-	return m.edit(ctx, revision, nil, func(store secrets.SecretStore) error {
+	return m.edit(ctx, revision, nil, func(store secrets.SecretStore, tested bool) error {
+		if !tested {
+			return ErrSigning
+		}
 		_, previous := webhooksig.KeyNames(signingBase)
 		return store.Delete(ctx, signingRef(previous))
 	})

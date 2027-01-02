@@ -45,11 +45,12 @@ func streamFixture(t *testing.T) *mfaPgEnv {
 // Capture-only fixtures stand in for the signed receiver test before measuring writers.
 func prepareReceiver(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	require.Error(t, auditstream.Start(t.Context(), db, 1))
+	ctx := core.WithSystemContext(t.Context())
+	require.ErrorIs(t, auditstream.Start(ctx, db, 1), auditstream.ErrStale)
 	require.NoError(t, db.Exec(`UPDATE audit_stream_state SET destination = '{}', revision = 1`).Error)
-	require.Error(t, auditstream.Start(t.Context(), db, 1))
+	require.ErrorIs(t, auditstream.Start(ctx, db, 1), auditstream.ErrStale)
 	require.NoError(t, db.Exec("UPDATE audit_stream_state SET tested_revision = 1").Error)
-	require.Error(t, auditstream.Start(t.Context(), db, 2))
+	require.ErrorIs(t, auditstream.Start(ctx, db, 2), auditstream.ErrStale)
 }
 
 func capturing(t *testing.T) *mfaPgEnv {
@@ -57,7 +58,7 @@ func capturing(t *testing.T) *mfaPgEnv {
 	e := streamFixture(t)
 	require.NoError(t, schema.PrepareAuditDelivery(e.db))
 	prepareReceiver(t, e.db)
-	require.NoError(t, auditstream.Start(t.Context(), e.db, 1))
+	require.NoError(t, auditstream.Start(core.WithSystemContext(t.Context()), e.db, 1))
 	return e
 }
 
@@ -83,7 +84,7 @@ func TestAuditStreamSetupIsDormantAndReplayable(t *testing.T) {
 			WHERE tgrelid = 'audit_events'::regclass AND tgname = 'audit_stream_capture'`))
 	}
 	prepareReceiver(t, db)
-	require.NoError(t, auditstream.Start(t.Context(), db, 1))
+	require.NoError(t, auditstream.Start(core.WithSystemContext(t.Context()), db, 1))
 	require.NoError(t, e.store.CreateRole(t.Context(), &iam.Role{Scope: iam.ScopeTenant, Token: "initial"}))
 	require.NoError(t, schema.PrepareAuditDelivery(db))
 	require.NoError(t, e.store.CreateRole(t.Context(), &iam.Role{Scope: iam.ScopeTenant, Token: "replayed"}))
@@ -109,7 +110,7 @@ func TestAuditStreamMutationRequiresQueue(t *testing.T) {
 }
 
 func TestAuditStreamPauseRemovesTrigger(t *testing.T) {
-	ctx := t.Context()
+	ctx := core.WithSystemContext(t.Context())
 	e := capturing(t)
 	db := e.db
 	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeTenant, Token: "queued"}))
@@ -275,14 +276,14 @@ func TestAuditStreamCost(t *testing.T) {
 			streamChange(t, e, mode, func() error { return schema.PrepareAuditDelivery(db) })
 		case "active":
 			prepareReceiver(t, db)
-			streamChange(t, e, mode, func() error { return auditstream.Start(ctx, db, 1) })
+			streamChange(t, e, mode, func() error { return auditstream.Start(core.WithSystemContext(ctx), db, 1) })
 		case "stalled":
 			// Model a receiver that never answers: one batch outstanding, no
 			// connection held, no acknowledgements or queue drainage.
 			require.NoError(t, db.Exec(`UPDATE audit_stream_state SET batch_ids =
 				ARRAY(SELECT event_id FROM audit_stream_pending ORDER BY event_id LIMIT 100)`).Error)
 		case "paused":
-			streamChange(t, e, mode, func() error { return auditstream.Pause(ctx, db) })
+			streamChange(t, e, mode, func() error { return auditstream.Pause(core.WithSystemContext(ctx), db) })
 		}
 		for run := range 2 {
 			first := streamCount(t, db, "SELECT max(id) FROM audit_events")

@@ -43,7 +43,7 @@ func exportEvent(row *rdb.AuditEvent, includeActors bool) event {
 		return e
 	}
 	// A failed tenant selection records what the caller typed.
-	if core.ValidateToken(row.TenantId) == nil {
+	if row.Operation != rdb.AuditOpLoginFailed && core.ValidateToken(row.TenantId) == nil {
 		e.Tenant = &row.TenantId
 	}
 

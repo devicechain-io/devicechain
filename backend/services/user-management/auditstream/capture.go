@@ -19,24 +19,14 @@ import (
 const journalTable = `"user-management".audit_events`
 
 func (m Manager) Start(ctx context.Context, revision int64) error {
-	return m.open(ctx, revision, true)
+	return Start(ctx, m.DB, revision)
 }
 
 func (m Manager) Resume(ctx context.Context, revision int64) error {
-	return m.open(ctx, revision, false)
-}
-
-func (m Manager) open(ctx context.Context, revision int64, first bool) error {
-	if !instanceScope(ctx) {
-		return ErrDestination
-	}
-	return openCoverage(ctx, m.DB, revision, first)
+	return openCoverage(ctx, m.DB, revision, false)
 }
 
 func (m Manager) Pause(ctx context.Context) error {
-	if !instanceScope(ctx) {
-		return ErrDestination
-	}
 	return Pause(ctx, m.DB)
 }
 
@@ -47,6 +37,9 @@ func Start(ctx context.Context, db *gorm.DB, revision int64) error {
 }
 
 func openCoverage(ctx context.Context, db *gorm.DB, revision int64, first bool) error {
+	if !instanceScope(ctx) {
+		return ErrDestination
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	err := rdb.AlterBusyTable(ctx, db, journalTable, func(tx *gorm.DB) error {
@@ -81,6 +74,9 @@ func beginInterval(tx *gorm.DB, revision int64, first bool) error {
 // change invalidates outstanding delivery attempts but leaves their IDs intact.
 // A lost commit reply can be reconciled by repeating Pause.
 func Pause(ctx context.Context, db *gorm.DB) error {
+	if !instanceScope(ctx) {
+		return ErrDestination
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	err := rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive, []string{journalTable}, func(tx *gorm.DB) error {

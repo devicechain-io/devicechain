@@ -40,11 +40,16 @@ func failureClass(err error) string {
 
 // ValidateDestinationURL checks the receiver at approval and again at send.
 func ValidateDestinationURL(raw string) error {
+	_, err := destinationHost(raw)
+	return err
+}
+
+func destinationHost(raw string) (string, error) {
 	u, err := httpsink.ValidateURL(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.ContainsAny(raw, "?#") {
-		return ErrDestination
+		return "", ErrDestination
 	}
-	return nil
+	return u.Hostname(), nil
 }
 
 // Sender binds attempts to one operator address list. Construct a new sender

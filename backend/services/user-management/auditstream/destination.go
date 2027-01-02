@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func instanceScope(ctx context.Context) bool {
@@ -40,11 +42,21 @@ var (
 )
 
 func (d Destination) guard() (*egress.Guard, error) {
-	prefixes, err := egress.ParsePrefixes(d.Addresses)
-	if err != nil || len(prefixes) == 0 || ValidateDestinationURL(d.URL) != nil {
+	// Use the shared exclusion ranges even for operator-approved private networks.
+	prefixes, err := egress.ParseDevPrefixes(d.Addresses)
+	if err != nil || len(prefixes) == 0 {
 		return nil, ErrDestination
 	}
-	return egress.NewGuard(prefixes), nil
+	host, err := destinationHost(d.URL)
+	if err != nil {
+		return nil, err
+	}
+	guard := egress.NewGuard(prefixes)
+	// Listed normalizes mapped addresses. Reject that spelling before dialing.
+	if addr, err := netip.ParseAddr(host); err == nil && (addr.Is4In6() || !guard.Listed(addr)) {
+		return nil, ErrDestination
+	}
+	return guard, nil
 }
 
 // Bind replaces the entire approval and issues a fresh key. No signing key
@@ -59,13 +71,23 @@ func (m Manager) Bind(ctx context.Context, revision int64, d Destination) (strin
 // Claim the expected revision before reading the queue or touching either
 // slot. Pause drains journal writers before publishing stopped_at, so the
 // following statement sees their pending IDs even after a lock wait.
-func (m Manager) edit(ctx context.Context, revision int64, d *Destination, change func(secrets.SecretStore) error) error {
+func (m Manager) edit(ctx context.Context, revision int64, d *Destination, change func(secrets.SecretStore, bool) error) error {
 	if !instanceScope(ctx) {
 		return ErrDestination
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize key changes with the probe's success stamp before clearing it.
+		var tested bool
+		if d == nil {
+			err := tx.Model(&deliveryState{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("COALESCE(tested_revision = revision, false)").
+				Where("singleton AND revision = ?", revision).Row().Scan(&tested)
+			if err != nil {
+				return ErrStale
+			}
+		}
 		claim := tx.Exec(`UPDATE audit_stream_state SET revision = revision + 1,
 			tested_revision = NULL, generation = generation + 1
 			WHERE singleton AND revision = ? AND (revision > 0 OR ?)`, revision, d != nil)
@@ -86,7 +108,7 @@ func (m Manager) edit(ctx context.Context, revision int64, d *Destination, chang
 			}
 		}
 		store, err := secrets.BindTx(m.Store, tx)
-		if err != nil || change(store) != nil {
+		if err != nil || change(store, tested) != nil {
 			return ErrSigning
 		}
 		return nil
@@ -125,7 +147,8 @@ func (m Manager) probe(ctx context.Context, revision int64, sender func(*egress.
 	if err != nil {
 		return ErrBatch
 	}
-	if err := sender(guard).SendAttempt(ctx, d.URL, keys, "test-"+uuid.NewString(), body); err != nil {
+	// A receiver that still trusts only the previous key must refuse this test.
+	if err := sender(guard).SendAttempt(ctx, d.URL, keys[:1], "test-"+uuid.NewString(), body); err != nil {
 		return err
 	}
 	save := m.DB.WithContext(ctx).Exec("UPDATE audit_stream_state SET tested_revision = revision WHERE singleton AND revision = ?", revision)
