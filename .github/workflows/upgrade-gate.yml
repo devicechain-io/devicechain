@@ -406,7 +406,7 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/kind-linux-amd64"
           if [ ! -f "$bin" ]; then
-            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "$bin" "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64"
+            curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 -o "$bin" "https://kind.sigs.k8s.io/dl/$KIND_VERSION/kind-linux-amd64"
           fi
           echo "$KIND_SHA256  $bin" | sha256sum -c -
           sudo install -m 0755 "$bin" /usr/local/bin/kind

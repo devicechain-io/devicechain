@@ -1810,7 +1810,7 @@ jobs:
       - uses: ./.github/actions/docker-mirror
       - name: Install pinned kind and raise inotify limits
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kind" https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/kind" https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
           echo "a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b  $RUNNER_TEMP/kind" | sha256sum -c -
           sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
           sudo sysctl -w fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288

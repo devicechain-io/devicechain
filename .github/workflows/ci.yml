@@ -4847,7 +4847,7 @@ jobs:
         run: |
           archive="$RUNNER_TEMP/fleet-tofu.zip"
           if [ ! -f "$archive" ]; then
-            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 -o "$archive" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"
+            curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 -o "$archive" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"
           fi
           printf '%s  %s\n' "$TOFU_SHA256" "$archive" | sha256sum -c -
           unzip -q "$archive" tofu -d "$RUNNER_TEMP/fleet-bin"
