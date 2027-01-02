@@ -244,6 +244,34 @@ func TestSweepDeclarationsNameThingsThatExist(t *testing.T) {
 	}
 }
 
+// A field with its own switch is left out, and the door that returns it is still called.
+func TestSwitchedOffFieldsAreNotSelected(t *testing.T) {
+	schema, err := loadServedSchema(filepath.Join("..", "..", "services"), "device-management")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, reason := range sweepFieldExemptions {
+		owner, field, _ := strings.Cut(key, ".")
+		def, ok := schema.Types[owner].(*ast.ObjectTypeDefinition)
+		if !ok || def.Fields.Get(field) == nil {
+			t.Errorf("sweepFieldExemptions names %q, which device-management does not serve", key)
+		}
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("sweepFieldExemptions[%q] carries no reason", key)
+		}
+	}
+	calls, _ := planReadSweep("device-management", schema, probeTokens())
+	for _, call := range calls {
+		if call.Field == "publishedBuilding" {
+			if strings.Contains(call.Doc, "roomFences") || !strings.Contains(call.Doc, " floors{") {
+				t.Fatalf("publishedBuilding must read its floors and not its room fences: %s", call.Doc)
+			}
+			return
+		}
+	}
+	t.Fatal("publishedBuilding is missing from the sweep")
+}
+
 // The version-listing doors are the reason this sweep was built, so assert they are
 // actually reached rather than trusting the count. Each reads a stored, frozen artifact
 // derived from a write — the class #838 belonged to and the class a read-back of one's
