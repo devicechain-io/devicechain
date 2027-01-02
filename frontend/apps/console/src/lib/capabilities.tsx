@@ -57,6 +57,7 @@ export type AreaStatus = 'available' | 'absent' | 'unknown';
  */
 export const AREA = {
   aiInferenceAdmin: 'ai-inference/admin',
+  aiInference: 'ai-inference',
   outboundConnectors: 'outbound-connectors',
   notificationManagement: 'notification-management',
   // command-delivery is in the `default` and `full` profiles but absent from
