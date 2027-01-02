@@ -43,7 +43,7 @@ import {
 import { isForbiddenError } from '@devicechain/client';
 import { useCallback, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 
-import { alarmSubscription, commandSubscription, distributionMode, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, memberHistoryMode, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
+import { alarmSubscription, commandSubscription, distributionMode, drawsSpan, groupsAlarmsByDeviceType, historyMode, hostReadsDatasource, incidentHistoryMode, measurementSpan, measurementIsMembersOnly, measurementWindow, memberHistoryMode, membersMode, presenceMode, wantsEventMarkers } from './binding-policy';
 import { useHeld } from './use-held';
 import { accessStrings } from './access-strings';
 import { defaultWidgetRegistry } from './default-registry';
@@ -68,7 +68,7 @@ import {
 import { WidgetContainment, useReportRejection } from './widget-containment';
 import { ChunkLoadingFrame, lazyChunk } from './widgets/lazy-chunk';
 import type { AggregateFeedProps } from './aggregate-feed';
-import { newestActual, readingStrings, useChartBuckets, useExactSeed } from './reading-feeds';
+import { newestActual, readingStrings, useChartBuckets, useExactSeed, useStoredLatest } from './reading-feeds';
 import { readsPeriodHistory } from './period-history';
 import { chartHistory, chartPresentation, comparesPeriods, seedNames, wantsExactSeed } from './reading-options';
 import { usePeriodDelta } from './period-delta';
@@ -453,6 +453,8 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   const chart = 'bucketStatistic' in descriptor.options;
   const spec = chartHistory(widget);
   const exact = wantsExactSeed(descriptor, widget);
+  // A widget that draws no span of time shows current values (a card, a gauge, a table of them).
+  const current = !exact && !chart && !drawsSpan(descriptor);
   const [reconnects, setReconnects] = useState(0);
   const exactSeed = useExactSeed(hub, exact && ds?.kind === 'device' ? ds.deviceToken : undefined, seedNames(descriptor, widget),
     span ?? range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, reconnects);
@@ -472,13 +474,14 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
     initialSamples: seed,
     initialSamplesAsOf,
     onReconnect: () => {
-      if (exact || (chart && spec.selected)) setReconnects((n) => n + 1);
+      if (exact || current || (chart && spec.selected)) setReconnects((n) => n + 1);
       onReconnect?.();
     },
   });
+  const stored = useStoredLatest(hub, ds, current, pausedAt, reconnects, stream);
   const latest = useMemo(() => exact
     ? newestActual(pausedAt, stream.samples, Object.values(stream.latest), seed ?? [])
-    : stream.latest, [exact, stream, seed, pausedAt]);
+    : stored.latest, [exact, stream, seed, pausedAt, stored.latest]);
   const sample = pickSample(latest, primaryMeasurementName(widget));
   const comparison = usePeriodDelta(hub, comparesPeriods(descriptor, widget), ds,
     range?.spanSeconds ?? DEFAULT_TIME_RANGE_SECONDS, pausedAt, 'last',
@@ -486,7 +489,7 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   const data = exact || buckets || comparison ? {
     ...stream, latest, comparison, exactSeed, buckets,
     ...(buckets ? { samples: buckets.status === 'ready' ? buckets.samples : [], gaps: undefined, truncatedBefore: undefined } : {}),
-  } : stream;
+  } : current ? { ...stream, latest } : stream;
 
   // Opt-in through the descriptor. The age is of the newest sample among the measurements this
   // widget shows (its pinned one, else its datasource's, else whatever has arrived) -- right for
@@ -509,6 +512,7 @@ function StreamConnectedWidget({ widget, hub, descriptor, Component, actions, in
   if (!chart && exactSeed?.status === 'unavailable') return <WidgetErrorFrame widget={widget} error={readingStrings().unsupported} />;
   if (!chart && !sample && exactSeed?.status === 'failed') return <WidgetErrorFrame widget={widget} error={exactSeed.error} />;
   if (!chart && !sample && exactSeed?.status === 'loading') return <ChunkLoadingFrame widget={widget} />;
+  if (stored.loading) return <ChunkLoadingFrame widget={widget} />;
   return (
     <WidgetFreshnessProvider freshness={freshness}>
       {wantsEventMarkers(descriptor, widget) ? (
