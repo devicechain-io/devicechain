@@ -1605,9 +1605,72 @@ image_census() {
         . as $name | any($rows[]; .[0] == $reg + $name + ":" + $tag)))'
 }
 
+# Like verify_auth_window, compare a candidate as the release it precedes.
+building_baseline() {
+  local first
+  first="$(printf '%s\n' v2.2.0 "${baseline_tag%%-*}" | sort -V | sed -n 1p)" ||
+    fail "cannot compare $baseline_tag with the first buildings release"
+  [[ "$first" == v2.2.0 ]]
+}
+
+# The v2.2 chart refuses buildings without the snapshot bulk-change Preview. Ask the chart.
+building_needs_snapshot() {
+  grep -Fq 'buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled' \
+    "$baseline_src/deploy/helm/devicechain/templates/_helpers.tpl"
+}
+
+# What `up` decided for this instance. A baseline with buildings and no decision is a fault.
+building_drill() {
+  building_baseline || return 1
+  case "$(cat "$work/buildings" 2>/dev/null)" in
+    on) return 0 ;;
+    skipped) return 1 ;;
+    *) fail "\`up\` recorded no decision on buildings for $baseline_tag" ;;
+  esac
+}
+
+# dcctl records the bootstrap overlay on the Instance and replays it on upgrade.
+# The probe reads the live switch through the API. Check the retained writer settings too.
+check_building_overlay() {
+  k get instances.v1.core.devicechain.io "$instance" -o json |
+    jq -e '.metadata.annotations["core.devicechain.io/values-overlay"] | fromjson | .buildingsPreview |
+      .enabled == true and .v2Writes == true and .v3Writes == true' >/dev/null ||
+    fail "upgrade lost the recorded buildingsPreview overlay from $baseline_tag"
+}
+
+# Only the positive drill needs this evidence. Keep the probe's own status
+# (including its verify exit taxonomy) and stream its lines as they arrive.
+building_probe() {
+  local phase="$1" log="$work/building-$1.log" verb rc=0
+  shift
+  if ! building_drill; then
+    "$@"
+    return
+  fi
+  case "$phase" in
+    seed) verb=seeded ;;
+    verify) verb=ok; check_building_overlay ;;
+    *) fail "unknown building probe phase $phase" ;;
+  esac
+  "$@" | tee "$log" || rc=$?
+  [[ $rc == 0 ]] || return "$rc"
+
+  # seedOne prints each publication. verify prints one building-version line
+  # only after comparing both documents, the draft, picture and placement.
+  if grep -Eq '^[[:space:]]*building( v3)? not seeded:' "$log"; then
+    fail "$baseline_tag building not seeded during $phase (see $log)"
+  fi
+  awk -v verb="$verb" '
+    $1 == verb && $2 == "building" && NF == 3 { token = $3 }
+    $1 == verb && $2 == "building-version" && NF == 3 { versions[$3]++ }
+    END { exit !(token == "apiprobe-building" && versions[token] == (verb == "seeded" ? 2 : 1)) }
+  ' "$log" || fail "$baseline_tag missing building or building-version evidence from $phase (see $log)"
+  note "$baseline_tag building $phase passed with both versions, draft, picture and placement"
+}
+
 cmd_up() {
   local mode="${1:-}" host="${DC_UPGRADE_HOST:-localhost}"
-  local area area_args=() baseline_cluster_flags=(--compact)
+  local area area_args=() baseline_cluster_flags=(--compact) building_args=()
 
   if [[ "$mode" == --tokceil ]]; then
     # tokceil-rig supplies its private kind cluster, caller profile and fixture values.
@@ -1675,6 +1738,28 @@ cmd_up() {
 
     say "installing $baseline_tag with its own dcctl"
     note "areas beyond the default profile are requested explicitly: ${area_args[*]}"
+
+    # Only the seeded drill owns these values. A --tokceil fixture supplies its own.
+    if ! building_baseline; then
+      note "$baseline_tag predates buildings (v2.2.0); building plans skipped"
+    elif [[ "$bulkroll" == 1 ]] && building_needs_snapshot; then
+      # bulkroll_topology measures explicit lists with the snapshot Preview off.
+      echo skipped >"$work/buildings"
+      note "building plans skipped: $baseline_tag needs fleetSnapshotScalePreview for them, and BULKROLL needs it off. A run without BULKROLL covers them"
+    else
+      echo on >"$work/buildings"
+      cat >"$work/building-values.yaml" <<'VALUES'
+buildingsPreview:
+  enabled: true
+  v2Writes: true
+  v3Writes: true
+VALUES
+      if building_needs_snapshot; then
+        printf 'fleetSnapshotScalePreview:\n  enabled: true\n' >>"$work/building-values.yaml"
+      fi
+      area_args+=(--values "$work/building-values.yaml")
+      building_args+=(--wait-building-writes)
+    fi
   fi
 
   if [[ "${DC_V118_SNAPSHOT:-0}" == 1 ]]; then
@@ -1767,10 +1852,10 @@ cmd_up() {
     mapfile -t idp_args < <(idp_seed_args)
   fi
 
-  DC_ADMIN_PASSWORD="$admin_pw" "$apiprobe" seed --instance "$instance" --receipt "$receipt" \
+  DC_ADMIN_PASSWORD="$admin_pw" building_probe seed "$apiprobe" seed --instance "$instance" --receipt "$receipt" \
     --server "$api_server" --scheme "$api_scheme" \
     --baseline-schemas "$baseline_src/backend/services" \
-    ${idp_args[@]+"${idp_args[@]}"} ||
+    ${idp_args[@]+"${idp_args[@]}"} ${building_args[@]+"${building_args[@]}"} ||
     fail "seeding $baseline_tag failed (apiprobe exit $?). Nothing was upgraded, so this
 says nothing about the release under test — it says the baseline install could not
 be written to."
@@ -2747,6 +2832,7 @@ verify_auth_window() {
 # selftest green and the "retried for 45s" note printing, while verify ran with no
 # window — which the kind drill would catch only when the rotation race happened to
 # land, i.e. sometimes.
+# shellcheck disable=SC2120 # cmd_verify passes its arguments through building_probe.
 drill_verify() {
   run_verify --auth-window "$(verify_auth_window)" "$@"
 }
@@ -2789,7 +2875,7 @@ upgrade from $baseline_tag $([[ "$window" == 0s ]] && printf 'keeps' || printf '
     door_args=(--authored-via "$doors")
     note "$baseline_tag recorded no save doors, so every seeded profile version must read authoredVia [$doors]"
   fi
-  drill_verify ${door_args[@]+"${door_args[@]}"} || rc=$?
+  building_probe verify drill_verify ${door_args[@]+"${door_args[@]}"} || rc=$?
 
   # 🔴 INCONCLUSIVE IS NOT A FINDING, and this rig used to say it was: every
   # non-zero code got the same "rows did NOT survive" headline, including the one
@@ -10195,10 +10281,127 @@ selftest_claims() (
   bash "$repo_root/hack/claim-activation-rig.sh" selftest
 )
 
+# Drive the real bootstrap and positive verify paths with the probe's row lines.
+# shellcheck disable=SC2030,SC2031,SC2329
+selftest_buildings() (
+  local work baseline_tag got overlay skipped=0 bulkroll=0
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  local receipt="$work/receipt" baseline_src="$work/from" baseline_dcctl=bootstrap_stub
+  local ran_file="$work/ran" target_file="$work/target" infra_before_file="$work/infra"
+  local infra_inventory_before="$work/inventory" cluster_target_file="$work/cluster"
+  local upgrade_images=pull apiprobe=building_stub
+  local helpers="$baseline_src/deploy/helm/devicechain/templates/_helpers.tpl"
+  mkdir -p "${helpers%/*}"
+  need_all() { :; }
+  create_cluster() { :; }
+  build_apiprobe() { :; }
+  extract_baseline() { :; }
+  build_baseline_dcctl() { :; }
+  rig_areas() { echo device-management; }
+  pin_baseline_charts() { :; }
+  choose_cluster_target() { :; }
+  load_cluster_target() { :; }
+  wait_for_every_api() { :; }
+  signer_baseline_supported() { return 0; }
+  idp_baseline_supported() { return 1; }
+  superuser_password() { echo fixture; }
+  load_exit_codes() { APIPROBE_EXIT_SETUP=1 APIPROBE_EXIT_DENIED=8; }
+  authored_via_expected() { :; }
+  bootstrap_stub() {
+    [[ "$1" == bootstrap ]] || return 1
+    printf '%s\n' "$@" >"$work/bootstrap"
+  }
+  k() {
+    jq -nc --arg overlay "$overlay" '{"metadata":{"annotations":{"core.devicechain.io/values-overlay":$overlay}}}'
+  }
+  building_stub() {
+    case "$1" in
+      seed)
+        echo '{}' >"$receipt"
+        printf '%s\n' "$@" >"$work/seed-args"
+        echo '  seeded  device                     apiprobe-device'
+        if [[ "$skipped" == 1 ]]; then
+          echo '  building not seeded: switch off'
+          return 0
+        fi
+        echo '  seeded  building                   apiprobe-building'
+        echo '  seeded  building-version           apiprobe-building'
+        echo '  seeded  building-version           apiprobe-building'
+        ;;
+      verify)
+        if [[ "$skipped" == 1 ]]; then
+          echo '  ok      device                     apiprobe-device'
+          return 0
+        fi
+        echo '  ok      building                   apiprobe-building'
+        echo '  ok      building-version           apiprobe-building'
+        ;;
+      *) return 1 ;;
+    esac
+  }
+
+  baseline_tag=v2.1.9
+  (skipped=1 cmd_up) >"$work/up"
+  grep -Fq "$baseline_tag predates buildings" "$work/up" ||
+    fail "SELF-TEST FAILED: old baseline did not name the building skip"
+  if grep -Fxq -- --values "$work/bootstrap" || grep -Fxq -- --wait-building-writes "$work/seed-args"; then
+    fail "SELF-TEST FAILED: old baseline got building flags"
+  fi
+  note "old baseline skips buildings by name and gets no extra values"
+
+  baseline_tag=v2.2.0
+  echo '{{- fail "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled: ..." -}}' >"$helpers"
+  (skipped=1 bulkroll=1 cmd_up) >"$work/up"
+  grep -Fq "building plans skipped: $baseline_tag needs fleetSnapshotScalePreview" "$work/up" ||
+    fail "SELF-TEST FAILED: BULKROLL on v2.2 did not name the building skip"
+  if grep -Fxq -- "$work/building-values.yaml" "$work/bootstrap" || grep -Fxq -- --wait-building-writes "$work/seed-args"; then
+    fail "SELF-TEST FAILED: BULKROLL on v2.2 switched buildings or the snapshot Preview on"
+  fi
+  (skipped=1 cmd_verify)
+  note "BULKROLL on v2.2 leaves buildings off by name, at seed and at verify"
+  (cmd_up) >"$work/up"
+  grep -Fxq -- --wait-building-writes "$work/seed-args" ||
+    fail "SELF-TEST FAILED: seed did not request the building write poll"
+  grep -Fxq "$work/building-values.yaml" <<<"$(grep -FxA1 -- --values "$work/bootstrap")" ||
+    fail "SELF-TEST FAILED: bootstrap did not receive the building values"
+  [[ "$(<"$work/building-values.yaml")" == $'buildingsPreview:\n  enabled: true\n  v2Writes: true\n  v3Writes: true\nfleetSnapshotScalePreview:\n  enabled: true' ]] ||
+    fail "SELF-TEST FAILED: v2.2.0 building values lack the switch, a writer setting or the snapshot Preview its chart asks for"
+  overlay='{"buildingsPreview":{"enabled":true,"v2Writes":true,"v3Writes":true}}'
+  (cmd_verify)
+  note "v2.2.0 seeded and read back the building and both publications"
+
+  baseline_tag=v2.10.0
+  echo '{{- define "devicechain.buildingsPreview" -}}' >"$helpers"
+  (bulkroll=1 cmd_up) >"$work/up"
+  if grep -Fq fleetSnapshotScalePreview "$work/building-values.yaml"; then
+    fail "SELF-TEST FAILED: a chart with buildings alone got the snapshot Preview"
+  fi
+  (bulkroll=1 cmd_verify)
+  rm "$work/buildings"
+  if got="$(cmd_verify 2>&1)" || [[ "$got" != *"recorded no decision on buildings"* ]]; then
+    fail "SELF-TEST FAILED: verify passed without the decision of up"
+  fi
+  building_baseline || fail "SELF-TEST FAILED: v2.10.0 was treated as older than v2.2.0"
+  if got="$(skipped=1 cmd_up 2>&1)" ||
+    [[ "$got" != *"FAIL: $baseline_tag building not seeded"* ]]; then
+    fail "SELF-TEST FAILED: new baseline accepted building not seeded: switch off"
+  fi
+  if got="$(skipped=1 cmd_verify 2>&1)" ||
+    [[ "$got" != *"missing building or building-version evidence"* ]]; then
+    fail "SELF-TEST FAILED: verify accepted a building without history"
+  fi
+  if got="$(overlay='{}' cmd_verify 2>&1)" ||
+    [[ "$got" != *"lost the recorded buildingsPreview"* ]]; then
+    fail "SELF-TEST FAILED: verify accepted a lost building overlay"
+  fi
+  note "new baseline refused a skipped seed, missing history and a lost overlay"
+)
+
 # Exercise cmd_up and the shared upgrade/recreate resolver without a cluster.
 # shellcheck disable=SC2030,SC2031,SC2329
 selftest_prebuild() (
-  local tmp build_case
+  local tmp build_case baseline_tag=v2.1.0
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   local work="$tmp/run" repo_root="$tmp" baseline_src="$tmp/from" baseline_dcctl=true
@@ -10350,6 +10553,7 @@ selftest() {
   selftest_environment
   selftest_images
   selftest_prebuild
+  selftest_buildings
   selftest_drill_clis
   # Exercise the Helm on PATH, including Helm 4's refusal of Helm 3's --all.
   (
@@ -11341,7 +11545,7 @@ if [[ "${1:-}" == selftest && "${2:-}" == pause-count ]]; then
   exit
 fi
 
-if [[ "${1:-}" != selftest || ( "${2:-}" != bulkroll && "${2:-}" != v118 &&
+if [[ "${1:-}" != selftest || ( "${2:-}" != buildings && "${2:-}" != bulkroll && "${2:-}" != v118 &&
   "${2:-}" != v20 && "${2:-}" != v20-shell && "${2:-}" != operator-leader ) ]]; then
   select_drill_clis
 fi
@@ -11434,6 +11638,7 @@ selftest)
   operator-leader) selftest_operator_leader ;;
   clis) selftest_drill_clis ;;
   prebuild) selftest_prebuild ;;
+  buildings) selftest_buildings ;;
   claims) selftest_claims ;;
   unscoped) selftest_unscoped ;;
   automation)

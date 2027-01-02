@@ -18,6 +18,7 @@ func runSeed(ctx context.Context, argv []string) error {
 	var c connection
 	c.bind(fs)
 	var instance, receipt, baselineDir string
+	waitBuilding := fs.Bool("wait-building-writes", false, "poll createBuilding on the pre-write pod inventory refusal for up to 90s")
 	fs.StringVar(&instance, "instance", "", "instance id, recorded on the receipt (required)")
 	fs.StringVar(&receipt, "receipt", "", "path to write the receipt verify will read (required)")
 	fs.StringVar(&baselineDir, "baseline-schemas", "",
@@ -114,8 +115,10 @@ func runSeed(ctx context.Context, argv []string) error {
 			after = func(ctx context.Context) error { return e.After(ctx, &c, session, st) }
 		}
 		var rows []Recorded
-		switch e.Name {
-		case "building-version":
+		switch {
+		case e.Name == "building" && *waitBuilding:
+			rows, err = seedBuilding(ctx, session, url, e, vars, st, os.Stdout)
+		case e.Name == "building-version":
 			if st.tokens["building"] == "" {
 				skipped = append(skipped, e.Name)
 				continue

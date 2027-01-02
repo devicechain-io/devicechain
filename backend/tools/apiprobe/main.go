@@ -155,6 +155,8 @@ const usage = `apiprobe — write one of every creatable entity, then prove it r
         seeded; entities that release cannot express are SKIPPED by name instead
         of being refused mid-run. This is what lets a drill seed an OLD version
         with a table built from the new one.
+        --wait-building-writes  wait up to 90s for the building writer pod
+        inventory to settle, retrying only a refusal before creation.
         --idp-issuer <url>  an https identity provider the INSTANCE can reach (it
         fetches the discovery document, through its egress guard); seeds a single
         sign-on connection as the superuser, left disabled. Without it the
