@@ -128,6 +128,17 @@ func ValidateManifest(area string, manifest []Grant) error { return validateMani
 // erasure fence (the fence callback
 // reads it on every tenant-scoped write).
 func validateManifest(area string, manifest []Grant) error {
+	return validateRoleManifest(area, manifest, runtimeLogin)
+}
+
+type grantTarget int
+
+const (
+	runtimeLogin grantTarget = iota
+	auxiliaryLogin
+)
+
+func validateRoleManifest(area string, manifest []Grant, target grantTarget) error {
 	if len(manifest) == 0 {
 		return fmt.Errorf("%s: a verify-only area must declare its runtime grants; none were given", area)
 	}
@@ -168,6 +179,9 @@ func validateManifest(area string, manifest []Grant) error {
 				}
 			}
 		}
+	}
+	if target == auxiliaryLogin {
+		return nil
 	}
 	need := func(table string, p Priv, seqs bool) error {
 		g, ok := byTable[table]
@@ -480,13 +494,24 @@ func checkManifestTables(area string, manifest []Grant, cat *areaCatalog) error 
 // well as here, so no default reopens one in the window between a migration creating it and
 // this transaction.
 func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, manifest []Grant) error {
-	if err := validateManifest(area, manifest); err != nil {
+	return applyRoleGrants(ctx, db, area, role, manifest, runtimeLogin)
+}
+
+// ApplyAuxiliaryGrants reconciles a separate, pre-provisioned login under
+// the owner's migration lock. Only the main job manages PUBLIC and the stamp.
+// VerifyAuxiliaryPrivileges must then pass on the login's actual pool.
+func ApplyAuxiliaryGrants(ctx context.Context, db *gorm.DB, area, role string, manifest []Grant) error {
+	return applyRoleGrants(ctx, db, area, role, manifest, auxiliaryLogin)
+}
+
+func applyRoleGrants(ctx context.Context, db *gorm.DB, area, role string, manifest []Grant, target grantTarget) error {
+	if err := validateRoleManifest(area, manifest, target); err != nil {
 		return err
 	}
 	schema := QuoteIdentifier(area)
 	quotedRole := QuoteIdentifier(role)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		oid, err := runtimeRoleOID(tx, area, role)
+		oid, err := grantRoleOID(tx, area, role, target)
 		if err != nil {
 			return err
 		}
@@ -498,14 +523,20 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 			return err
 		}
 
-		stmts := []string{
-			fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
-			fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
-			fmt.Sprintf(`REVOKE ALL ON ALL ROUTINES IN SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
-			fmt.Sprintf(`REVOKE ALL ON SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
-			`REVOKE CREATE ON SCHEMA public FROM PUBLIC`,
-			fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s`, schema, quotedRole),
+		from := quotedRole
+		if target == runtimeLogin {
+			from += ", PUBLIC"
 		}
+		stmts := []string{
+			fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA %s FROM %s`, schema, from),
+			fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA %s FROM %s`, schema, from),
+			fmt.Sprintf(`REVOKE ALL ON ALL ROUTINES IN SCHEMA %s FROM %s`, schema, from),
+			fmt.Sprintf(`REVOKE ALL ON SCHEMA %s FROM %s`, schema, from),
+		}
+		if target == runtimeLogin {
+			stmts = append(stmts, `REVOKE CREATE ON SCHEMA public FROM PUBLIC`)
+		}
+		stmts = append(stmts, fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s`, schema, quotedRole))
 		for _, g := range sortedGrants(manifest) {
 			table := schema + "." + QuoteIdentifier(g.Table)
 			if len(g.Privs) > 0 {
@@ -538,9 +569,11 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 				}
 			}
 		}
-		stmts = append(stmts, defaultPrivilegeResets(schema, quotedRole)...)
-		stmts = append(stmts, fmt.Sprintf(`COMMENT ON SCHEMA %s IS %s`, schema,
-			quoteLiteral(grantStamp(manifest))))
+		stmts = append(stmts, resetDefaultsFor(schema, from)...)
+		if target == runtimeLogin {
+			stmts = append(stmts, fmt.Sprintf(`COMMENT ON SCHEMA %s IS %s`, schema,
+				quoteLiteral(grantStamp(manifest))))
+		}
 		for _, s := range stmts {
 			if err := tx.Exec(s).Error; err != nil {
 				return fmt.Errorf("%s: applying runtime grants (%s): %w", area, s, err)
@@ -574,9 +607,25 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 // runtimeRoleOID looks up the runtime role, refusing — with the statements that provision it —
 // when it does not exist.
 func runtimeRoleOID(tx *gorm.DB, area, role string) (uint32, error) {
+	return grantRoleOID(tx, area, role, runtimeLogin)
+}
+
+func grantRoleOID(tx *gorm.DB, area, role string, target grantTarget) (uint32, error) {
 	var oids []uint32
 	if err := tx.Raw(`SELECT oid FROM pg_roles WHERE rolname = ?`, role).Scan(&oids).Error; err != nil {
 		return 0, fmt.Errorf("looking up the runtime role %q: %w", role, err)
+	}
+	if target == auxiliaryLogin {
+		if len(oids) != 1 {
+			return 0, fmt.Errorf("%s: auxiliary login %q must already exist", area, role)
+		}
+		var instance string
+		if err := tx.Raw(`SELECT current_database()`).Row().Scan(&instance); err != nil {
+			return 0, err
+		}
+		if role == AreaRoleName(instance, area) || role == instance {
+			return 0, fmt.Errorf("%s: auxiliary login must be separate from the runtime and owner logins", area)
+		}
 	}
 	if len(oids) != 1 {
 		var instance string
@@ -601,13 +650,17 @@ func runtimeRoleOID(tx *gorm.DB, area, role string) (uint32, error) {
 // routine, and a per-schema default can only add to the built-in one, never withdraw from it.
 // Types are left alone: USAGE on a type reads and writes nothing.
 func defaultPrivilegeResets(schema, quotedRole string) []string {
+	return resetDefaultsFor(schema, quotedRole+", PUBLIC")
+}
+
+func resetDefaultsFor(schema, grantees string) []string {
 	out := make([]string, 0, 7)
 	for _, kind := range []string{"TABLES", "SEQUENCES", "ROUTINES", "SCHEMAS"} {
-		out = append(out, fmt.Sprintf(`ALTER DEFAULT PRIVILEGES REVOKE ALL ON %s FROM %s, PUBLIC`, kind, quotedRole))
+		out = append(out, fmt.Sprintf(`ALTER DEFAULT PRIVILEGES REVOKE ALL ON %s FROM %s`, kind, grantees))
 	}
 	for _, kind := range []string{"TABLES", "SEQUENCES", "ROUTINES"} {
-		out = append(out, fmt.Sprintf(`ALTER DEFAULT PRIVILEGES IN SCHEMA %s REVOKE ALL ON %s FROM %s, PUBLIC`,
-			schema, kind, quotedRole))
+		out = append(out, fmt.Sprintf(`ALTER DEFAULT PRIVILEGES IN SCHEMA %s REVOKE ALL ON %s FROM %s`,
+			schema, kind, grantees))
 	}
 	return out
 }
