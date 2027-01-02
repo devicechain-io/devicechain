@@ -901,9 +901,9 @@ The site's devices are disconnected for a few seconds while the agent restarts. 
 
 The program you installed yourself stays in place and starts the version that is in use. To go back by hand, or to move to another version without the platform, install that program and restart the agent: it takes over from any version the platform sent. In a container, that is a new image.
 
-### Read Modbus equipment (Preview) {#read-equipment}
+### Read Modbus and OPC UA equipment (Preview) {#read-equipment}
 
-The agent can read registers of Modbus TCP equipment on the site's network and store them as measurements of the devices behind it. It only reads: it never writes to equipment. It is off by default, and it needs two things that agree: a list in the agent's own file, and a plan from the platform.
+The agent can read registers of Modbus TCP equipment and values of OPC UA servers on the site's network and store them as measurements of the devices behind it. It only reads: it never writes to equipment. It is off by default, and it needs two things that agree: a list in the agent's own file, and a plan from the platform.
 
 **1. The site lists what may be read**, in the agent's configuration file. A change needs a restart of the agent.
 
@@ -927,6 +927,8 @@ Replace the installed agent program, or the container image, with this version b
 ```
 
 `address` is an exact private IP address and port, not a host name; link-local addresses (169.254.x.x) are not supported yet. `children` are the devices that may be given values from this equipment, and each must be assigned to the gateway. `registers` count from zero, both ends included.
+
+The example is for Modbus TCP. [OPC UA](#read-opc-ua) needs other settings.
 
 **2. The platform says what to read.** Set the attribute `industrialReadsV1` on the gateway device, with scope `SHARED` and type `JSON`, and declare that key as [device configuration](../guides/connecting-a-device.md#reserved-device-topics) on the gateway's profile, then publish the profile.
 
@@ -956,7 +958,53 @@ Replace the installed agent program, or the container image, with this version b
 
 The agent checks spool usage once a second. It pauses equipment reads at 80% and resumes below 70%. If you use [priority classes](#priority-classes) with `shedToFraction` below 0.8, it pauses at that fraction and resumes below seven eighths of it. Equipment readings can still evict older local events if the spool fills between checks. The device's configuration status then says **Rejected** with the reason "the local spool is nearly full", and **Applied** again once reading continues.
 
-Modbus has no authentication or encryption. Keep the equipment on a network that only the agent and the plant's own systems can reach. Serial Modbus and OPC UA are not supported.
+Modbus has no authentication or encryption. Keep the equipment on a network that only the agent and the plant's own systems can reach. Serial Modbus is not supported.
+
+#### OPC UA servers {#read-opc-ua}
+
+An OPC UA server is an entry in the same `endpoints` list, with `opcua` in place of `registers`:
+
+```json
+{
+  "name": "line2",
+  "driver": "opc-ua",
+  "address": "10.20.0.30:4840",
+  "children": ["line2-motor"],
+  "opcua": {
+    "securityPolicy": "Basic256Sha256",
+    "serverCertificateFile": "/etc/dc-edge-agent/line2/server.pem",
+    "clientCertificateFile": "/etc/dc-edge-agent/line2/agent.pem",
+    "clientKeyFile": "/etc/dc-edge-agent/line2/agent.key",
+    "username": "reader",
+    "passwordFile": "/etc/dc-edge-agent/line2/password",
+    "nodes": [{ "namespace": "urn:example:line2", "id": "s=Motor.Temperature" }]
+  }
+}
+```
+
+- **The connection is always signed and encrypted.** `securityPolicy` is `Basic256Sha256` or `Aes256_Sha256_RsaPss`.
+- **The agent trusts exactly one certificate per server:** the one in `serverCertificateFile`, PEM or DER. It does not accept another certificate from the same issuer, and it never learns one from the server. Export it from the server and compare its fingerprint.
+- **The agent needs its own certificate and RSA key** of at least 2048 bits, both PEM. The certificate must contain an application URI as a subject alternative name. Allow it in the server's settings.
+- If either certificate has expired, the agent does not connect. When you replace a file, the next connection uses the new one.
+- `username` and `passwordFile` are optional and go together. Without them the agent logs in anonymously. Give the user read access only.
+- The key file and the password file must be readable by their owner only (`chmod 600`), and the owner must be the user the agent runs as. They are never sent to the platform.
+- The agent reads measurements only from `nodes`. It also reads the server’s `NamespaceArray` at session start and with every batch. Write the namespace as its URI, not its number: numbers can change when the server restarts, and the agent looks them up for each session. `id` is `i=`, `s=`, `g=` or `b=` and the identifier.
+- If the server's address has a path, such as `/server`, set it as `path` in `opcua`.
+
+The source in the plan names the same nodes:
+
+```json
+{
+  "endpoint": "line2",
+  "driver": "opc-ua",
+  "intervalSeconds": 5,
+  "points": [
+    { "child": "line2-motor", "metric": "temperatureC", "namespace": "urn:example:line2", "node": "s=Motor.Temperature" }
+  ]
+}
+```
+
+The agent asks for the values at each interval. It stores a value only if it is a single finite number with the status Good and no further remark. Anything else, such as Bad or Uncertain quality, text, true or false, arrays, and 64-bit integers too large to store exactly, stores nothing and counts as a fault. The time stored is when the agent read the value; the server's quality mark is what says whether the value is current. `scale` and `offset` work as for Modbus. Subscriptions are not supported yet. The agent does not browse the server, and it does not follow other addresses the server names.
 
 ### The spool {#the-spool}
 
@@ -1097,8 +1145,8 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. The time it needs to open the events stored on the box counts too: leave the default, or more, on a box with a slow disk. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
-| `industrialReads.enabled` | `false` | Lets the agent [read Modbus equipment](#read-equipment) (Preview). |
-| `industrialReads.endpoints` | none | The equipment, registers and devices that may be used, at most 8 entries. |
+| `industrialReads.enabled` | `false` | Lets the agent [read Modbus and OPC UA equipment](#read-equipment) (Preview). |
+| `industrialReads.endpoints` | none | The equipment, registers or nodes, and devices that may be used, at most 8 entries. |
 
 ## What to watch {#what-to-watch}
 

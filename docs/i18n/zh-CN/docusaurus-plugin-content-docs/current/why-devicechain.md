@@ -43,7 +43,7 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 
 列出这些,是为了让你在采用 DeviceChain 之前而不是之后了解它们。
 
-- **工业现场总线驱动。** 没有 BACnet 或 OPC-UA 驱动。边缘代理可以[读取 Modbus TCP 设备](./deployment/edge-services.md#read-equipment)（预览，只读）。对于其他协议，受支持的做法是使用本地网关与现场总线通信，再通过 MQTT 或 HTTP 转发；协议转换由你自己提供。参见[不可用](./reference/transport-matrix.md#not-available)。
+- **工业现场总线驱动。** 没有 BACnet 驱动。边缘代理可以[读取 Modbus TCP 和 OPC UA 设备](./deployment/edge-services.md#read-equipment)（预览，只读）。对于其他协议，受支持的做法是使用本地网关与现场总线通信，再通过 MQTT 或 HTTP 转发；协议转换由你自己提供。参见[不可用](./reference/transport-matrix.md#not-available)。
 - **SNMP。** DeviceChain 不从 SNMP 代理采集数据,也不接收 SNMP trap。请使用能通过 MQTT 或 HTTP 转发的采集器。
 - **其他传输方式。** 不支持 WebSocket 设备接入;CoAP 只能通过 LwM2M 到达平台。平台自带的 MQTT broker 支持用客户端证书认证设备。[HTTPS 事件上报](./guides/device-x509.md#https)和 [LwM2M](./deployment/edge-services.md#lwm2m-certificates) 也支持客户端证书,二者为预览功能,默认关闭。除此之外,HTTP 使用令牌或基本凭据,LwM2M 使用预共享密钥。参见[传输能力矩阵](./reference/transport-matrix.md#not-available)。
 - **证书续期。** 可以在控制台的证书预配置文件中启用[原地续期](./guides/device-x509.md#renewal)。续期处于预览阶段，需要由你的证书签发方提供替换证书，且设备须通过 MQTT 连接。续期时如果要更换密钥，请先在配置文件中启用此选项。设备必须用当前密钥签署证明。更换信任锚或使用已启用 OCSP 的信任锚时，你需要手动固定证书。
