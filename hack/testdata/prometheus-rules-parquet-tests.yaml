@@ -1,0 +1,84 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+rule_files:
+  - rendered-rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: Old loss stays quiet across restarts and new loss fires once across replicas
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_parquet_last_loss_timestamp_seconds{namespace="dci-devicechain",pod="a"}'
+        values: '60+0x29 1800+0x20'
+      - series: 'devicechain_eventmanagement_parquet_last_loss_timestamp_seconds{namespace="dci-devicechain",pod="b"}'
+        values: '0+0x28 60 1800+0x20'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: ParquetPublishedLoss, exp_alerts: []}
+      - eval_time: 31m
+        alertname: ParquetPublishedLoss
+        exp_alerts:
+          - exp_labels: {severity: warning, devicechain_instance: devicechain}
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetpublishedloss
+              summary: "Parquet export published a gap"
+              description: "Some readings were missing at publication. Check the published gaps and compare export delays with retention."
+      - {eval_time: 46m, alertname: ParquetPublishedLoss, exp_alerts: []}
+
+  - name: Idle schedule and paused hold stay quiet, a normal late start stays quiet, persistent drain hold and two hours of delay fire
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_parquet_held_runs{namespace="dci-devicechain",state="PAUSED"}'
+        values: '1+0x60'
+      - series: 'devicechain_eventmanagement_parquet_held_runs{namespace="dci-devicechain",state="DRAINING"}'
+        values: '0+0x16 1+0x16 0+0x26'
+      - series: 'devicechain_eventmanagement_parquet_oldest_overdue_seconds{namespace="dci-devicechain"}'
+        values: '3600+0x36 7201+60x21 0 0'
+    alert_rule_test:
+      - {eval_time: 16m, alertname: ParquetDeliveryBlocked, exp_alerts: []}
+      - eval_time: 28m
+        alertname: ParquetDeliveryBlocked
+        exp_alerts:
+          - exp_labels: {severity: warning, devicechain_instance: devicechain}
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetdeliveryblocked
+              summary: "Parquet delivery is blocked"
+              description: "An export is on hold or more than two hours late. Check the destination and permissions. For a held run, fix the cause and use RESUME. ABANDON discards pending work."
+      - {eval_time: 42m, alertname: ParquetDeliveryBlocked, exp_alerts: []}
+      - eval_time: 50m
+        alertname: ParquetDeliveryBlocked
+        exp_alerts:
+          - exp_labels: {severity: warning, devicechain_instance: devicechain}
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetdeliveryblocked
+              summary: "Parquet delivery is blocked"
+              description: "An export is on hold or more than two hours late. Check the destination and permissions. For a held run, fix the cause and use RESUME. ABANDON discards pending work."
+      - {eval_time: 60m, alertname: ParquetDeliveryBlocked, exp_alerts: []}
+
+  - name: Paused markers with retention and storage pressure with retention off
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_parquet_retention_margin_seconds{namespace="dci-devicechain"}'
+        values: '86400+0x10 85000+0x10 200000+0x30'
+      - series: 'devicechain_eventmanagement_parquet_marker_storage_bytes{namespace="dci-devicechain",pod="a"}'
+        values: '600000000+0x30 1100000000+0x20'
+      - series: 'devicechain_eventmanagement_parquet_marker_storage_bytes{namespace="dci-devicechain",pod="b"}'
+        values: '600000000+0x30 1100000000+0x20'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: ParquetBacklogAtRisk, exp_alerts: []}
+      - eval_time: 18m
+        alertname: ParquetBacklogAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, devicechain_instance: devicechain}
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetbacklogatrisk
+              summary: "Parquet backlog threatens retention or storage"
+              description: "Pending readings are within a day of deletion or export markers occupy over 1 GiB with retention off. Check paused exports and free space."
+      - {eval_time: 29m, alertname: ParquetBacklogAtRisk, exp_alerts: []}
+      - eval_time: 40m
+        alertname: ParquetBacklogAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, devicechain_instance: devicechain}
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetbacklogatrisk
+              summary: "Parquet backlog threatens retention or storage"
+              description: "Pending readings are within a day of deletion or export markers occupy over 1 GiB with retention off. Check paused exports and free space."
