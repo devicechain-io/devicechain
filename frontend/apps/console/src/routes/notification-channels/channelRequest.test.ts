@@ -27,6 +27,45 @@ const stored = (over: Partial<NotificationChannelRecord>): NotificationChannelRe
 });
 
 describe('channelRequest', () => {
+  const sms = {
+    accountId: 'account', authToken: 'credential', from: '+12025550101', to: '+12025550102', consent: true,
+  };
+  const text = { ...emptyDraft('sms'), locale: 'de', sms };
+
+  it('sends only the language in public config and puts both numbers and credentials in the secret', () => {
+    const request = createRequest('ops', text);
+    expect(JSON.parse(request.config!)).toEqual({ locale: 'de' });
+    expect(JSON.parse(request.secret!)).toEqual(sms);
+    expect(editRequest(stored({ channelType: 'sms', name: null }), text)).toEqual({
+      config: request.config, secret: request.secret,
+    });
+  });
+
+  it('drops spaces pasted around the credential', () => {
+    const padded = { ...text, sms: { ...sms, from: ` ${sms.from} `, authToken: `${sms.authToken} ` } };
+    expect(JSON.parse(createRequest('ops', padded).secret!)).toEqual(sms);
+  });
+
+  it('requires consent and all four private fields even for a disabled create or a replacement', () => {
+    for (const patch of [{ consent: false }, { accountId: '' }, { authToken: '' }, { from: '' }, { to: '' }]) {
+      const incomplete = { ...text, enabled: false, sms: { ...sms, ...patch } };
+      expect(draftProblem(incomplete, false)).toBe('consent');
+      expect(draftProblem(incomplete, true)).toBe('consent');
+    }
+    expect(draftProblem(text, false)).toBeNull();
+  });
+
+  it('reads only locale on edit and preserves the credential on a language change', () => {
+    const channel = stored({ channelType: 'sms', config: '{"locale":"es"}' });
+    const d = draftOf(channel);
+    expect(d.locale).toBe('es');
+    expect(d.sms).toEqual(emptyDraft('sms').sms);
+    expect(draftProblem(d, true)).toBeNull();
+    expect(draftProblem(d, false)).toBe('consent');
+    expect(editRequest(channel, d)).toEqual({});
+    expect(editRequest(channel, { ...d, locale: 'zh-CN' })).toEqual({ config: '{"locale":"zh-CN"}' });
+  });
+
   it('knows the native types', () => {
     expect(['slack', 'teams', 'pagerduty'].every(isNative)).toBe(true);
     expect(isNative('webhook')).toBe(false);
