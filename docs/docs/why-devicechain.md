@@ -74,9 +74,10 @@ Each kind of solution is the right answer in some situations.
 
 This list is here so that you find these things out before you adopt DeviceChain, not after.
 
-- **Industrial fieldbus drivers.** There are no BACnet, Modbus or OPC-UA drivers, and nothing the
-  project ships speaks them. The supported shape is a local gateway that speaks the fieldbus and
-  forwards over MQTT or HTTP; you supply the protocol translation. See
+- **Industrial fieldbus drivers.** There are no BACnet or OPC-UA drivers. The edge agent can
+  [read Modbus TCP equipment](./deployment/edge-services.md#read-equipment) (Preview, read-only). For
+  anything else, the supported shape is a local gateway that speaks the fieldbus and forwards over
+  MQTT or HTTP; you supply the protocol translation. See
   [Not available](./reference/transport-matrix.md#not-available).
 - **SNMP.** DeviceChain does not collect from SNMP agents or receive SNMP traps. Use a collector that
   forwards over MQTT or HTTP.
