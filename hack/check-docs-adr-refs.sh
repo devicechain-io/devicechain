@@ -161,6 +161,17 @@ scan_npm_packages() {
   done
 }
 
+# PyPI renders a Python package's README.md as its page and pyproject.toml's metadata
+# beside it. Both are scanned whole, like the npm pair below.
+scan_python_packages() {
+  local base="${1:-sdks}" f
+  for f in "$base"/*/pyproject.toml; do
+    [ -f "$f" ] || continue
+    grep -nE "$PATTERN" "$f" 2>/dev/null | sed "s|^|${f}:|" || true
+    grep -nE "$PATTERN" "$(dirname "$f")/README.md" 2>/dev/null | sed "s|^|$(dirname "$f")/README.md:|" || true
+  done
+}
+
 # The counterweight, exactly as for <PackageReadmeFile>: a package with no
 # README.md scans clean, because there is nothing to scan. And nothing else reports
 # it either — `npm pack` on a package whose `files` names a README that is not there
@@ -521,6 +532,26 @@ if [ "${1:-}" = "--self-test" ]; then
   fi
   echo "  ok: a <PackageReadmeFile> naming a missing file is reported"
 
+  mkdir -p "$tmp/py/example"
+  printf 'description = "clean"\n' >"$tmp/py/example/pyproject.toml"
+  printf 'A clean page.\n' >"$tmp/py/example/README.md"
+  if [ -n "$(scan_python_packages "$tmp/py")" ]; then
+    echo "  FAIL: the guard reports a match in a clean Python package" >&2
+    exit 1
+  fi
+  printf 'See ADR-001.\n' >"$tmp/py/example/README.md"
+  if [ -z "$(scan_python_packages "$tmp/py")" ]; then
+    echo "  FAIL: the guard did not see a planted ADR reference in a PyPI package page" >&2
+    exit 1
+  fi
+  printf 'A clean page.\n' >"$tmp/py/example/README.md"
+  printf 'description = "ADR-001"\n' >"$tmp/py/example/pyproject.toml"
+  if [ -z "$(scan_python_packages "$tmp/py")" ]; then
+    echo "  FAIL: the guard did not see a planted ADR reference in pyproject metadata" >&2
+    exit 1
+  fi
+  echo "  ok: planted Python package page and metadata detected"
+
   echo "==> Self-test passed"
   exit 0
 fi
@@ -568,7 +599,7 @@ EOF
 fi
 
 hits="$(scan "${TARGETS[@]}")"
-for extra in "$(scan_npm_packages)" "$(scan_drafts)" "$(scan_chart_listing)" "$(scan_nuget_metadata)"; do
+for extra in "$(scan_npm_packages)" "$(scan_drafts)" "$(scan_chart_listing)" "$(scan_nuget_metadata)" "$(scan_python_packages)"; do
   [ -n "$extra" ] || continue
   hits="${hits:+$hits
 }${extra}"

@@ -6,16 +6,29 @@ title: Python device SDK
 # Python device SDK {#python-device-sdk}
 
 :::note This feature is in preview
-The Python SDK's API may change in a minor release, and it is not covered by the versioning policy. A live-broker interoperability check against a running DeviceChain instance is pending.
+The Python SDK's API may change in a minor release, and it is not covered by the versioning policy.
 :::
 
 Use Python 3.10 or later to send events and answer commands from one device over MQTT 3.1.1 with TLS.
-Install the SDK from the root of the [DeviceChain repository](https://github.com/devicechain-io/devicechain).
-The package includes type information and installs `paho-mqtt`.
+From v2.3, install the SDK from PyPI. The package includes type information and installs `paho-mqtt`.
 
 ```sh
-python -m pip install ./sdks/python
+python -m pip install devicechain-device
 ```
+
+pip installs a release candidate only when you add `--pre`. To install from source instead:
+
+```sh
+git clone https://github.com/devicechain-io/devicechain.git
+python -m pip install ./devicechain/sdks/python
+```
+
+## What was checked {#checked}
+
+The SDK was run against a default DeviceChain v2.2.0 instance on Python 3.10 and 3.15, once with an
+access token and once with an X.509 certificate. Each run stored an event and completed a command
+with its reply, and each connection came back by itself after the broker's pod was deleted. A wrong
+access token and a wrong certificate authority did not connect.
 
 ## Connect and send events {#connect}
 
@@ -83,7 +96,9 @@ queues and backfills before that horizon.
 ## Commands and reconnects {#commands}
 
 `connect()` and entering the context wait for the broker to grant the command subscription.
-The default timeout is 30 seconds. After a disconnect the client retries with exponential
+The default timeout is 30 seconds. A refused connection raises `ConnectionError`. If no connection
+is made in time, for example with a wrong CA or hostname, `TimeoutError` names the last failed attempt.
+After a disconnect the client retries with exponential
 backoff from 1 to 60 seconds. Call `wait_ready()` to wait for a new grant. Publishing while
 `ready` is false raises `ConnectionError`.
 

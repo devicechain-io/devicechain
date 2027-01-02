@@ -6,16 +6,28 @@ title: Python 设备 SDK
 # Python 设备 SDK {#python-device-sdk}
 
 :::note 此功能处于预览阶段
-Python SDK 的 API 可能在次要版本中变更，且不受版本策略约束。针对运行中的 DeviceChain 实例的代理服务器互操作性检查尚待完成。
+Python SDK 的 API 可能在次要版本中变更，且不受版本策略约束。
 :::
 
 使用 Python 3.10 或更高版本，即可让单台设备通过启用 TLS 的 MQTT 3.1.1 连接发送事件并响应命令。
-请在 [DeviceChain 仓库](https://github.com/devicechain-io/devicechain)的根目录下安装 SDK。
-该软件包包含类型信息，安装时会一并安装 `paho-mqtt`。
+从 v2.3 起，你可以从 PyPI 安装 SDK。该软件包包含类型信息，安装时会一并安装 `paho-mqtt`。
 
 ```sh
-python -m pip install ./sdks/python
+python -m pip install devicechain-device
 ```
+
+只有加上 `--pre`，pip 才会安装候选版本。如需从源码安装：
+
+```sh
+git clone https://github.com/devicechain-io/devicechain.git
+python -m pip install ./devicechain/sdks/python
+```
+
+## 已验证的内容 {#checked}
+
+该 SDK 已在 Python 3.10 和 3.15 上针对默认安装的 DeviceChain v2.2.0 实例运行过，分别使用访问令牌和
+X.509 证书各运行一次。每次运行都成功存储了一个事件，并完成了一条命令及其回复；删除代理服务器的 Pod 后，
+每个连接都能自行恢复。使用错误的访问令牌或错误的 CA 时无法建立连接。
 
 ## 连接并发送事件 {#connect}
 
@@ -72,7 +84,7 @@ SDK 默认生成唯一的 `altId` 和 UTC 时间戳。如果应用需要重试�
 
 ## 命令和重连 {#commands}
 
-调用 `connect()` 或进入上下文时，SDK 会等待代理服务器批准命令订阅。默认超时时间为 30 秒。
+调用 `connect()` 或进入上下文时，SDK 会等待代理服务器批准命令订阅。默认超时时间为 30 秒。连接被拒绝时会抛出 `ConnectionError`。如果在超时时间内未能建立连接（例如 CA 或主机名错误），`TimeoutError` 会指出最后一次失败的尝试。
 断开连接后，客户端按指数退避策略重试，等待时间从 1 秒逐步增加到 60 秒。
 调用 `wait_ready()` 可等待代理服务器再次批准订阅。若在 `ready` 为假时发布事件，SDK 会抛出 `ConnectionError`。
 
