@@ -696,6 +696,9 @@ spec:
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
             {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_SMS_PREVIEW_TENANTS" }}
+            {{- fail "Set functionalAreas.notification-management.smsPreview.tenants instead of DC_SMS_PREVIEW_TENANTS in extraEnv" }}
+            {{- end }}
             {{- if eq (toString (get $e "name")) "DC_BOARD_REPORT_TENANTS" }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets DC_BOARD_REPORT_TENANTS, which two services must agree on. Set functionalAreas.notification-management.boardReports.tenants instead, and remove the entry." $area) }}
             {{- end }}
@@ -753,6 +756,12 @@ spec:
             {{- range $name, $value := $typedEnv }}
             - name: {{ $name }}
               value: {{ $value | quote }}
+            {{- end }}
+            {{- if eq $area "notification-management" }}
+            {{- with ($areaCfg.smsPreview | default dict).tenants }}
+            - name: DC_SMS_PREVIEW_TENANTS
+              value: {{ mustToJson . | quote }}
+            {{- end }}
             {{- end }}
             {{- /* Both services check the list for themselves, so both get the one value,
             and neither does in a profile that cannot send a report. */}}
