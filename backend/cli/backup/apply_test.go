@@ -128,25 +128,32 @@ func sameTree(t *testing.T, got, want map[string]string) {
 	}
 }
 
-func buildingPlan(t *testing.T) (string, string) {
+func buildingPlan(t *testing.T, token string, shade byte) (string, string) {
 	t.Helper()
+	plan := image.NewGray(image.Rect(0, 0, 2, 2))
+	plan.Pix[0] = shade
 	var data bytes.Buffer
-	if err := png.Encode(&data, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+	if err := png.Encode(&data, plan); err != nil {
 		t.Fatal(err)
 	}
 	picture := data.String()
-	return "sample/acme/building-plan/" + record(picture).SHA256 + "-picture.png", picture
+	return "sample/acme/building-plan/" + record(picture).SHA256 + "-" + token + ".png", picture
 }
 
 func TestBuildingPlanBackupAndRestore(t *testing.T) {
-	key, picture := buildingPlan(t)
-	files := map[string]string{key: picture}
+	// The database keeps both publications. Only history refers to the first
+	// picture, so checking just the latest upload would miss an incomplete set.
+	oldKey, oldPNG := buildingPlan(t, "earlier", 0)
+	currentKey, currentPNG := buildingPlan(t, "current", 255)
+	files := map[string]string{oldKey: oldPNG, currentKey: currentPNG}
 	dir := backupObjects(t, files)
 	plan := prepared(t, dir, "sample", false)
-	want := record(picture)
-	got := plan.objects[key]
-	if got.Ref != "blob://filesystem/"+key || got.Size != want.Size || got.SHA256 != want.SHA256 {
-		t.Fatalf("backup of %s: got %+v, want %d bytes with SHA-256 %s", key, got, want.Size, want.SHA256)
+	for key, picture := range files {
+		want := record(picture)
+		got := plan.objects[key]
+		if got.Ref != "blob://filesystem/"+key || got.Size != want.Size || got.SHA256 != want.SHA256 {
+			t.Fatalf("backup of %s: got %+v, want %d bytes with SHA-256 %s", key, got, want.Size, want.SHA256)
+		}
 	}
 
 	root, target, current := filesystemTarget(t, nil)
@@ -157,7 +164,7 @@ func TestBuildingPlanBackupAndRestore(t *testing.T) {
 }
 
 func TestRestoreRejectsSameSizeBuildingPlanDamage(t *testing.T) {
-	key, picture := buildingPlan(t)
+	key, picture := buildingPlan(t, "picture", 0)
 	dir := backupObjects(t, map[string]string{key: picture})
 	plan := prepared(t, dir, "sample", false)
 	entry, _ := plan.objectEntry()
