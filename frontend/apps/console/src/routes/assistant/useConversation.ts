@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import i18n from 'i18next';
 import type { AssistantAnswer } from '@/lib/api/assistant';
+import type { AckFlow } from './AckProposals';
 
 /** Questions and answers are forgotten after this long without use. */
 export const IDLE_MS = 15 * 60 * 1000;
@@ -24,6 +25,8 @@ export type Turn = { id: number; question: string } & (
 export function useConversation() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, setDraftText] = useState('');
+  // What became of each alarm the person proposed to acknowledge, by its ID. It goes with the answers.
+  const [acks, setAcks] = useState<ReadonlyMap<string, AckFlow>>(new Map());
   const running = useRef<AbortController | null>(null);
   const used = useRef(0);
   const nextId = useRef(0);
@@ -34,6 +37,7 @@ export function useConversation() {
     running.current?.abort();
     running.current = null;
     setTurns([]);
+    setAcks(new Map());
     setDraftText('');
   }, []);
 
@@ -88,7 +92,7 @@ export function useConversation() {
     setTurns((all) => all.map((turn) => (turn.state === 'asking' ? { id: turn.id, question: turn.question, state: 'stopped' } : turn)));
   };
 
-  return { turns, draft, setDraft, ask, stop, clear, touch, expire, asking: turns.some((turn) => turn.state === 'asking') };
+  return { acks, setAcks, turns, draft, setDraft, ask, stop, clear, touch, expire, asking: turns.some((turn) => turn.state === 'asking') };
 }
 
 export type Conversation = ReturnType<typeof useConversation>;
