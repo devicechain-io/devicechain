@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 type ParquetExport struct {
@@ -38,6 +40,12 @@ var (
 	ErrParquetRevision = errors.New("stale Parquet export revision or tenant incarnation")
 )
 
+func parquetLockTimeout(tx *gorm.DB) error {
+	if tx.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	return tx.Exec("SET LOCAL lock_timeout = '500ms'").Error
+}
 func (e ParquetExport) AuditLabel() string {
 	action := e.Delivery
 	if e.action != "" {
