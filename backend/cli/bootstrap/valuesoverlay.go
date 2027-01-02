@@ -150,7 +150,7 @@ var tunableValues = []string{
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
 	// Preview: building models and floor pictures. Off by default. On, device-management also uses
-	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
+	// the instance object store and lists pods to check building writers before changes.
 	"buildingsPreview.enabled",
 	"buildingsPreview.v2Writes",
 	"buildingsPreview.v3Writes",
@@ -159,6 +159,8 @@ var tunableValues = []string{
 	"intentExecutionPreview.enabled",
 	// Preview: bulk changes of device group membership may run. Off by default.
 	"fleetMembershipPreview.enabled",
+	// Preview: enable the alarm owner directory in both services together.
+	"alarmOwnersPreview.enabled",
 	// Preview: a customer's members may propose alarm acknowledgements. Off by default. It reaches
 	// user-management alone, which device-management asks for each decision.
 	"delegatedAlarmAckPreview.enabled",
@@ -218,6 +220,7 @@ var tunableValues = []string{
 	// with one. The operator makes it, so it is not a dcctl flag's.
 	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
 	"functionalAreas.notification-management.boardReports.tenants",
+	"functionalAreas.notification-management.smsPreview.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.
@@ -295,14 +298,12 @@ var ownedWithinTunable = []struct {
 		"whether commands to LoRaWAN devices are deliverable is derived by the chart from functionalAreas.outbound-connectors.config.lpwanDownlink.enabled; a value written here could say they are while no adapter reads them, or the reverse"},
 }
 
-// refusedIngressAnnotations are ingress.annotations keys an overlay may not set. The chart
-// writes its overlay annotations AFTER its own on every Ingress, and a repeated key is not
-// refused by the render -- so an overlay naming a key the chart sets would REPLACE it: the access
-// log kept off the download route (its capability rides in the query string), the upload
-// route's body limit, the TLS issuer. TestNoOverlayAnnotationReplacesOneTheChartSets renders
-// the chart and holds this list to what it actually sets. Snippets (nginx configuration
-// injected verbatim; the chart sets none, and the shared controller is to refuse them) and turning the TLS redirect off are refused for the same reason: the
-// ingress host and its TLS are dcctl's.
+// refusedIngressAnnotations are ingress.annotations keys an overlay file is refused for by name
+// when it is loaded. ingress.annotations belonged to the Ingress objects, which the chart no
+// longer renders (the Gateway is the only front end): any value under it that is newly given is
+// refused (checkNginxOnlyOverlay), and one the instance already recorded is dropped before the
+// render (effectiveOverlay). So this list, with the cert-manager.io/ and -snippet rules below,
+// no longer protects a rendered object; it only decides which refusal these keys get.
 var refusedIngressAnnotations = []string{
 	"nginx.ingress.kubernetes.io/rewrite-target",
 	"nginx.ingress.kubernetes.io/configuration-snippet",

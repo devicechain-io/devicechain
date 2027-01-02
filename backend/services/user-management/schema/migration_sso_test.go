@@ -16,8 +16,17 @@ import (
 // as a statement configures only the one that happened to serve it.
 func newFKMigratedDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	return newFKMigratedDBBefore(t, "")
+}
+
+// newFKMigratedDBBefore is newFKMigratedDB stopped before the migration with this ID.
+func newFKMigratedDBBefore(t *testing.T, id string) *gorm.DB {
+	t.Helper()
 	db := sqlitetest.OpenMemory(t, nil, "_pragma=foreign_keys(1)")
 	for _, m := range Migrations {
+		if m.ID == id {
+			break
+		}
 		require.NoErrorf(t, m.Migrate(db), "migration %s", m.ID)
 	}
 	return db

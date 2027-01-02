@@ -37,6 +37,7 @@ import (
 // Paths are relative to the module root; "." is the module root (package main).
 var frozenPackages = []string{
 	".",
+	"alarmowners",
 	"automationreview",
 	"buildingpictures",
 	"config",
@@ -64,6 +65,7 @@ var frozenPackages = []string{
 }
 
 var frozenPackageEdges = []string{
+	". -> alarmowners",
 	". -> automationreview",
 	". -> buildingpictures",
 	". -> config",
@@ -84,6 +86,7 @@ var frozenPackageEdges = []string{
 	"evidenceexport -> evidencekeys",
 	"evidenceexport -> model",
 	"gqlclient -> model",
+	"graphql -> alarmowners",
 	"graphql -> config",
 	"graphql -> evidenceexport",
 	"graphql -> internal/intentseam",

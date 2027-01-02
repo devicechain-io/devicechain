@@ -19,8 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// buildApis reads the opt-in: unset leaves the replica capped and unpaced, "true"
-// installs the census and the scale pacer, and anything else refuses to start.
 func TestSnapshotScalePreviewWiring(t *testing.T) {
 	env := func(v string) func(string) string {
 		return func(k string) string {
@@ -38,7 +36,7 @@ func TestSnapshotScalePreviewWiring(t *testing.T) {
 	var opted model.Api
 	require.NoError(t, configureSnapshotScalePreview(&opted, env("true")))
 	require.True(t, opted.SnapshotScalePreview())
-	require.True(t, opted.SnapshotScalePreview())
+	require.True(t, opted.WriterCensusEnabled())
 	require.False(t, opted.FleetScalePacing(), "scale pacing waits for a converged census")
 	// Opted in without a cluster credential: every census fails, activation stays closed.
 	require.Error(t, opted.RunSnapshotScaleCensus(context.Background()))
@@ -81,7 +79,7 @@ func TestSnapshotScaleInventoryCountsEveryDeviceManagementPod(t *testing.T) {
 			withEnv(rawPod("self", "device-management", "device-management", cand, candID, "Running"),
 				"DC_OTHER", "true", model.EnvSnapshotScalePreview, "true"),
 			withEnv(rawPod("off", "device-management", "device-management", cand, candID, "Running"),
-				model.EnvSnapshotScalePreview, "false"),
+				model.EnvSnapshotScalePreview, "false", model.EnvBuildingsPreview, "true"),
 			rawPod("es", "event-sources", "event-sources", "reg/event-sources:new", "x", "Running"),
 		},
 		{
@@ -127,6 +125,8 @@ func TestSnapshotScaleInventoryCountsEveryDeviceManagementPod(t *testing.T) {
 	require.Len(t, byUID, 6, "every device-management pod and nothing else: %+v", pods)
 	require.NotContains(t, byUID, "es")
 	require.Equal(t, model.SnapshotScalePod{UID: "self", Image: cand, ImageID: candID, OptedIn: true}, byUID["self"])
+	require.True(t, byUID["off"].Buildings)
+	require.False(t, byUID["self"].Buildings, "bulk opt-in alone cannot qualify building writes")
 	require.False(t, byUID["off"].OptedIn, "the same build without the opt-in")
 	require.False(t, byUID["by-label"].OptedIn, "no environment at all")
 	require.True(t, byUID["done"].Finished)

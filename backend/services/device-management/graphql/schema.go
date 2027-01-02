@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"errors"
 
+	"github.com/devicechain-io/dc-device-management/alarmowners"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
 	"github.com/devicechain-io/dc-device-management/model"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -38,6 +39,8 @@ type CertificateCheck func(ctx context.Context, tenant string, device *string, c
 const ContextCertificateCheckKey = gqlcore.ContextKey("certificate-check")
 
 type SchemaResolver struct {
+	AlarmOwners *alarmowners.Client
+
 	// EvidenceExport serves bulkChangeEvidenceExport. Nil refuses it with EVIDENCE_UNAVAILABLE.
 	EvidenceExport *evidenceexport.Service
 }

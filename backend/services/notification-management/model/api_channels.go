@@ -61,8 +61,14 @@ func (api *Api) CreateNotificationChannel(ctx context.Context,
 	}
 	// The immutable ID names the secret. Publish neither until both writes succeed.
 	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(created).Error; err != nil || request.Secret == nil {
+		if err := tx.Create(created).Error; err != nil {
 			return err
+		}
+		if created.ChannelType == ChannelTypeSMS {
+			return api.saveSMSCredential(ctx, tx, created, request.Secret, true)
+		}
+		if request.Secret == nil {
+			return nil
 		}
 		return api.applyChannelSecret(ctx, tx, created.ID, request.Secret)
 	}); err != nil {
@@ -117,6 +123,9 @@ func (api *Api) updateChannel(ctx context.Context, tx *gorm.DB, token string,
 	// The catalog check runs only when the caller NAMED a type. Checking the stored value
 	// instead would refuse a metadata edit over a type the caller never sent — and could
 	// only ever fail on a row the create path already refused to write.
+	if channelType != updated.ChannelType && (channelType == ChannelTypeSMS || updated.ChannelType == ChannelTypeSMS) {
+		return nil, errors.New("cannot change a channel into or out of sms")
+	}
 	if request.ChannelType.Set {
 		if err := validateChannelType(channelType); err != nil {
 			return nil, err
@@ -142,7 +151,30 @@ func (api *Api) updateChannel(ctx context.Context, tx *gorm.DB, token string,
 	if err != nil {
 		return nil, err
 	}
-	if request.ChannelType.Set || request.Config.Set {
+	clearSecret := request.Secret.Set && (request.Secret.Value == nil || *request.Secret.Value == "")
+	if channelType == ChannelTypeSMS {
+		if request.Config.Set {
+			if err := validateChannelCredential(token, channelType, config, nil, false); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case clearSecret:
+			if request.Enabled.Set && enabled {
+				return nil, ErrSMSConsent
+			}
+			enabled = false
+		case request.Secret.Set:
+			if err := api.saveSMSCredential(ctx, tx, updated, request.Secret.Value, false); err != nil {
+				return nil, err
+			}
+		case request.Enabled.Set && enabled:
+			updated.Enabled, updated.Config = enabled, configJSON
+			if _, _, err := api.smsAllowed(ctx, tx, updated); err != nil {
+				return nil, err
+			}
+		}
+	} else if request.ChannelType.Set || request.Config.Set {
 		beforeBinding := channelBinding(token, updated.ChannelType, dcgraphql.MetadataStr(updated.Config))
 		afterBinding := channelBinding(token, channelType, config)
 		if err := credbinding.Guard("notification channel", token,
@@ -186,7 +218,7 @@ func (api *Api) updateChannel(ctx context.Context, tx *gorm.DB, token string,
 	if request.Config.Set {
 		assignments["config"] = configJSON
 	}
-	if request.Enabled.Set {
+	if request.Enabled.Set || (channelType == ChannelTypeSMS && clearSecret) {
 		assignments["enabled"] = enabled
 	}
 	if len(assignments) == 0 && !request.Secret.Set {
@@ -197,7 +229,7 @@ func (api *Api) updateChannel(ctx context.Context, tx *gorm.DB, token string,
 			return nil, err
 		}
 	}
-	if request.Secret.Set {
+	if request.Secret.Set && (channelType != ChannelTypeSMS || clearSecret) {
 		if err := api.applyChannelSecret(ctx, tx, updated.ID, request.Secret.Value); err != nil {
 			return nil, err
 		}
@@ -433,13 +465,14 @@ func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bo
 		return false, nil
 	}
 	id := matches[0].ID
-	var deleted bool
+	var deleted, sms bool
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		target := tx.Select("id", "token").Where("token = ?", token)
+		target := tx.Select("id", "token", "channel_type").Where("token = ?", token)
 		channel, err := rdb.LockPinned[NotificationChannel](target, id, "UPDATE")
 		if err != nil {
 			return err
 		}
+		sms = channel.ChannelType == ChannelTypeSMS
 		refs, err := countRulesForChannel(tx, id)
 		if err != nil {
 			return err
@@ -477,6 +510,12 @@ func (api *Api) DeleteNotificationChannel(ctx context.Context, token string) (bo
 	if err := api.Secrets.Delete(ctx, ref); err != nil {
 		log.Warn().Err(err).Str("token", token).
 			Msg("Deleted channel but failed to remove its stored secret (orphaned ciphertext)")
+	}
+	if sms {
+		ref.Name += smsRecipientSuffix
+		if err := api.Secrets.Delete(ctx, ref); err != nil {
+			log.Warn().Err(err).Msg("Failed to remove the deleted channel's sms recipient fingerprint")
+		}
 	}
 	// The signing keys go the same way; both slots, idempotent, same reasoning.
 	if tenant, ok := core.TenantFromContext(ctx); ok {

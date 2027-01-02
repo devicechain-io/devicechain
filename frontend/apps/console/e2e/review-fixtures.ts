@@ -76,7 +76,7 @@ const locations = ['North harbor', 'West terminal', 'South pier'];
 const date = '2026-11-18T08:42:00Z';
 const setupFields = new Set(['functionalAreas', 'me', 'ssoProviders', 'publicSsoProviders']);
 
-interface FixtureRecord { index: number; token?: string }
+interface FixtureRecord { index: number; token?: string; noResults?: boolean }
 interface FixtureContext { state: ReviewState; route: string }
 
 function fixtureValue(name: string, scalar: string, parent: string, row: FixtureRecord, context: FixtureContext) {
@@ -93,7 +93,8 @@ function fixtureValue(name: string, scalar: string, parent: string, row: Fixture
   if (name === 'tier' || name === 'tierToken') return 'operations';
   if (name === 'purgeState' && parent === 'AdminTenant') return index === 2 ? 'purging' : 'active';
   if (name === 'purgeEpoch' && parent === 'AdminTenant') return index === 2 ? date : null;
-  if (name === 'deviceToken') return 'pier-04';
+  // A building holds one place for a device, and the console keys each place by it.
+  if (name === 'deviceToken') return parent === 'Placement' && index ? `pier-0${4 + index}` : 'pier-04';
   if (name === 'deviceTypeToken' || name === 'deviceType') return 'temperature-sensor';
   if (name === 'profileToken') return 'cold-chain';
   if (name === 'memberType' && parent === 'EntityGroup') {
@@ -149,6 +150,9 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
     }
     if (name === 'refusalCounts' && parentType.name === 'CommandBatch') return [{ index: 1 }];
     if (name === 'refusals' && parentType.name === 'CommandBatch') return [{ index: 0 }, { index: 1 }];
+    if (name === 'results' && source?.noResults) return [];
+    // One window of each role, as the service gives them.
+    if (name === 'windowResults') return [{ index: 0 }, { index: 1 }];
     return [0, 1, 2].map((row) => ({ index: row }));
   }
   if (isEnumType(type)) {
@@ -187,6 +191,8 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
   return {
     index,
     token: args.token ?? (root && name === 'tenant' ? 'harbor-operations' : undefined),
+    // No rollout is paused. Home reads the paused and the running ones apart and lists them together.
+    noResults: name === 'updateRollouts' && args.criteria?.state === 'PAUSED',
     __typename: (concrete.find(({ name }) => name === 'Device') ?? concrete[0])?.name,
   };
 };

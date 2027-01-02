@@ -110,6 +110,8 @@ Choose **Draw a room** and click its corners one after the other. Click the firs
 choose **Close room**, to finish, and give the room a name. Corners snap to the walls of rooms beside
 them. You can also use the arrow keys and Enter, or type the corners in metres.
 
+You can also take the rooms [from an IFC file](#ifc) of the building.
+
 Rooms may share a wall but may not lie over each other, and the walls of one room may not cross. A room
 that needs work is marked, and the plan can be neither saved nor published before it is corrected.
 
@@ -141,6 +143,56 @@ If the instance allows several floors, **Picture and scale** has the buttons **A
   under **Needs a place**.
 
 Saving and publishing always cover the whole building with all its floors.
+
+## Rooms from an IFC file {#ifc}
+
+If you have the building as an IFC file, for example from the architect, you can take its rooms from there and
+do not have to trace them. The console reads the file in your browser. The file is never uploaded.
+
+What you need: an IFC2x3 or IFC4 file with the ending `.ifc`, of up to 25 MB, in which the rooms are there as
+spaces (`IfcSpace`) on a storey. Each room needs one upright shape with straight walls. Doors, walls, furniture
+and devices in the file are not read. Reading stops after 30 seconds; if that happens, export a smaller part of
+the building.
+
+### Take rooms into the draft {#ifc-import}
+
+1. Open **Picture and scale** with the ground floor chosen. Under **Rooms from a building file**, choose
+   **Choose an IFC file**. If you have just chosen a new floor picture, set its scale first.
+2. Choose which storey of the file is the ground floor.
+3. If the instance allows [several floors](#floors), tick under **Take other storeys too** what else to take.
+   Each storey becomes a new floor or goes into the floor that the page names.
+4. If the plan already has a picture or rooms, set two **landmarks**: places that you find both in the file and
+   on the plan, far apart, such as two outer corners. Click them in both drawings or type them in metres. They
+   decide where the rooms lie. In an empty plan you do not need landmarks.
+5. Check what comes in and what stays out. Each room that stays out has its reason, such as a hole, a curved
+   wall, or another room in the same place. Nothing is repaired or guessed.
+6. Choose the button that adds the rooms to the draft. Look at them under **Rooms**, then choose **Save**.
+   Until you save, nothing is stored, and only [publishing](#publish) changes the live plan.
+
+All storeys come in together or not at all. If one of them is not ready yet, the page says which. Every floor
+still needs a [picture](#picture) before you can publish.
+
+### When there is a newer file {#ifc-again}
+
+Choose the newer file in the same way, with landmarks at the same places as last time. The console knows the rooms
+again by their IDs in the file, not by their names, and shows what is different:
+
+- **New rooms** come in when you add them.
+- **Rooms that differ from the file** keep your name and outline unless you tick the one from the file. The
+  link to an [area](#areas) always stays.
+- **Rooms that are no longer in the file** stay unless you tick them to be removed.
+- **Rooms you drew yourself**, and rooms from the file of another building, are left alone.
+
+A room that is now on another storey stays where it is. To move it, remove it under **Rooms** and import the
+file again. Its link to an area is lost, and its devices need to be placed again.
+
+### About the reader {#ifc-reader}
+
+The console reads IFC files with [web-ifc](https://github.com/ThatOpen/engine_web-ifc) 0.0.79, which is under the
+Mozilla Public License 2.0. DeviceChain changed it: some of its geometry functions are replaced by our own, under
+the same license, and one that nothing used is removed. The rest of web-ifc is unchanged. Your console serves
+the full notice, with the list of changes, where to get their source code, and the licenses of the
+libraries in it, at `/building-import/web-ifc-notice.txt`.
 
 ## Save, publish and go back {#publish}
 
@@ -197,6 +249,9 @@ If you do not see the list described here, publish the plan first, or see [Switc
 |---|---|
 | in the room | `geo.inFence("room-0123456789abcdef")` |
 | anywhere else, also on another floor or outside the building | `!geo.inFence("room-0123456789abcdef")` |
+
+**Create rule** beside the room does the first of these for you: choose the device profile, and the form opens
+with the condition and the alarm key filled in. Save the rule, then publish the profile.
 
 Such a rule can only raise alarms. A rule that also sends a command or calls another system is refused.
 
@@ -374,6 +429,7 @@ Only a person who is signed in can change a building. Service accounts cannot.
 | Devices in a building, with those that need a place | 2,000 |
 | Equipment in a building | 200, and 100 pipes with 1,000 straight pieces in all |
 | Height of a floor | 0.1 to 10,000 metres |
+| IFC file | 25 MB, 200 storeys, 10,000 rooms |
 | Picture file | PNG or JPEG, 20 MB, 20 million pixels, longest side 16,384 pixels |
 | Stored pictures of all buildings of a tenant | 256 MiB |
 | Size of the drawing, without its pictures | 1 MiB |
@@ -390,10 +446,13 @@ This part is for operators. Building plans have four switches, all off by defaul
 
 | Setting | What it does |
 |---|---|
-| `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. It needs `fleetSnapshotScalePreview.enabled` as well; without it, the upgrade is refused. |
+| `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. Buildings check the device-management pods before accepting writes. |
 | `buildingsPreview.v2Writes` | Also allows plans with several floors to be saved and published. It needs `buildingsPreview.enabled`. |
 | `buildingsPreview.v3Writes` | Also allows plans with equipment to be saved and published. It needs `buildingsPreview.v2Writes`. |
 | `buildingsPreview.roomFences` | Also allows [rooms to be used in alarm rules](#room-alarms). It needs `buildingsPreview.v3Writes`, also for plans without equipment, and `zones3dPreview.enabled`; without them, the upgrade is refused. |
+
+Importing [rooms from an IFC file](#ifc) has no switch of its own: it is there when building plans are on, and other storeys
+can be taken when `buildingsPreview.v2Writes` is on.
 
 Before you start:
 
@@ -403,9 +462,7 @@ Before you start:
   [instance object store](../deployment/bootstrap.md#object-store). Without one, no picture can be stored,
   and a plan without a picture cannot be published. A store on a `ReadWriteOnce` volume needs all pods
   that use it on one node, and device-management becomes one of them.
-- **Know what the switch for bulk changes does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
-  [bulk changes](../guides/bulk-changes.md). Buildings need it because it checks that all device-management
-  pods run the same image.
+- **Check pod permissions.** Buildings give device-management permission to list pods in the instance namespace. Writes require all device-management pods to run the same image with buildings enabled. The [snapshot bulk changes](../guides/bulk-changes.md) Preview has its own switch, `fleetSnapshotScalePreview.enabled`.
 
 Then:
 
@@ -413,8 +470,6 @@ Then:
    `dcctl upgrade <provider> <instance> --values tuning.yaml`. The file replaces the one you gave before.
 
    ```yaml title="tuning.yaml"
-   fleetSnapshotScalePreview:
-     enabled: true
    buildingsPreview:
      enabled: true
    ```

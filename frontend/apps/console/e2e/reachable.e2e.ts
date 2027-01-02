@@ -4,18 +4,20 @@
 // Long names and many entries must not push content out of reach, on a phone and on a desktop.
 
 import { expect, test } from '@playwright/test';
+import { openPage } from './page-checks';
 import { prepareReview, reviewResponse } from './review-fixtures';
 
 test('many device-type tabs leave the alarm rows on screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/e2e/page/layout.html?surface=alarm-tabs');
+  // These standalone fixtures render a single widget without a page heading.
+  await openPage(page, '/e2e/page/layout.html?surface=alarm-tabs', page.locator('[data-widget="alarms"]'));
   await expect(page.getByRole('tab').nth(24)).toBeAttached();
   await expect.poll(() => page.getByRole('tabpanel').evaluate((e) => e.clientHeight)).toBeGreaterThan(100);
 });
 
 test('a long device ID does not cover the fleet readings', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/e2e/page/layout.html?surface=fleet-name');
+  await openPage(page, '/e2e/page/layout.html?surface=fleet-name', page.locator('[data-widget="fleet"]'));
   const reading = page.locator('td[data-measurement="temperature"]');
   await expect.poll(() => reading.evaluate((cell) => {
     cell.closest('[data-fleet-scroll]')!.scrollLeft = 1e6;

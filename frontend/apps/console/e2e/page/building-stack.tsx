@@ -6,7 +6,7 @@
 //   building-stack.html                  four floors with a basement and an alarm on floor 2
 //   building-stack.html?size=limit       60 floors, 2,000 rooms and 2,000 devices, the most a building can hold
 //   &equipment                           pumps, fans, valves and tanks in every state in the basement
-//   &equipment=200                       as many as a building can hold, 100 of them on the ground floor
+//   &equipment=200                       as many as a building can hold, all on the ground floor, or on floor 30 with size=limit
 //   &equipment=crowd                     a plant room where it stands close together, with devices on it
 //   &pipes                               with &equipment: pipes between it, in every state; &pipes=100 with &equipment=200
 //   &withheld                            the answer for someone who may not see where devices stand
@@ -71,7 +71,8 @@ function atTheLimit(): ReturnType<typeof juniperHouse> {
   return { floors, spots };
 }
 
-const { floors: drawn, spots } = query.get('size') === 'limit' ? atTheLimit() : juniperHouse();
+const large = query.get('size') === 'limit';
+const { floors: drawn, spots } = large ? atTheLimit() : juniperHouse();
 // As the page has them: from the lowest up.
 const floors = byElevation(drawn);
 const withheld = query.has('withheld');
@@ -84,8 +85,8 @@ const devices: PlanDevice[] = [
     readings: value === null ? [] : [{ id: token, name: 'value', value, textValue: null, occurredTime: time } as never],
     state: state ?? (value === null ? 'silent' : 'reporting'),
   })),
-  { token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], unread: false, state: 'silent' },
 ];
+if (!large) devices.push({ token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], unread: false, state: 'silent' });
 
 /** Kind, name, place, turn, size, value, and what is special about it. */
 type Piece = [kind: Kind, label: string, x: number, y: number, yaw: number, size: [number, number, number], value: number | null, more?: Partial<Binding> & { old?: true; alarm?: true }];
@@ -104,8 +105,19 @@ const CROWD: Piece[] = [
   ...Array.from({ length: 5 }, (_, i): Piece => ['tank', `Tank T-${i + 1}`, 13 + i * 2.2, 8.6, 0, [1.8, 1.8, 2.4], i * 25, i === 4 ? {} : { min: 0, max: 100 }]),
   ['fan', 'Air handler', 15, 3.6, 30, [3, 2, 2], 1], ['fan', 'Extract fan', 20, 3.6, 0, [1.4, 1.4, 1.4], 0],
 ];
+// Keep the whole plant on the chosen floor of the tower. A phone omits equipment
+// on every other floor. Eight units fit in each 6 by 8 metre room, in four pairs.
+function unit(i: number): [string, string, Piece] {
+  const pair = Math.floor(i / 2);
+  const kind = KINDS_ALL[pair % KINDS_ALL.length];
+  const room = Math.floor(i / 8);
+  const floor = large ? floors[30].key : 'g';
+  const x = large ? (room % 9) * 6 + 1.5 + (i % 2) * 3 : 0.7 + (pair % 20) * 1.75;
+  const y = large ? Math.floor(room / 9) * 8 + 1 + (pair % 4) * 2 : 0.8 + Math.floor(pair / 20) * 3.9;
+  return [floor, '', [kind, `Unit ${i}`, x, y, (i * 37) % 360, [1, 1, 1.4], i % 7, { min: 0, max: 7 }]];
+}
 const pieces: [string, string, Piece][] = wanted === null ? [] : wanted === '' || wanted === 'crowd' ? (wanted ? CROWD : PLANT).map((piece) => ['b', 'plant', piece])
-  : Array.from({ length: Number(wanted) }, (_, i) => [i % 2 ? floors[1].key : 'g', '', [KINDS_ALL[(i >> 1) % 4], `Unit ${i}`, 0.7 + ((i >> 1) % 20) * 1.75, 0.8 + Math.floor((i >> 1) / 20) * 3.9, (i * 37) % 360, [1, 1, 1.4], i % 7, { min: 0, max: 7 }]]);
+  : Array.from({ length: Number(wanted) }, (_, i) => unit(i));
 const now = Date.parse(time) + 30_000;
 const equipment: LiveEquipment[] = pieces.map(([floorKey, roomKey, [kind, label, x, y, yawDegrees, size, value, { old, alarm, ...more } = {}]], i) => readEquipment({
   key: `eq-${i}`, label, kind, floorKey, base: withheld ? null : [x, y, 0], yawDegrees, size,
@@ -124,8 +136,10 @@ const RUNS: Run[] = [
 ];
 // Ten straight pieces each, a thousand in all: from one unit to the next on its floor.
 const many = (count: number): Run[] => Array.from({ length: count }, (_, i) => {
-  const [[x0, y0], [x1, y1]] = [pieces[i][2], pieces[i + 2][2]].map((piece) => [piece[2], piece[3]]);
-  return [`Line ${i}`, i, i + 2, Array.from({ length: 9 }, (_v, k) => [x0 + ((x1 - x0) * k) / 8, y0 + ((y1 - y0) * k) / 8 + 0.9 + (k % 2) * 0.4, 1.6 + (k % 3) * 0.4]), [3, -3, 0, 98][i % 4], i % 5 === 4 ? { old: true } : {}];
+  const from = large ? 2 * i : i;
+  const to = large ? from + 1 : from + 2;
+  const [[x0, y0], [x1, y1]] = [pieces[from][2], pieces[to][2]].map((piece) => [piece[2], piece[3]]);
+  return [`Line ${i}`, from, to, Array.from({ length: 9 }, (_v, k) => [x0 + ((x1 - x0) * k) / 8, y0 + ((y1 - y0) * k) / 8 + 0.9 + (k % 2) * 0.4, 1.6 + (k % 3) * 0.4]), [3, -3, 0, 98][i % 4], i % 5 === 4 ? { old: true } : {}];
 });
 const pipes: LivePipe[] = !query.has('pipes') ? [] : (query.get('pipes') ? many(Number(query.get('pipes'))) : RUNS).map(([label, from, to, bends, value, { out, into, old } = {}], i) => readPipe({
   key: `pipe-${i}`, label, floorKey: pieces[from][0], diameter: 0.2, bends: withheld ? null : bends as Pipe['bends'],
@@ -147,7 +161,8 @@ function Page() {
   const floor = plan.find(({ key }) => key === chosen.floor)!;
   const [view, show] = useState<Shown>(FLAT);
   return (
-    <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device ?? chosen.equipment].join('/')}>
+    <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device ?? chosen.equipment].join('/')}
+      data-rooms={floorOf.size} data-devices={devices.length}>
       <h1 className="text-lg font-semibold">Juniper House</h1>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
         <div className="min-w-0">

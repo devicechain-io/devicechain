@@ -75,7 +75,7 @@ func rounds(t *testing.T, p *plc, seconds int, ps []Point) (got chan []Sample, e
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	go func() {
-		ended <- NewModbus()(ctx, Source{Endpoint: "press7", IntervalSeconds: seconds, Points: ps}, p.dial,
+		ended <- NewDrivers()[ModbusTCP](ctx, Source{Endpoint: "press7", IntervalSeconds: seconds, Points: ps}, p.dial,
 			func(s []Sample) error { got <- s; return nil })
 	}()
 	return got, ended
@@ -135,7 +135,7 @@ func TestModbusKnownValues(t *testing.T) {
 			go p.serve(c)
 		}
 	}()
-	s, out := supervise(t, NewModbus())
+	s, out := supervise(t, NewDrivers()[ModbusTCP])
 	require.NoError(t, json.Unmarshal([]byte(`[{"name":"press7","driver":"modbus-tcp","address":"`+l.Addr().String()+`","children":["m"],"registers":[
 		{"unit":1,"table":"input","first":10,"last":11},{"unit":1,"table":"input","first":12,"last":13},{"unit":1,"table":"holding","first":13,"last":13}]}]`), &s.site.Endpoints))
 	began := time.Now()
@@ -252,7 +252,7 @@ func TestSourcesShareTheRequestRate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var asked atomic.Int32
 		p := &plc{answer: func(r []byte) []byte { asked.Add(1); return registers(r, same) }}
-		driver := NewModbus()
+		driver := NewDrivers()[ModbusTCP]
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var spread []int
@@ -309,7 +309,7 @@ func TestEveryRequestIsOneWrite(t *testing.T) {
 			}
 			return spy{&readOnlyConn{Conn: client, endpoint: e, may: func() error { return nil }, unlink: func() bool { return true }}, &writes}, nil
 		}
-		driver := NewModbus()
+		driver := NewDrivers()[ModbusTCP]
 		run := func(ctx context.Context) (samples []Sample, err error) {
 			err = driver(ctx, Source{IntervalSeconds: 1, Points: points(t, 1, 10, 1, 14, 1, 18)}, dial,
 				func(s []Sample) error { samples = s; return nil })
@@ -339,7 +339,7 @@ func TestRequestRateHoldsAfterSlowConnects(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var asked atomic.Int32
 		p := &plc{answer: func(r []byte) []byte { asked.Add(1); return registers(r, same) }}
-		driver := NewModbus()
+		driver := NewDrivers()[ModbusTCP]
 		up := make(chan struct{})
 		for range 8 {
 			go func() {

@@ -4,15 +4,34 @@ import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+/** Filters and paging for the delivery ledger. Every filter is optional. */
+export type NotificationAttemptSearchCriteria = {
+  /** Return only attempts about this alarm. */
+  alarmToken?: string | null | undefined;
+  /** Return only attempts through this channel. */
+  channelToken?: string | null | undefined;
+  /** Page to return, starting at 1. A value below 1 is treated as 1. */
+  pageNumber: number;
+  /** Records per page. A value below 1 is treated as 100; a value above 1000 is capped at 1000. */
+  pageSize: number;
+  /** Return only attempts made at or after this RFC 3339 timestamp. A value that does not parse fails the request. */
+  since?: string | null | undefined;
+  /** Return only attempts with this status, such as FAILED. */
+  status?: string | null | undefined;
+  /** Return only attempts made before this RFC 3339 timestamp. A value that does not parse fails the request. */
+  until?: string | null | undefined;
+};
+
 /**
  * Fields for a new delivery channel. The type must be one listed by
  * notificationChannelTypes and the config must be valid for it.
  */
 export type NotificationChannelCreateRequest = {
-  /** The channel type: smtp, webhook, slack, teams or pagerduty, as listed by notificationChannelTypes. */
+  /** Preview: may change in a minor release. The channel type: smtp, webhook, slack, teams, pagerduty or sms, as listed by notificationChannelTypes. */
   channelType: string;
   /**
-   * The non-secret connection settings as a JSON object serialized to a string. For smtp:
+   * Preview: may change in a minor release. SMS accepts only locale (en, es, de or zh-CN).
+   * The non-secret connection settings are a JSON object serialized to a string. For smtp:
    * host, port, from, username (optional; requires a secret) and security (starttls, the
    * default; tls; or none for cleartext). For webhook: url (http or https, required),
    * method (POST only), headers (an object of extra request headers) and auth (required:
@@ -34,7 +53,9 @@ export type NotificationChannelCreateRequest = {
   /** Human-readable name shown in channel lists. */
   name?: string | null | undefined;
   /**
-   * The delivery credential: the SMTP password, the webhook bearer or header value, the
+   * Preview: may change in a minor release. For sms, supply a JSON string with accountId,
+   * authToken, from, to and consent set to true. Use international numbers starting with +.
+   * The delivery credential for other channels is the SMTP password, the webhook bearer or header value, the
    * Slack or Teams webhook URL (https), or the PagerDuty Events API v2 routing key. A slack,
    * teams or pagerduty channel requires one.
    * Write-only; stored encrypted and never returned. Omit it, or send an empty string, for
@@ -50,7 +71,7 @@ export type NotificationChannelCreateRequest = {
 
 /** Filters and paging for the notificationChannels query. */
 export type NotificationChannelSearchCriteria = {
-  /** Return only channels of this type (smtp, webhook, slack, teams or pagerduty). Omit it to return every type. */
+  /** Preview: may change in a minor release. Return only channels of this type (smtp, webhook, slack, teams, pagerduty or sms). Omit it to return every type. */
   channelType?: string | null | undefined;
   /** Return only enabled (true) or only disabled (false) channels. Omit it to return both. */
   enabled?: boolean | null | undefined;
@@ -68,7 +89,7 @@ export type NotificationChannelSearchCriteria = {
  */
 export type NotificationChannelUpdateRequest = {
   /**
-   * New channel type (smtp, webhook, slack, teams or pagerduty). Omit it to keep the stored type; an explicit null is refused.
+   * Preview: may change in a minor release. New channel type (smtp, webhook, slack, teams, pagerduty or sms). Omit it to keep the stored type; an explicit null is refused.
    * Changing the type or credential destination while a credential is stored requires secret
    * in the same request: supply it again or clear it with null (SECRET_RESUPPLY_REQUIRED).
    */
@@ -91,7 +112,9 @@ export type NotificationChannelUpdateRequest = {
   /** New name, or null to clear it. */
   name?: string | null | undefined;
   /**
-   * The write-only delivery credential. Omit it to keep the stored secret, send a value to
+   * Preview: may change in a minor release. Clearing an sms credential disables the channel
+   * and ends consent. A new recipient requires a new channel.
+   * Omit the write-only credential to keep the stored secret, send a value to
    * replace it, or send null or an empty string to delete it. A webhook channel whose auth
    * is bearer or header cannot be left without a secret, and one whose auth is none cannot
    * have one.
@@ -216,8 +239,9 @@ export type NotificationRuleCreateRequest = {
   /** Token of the channel to send through. */
   channelToken: string;
   /**
-   * The recipients as a JSON array of strings serialized to a string. For an smtp channel
-   * these are email addresses; a webhook rule needs none.
+   * Preview: may change in a minor release. Omit recipients for sms. For an smtp channel
+   * supply email addresses as a JSON array of strings serialized to a string. A webhook
+   * rule needs none.
    */
   recipients?: string | null | undefined;
   /**
@@ -318,6 +342,18 @@ export type DeleteNotificationChannelMutationVariables = Exact<{
 
 
 export type DeleteNotificationChannelMutation = { deleteNotificationChannel: boolean };
+
+export type SmsPreviewQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type SmsPreviewQuery = { smsPreview: { available: boolean, dailyLimit: number, usedToday: number } | null };
+
+export type SmsAttemptsQueryVariables = Exact<{
+  criteria: NotificationAttemptSearchCriteria;
+}>;
+
+
+export type SmsAttemptsQuery = { notificationAttempts: { results: Array<{ id: string, attemptedAt: string, channelType: string, status: string, errorCode: string | null }> } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -526,3 +562,25 @@ export const DeleteNotificationChannelDocument = new TypedDocumentString(`
   deleteNotificationChannel(token: $token)
 }
     `) as unknown as TypedDocumentString<DeleteNotificationChannelMutation, DeleteNotificationChannelMutationVariables>;
+export const SmsPreviewDocument = new TypedDocumentString(`
+    query SmsPreview {
+  smsPreview {
+    available
+    dailyLimit
+    usedToday
+  }
+}
+    `) as unknown as TypedDocumentString<SmsPreviewQuery, SmsPreviewQueryVariables>;
+export const SmsAttemptsDocument = new TypedDocumentString(`
+    query SmsAttempts($criteria: NotificationAttemptSearchCriteria!) {
+  notificationAttempts(criteria: $criteria) {
+    results {
+      id
+      attemptedAt
+      channelType
+      status
+      errorCode
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<SmsAttemptsQuery, SmsAttemptsQueryVariables>;

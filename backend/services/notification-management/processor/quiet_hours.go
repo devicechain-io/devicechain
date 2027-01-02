@@ -330,9 +330,32 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 
 	rctx, cancel := context.WithTimeout(ctx, n.wholeDispatchBudget())
 	defer cancel()
+	// Only the deferrals that routed to this phone can name its step.
+	for _, d := range claimed {
+		for _, i := range targets[d.PolicyId] {
+			dst := &deliveries[i]
+			if dst.channel.ChannelType != model.ChannelTypeSMS {
+				continue
+			}
+			var held dmcontract.AlarmStateChangeEvent
+			if err := json.Unmarshal(d.Event, &held); err != nil {
+				return fmt.Errorf("decoding held text: %w", err)
+			}
+			if dst.heldSMS == nil {
+				dst.heldSMS = renderNotification(&held)
+				continue
+			}
+			step := smsStepOf(&held)
+			if model.SeverityAtOrAbove(held.Severity, dst.heldSMS.Alarm.Severity) {
+				step, dst.heldSMS = dst.heldSMS.SMSStep, renderNotification(&held)
+			}
+			dst.covered = append(dst.covered, step)
+		}
+	}
 	// Routes above use the held severity. Window release content uses live alarm facts,
 	// then a known same-cycle state, then the held event. Missing/failed lookups keep
 	// the held event, so an optional status lookup adds no failure mode.
+	live := false
 	if status, ok := suppressions[alarm]; latest.HeldByWindow.Valid && ok {
 		severity := status.Severity
 		if !model.SeverityAtOrAbove(severity, "INDETERMINATE") && state != nil && state.CycleRaisedAt.Valid &&
@@ -345,9 +368,18 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			}
 			event.Severity = severity
 			event.PreviousSeverity = ""
+			live = true
 		}
 	}
 	message := renderNotification(&event)
+	if live {
+		// Share the live facts with mail, keeping each phone's held step.
+		for _, dst := range deliveries {
+			if dst.heldSMS != nil {
+				dst.heldSMS.Alarm = message.Alarm
+			}
+		}
+	}
 	for _, d := range claimed {
 		if d.HeldByWindow.Valid {
 			explainSuppressionRelease(message, d.HeldByWindow.String, now)
@@ -355,11 +387,12 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 	}
 	tally := n.deliverAll(rctx, deliveries, message, alarm, model.AttemptTriggerQuietHoursRelease)
+	tally.countUnknown()
 	// Earlier releases and this send may have consumed the entire reminder window.
 	deliveredAt := n.clock()
 	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
 		len(deliveries), alarm)
-	if tally.delivered > 0 {
+	if tally.delivered > 0 || len(tally.unknown) > 0 {
 		// Each policy is settled from ITS OWN destinations. One policy's success must not
 		// delete another policy's page that was skipped or failed.
 		// A failed retry write for one policy must not stop the page that went out from being
@@ -380,13 +413,15 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 				}
 			}
 		}
-		// The page went out, whoever holds the row now, so it is recorded below even when the
-		// lease was lost or a clear removed the row during the send.
-		n.finish(ctx, alarm, released, quietReleased)
-		// Settled, not logged-and-dropped: the page is out and its deferral rows are deleted, so
-		// this write is the only record that it happened. Without it the alarm has no throttle
-		// basis and never escalates. Held on the notifier's own Holder (the scheduler has no
-		// message to beat); at-least-once, as dispatch documents.
+		// Keep a text's recovery path until the state is durable. A restart
+		// can replay its reservation without another provider call.
+		hasText := false
+		for _, target := range tally.targets {
+			hasText = hasText || target.channel.ChannelType == model.ChannelTypeSMS
+		}
+		if !hasText {
+			n.finish(ctx, alarm, released, quietReleased)
+		}
 		// A v1.16 update by token can miss the row or land on the previous
 		// cycle. Neither vouches for this page, even after a successful lookup.
 		recordSeverity := latest.Severity
@@ -399,6 +434,9 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			if status.State == "ACTIVE" && model.SeverityAtOrAbove(status.Severity, "INDETERMINATE") {
 				recordSeverity = status.Severity
 			}
+		}
+		if original := tally.replayedSMS(true); !original.IsZero() {
+			record, deliveredAt = n.api.RecoverSMSPage, original
 		}
 		var recorded *model.NotificationState
 		if err := n.settle(ctx, func(c context.Context) error {
@@ -415,6 +453,12 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}); err != nil {
 			log.Error().Err(err).Str("alarm", alarm).
 				Msg("Released a held notification but failed to record notification state")
+			if hasText {
+				return errors.Join(err, errors.Join(settleErrs...))
+			}
+		}
+		if hasText {
+			n.finish(ctx, alarm, released, quietReleased)
 		}
 		n.announceLateClear(ctx, &event, recorded)
 		return errors.Join(settleErrs...)
@@ -456,7 +500,7 @@ func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
 	if len(indices) == 0 {
 		return outcomeNoRoute
 	}
-	failed, skipped := false, false
+	failed, skipped, unknown := false, false, false
 	for _, i := range indices {
 		switch deliveries[i].result {
 		case deliveryOK:
@@ -465,6 +509,8 @@ func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
 			failed = true
 		case deliveryUnattempted:
 			skipped = true
+		case deliveryUnknown:
+			unknown = true
 		}
 	}
 	switch {
@@ -472,6 +518,8 @@ func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
 		return outcomeFailed
 	case skipped:
 		return outcomeSkipped
+	case unknown:
+		return outcomeDelivered
 	}
 	return outcomeRefused
 }

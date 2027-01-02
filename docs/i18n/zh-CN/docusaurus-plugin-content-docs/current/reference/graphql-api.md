@@ -63,16 +63,16 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `outbound-connectors` | 每租户出站连接器增删改查 |
 | `notification-management` | 通知渠道和策略 |
 | `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
-| `ai-inference` | 启用服务后，你可以用 `inferRuleCandidate` 根据自然语言描述起草规则，需要 `ai:infer` 权限。服务还提供 `aiInferenceInfo`。只有 `event-processing` 能调用 `inferSolutionCandidate`。要起草解决方案，请调用 `event-processing` 的 `draftSolutionFromText`（预览）。 |
+| `ai-inference` | 启用服务后，你可以用 `inferRuleCandidate` 根据自然语言描述起草规则，需要 `ai:infer` 权限。服务还提供 `aiInferenceInfo`。只有 `event-processing` 能调用 `inferSolutionCandidate`。要起草解决方案，请调用 `event-processing` 的 `draftSolutionFromText`（预览）。控制台助手（预览）另提供 `askAssistant`、`assistantStatus` 和 `setAssistantEnabled`。 |
 | `automation` | 部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
 
 `device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
 
 `device-management` 的**委派告警确认（Preview）**允许你为单个客户提议确认告警。先调用 `previewDelegatedAlarmAck`，再将相同的输入、返回的摘要和唯一的请求 ID 传给 `submitDelegatedAlarmAck`。使用 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。另一人通过 `delegatedAlarmAckForReview` 审核后，调用 `approveDelegatedAlarmAck` 或 `rejectDelegatedAlarmAck`。只有批准后才会确认告警。
 
-**告警负责人（预览）。** 需要有权访问整个租户且具备 `alarm:read` 权限的个人会话。在 `user-management` 中，`alarmOwnerSession` 返回你的成员身份和权限。具备 `member:read` 权限后，可用 `alarmOwnerCandidates` 浏览候选人，用 `alarmOwnerMembers` 按输入顺序解析成员引用。即使页面为空，也要检查 `hasMore`。同时具备上述权限和 `alarm:write` 时，可用 `alarmOwnerTarget` 复核所选成员。查询失败时，成员资格未知。
+**告警负责人（预览）。** 需要有权访问整个租户且具备 `alarm:read` 权限的个人会话。在 `user-management` 中，`alarmOwnerSession` 返回你的成员身份和权限。具备 `member:read` 权限后，可用 `alarmOwnerCandidates` 浏览候选人，用 `alarmOwnerMembers` 按输入顺序解析成员引用。即使页面为空，也要检查 `hasMore`。同时具备上述权限和 `alarm:write` 时，可用 `alarmOwnerTarget` 复核所选成员。查询失败时，成员资格未知。同一预览还包括 device-management 的 `assignment` 字段、`owner` 筛选条件、`alarmAssignmentHistory` 和 `setAlarmOwner`。
 
-要启用建筑预览，请通过 `dcctl` 的 `--values` 传入 chart 值 `buildingsPreview.enabled: true` 和 `fleetSnapshotScalePreview.enabled: true`。
+要启用建筑预览，请通过 `dcctl` 的 `--values` 传入 chart 值 `buildingsPreview.enabled: true`。
 `buildingView` 需要 `device:read` 权限，仅返回你可见的房间和设备。房间轮廓使用各房间内的局部坐标，单位为米。如果你无权读取安装位置，每个设备的位置均为 null，`positionWithheld` 为 true。
 `buildingReportedPositions` 最多接受 100 个设备令牌，会略过你无权查看的设备。除 `device:read` 外，还需要 `location:read`。
 如果未启用预览或你看不到任何房间，两个查询都返回 `null`。

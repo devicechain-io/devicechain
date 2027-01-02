@@ -254,7 +254,7 @@ func TestFleetRollingUpgradeSelection(t *testing.T) {
 // The scenario runs on SQLite and, under fleetpg, against the deployed triggers.
 // Each step has a defect only it can tell from a clean run:
 //   - a pod of another image, another digest, or one not opted in must each withdraw
-//     the census alone (dropping any one comparison from snapshotScaleClean);
+//     the census alone (dropping any one comparison from its clean check);
 //   - the previous release's own Api drives an explicit list while the replicas are
 //     unconverged, and they charge and post nothing (dropping the early return in
 //     DriveFleetOperation, which the snapshot operation alone cannot show because

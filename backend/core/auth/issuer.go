@@ -141,6 +141,8 @@ type tokenSpec struct {
 	mfaTime *time.Time
 	jti     string
 	ttl     time.Duration
+	// notAfter caps the lifetime; set only through WithNotAfter.
+	notAfter time.Time
 }
 
 // IssueAccess mints a short-lived tenant-scoped access token (the data-plane
@@ -373,6 +375,9 @@ func (i *Issuer) sign(spec tokenSpec, opts ...MintOption) (IssuedToken, error) {
 	}
 	now := time.Now()
 	expires := now.Add(spec.ttl)
+	if !spec.notAfter.IsZero() && spec.notAfter.Before(expires) {
+		expires = spec.notAfter
+	}
 	claims := &Claims{
 		Tenant:            spec.tenant,
 		Username:          spec.username,

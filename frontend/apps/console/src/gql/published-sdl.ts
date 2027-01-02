@@ -18,8 +18,12 @@ export interface PublishedSchema {
 }
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
+  'ai-inference': {
+    path: 'published-sdl/ai-inference.graphql?v=36eaf2a2dc14',
+    plane: 'tenant',
+  },
   'ai-inference/admin': {
-    path: 'published-sdl/ai-inference-admin.graphql?v=6833f43a67f8',
+    path: 'published-sdl/ai-inference-admin.graphql?v=8c986c55aacf',
     plane: 'identity',
   },
   'command-delivery': {
@@ -31,7 +35,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'device-management': {
-    path: 'published-sdl/device-management.graphql?v=9eccf8746177',
+    path: 'published-sdl/device-management.graphql?v=ba581a6ca1da',
     plane: 'tenant',
   },
   'device-management/admin': {
@@ -55,7 +59,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'notification-management': {
-    path: 'published-sdl/notification-management.graphql?v=fab7a9ee9813',
+    path: 'published-sdl/notification-management.graphql?v=9fe740264e4c',
     plane: 'tenant',
   },
   'outbound-connectors': {

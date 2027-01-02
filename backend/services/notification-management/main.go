@@ -255,6 +255,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			Api = model.NewApi(RdbManager, secretStore)
+			if Api.SMS, err = smsPolicy(os.Getenv("DC_SMS_PREVIEW_TENANTS")); err != nil {
+				return err
+			}
 			if Api.BoardReports, err = newBoardReportPolicy(os.Getenv(boardreport.TenantsEnv),
 				Microservice.InstanceConfiguration.Infrastructure.UserManagement); err != nil {
 				return err

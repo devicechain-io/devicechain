@@ -59,10 +59,252 @@ type InferenceResult {
     provider: String!
 }
 
+"""
+(Preview: may change in a minor release.) The two switches of the Console assistant for the
+calling tenant. Both must be on. They do not say whether external AI routing and a usable model are
+set, which a question also needs.
+"""
+type AssistantStatus {
+    """(Preview: may change in a minor release.) Whether the operator turned the assistant on for this instance."""
+    instanceEnabled: Boolean!
+    """(Preview: may change in a minor release.) Whether an administrator turned the assistant on for the calling tenant. Off until one does."""
+    tenantEnabled: Boolean!
+}
+
+"""(Preview: may change in a minor release.) What came of a question."""
+enum AssistantOutcome {
+    """(Preview: may change in a minor release.) The reads were made. A part can still be unknown."""
+    ANSWERED
+    """(Preview: may change in a minor release.) The assistant has no read that answers the question."""
+    CANNOT_ANSWER
+    """(Preview: may change in a minor release.) The model did not reply with a usable plan, so nothing was read. Asking in other words can help."""
+    NOT_UNDERSTOOD
+}
+
+"""(Preview: may change in a minor release.) What one part of an answer read."""
+enum AssistantRead {
+    """(Preview: may change in a minor release.) One device with its connection state, latest readings and active alarms."""
+    DEVICE_STATUS
+    """(Preview: may change in a minor release.) The first 25 devices that match."""
+    DEVICES
+    """(Preview: may change in a minor release.) The newest 25 active alarms."""
+    ACTIVE_ALARMS
+    """(Preview: may change in a minor release.) One detection rule as drafted."""
+    DRAFT_RULE
+    """(Preview: may change in a minor release.) The first 25 detection rules as drafted."""
+    DRAFT_RULES
+}
+
+"""(Preview: may change in a minor release.) Where a text comes from."""
+enum AssistantTextSource {
+    """(Preview: may change in a minor release.) It may come from a device. A person can have entered it too, such as the name of a device."""
+    DEVICE
+    """(Preview: may change in a minor release.) It comes from the tenant's configuration."""
+    OPERATOR
+}
+
+"""(Preview: may change in a minor release.) What a drafted rule's profile says about publishing. No value says that the rule runs."""
+enum AssistantPublication {
+    """(Preview: may change in a minor release.) The profile has no active version, so none of its rules can run."""
+    NEVER_PUBLISHED
+    """(Preview: may change in a minor release.) Devices use the profile's active version, whose rules may differ from this draft or lack this rule."""
+    PUBLISHED_VERSION_MAY_DIFFER
+}
+
+"""(Preview: may change in a minor release.) A text somebody else chose. Show it as plain text, never as markup or a link."""
+type AssistantText {
+    """(Preview: may change in a minor release.) The text on one line. A longer one is cut and ends in an ellipsis."""
+    value: String!
+    """(Preview: may change in a minor release.) Where it comes from."""
+    source: AssistantTextSource!
+}
+
+"""(Preview: may change in a minor release.) The answer to one question."""
+type AssistantAnswer {
+    """(Preview: may change in a minor release.) What came of the question."""
+    outcome: AssistantOutcome!
+    """(Preview: may change in a minor release.) What was read, in order, at most three. Empty unless the outcome is ANSWERED."""
+    parts: [AssistantPart!]!
+}
+
+"""(Preview: may change in a minor release.) The result of one read. Only the field of its kind is set."""
+type AssistantPart {
+    """(Preview: may change in a minor release.) What was read."""
+    read: AssistantRead!
+    """(Preview: may change in a minor release.) Token of the device asked for, or null."""
+    device: String
+    """(Preview: may change in a minor release.) The part of a name or token asked for, or null. Show it as plain text."""
+    nameContains: String
+    """(Preview: may change in a minor release.) Token of the device type asked for, or null."""
+    deviceType: String
+    """(Preview: may change in a minor release.) Token of the rule asked for, or null."""
+    rule: String
+    """(Preview: may change in a minor release.) Token of the device profile asked for, or null."""
+    profile: String
+    """(Preview: may change in a minor release.) False when the read was refused or failed. The result is then unknown, not empty."""
+    known: Boolean!
+    """(Preview: may change in a minor release.) True when the caller sees no device with the token of a DEVICE_STATUS read."""
+    absent: Boolean!
+    """(Preview: may change in a minor release.) The result of DEVICE_STATUS."""
+    status: AssistantDeviceStatus
+    """(Preview: may change in a minor release.) The result of DEVICES."""
+    devices: AssistantDevices
+    """(Preview: may change in a minor release.) The result of ACTIVE_ALARMS."""
+    alarms: AssistantAlarms
+    """(Preview: may change in a minor release.) The result of DRAFT_RULE and DRAFT_RULES."""
+    rules: AssistantDraftRules
+}
+
+"""(Preview: may change in a minor release.) A list of devices."""
+type AssistantDevices {
+    """(Preview: may change in a minor release.) The first 25."""
+    rows: [AssistantDevice!]!
+    """(Preview: may change in a minor release.) How many there are in all."""
+    total: Int!
+}
+
+"""(Preview: may change in a minor release.) A list of latest readings."""
+type AssistantReadings {
+    """(Preview: may change in a minor release.) The first 25."""
+    rows: [AssistantReading!]!
+    """(Preview: may change in a minor release.) How many there are in all."""
+    total: Int!
+}
+
+"""(Preview: may change in a minor release.) A list of active alarms."""
+type AssistantAlarms {
+    """(Preview: may change in a minor release.) The newest 25."""
+    rows: [AssistantAlarm!]!
+    """(Preview: may change in a minor release.) How many there are in all."""
+    total: Int!
+}
+
+"""(Preview: may change in a minor release.) A list of drafted detection rules."""
+type AssistantDraftRules {
+    """(Preview: may change in a minor release.) The first 25."""
+    rows: [AssistantDraftRule!]!
+    """(Preview: may change in a minor release.) How many there are in all."""
+    total: Int!
+}
+
+"""(Preview: may change in a minor release.) A device."""
+type AssistantDevice {
+    """(Preview: may change in a minor release.) Token of the device."""
+    token: String!
+    """(Preview: may change in a minor release.) Token of its device type."""
+    deviceType: String
+    """(Preview: may change in a minor release.) Its name, or null."""
+    name: AssistantText
+    """(Preview: may change in a minor release.) Its description, or null."""
+    description: AssistantText
+    """(Preview: may change in a minor release.) Its external id, or null."""
+    externalId: AssistantText
+}
+
+"""(Preview: may change in a minor release.) A device and what is known of it now. Each part is unknown on its own when it was refused or failed."""
+type AssistantDeviceStatus {
+    """(Preview: may change in a minor release.) The device."""
+    device: AssistantDevice!
+    """(Preview: may change in a minor release.) False when the connection state could not be read."""
+    stateKnown: Boolean!
+    """(Preview: may change in a minor release.) Its connection state. Null when unknown, and when the device never reported."""
+    state: AssistantDeviceState
+    """(Preview: may change in a minor release.) The latest value of its metrics. Null when unknown."""
+    readings: AssistantReadings
+    """(Preview: may change in a minor release.) Its active alarms. Null when unknown."""
+    alarms: AssistantAlarms
+}
+
+"""(Preview: may change in a minor release.) The connection state of a device."""
+type AssistantDeviceState {
+    """(Preview: may change in a minor release.) Whether the device counts as online: a transport reported it connected, or it sent data recently."""
+    active: Boolean!
+    """(Preview: may change in a minor release.) ASSERTED when a transport reported it, INFERRED when it follows from data arriving or not."""
+    presenceSource: String!
+    """(Preview: may change in a minor release.) When the platform last recorded it as active, as an RFC 3339 timestamp."""
+    lastConnectTime: String
+    """(Preview: may change in a minor release.) When the platform last recorded it as inactive, as an RFC 3339 timestamp."""
+    lastDisconnectTime: String
+    """(Preview: may change in a minor release.) When it was last active, as an RFC 3339 timestamp."""
+    lastActivityTime: String
+}
+
+"""(Preview: may change in a minor release.) The latest value of one metric."""
+type AssistantReading {
+    """(Preview: may change in a minor release.) Name of the metric."""
+    name: AssistantText
+    """(Preview: may change in a minor release.) Its unit, or null."""
+    unit: AssistantText
+    """(Preview: may change in a minor release.) The number, or null for a text reading."""
+    value: Float
+    """(Preview: may change in a minor release.) The text, or null for a number."""
+    textValue: AssistantText
+    """(Preview: may change in a minor release.) When it was measured, as an RFC 3339 timestamp."""
+    occurredTime: String!
+}
+
+"""(Preview: may change in a minor release.) An active alarm. It does not say whether anybody was notified."""
+type AssistantAlarm {
+    """(Preview: may change in a minor release.) Token of the alarm."""
+    token: String!
+    """(Preview: may change in a minor release.) Token of what raised it, usually a device."""
+    device: String
+    """(Preview: may change in a minor release.) State of the alarm."""
+    state: String!
+    """(Preview: may change in a minor release.) Severity of the alarm."""
+    severity: String!
+    """(Preview: may change in a minor release.) Whether somebody acknowledged it."""
+    acknowledged: Boolean!
+    """(Preview: may change in a minor release.) When it was raised, as an RFC 3339 timestamp."""
+    raisedTime: String
+    """(Preview: may change in a minor release.) Its alarm key."""
+    key: AssistantText
+    """(Preview: may change in a minor release.) Its metric, or null."""
+    metric: AssistantText
+    """(Preview: may change in a minor release.) The last value that kept it active, or null."""
+    lastValue: Float
+    """(Preview: may change in a minor release.) False when it could not be read whether maintenance holds the alarm."""
+    holdKnown: Boolean!
+    """(Preview: may change in a minor release.) When the maintenance that holds the alarm ends, as an RFC 3339 timestamp. Null when none does, or when holdKnown is false."""
+    heldUntil: String
+}
+
+"""(Preview: may change in a minor release.) A detection rule as it stands in its profile's draft."""
+type AssistantDraftRule {
+    """(Preview: may change in a minor release.) Token of the rule."""
+    token: String!
+    """(Preview: may change in a minor release.) Token of its device profile."""
+    profile: String!
+    """(Preview: may change in a minor release.) Its name, or null."""
+    name: AssistantText
+    """(Preview: may change in a minor release.) Its description, or null."""
+    description: AssistantText
+    """(Preview: may change in a minor release.) A plain-text preview of the rule, for reading and not for parsing. One longer than 8192 characters is cut and ends in an ellipsis."""
+    definition: AssistantText
+    """(Preview: may change in a minor release.) Whether the draft has the rule switched on. It does not say that the rule runs."""
+    enabledInDraft: Boolean!
+    """(Preview: may change in a minor release.) What the profile says about publishing."""
+    publication: AssistantPublication!
+    """(Preview: may change in a minor release.) The active version of the profile, or null when it was never published."""
+    activeVersion: Int
+    """(Preview: may change in a minor release.) When the draft of the rule was last written, as an RFC 3339 timestamp."""
+    updatedAt: String
+    """(Preview: may change in a minor release.) Token of the entity group the rule is limited to, or null."""
+    group: String
+    """(Preview: may change in a minor release.) Published version of that group, or null."""
+    groupVersion: Int
+}
+
 type Query {
     """Identifies the service answering. Requires no specific authority."""
     # Non-sensitive service identity (the deployed functional area).
     aiInferenceInfo: ServiceInfo!
+    """
+    (Preview: may change in a minor release.) The two switches of the Console assistant for the
+    calling tenant. Only for a person signed in to the tenant. Requires access to the whole tenant,
+    and ai:assistant or ai:assistant-policy.
+    """
+    assistantStatus: AssistantStatus!
 }
 
 type Mutation {
@@ -98,6 +340,37 @@ type Mutation {
         """(Preview: may change in a minor release.) The prompt to send."""
         request: InferenceRequest!
     ): InferenceResult!
+    """
+    (Preview: may change in a minor release.) Turns the Console assistant on or off for the calling
+    tenant. While it is on, the tenant's model provider receives each question, including anything
+    typed into it, the language and fixed instructions. What the assistant looks up is never sent to
+    it. Turning it on fails when the instance does not offer the
+    assistant. Turning it off takes effect on the next question. The external AI routing opt-in is
+    separate and is also needed. Only for a person signed in to the tenant. Requires
+    access to the whole tenant and ai:assistant-policy.
+    """
+    setAssistantEnabled(
+        """(Preview: may change in a minor release.) Whether members may use the assistant."""
+        enabled: Boolean!
+    ): AssistantStatus!
+    """
+    (Preview: may change in a minor release.) Asks the Console assistant one question. The question,
+    including anything typed into it, the language and fixed instructions go to the tenant's model
+    provider, which picks what to read. What is read goes only to the caller. It reads with the caller's own permissions and changes nothing.
+    The members of a tenant can together ask 100 questions per UTC day, and a question counts once
+    it is accepted, also when the model cannot be reached or no answer comes back. The model call and
+    the lookups share a 30-second timeout. It fails
+    when the instance or the tenant has not turned the assistant on, without the external AI
+    routing opt-in or a usable model, over the daily limit or the rate limit shared
+    with drafting, and on a timeout. Only for a person signed in to the tenant. Requires access to
+    the whole tenant and ai:assistant.
+    """
+    askAssistant(
+        """(Preview: may change in a minor release.) The question, at most 4096 bytes."""
+        question: String!
+        """(Preview: may change in a minor release.) Language of the caller's screen: en, es, de or zh-CN. Anything else is read as en."""
+        locale: String
+    ): AssistantAnswer!
 }
 
 schema {

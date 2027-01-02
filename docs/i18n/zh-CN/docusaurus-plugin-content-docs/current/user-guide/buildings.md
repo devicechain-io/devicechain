@@ -73,6 +73,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 选择**绘制房间**，依次点击各个角点。再次点击第一个角点或选择**闭合房间**即可完成，然后为房间命名。角点会吸附到相邻房间的墙壁。你也可以使用方向键和 Enter，或直接输入以米为单位的角点。
 
+你也可以[从建筑的 IFC 文件](#ifc)导入房间。
+
 房间可以共用一面墙，但不能相互重叠，同一房间的墙壁也不能交叉。需要修正的房间会被标出，修正之前无法保存或发布平面图。
 
 ### 将房间关联到区域 {#areas}
@@ -91,6 +93,38 @@ import GuideShot from '@site/src/components/GuideShot';
 - **移除楼层。** 该楼层及其房间会从草稿中移除。发布后，其中的设备会列在**需要位置**中。
 
 保存和发布始终针对整座建筑及其所有楼层。
+
+## 从 IFC 文件导入房间 {#ifc}
+
+如果你有建筑的 IFC 文件（例如由建筑师提供），可以直接从中导入房间，无需描绘。控制台在你的浏览器中读取文件，文件不会上传。
+
+你需要一个扩展名为 `.ifc` 的 IFC2x3 或 IFC4 文件，最大 25 MB，其中的房间须为某个楼层上的空间（`IfcSpace`）。每个房间需要有一个竖直、墙壁平直的形状。文件中的门、墙、家具和设备不会被读取。读取超过 30 秒会停止；如果发生这种情况，请导出建筑的较小部分。
+
+### 将房间加入草稿 {#ifc-import}
+
+1. 选中一楼，打开**图片和比例**。在**从建筑文件导入房间**中选择**选择 IFC 文件**。如果你刚选择了新的楼层图片，请先设置其比例。
+2. 选择文件中的哪个楼层是一楼。
+3. 如果实例允许[多个楼层](#floors)，在**同时导入其他楼层**中勾选还要导入的楼层。每个楼层会成为新楼层，或导入页面所示的楼层。
+4. 如果平面图已有图片或房间，请设置两个**参照点**，即在文件和平面图中都能找到且相距较远的位置，例如两个外墙角。可以在两张图中点击，也可以输入以米为单位的数值。它们决定房间的位置。空的平面图不需要参照点。
+5. 检查哪些房间会导入，哪些不会。每个不导入的房间都会注明原因，例如有空洞、有弧形墙壁，或同一位置已有其他房间。系统不会修补或猜测任何内容。
+6. 选择将房间添加到草稿的按钮。在**房间**中检查，然后选择**保存**。保存之前不会存储任何内容，只有[发布](#publish)才会更改生效的平面图。
+
+所有楼层要么一起导入，要么都不导入。如果某个楼层尚未就绪，页面会指出是哪一个。发布前，每个楼层仍然需要[图片](#picture)。
+
+### 有新版文件时 {#ifc-again}
+
+以同样的方式选择新版文件，并将参照点设在与上次相同的位置。控制台根据房间在文件中的 ID（而不是名称）识别房间，并显示差异：
+
+- **新房间**在你添加后导入。
+- **与文件不同的房间**会保留你的名称和轮廓，除非你勾选采用文件中的内容。与[区域](#areas)的关联始终保留。
+- **已不在文件中的房间**会保留，除非你勾选删除。
+- **你自己绘制的房间**以及来自其他建筑文件的房间不受影响。
+
+如果某个房间在文件中换到了其他楼层，它在平面图中仍留在原处。要移动它，请在**房间**中将其删除，然后重新导入文件。它与区域的关联会丢失，其中的设备也需要重新放置。
+
+### 关于读取器 {#ifc-reader}
+
+控制台使用 [web-ifc](https://github.com/ThatOpen/engine_web-ifc) 0.0.79 读取 IFC 文件，该软件采用 Mozilla Public License 2.0。DeviceChain 对其做了修改：部分几何函数替换为我们自己的实现（采用相同的许可证），并移除了一个未被使用的函数。web-ifc 的其余部分未作更改。你的控制台在 `/building-import/web-ifc-notice.txt` 提供完整声明，其中列出了更改内容、源代码的获取位置以及所含各个库的许可证。
 
 ## 保存、发布和恢复旧版本 {#publish}
 
@@ -124,6 +158,8 @@ import GuideShot from '@site/src/components/GuideShot';
 |---|---|
 | 在房间内 | `geo.inFence("room-0123456789abcdef")` |
 | 在其他任何地方，包括其他楼层或建筑外 | `!geo.inFence("room-0123456789abcdef")` |
+
+房间旁的**创建规则**会替你完成其中第一种：选择设备配置文件后，打开的表单已填好条件和告警键。保存规则，然后发布配置文件。
 
 这样的规则只能触发告警。如果规则还会发送命令或调用其他系统，则会被拒绝。
 
@@ -244,6 +280,7 @@ import GuideShot from '@site/src/components/GuideShot';
 | 一座建筑的设备数，包括需要位置的设备 | 2,000 |
 | 一座建筑的机械设备数 | 200，另加 100 条管道，直线管段合计最多 1,000 段 |
 | 楼层高度 | 0.1 至 10,000 米 |
+| IFC 文件 | 25 MB、200 个楼层、10,000 个房间 |
 | 图片文件 | PNG 或 JPEG，20 MB，2000 万像素，最长边 16,384 像素 |
 | 一个租户所有建筑的已存储图片 | 256 MiB |
 | 图纸大小，不含图片 | 1 MiB |
@@ -257,24 +294,24 @@ import GuideShot from '@site/src/components/GuideShot';
 
 | 设置 | 作用 |
 |---|---|
-| `buildingsPreview.enabled` | 提供单楼层的建筑平面图及其图片。还需要 `fleetSnapshotScalePreview.enabled`，否则升级会被拒绝。 |
+| `buildingsPreview.enabled` | 提供单楼层的建筑平面图及其图片。接受写入前会检查 device-management Pod。 |
 | `buildingsPreview.v2Writes` | 另外允许保存和发布多楼层的平面图。需要 `buildingsPreview.enabled`。 |
 | `buildingsPreview.v3Writes` | 另外允许保存和发布包含机械设备的平面图。需要 `buildingsPreview.v2Writes`。 |
 | `buildingsPreview.roomFences` | 另外允许[将房间用于告警规则](#room-alarms)。需要 `buildingsPreview.v3Writes`（即使平面图不包含机械设备）和 `zones3dPreview.enabled`，否则升级会被拒绝。 |
+
+[从 IFC 文件导入房间](#ifc)没有单独的开关：启用建筑平面图后即可使用；启用 `buildingsPreview.v2Writes` 后还可导入其他楼层。
 
 开始之前：
 
 - **先完成版本升级。** 所有 Pod 都必须运行包含建筑平面图的版本。请勿在引入该版本的同一次升级中启用此功能。
 - **准备对象存储。** 楼层图片保存在[实例的对象存储](../deployment/bootstrap.md#object-store)中。没有对象存储就无法存储图片，而没有图片的平面图无法发布。如果对象存储位于 `ReadWriteOnce` 卷上，使用它的所有 Pod 必须位于同一节点，device-management 也会成为其中之一。
-- **了解批量变更开关的作用。** `fleetSnapshotScalePreview.enabled` 还会开启[批量变更](../guides/bulk-changes.md)的一项预览功能。建筑功能需要它，因为它会检查所有 device-management Pod 是否运行相同的镜像。
+- **检查 Pod 权限。** 启用建筑功能后，device-management 有权列出实例命名空间中的 Pod。只有所有 device-management Pod 都运行相同的镜像且已启用建筑功能时，才能写入。[基于快照的批量变更](../guides/bulk-changes.md)预览有独立的开关 `fleetSnapshotScalePreview.enabled`。
 
 然后：
 
 1. 将这些设置添加到你的 values 文件中，保留其中已有的内容，并用 `dcctl upgrade <provider> <instance> --values tuning.yaml` 应用。该文件会替换你之前提供的文件。
 
    ```yaml title="tuning.yaml"
-   fleetSnapshotScalePreview:
-     enabled: true
    buildingsPreview:
      enabled: true
    ```

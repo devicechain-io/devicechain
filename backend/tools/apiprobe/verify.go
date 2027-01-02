@@ -95,6 +95,11 @@ func verifyTo(ctx context.Context, argv []string, out io.Writer) error {
 				r.Name, r.Token, want, got)
 		}
 
+		if r.Name == "building-version" {
+			if err := verifyBuilding(ctx, session, c.session(rec.Identity).HTTPClient(c.server), c.areaURL(e.Area), r); err != nil {
+				return err
+			}
+		}
 		checked++
 		fmt.Fprintf(out, "  ok      %-26s %s\n", r.Name, r.Token)
 	}

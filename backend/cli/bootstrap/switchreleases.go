@@ -22,6 +22,7 @@ type switchRelease struct {
 var switchReleases = []switchRelease{
 	// Older pods drop time-window averages without a trace.
 	{liveAveragesValue, "v2.2.0"},
+	{"alarmOwnersPreview.enabled", "v2.3.0"}, // both device-management and user-management
 	{fleetHistoryValue, "v2.4.0"},
 }
 

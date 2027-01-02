@@ -4,6 +4,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import axe from 'axe-core';
 import path from 'node:path';
+import { openPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 test.use({ viewport: { width: 1440, height: 1000 } });
@@ -35,7 +36,7 @@ async function settle(page: Page, session: Awaited<ReturnType<typeof prepareRevi
 
 async function open(page: Page, baseURL: string, route: string, theme: string) {
   const session = await prepareReview(page, route, 'populated', 'en', theme, baseURL);
-  await page.goto(route);
+  await openPage(page, route);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page).toHaveURL(`${baseURL}${route}`);
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b).*$/);

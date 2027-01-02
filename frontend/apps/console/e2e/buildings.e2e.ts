@@ -112,6 +112,11 @@ const ruled: typeof answers = {
   GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D', 'PRISM_3D'] }),
   GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
 };
+/** The device profiles a rule made from a room can go to. */
+const roomProfiles: typeof answers = {
+  ...ruled,
+  DeviceProfiles: () => ({ deviceProfiles: pages([{ id: '1', token: 'badges', name: 'Staff badges', description: null, category: null, activeVersion: 1, deviceTypeCount: 1, metadata: null, location: null, createdAt: building.updatedAt }]) }),
+};
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
@@ -234,7 +239,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
   { name: 'edit-picture-refused', go: async (page) => {
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
   }, says: /not a PNG or JPEG/ },
   { name: 'edit-rooms', go: (page) => edit(page, 'Rooms'), says: /4 corners/ },
   { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
@@ -292,6 +297,14 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: 'Publish' }).click();
   }, says: /6 devices lose their place/ },
   { name: 'rules-rooms', over: ruled, go: (page) => edit(page, 'Rooms'), says: /Usable in rules/ },
+  { name: 'rules-create', over: roomProfiles, go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: 'Create rule for Store' }).click();
+    await page.getByRole('button', { name: /Choose a profile/ }).click();
+    await page.getByText('Staff badges').click();
+    await page.getByRole('button', { name: 'Create rule', exact: true }).click();
+    await expect(page.getByLabel(/^Alarm key/)).toHaveValue(inRules[0][2]);
+  }, says: /publish the device profile/ },
   { name: 'rules-use', over: ruled, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Use Battery room in rules' }).click(); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /in alarm rules\?/ },
   { name: 'rules-publish', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => { await reviewed(page); await page.getByRole('checkbox', { name: /Store/ }).click(); }, says: /2 rooms used in alarm rules/ },
   { name: 'rules-stale', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => {
@@ -317,7 +330,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture-full', go: async (page) => {
     await page.route('**/buildings/*/pictures/*', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 507 }) : route.fallback()));
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   }, says: /no space left for floor pictures/ },
   { name: 'edit-devices-moved', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
     await edit(page, 'Devices');
@@ -355,7 +368,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /In Store/ },
   { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
   { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
-  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); }, says: /Out of date after/ },
+  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); await page.getByLabel(/^Sample value/).fill('10'); await expect(page.getByRole('group', { name: 'Sample state' })).toContainText('Critical'); }, says: /Out of date after/ },
   { name: 'equipment-metric', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); await page.getByRole('button', { name: 'Metric Choose a metric' }).click(); }, says: /Last reading 1,450 rpm/ },
   { name: 'equipment-device-gone', over: { BuildingDraft: linked, ...motors, DevicesByTokenRows: () => ({ devicesByToken: [] }) }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); }, says: /The linked device tank-1 was deleted/ },
   { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
@@ -408,6 +421,26 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 }
 
 // The other languages where they are longest.
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a geofence leads to its room, ${width} ${theme}`, async ({ page, baseURL }) => {
+  if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
+  await serve(page, baseURL!, theme, width, 'en', { ...ruled, GeoFenceKinds: flatOnly });
+  await page.goto(`/geofences/${inRules[0][2]}`);
+  await page.getByRole('link', { name: 'Open the building' }).click();
+  await expect(page).toHaveURL(new RegExp(`juniper-house\\?fence=${inRules[0][2]}$`));
+  await expect(page.getByRole('button', { name: /^Store/, pressed: true }).first()).toBeVisible();
+  await fullPageShot(page, shots, `geofence-room-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+});
+for (const width of [1440, 390]) test(`a sample value in de, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'dark', width, 'de', { BuildingDraft: linked, ...motors });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: 'Anlagen' }).click();
+  await page.getByRole('button', { name: /^Buffer tank/ }).click();
+  await page.getByLabel(/^Testwert/).fill('10');
+  await expect(page.getByRole('group', { name: 'Zustand beim Testwert' }).locator('[data-symbol=tank]')).toHaveAttribute('data-state', 'fault');
+  await fullPageShot(page, shots, `equipment-sample-de-${width}-dark`);
+  expect(await faults(page)).toEqual([]);
+});
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`withheld in ${language}, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', width, language, { PublishedBuilding: () => tower(true) });
   await openPage(page, PLAN);
@@ -578,6 +611,118 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
 });
 
 const wordsOf = (language: string) => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
+/** The invented building of the reader's own tests, with rooms beside it that cannot come in: without an outline, over the hall, and on no storey. */
+const buildingFile = () => readFileSync(new URL('./import-frame/samples/mm-rotated.ifc', import.meta.url), 'utf8')
+  .replace('(#50,#73)', '(#50,#73,#201,#202)')
+  .replace('ENDSEC;\nEND-ISO', ["#201=IFCSPACE('2aaaaaaaaaaaaaaaaaaa02',$,'Lift shaft',$,$,#34,$,$,.ELEMENT.,.SPACE.,$);", "#202=IFCSPACE('2aaaaaaaaaaaaaaaaaaa03',$,'Hall gallery',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);",
+    "#203=IFCSPACE('2aaaaaaaaaaaaaaaaaaa04',$,'Roof garden',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);", 'ENDSEC;\nEND-ISO'].join('\n'));
+for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const theme of language === 'en' ? ['light', 'dark'] : ['light']) test(`rooms from a building file in ${language}, ${width}, ${theme}`, async ({ page, baseURL }) => {
+  test.setTimeout(120_000); // four visits, each with a file to read
+  const words = wordsOf(language);
+  const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-${theme}`); expect(await faults(page)).toEqual([]); };
+  const choose = async (text: string) => {
+    await page.goto(`${PLAN}/edit`);
+    await page.getByRole('tab').first().click();
+    await page.locator('input[accept=".ifc"]').setInputFiles({ name: 'juniper-house.ifc', mimeType: 'application/x-step', buffer: Buffer.from(text) });
+  };
+  let of: object = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.slice(0, 3) }] };
+  let stored = '';
+  let several = false;
+  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => ({ buildingDraft: { ...drafted(of).buildingDraft, severalFloors: several } }), SaveBuildingDraft: ({ document }) => { stored = document as string; return { saveBuildingDraft: building }; } });
+  await choose('not a building');
+  await expect(page.getByText(words.ifcFailed)).toBeVisible();
+  await shot('refused');
+  await choose(buildingFile());
+  await expect(page.getByRole('radio', { name: /^Ground/ })).toBeVisible();
+  await shot('storeys');
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  // The first landmark by clicking in both drawings, the rest typed: a corner of the hall on the corner of the building.
+  const canvas = (side: string) => page.getByRole('application', { name: words[`landmark_${side}`] });
+  await canvas('file').click();
+  await canvas('plan').click();
+  await expect(page.getByRole('button', { name: words.landmark.replace('{{number}}', '2') })).toHaveAttribute('aria-pressed', 'true');
+  // Two rooms lie in the same place. The one that can come in has its name there.
+  await expect(canvas('file').getByText('Hall', { exact: true })).toBeVisible();
+  await expect(canvas('file').getByText('Hall gallery')).toHaveCount(0);
+  await shot('landmarks');
+  const fields = page.getByRole('spinbutton');
+  for (const [i, metres] of ['10', '5', '1', '1', '15.196', '8', '7.05', '1'].entries()) await fields.nth(i).fill(metres);
+  await expect(page.getByRole('list', { name: words.ifcComing_other.replace('{{count}}', '2') })).toBeVisible();
+  await shot('preview');
+  await page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '2') }).click();
+  await expect(page.getByRole('button', { name: /^Hall/ })).toBeVisible();
+  await shot('added');
+  of = empty;
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  await expect(page.getByText(words.landmarksPlain)).toBeVisible();
+  await shot('empty-preview');
+  // Saved, and then the file comes again: one room was renamed and one redrawn here, one is gone, and one has no outline now.
+  const add = page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '2') });
+  await add.click();
+  await page.getByRole('button', { name: /^(Save|Speichern|Guardar|保存)$/ }).first().click();
+  await expect.poll(() => stored).not.toBe('');
+  const now = JSON.parse(stored) as typeof draft;
+  const [hall, ell] = now.floors[0].rooms;
+  const beside = (key: string, name: string, at: number) => ({ ...hall, key: `${hall.key.slice(0, -2)}${key}`, name, polygon: [[at, -6], [at + 3, -6], [at + 3, -3], [at, -3]] });
+  now.floors[0].rooms = [{ ...hall, name: 'Foyer' }, { ...ell, polygon: ell.polygon.map(([x, y]) => [x, y + 0.2]) }, beside('02', 'Lift', 0), beside('ff', 'Old store', 4)] as typeof now.floors[0]['rooms'];
+  now.floors[0].backdrop.heightPx += 700; // the lower two are on the paper too
+  of = now;
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  for (const [i, metres] of ['10', '5', ...hall.polygon[0].map(String), '15.196', '8', ...hall.polygon[1].map(String)].entries()) await page.getByRole('spinbutton').nth(i).fill(metres);
+  await expect(page.getByRole('checkbox')).toHaveCount(3);
+  await page.getByRole('checkbox').nth(1).click();
+  await shot('again');
+  // Both storeys into an empty plan, the upper one drawn over the lower one.
+  [of, several] = [empty, true];
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  await page.getByRole('checkbox', { name: 'First' }).click();
+  await expect(page.getByText(words.landmarksShared)).toBeVisible();
+  await expect(page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '3') })).toBeEnabled();
+  await shot('several');
+});
+for (const [language, width] of [['en', 1440], ['de', 390]] as const) test(`what keeps a building file back in ${language}, ${width}`, async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
+  const words = wordsOf(language);
+  const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-light`); expect(await faults(page)).toEqual([]); };
+  const hex = (id: string) => [...id].reduce((all, digit) => all * 64n + BigInt('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$'.indexOf(digit)), 0n).toString(16).padStart(32, '0');
+  const room = (id: string, name: string, x: number, y = 0) => ({ key: `ifc-${hex('0ccccccccccccccccccccc')}-${hex(`2aaaaaaaaaaaaaaaaaaa${id}`)}`, name, kind: 'ROOM', polygon: [[x, y], [x + 4, y], [x + 4, y + 3], [x, y + 3]] });
+  const ground = (rooms: object[]) => ({ ...draft.floors[0], rooms });
+  const up = (n: number, rooms: object[] = []) => ({ ...draft.floors[0], key: `up-${n}`, name: `Level ${n}`, short: String(n), order: n, z: n * 4, height: 3, rooms });
+  let of: object = draft;
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: () => ({ buildingDraft: { ...drafted(of).buildingDraft, severalFloors: true } }) });
+  const look = async (floors: object[], text = buildingFile()) => {
+    of = { ...draft, schemaVersion: floors.length > 1 ? 2 : 1, floors };
+    await page.goto(`${PLAN}/edit`);
+    await page.getByRole('tab').first().click();
+    await page.locator('input[accept=".ifc"]').setInputFiles({ name: 'juniper-house.ifc', mimeType: 'application/x-step', buffer: Buffer.from(text) });
+    await page.getByRole('radio', { name: /^Ground/ }).click();
+    for (const [i, metres] of ['10', '5', '1', '1', '15.196', '8', '7', '1'].entries()) await page.getByRole('spinbutton').nth(i).fill(metres);
+  };
+  const gone = [room('90', 'Office', 1, 8), room('91', 'Office', 8, 8)];
+  await look([ground(gone)]);
+  await page.getByRole('checkbox', { name: 'Office (2)' }).focus();
+  await shot('numbered');
+  await look([ground(gone)], buildingFile().replace("IFCSPACE('2aaaaaaaaaaaaaaaaaaa01'", "IFCSPACE('short'"));
+  await expect(page.getByText(words.ifcUnsure)).toBeVisible();
+  await shot('unsure');
+  await look([ground(gone)], buildingFile().replace('ENDSEC;\nEND-ISO', "#901=IFCBUILDING('0ccccccccccccccccccccc',$,'Annex',$,$,#20,$,$,.ELEMENT.,$,$,$);\nENDSEC;\nEND-ISO"));
+  await expect(page.getByText(words.ifcUnclear)).toBeVisible();
+  await shot('unclear');
+  await look([ground([]), up(1, [room('10', 'Loft', 1)]), up(2, [room('04', 'Roof garden', 1)])], buildingFile().replace('#80,(#101)', '#80,(#101,#203)'));
+  await expect(page.getByRole('checkbox', { name: 'First' })).toBeDisabled();
+  await expect(page.getByText(words.ifcSplit)).toBeVisible();
+  await shot('split');
+  await look([ground([]), ...Array.from({ length: 59 }, (_, i) => up(i + 2))]);
+  await page.getByRole('checkbox', { name: 'First' }).click();
+  await expect(page.getByText(words.ifcOver_floors)).toBeVisible();
+  await shot('over');
+});
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
   const words = wordsOf(language);
   let off = false;
@@ -778,7 +923,7 @@ test('a photo is turned upright, drawn afresh as PNG and stored by its content',
   });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: 'Picture and scale' }).click();
-  await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+  await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   await expect(page.getByText('You have changes that are not saved.')).toBeVisible();
   const png = body!;
   expect(createHash('sha256').update(png).digest('hex')).toBe(address.split('/').pop());

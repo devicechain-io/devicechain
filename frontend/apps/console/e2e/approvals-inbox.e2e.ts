@@ -7,7 +7,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
-import { faults, fullPageShot } from './page-checks';
+import { faults, fullPageShot, openPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 const NOW = '2026-12-25T14:00:00Z';
@@ -161,7 +161,7 @@ async function visit(page: Page, baseURL: string, item: Case, theme: string, wid
     if (answers[operation] === null) return route.fulfill({ status: 503, body: 'no healthy upstream' });
     return route.fulfill({ json: { data: answers[operation] } });
   });
-  await page.goto(item.path ?? '/approvals');
+  await openPage(page, item.path ?? '/approvals');
   await expect(page.getByRole('main').getByText(item.expected).first()).toBeVisible();
   await expect(page.locator('[data-shot="loading"]')).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);

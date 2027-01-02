@@ -112,19 +112,26 @@ func (api *Api) RecordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 // time the page was sent, advanced independently and only forward within the cycle.
 func (api *Api) RecordPagedFrom(ctx context.Context, alarmToken, alarmKey, severity string,
 	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
-	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, false)
+	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, false, false)
 }
 
 // RecordUnverifiedPage records a held page without reliable same-cycle evidence.
 // A legacy severity update could have missed the row or touched an earlier cycle.
 func (api *Api) RecordUnverifiedPage(ctx context.Context, alarmToken, alarmKey, severity string,
 	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
-	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, true)
+	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, true, false)
+}
+
+// RecoverSMSPage restores a missing page from the reservation, or merges
+// clear targets under the state lock without counting another notification.
+func (api *Api) RecoverSMSPage(ctx context.Context, alarmToken, alarmKey, severity string,
+	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time) (*NotificationState, error) {
+	return api.recordPaged(ctx, alarmToken, alarmKey, severity, raisedTime, at, targets, src, sourceAt, notifiedAt, true, true)
 }
 
 func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity string,
 	raisedTime, at time.Time, targets []PagedTarget, src AlarmSource, sourceAt, notifiedAt time.Time,
-	unverified bool) (*NotificationState, error) {
+	unverified, replay bool) (*NotificationState, error) {
 	raised := cycleKey(raisedTime)
 	// The database keeps microseconds; an event time compared raw against what it stored would
 	// let an older event inside the same microsecond pass as newer.
@@ -192,6 +199,13 @@ func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 			}
 			return nil
 		}
+		// An earlier raise is no evidence for a later escalation. Check the
+		// exact step under the same lock as the count and reminder clock.
+		if replay && found.recordedSMSPage(targets) {
+			found.PagedTargets = mergePaged(found.PagedTargets, found.CycleRaisedAt, targets)
+			found.PagedCycle = found.CycleRaisedAt
+			return tx.Save(found).Error
+		}
 		// Before this page changes the row: what an older pod left on it is evidence only
 		// until an ordered write makes the columns agree again.
 		found.noteUnverified()
@@ -225,6 +239,17 @@ func (api *Api) recordPaged(ctx context.Context, alarmToken, alarmKey, severity 
 	return out, err
 }
 
+func (s *NotificationState) recordedSMSPage(targets []PagedTarget) bool {
+	for _, target := range targets {
+		for key := range target.SMSPages {
+			if _, ok := s.SMSPage(key); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // mergePaged unions targets into the stored set, by identity, keeping first-seen order. It
 // returns the stored value unchanged when there is nothing to add.
 func mergePaged(stored *datatypes.JSON, cycle sql.NullTime, add []PagedTarget) *datatypes.JSON {
@@ -239,14 +264,24 @@ func mergePaged(stored *datatypes.JSON, cycle sql.NullTime, add []PagedTarget) *
 			have = doc.Targets
 		}
 	}
-	seen := make(map[string]bool, len(have))
-	for _, t := range have {
-		seen[t.Key()] = true
+	seen := make(map[string]int, len(have))
+	for i, t := range have {
+		seen[t.Key()] = i
 	}
 	for _, t := range add {
-		if !seen[t.Key()] {
-			seen[t.Key()] = true
+		i, exists := seen[t.Key()]
+		if !exists {
+			seen[t.Key()] = len(have)
 			have = append(have, t)
+			continue
+		}
+		for step, rules := range t.SMSPages {
+			if have[i].SMSPages == nil {
+				have[i].SMSPages = make(map[string][]uint)
+			}
+			if _, recorded := have[i].SMSPages[step]; !recorded {
+				have[i].SMSPages[step] = rules
+			}
 		}
 	}
 	raw, err := json.Marshal(pagedDoc{Cycle: label, Targets: have})

@@ -8,7 +8,7 @@ import { GraphQLRequestError, gql, isForbiddenError } from '@devicechain/client'
 import { graphql } from '@/gql/buildings';
 import type { PreviewBuildingPublicationQuery, RoomFenceRequest, RoomOwnerQuery, RuleRoomsQuery, ZoneConfirmation } from '@/gql/buildings/graphql';
 import { serverErrorCode } from '@/i18n/signInError';
-import { thisSession, type Building, type Session } from './buildings';
+import { sessionOf, type Building, type Session } from './buildings';
 import { getGeoFenceKinds } from './geofences';
 import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 
@@ -168,5 +168,11 @@ export const publishRooms = async ({ token, updatedAt }: Building, placementEpoc
   (await gql('device-management', PUBLISH_ROOMS, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch, roomConfirmations: changes.map(confirmationOf) }, session)).publishBuilding.version;
 
 /** The published room that owns a geofence, or null: nobody does, or this person is not told. Older servers refuse the question. */
-export const roomOwnerOf = async (token: string): Promise<RoomOwner | null> =>
-  (await gql('device-management', ROOM_OWNER, { token }, thisSession())).geoFencesByToken[0]?.roomOwner ?? null;
+export const roomOwnerOf = async (token: string, signal: AbortSignal): Promise<RoomOwner | null> =>
+  (await gql('device-management', ROOM_OWNER, { token }, sessionOf(signal))).geoFencesByToken[0]?.roomOwner ?? null;
+
+/** The room a geofence belongs to now, and the version of the plan that says so. A key alone may be that of a later room. */
+export async function roomOfFence(building: string, fence: string, session: Session): Promise<{ version: number | null; roomKey: string | undefined }> {
+  const plan = (await gql('device-management', RULE_ROOMS, { token: building }, session)).publishedBuilding;
+  return { version: plan?.building.publishedVersion ?? null, roomKey: plan?.roomFences.find((of) => of.fenceToken === fence)?.roomKey };
+}

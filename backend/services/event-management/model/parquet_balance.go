@@ -5,6 +5,8 @@ package model
 
 import (
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // ParquetGap preserves the original inclusive marker interval and both
@@ -23,3 +25,10 @@ type ParquetGap struct {
 }
 
 func (ParquetGap) AuditExempt() bool { return true }
+
+// ParquetBatchKeys restricts a query to a nonempty, ascending page. The
+// explicit range bounds the index scan even without column statistics.
+// The exact keys exclude interleaved batches inside that range.
+func ParquetBatchKeys(q *gorm.DB, ids []int64) *gorm.DB {
+	return q.Where("batch_id >= ? AND batch_id <= ? AND batch_id IN ?", ids[0], ids[len(ids)-1], ids)
+}

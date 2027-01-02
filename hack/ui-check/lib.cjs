@@ -43,6 +43,11 @@ async function enterCode(page, user, submit) {
   throw new Error('the second factor was not accepted three times');
 }
 
+// The console asks whether an optional feature is on, and "switched off" is an answer it handles.
+const ASKS_IF_ON = /\b(BuildingsOn|ExportAutomationPackage)\b/;
+const expected = (e, r) => e.extensions?.code === 'MFA_CHALLENGE'
+  || (e.extensions?.code === 'FEATURE_SWITCHED_OFF' && ASKS_IF_ON.test(r.request().postData() || ''));
+
 // Opens a signed-in console page. page.faults collects what a person would call broken.
 async function signIn(context, cfg, user, tenant = cfg.tenant) {
   const page = await context.newPage();
@@ -55,7 +60,7 @@ async function signIn(context, cfg, user, tenant = cfg.tenant) {
     else if (r.url().endsWith('graphql')) {
       const errors = (await r.json().catch(() => ({}))).errors || [];
       for (const e of errors) {
-        if (e.extensions?.code !== 'MFA_CHALLENGE') page.faults.push(`GraphQL: ${e.message}`);
+        if (!expected(e, r)) page.faults.push(`GraphQL: ${e.message}`);
       }
     }
   });

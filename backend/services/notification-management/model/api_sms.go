@@ -5,10 +5,13 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
@@ -27,8 +30,8 @@ type SMSTenant struct {
 	DailyLimit int64
 }
 
-// tenant answers what is allowed, or nothing for a tenant that is not listed or listed wrongly.
-func (p *SMSPolicy) tenant(id string) (SMSTenant, bool) {
+// Tenant answers what is allowed, or nothing for a tenant that is not listed or listed wrongly.
+func (p *SMSPolicy) Tenant(id string) (SMSTenant, bool) {
 	if p == nil {
 		return SMSTenant{}, false
 	}
@@ -36,6 +39,29 @@ func (p *SMSPolicy) tenant(id string) (SMSTenant, bool) {
 	origin, err := ParseSMSOrigin(t.Origin)
 	t.Origin = origin
 	return t, ok && err == nil && t.DailyLimit > 0
+}
+
+// SMSAllowance returns the operator's current settings for the requesting tenant.
+func (api *Api) SMSAllowance(ctx context.Context) (SMSTenant, bool) {
+	id, ok := core.TenantFromContext(ctx)
+	if !ok || id == "" {
+		return SMSTenant{}, false
+	}
+	return api.SMS.Tenant(id)
+}
+
+// SMSUsage reads the same UTC day and effective ceiling that ClaimSMS charges.
+func (api *Api) SMSUsage(ctx context.Context, limit int64) (int64, int64, error) {
+	db := api.RDB.DB(ctx)
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return 0, 0, err
+	}
+	var rows []SMSDaily
+	if err := db.Where("day = ?", smsDay(now)).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return limit, 0, err
+	}
+	return min(limit, rows[0].Ceiling), rows[0].Used, nil
 }
 
 // SMSStep identifies one text: one step of one cycle of one alarm. It is built from facts every
@@ -50,6 +76,12 @@ type SMSStep struct {
 	Ref int64
 }
 
+// PageKey names a step within the tenant's alarm state, independently of
+// the phone that delivered it and the clock that recorded it.
+func (s SMSStep) PageKey() string {
+	return fmt.Sprintf("%d/%s/%d", smsMicros(s.Cycle), s.Kind, s.Ref)
+}
+
 // The kinds of step.
 const (
 	SMSStepRaised    = "RAISED"
@@ -60,6 +92,9 @@ const (
 
 // Why a text did not go out, or may not have, as stored with it.
 const (
+	SMSReasonCovered     = "COALESCED"
+	SMSReasonLost        = "OWNERSHIP_LOST"
+	SMSReasonCheck       = "OWNERSHIP_CHECK_FAILED"
 	SMSReasonDailyLimit  = "DAILY_LIMIT"
 	SMSReasonUnconfirmed = "UNCONFIRMED"
 	SMSReasonRejected    = "REJECTED"
@@ -80,7 +115,8 @@ const smsClaimLease = 2 * time.Minute
 
 // SMSClaim is the answer to a reservation.
 type SMSClaim struct {
-	ID uint
+	ID         uint
+	ReservedAt time.Time
 	// New is whether this call stored the row.
 	New    bool
 	Status string
@@ -104,13 +140,13 @@ func (c *SMSClaim) Send() bool { return c.New && c.Status == SMSSending }
 // never given back, whatever becomes of the text.
 //
 // clock is used only where the database has none of its own (SQLite).
-func (api *Api) ClaimSMS(ctx context.Context, channelID uint, step SMSStep, clock func() time.Time) (*SMSClaim, error) {
+func (api *Api) ClaimSMS(ctx context.Context, channelID uint, step SMSStep, clock func() time.Time, covered ...SMSStep) (*SMSClaim, error) {
 	var claim *SMSClaim
 	err := errSMSDayTurned
 	for try := 0; try < 3 && errors.Is(err, errSMSDayTurned); try++ {
 		err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 			var err error
-			claim, err = api.claimSMS(ctx, tx, channelID, step, clock)
+			claim, err = api.claimSMS(ctx, tx, channelID, step, clock, covered...)
 			return err
 		})
 	}
@@ -121,8 +157,14 @@ func (api *Api) ClaimSMS(ctx context.Context, channelID uint, step SMSStep, cloc
 }
 
 // claimSMS takes its locks in one order: the channel, the send, the day.
-func (api *Api) claimSMS(ctx context.Context, tx *gorm.DB, channelID uint, step SMSStep, clock func() time.Time) (*SMSClaim, error) {
-	channel, err := rdb.LockPinned[NotificationChannel](tx, channelID, "SHARE")
+func (api *Api) claimSMS(ctx context.Context, tx *gorm.DB, channelID uint, step SMSStep, clock func() time.Time, covered ...SMSStep) (*SMSClaim, error) {
+	// Serialize overlapping groups before touching any step, including a winner
+	// already reserved by another policy. Never hold this lock through the POST.
+	strength := "SHARE"
+	if len(covered) > 0 {
+		strength = "UPDATE"
+	}
+	channel, err := rdb.LockPinned[NotificationChannel](tx, channelID, strength)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fmt.Errorf("%w: the channel was deleted", ErrSMSNotAllowed)
 	}
@@ -131,6 +173,27 @@ func (api *Api) claimSMS(ctx context.Context, tx *gorm.DB, channelID uint, step 
 	}
 	send := &SMSSend{ChannelID: channelID, AlarmToken: step.AlarmToken, CycleUs: smsMicros(step.Cycle),
 		Step: step.Kind, StepRef: step.Ref, Status: SMSSending}
+	// Commit all losing keys with the winner. Even if only a losing deferral
+	// survives, it cannot reserve another place or submit a different text.
+	if len(covered) > 0 {
+		now, err := rdb.WallNow(tx, clock)
+		if err != nil {
+			return nil, err
+		}
+		var rows []SMSSend
+		for _, other := range covered {
+			if other.Kind != step.Kind || other.Ref != step.Ref || smsMicros(other.Cycle) != send.CycleUs {
+				rows = append(rows, SMSSend{ChannelID: channelID, AlarmToken: other.AlarmToken, CycleUs: smsMicros(other.Cycle),
+					Step: other.Kind, StepRef: other.Ref, Status: SMSRefused, Reason: reasonOf(SMSReasonCovered),
+					ReservedAt: now.UTC(), SettledAt: sql.NullTime{Time: now.UTC(), Valid: true}})
+			}
+		}
+		if len(rows) > 0 {
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error; err != nil {
+				return nil, err
+			}
+		}
+	}
 	// A step that already has its row keeps its outcome, whatever the channel looks like today.
 	if prior, err := priorSMS(tx, send, clock); prior != nil || err != nil {
 		return prior, err
@@ -160,10 +223,10 @@ func (api *Api) claimSMS(ctx context.Context, tx *gorm.DB, channelID uint, step 
 		return nil, err
 	}
 	if !room {
-		return &SMSClaim{ID: send.ID, New: true, Status: SMSCapped}, tx.Model(&SMSSend{}).Where("id = ?", send.ID).
+		return &SMSClaim{ID: send.ID, ReservedAt: send.ReservedAt, New: true, Status: SMSCapped}, tx.Model(&SMSSend{}).Where("id = ?", send.ID).
 			Updates(map[string]any{"status": SMSCapped, "reason": SMSReasonDailyLimit, "settled_at": send.ReservedAt}).Error
 	}
-	return &SMSClaim{ID: send.ID, New: true, Status: SMSSending, Secret: sealed}, nil
+	return &SMSClaim{ID: send.ID, ReservedAt: send.ReservedAt, New: true, Status: SMSSending, Secret: sealed}, nil
 }
 
 // smsAllowed checks, under the channel's lock, everything a text needs, and returns the daily limit
@@ -176,7 +239,7 @@ func (api *Api) smsAllowed(ctx context.Context, tx *gorm.DB, channel *Notificati
 	if err != nil {
 		return 0, "", err
 	}
-	allowed, ok := api.SMS.tenant(ref.Tenant)
+	allowed, ok := api.SMS.Tenant(ref.Tenant)
 	if !ok {
 		return refuse("text messages are not enabled for this tenant")
 	}
@@ -204,6 +267,17 @@ func (api *Api) smsAllowed(ctx context.Context, tx *gorm.DB, channel *Notificati
 	return allowed.DailyLimit, string(sealed), nil
 }
 
+// UnconfirmedSMS distinguishes a retry of this same event from a new
+// notification inside the throttle window. A failed sibling still gets its turn.
+func (api *Api) UnconfirmedSMS(ctx context.Context, step SMSStep) (bool, error) {
+	var rows []SMSSend
+	err := api.RDB.DB(ctx).Select("id").
+		Where("alarm_token = ? AND cycle_us = ? AND step = ? AND step_ref = ? AND status IN ?",
+			step.AlarmToken, smsMicros(step.Cycle), step.Kind, step.Ref, []string{SMSSending, SMSUnknown}).
+		Limit(1).Find(&rows).Error
+	return len(rows) > 0, err
+}
+
 // priorSMS reads the row a step already has, or nil. One whose sender is long gone becomes UNKNOWN.
 func priorSMS(tx *gorm.DB, want *SMSSend, clock func() time.Time) (*SMSClaim, error) {
 	var found []SMSSend
@@ -211,7 +285,7 @@ func priorSMS(tx *gorm.DB, want *SMSSend, clock func() time.Time) (*SMSClaim, er
 		want.ChannelID, want.AlarmToken, want.CycleUs, want.Step, want.StepRef).Limit(1).Find(&found).Error; err != nil || len(found) == 0 {
 		return nil, err
 	}
-	claim := &SMSClaim{ID: found[0].ID, Status: found[0].Status}
+	claim := &SMSClaim{ID: found[0].ID, ReservedAt: found[0].ReservedAt, Status: found[0].Status}
 	if claim.Status != SMSSending {
 		return claim, nil
 	}
@@ -278,4 +352,12 @@ func smsMicros(t time.Time) int64 {
 // NewSMSStep builds a step told apart by the time it happened.
 func NewSMSStep(alarm string, cycle time.Time, kind string, at time.Time) SMSStep {
 	return SMSStep{AlarmToken: alarm, Cycle: cycle, Kind: kind, Ref: smsMicros(at)}
+}
+
+// NewSMSEscalation reserves three low bits for the destination severity.
+// Tier numbers are part of the durable key. Zero denotes an unrecognized tier.
+func NewSMSEscalation(alarm string, cycle, at time.Time, severity string) SMSStep {
+	step := NewSMSStep(alarm, cycle, SMSStepEscalated, at)
+	step.Ref = step.Ref*8 + int64(1+slices.Index(ruleSeverities, severity))
+	return step
 }

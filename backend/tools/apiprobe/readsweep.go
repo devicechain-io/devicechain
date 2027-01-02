@@ -122,6 +122,11 @@ func planReadSweep(area string, schema *ast.Schema, tokens map[string]string) ([
 			skips = append(skips, sweepSkip{area, name, "a schema placeholder, not a door"})
 			continue
 		}
+		if area == "device-management" && tokens["building"] == "" &&
+			(name == "buildings" || name == "buildingsByToken" || name == "buildingVersions" || sweepTokenArgs[area+"."+name+".token"] == "building") {
+			skips = append(skips, sweepSkip{area, name, "building not seeded on the baseline"})
+			continue
+		}
 		if reason, exempt := sweepExemptions[area+"."+name]; exempt {
 			skips = append(skips, sweepSkip{area, name, reason})
 			continue
@@ -507,6 +512,12 @@ func runReadSweep(ctx context.Context, argv []string) error {
 // A new entry is needed only when a door takes an ambiguous token; a door taking
 // `deviceToken`, or one that is an entity's own read-back, needs nothing.
 var sweepTokenArgs = map[string]string{
+	"device-management.publishedBuilding.token":         "building",
+	"device-management.buildingView.token":              "building",
+	"device-management.buildingDraft.token":             "building",
+	"device-management.buildingVersion.token":           "building",
+	"device-management.buildingReportedPositions.token": "building",
+
 	// The by-token intent read (the row reads back through intents(criteria:)) and the
 	// intent's version history, which is empty because the probe never publishes it.
 	"automation.intent.token":         "intent",
@@ -604,6 +615,8 @@ var sweepExemptions = map[string]string{
 		"change, and the seeded change is READY and never started, because a drill must never command a " +
 		"device: calling it on the READY one is refused by design (ORIGINAL_STILL_DISPATCHING); the change " +
 		"is read back through bulkChange",
+	"device-management.alarmAssignmentHistory": "the alarm owners Preview is off in the probe. " +
+		"TestAlarmOwnerTarget reads handoffs under the caller's token with the Preview enabled.",
 	"device-management.alarmLifecycles": "it reports an alarm's existence and lifecycle state to the " +
 		"notification alarm backstop, and is served on the service plane only (a user token is refused, a " +
 		"tenant administrator's included), so the sweep, which runs as a tenant administrator, has no standing " +
@@ -722,6 +735,7 @@ var sweepExemptions = map[string]string{
 		"whose published pointer was never set; every dashboard seeded by a release that predates " +
 		"the pointer is exactly that, so the refusal is the platform working. dashboardVersion " +
 		"reaches the same stored snapshots",
+	"notification-management.smsPreview": "returns null with SMS Preview off. TestSMSPreviewOnTheWire checks another tenant and a customer-scoped reader.",
 	"notification-management.boardReport": "takes a report's token, and the seeded tenant has none: " +
 		"board reports are off unless the deployment lists the tenant in DC_BOARD_REPORT_TENANTS. " +
 		"boardReports reaches the same rows and is swept",
@@ -769,17 +783,7 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
-	"device-management.previewBuildingPublication": "requires the room fence Preview and a draft revision. The probe enables neither building nor zone writes.",
-
-	"device-management.buildings":         buildingsPreviewOff,
-	"device-management.buildingsByToken":  buildingsPreviewOff,
-	"device-management.publishedBuilding": buildingsPreviewOff,
-	"device-management.buildingView":      "returns null with buildings Preview off. The HTTP tests exercise a published plan under customer scope with Preview on.",
-	"device-management.buildingDraft":     buildingsPreviewOff,
-	"device-management.buildingVersion":   buildingsPreviewOff,
-	"device-management.buildingVersions":  buildingsPreviewOff,
-	"device-management.buildingReportedPositions": "returns null with buildings Preview off. The HTTP tests place " +
-		"reported positions under a customer scope with Preview on.",
+	"device-management.previewBuildingPublication": "Requires the separate room fence Preview and a live edit timestamp. The probe binds no room fences.",
 	"device-management.previewDelegatedAlarmAck": "requires alarms visible under a selected customer and the " +
 		"staged alarm:propose-delegated-ack grant. The probe cannot hold that grant and raises no alarms.",
 	"device-management.delegatedAlarmAckReceipt": "reads the caller's own submission by token under the staged " +

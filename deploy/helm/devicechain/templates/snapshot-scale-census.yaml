@@ -2,8 +2,7 @@
 Copyright The DeviceChain Authors
 SPDX-License-Identifier: Apache-2.0
 */}}
-{{- $census := .Values.fleetSnapshotScalePreview | default dict }}
-{{- if $census.enabled }}
+{{- if include "devicechain.writerCensus" . }}
 {{- $name := include "devicechain.snapshotScaleCensusName" . }}
 {{- if and .Values.serviceAccount.create (eq $name (include "devicechain.serviceAccountName" .)) }}
 {{- fail "serviceAccount.name must differ from the dedicated snapshot scale census account" }}

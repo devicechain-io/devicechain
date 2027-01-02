@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/alarmowners"
 	"github.com/devicechain-io/dc-device-management/automationreview"
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
@@ -69,8 +70,9 @@ var (
 	GraphQLManager *gqlcore.GraphQLManager
 	NatsManager    *messaging.NatsManager
 
-	Api       *model.Api
-	CachedApi *model.CachedApi
+	Api         *model.Api
+	CachedApi   *model.CachedApi
+	alarmOwners *alarmowners.Client
 
 	// DeviceSecretKey digests and verifies device credential secrets (MQTT passwords). It is
 	// derived from the instance root key in AfterRdb, before anything can store or compare
@@ -666,7 +668,8 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
-	if _, err = model.BuildingsPreviewEnabled(os.Getenv); err != nil {
+	ownersEnabled, err := mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
+	if err != nil {
 		return nil, nil, err
 	}
 	if _, err = model.BuildingV2WritesEnabled(os.Getenv); err != nil {
@@ -724,6 +727,13 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 		if api.IntegrationChecker, err = processor.NewIntegrationChecker(enrollment); err != nil {
 			return nil, nil, err
 		}
+	}
+	if ownersEnabled {
+		um := nmgr.Microservice.InstanceConfiguration.Infrastructure.UserManagement
+		if um.Hostname == "" || um.Port == 0 {
+			return nil, nil, alarmowners.ErrUnknown
+		}
+		alarmOwners = alarmowners.New(um.Endpoint().GraphQLURL())
 	}
 	// The tenant's decisions on agent proposals are asked of user-management UNDER THE CALLER'S
 	// OWN TOKEN (never a service token). Without its address every proposal and approval is
@@ -1748,8 +1758,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return nil
 		},
 		GraphQL: &service.GraphQLSpec{
-			Schema:                graphql.SchemaContent,
-			Resolver:              func() interface{} { return &graphql.SchemaResolver{EvidenceExport: evidence} },
+			Schema: graphql.SchemaContent,
+			Resolver: func() interface{} {
+				return &graphql.SchemaResolver{EvidenceExport: evidence, AlarmOwners: alarmOwners}
+			},
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription
 			// resolver (SubscribeLive, ADR-037) gets one that is already connected, before

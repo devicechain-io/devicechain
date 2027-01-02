@@ -5,10 +5,13 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -75,8 +78,19 @@ func TestRoomPublishStale(t *testing.T) {
 	require.Error(t, err)
 	_, err = api.CreateGeoFence(ctx, &GeoFenceCreateRequest{Token: "one", Geometry: yardGeometry})
 	require.NoError(t, err)
-	_, err = api.publishBuilding(ctx, "hq", stamp, 0, "author", a)
+	before, err := api.CurrentGeoFenceSetSnapshot(ctx)
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", a...)
 	require.ErrorContains(t, err, "fence-set")
+	after, err := api.CurrentGeoFenceSetSnapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	fresh := reviewRooms(t, api, ctx, stamp)
+	require.Len(t, fresh, 1)
+	require.Equal(t, a[0].GeometryDigest, fresh[0].GeometryDigest)
+	require.Greater(t, fresh[0].FenceSetVersion, a[0].FenceSetVersion)
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", fresh...)
+	require.NoError(t, err)
 }
 
 func TestRoomPublishFrame(t *testing.T) {
@@ -101,9 +115,16 @@ func TestRefreshBuildingFrameStaleConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "editor", old...)
 	require.ErrorIs(t, err, ErrBuildingConflict)
+	before, err := api.CurrentGeoFenceSetSnapshot(ctx)
+	require.NoError(t, err)
 	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor", old...)
 	require.ErrorContains(t, err, "previewBuildingPublication")
+	after, err := api.CurrentGeoFenceSetSnapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 	fresh := reviewRooms(t, api, ctx, buildingStamp(b))
+	require.Len(t, fresh, 1)
+	require.Greater(t, fresh[0].FrameRevision, old[0].FrameRevision)
 	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor", fresh...)
 	require.NoError(t, err)
 }
@@ -157,7 +178,8 @@ func TestRoomPublishAuthority(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRoomPublishOnce(t *testing.T) {
+func twoBoundRooms(t *testing.T) (*Api, context.Context, []string, *Building, buildingPlan) {
+	t.Helper()
 	api, ctx := roomFixture(t)
 	b, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
@@ -176,15 +198,20 @@ func TestRoomPublishOnce(t *testing.T) {
 	}
 	b, err = api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
+	return api, ctx, tokens, b, p
+}
+
+func TestRoomPublishOnce(t *testing.T) {
+	api, ctx, tokens, b, p := twoBoundRooms(t)
 	p.Floors[0].Height, p.Floors[1].Z = 4, 4
 	stamp := storePlan(t, api, ctx, b, p)
 	a := reviewRooms(t, api, ctx, stamp)
 	require.Len(t, a, 2)
 	events := &captureFenceSets{}
 	api.GeoFenceSetPublisher = events
-	_, err = api.publishBuilding(ctx, "hq", stamp, 0, "author", a[:1])
+	_, err := api.publishBuilding(ctx, "hq", stamp, 0, "author", a[:1])
 	require.Error(t, err)
-	v, err = api.publishBuilding(ctx, "hq", stamp, 0, "author", a)
+	_, err = api.publishBuilding(ctx, "hq", stamp, 0, "author", a)
 	require.NoError(t, err)
 	require.Len(t, events.events, 1)
 	require.EqualValues(t, 3, events.events[0].Version)
@@ -201,4 +228,101 @@ func TestRoomPublishOnce(t *testing.T) {
 	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "author")
 	require.NoError(t, err)
 	require.Len(t, events.events, 1)
+}
+
+// Give the publisher a current draft stamp but a real approval for an earlier
+// second room. The first room has already been edited when the second fails.
+func TestRoomPublishEarlierShapeAtomic(t *testing.T) {
+	api, ctx, tokens, b, p := twoBoundRooms(t)
+	p.Floors[0].Height, p.Floors[1].Z = 4, 4
+	stamp := storePlan(t, api, ctx, b, p)
+	old := reviewRooms(t, api, ctx, stamp)
+	require.Len(t, old, 2)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	p.Floors[1].Height++
+	stamp = storePlan(t, api, ctx, b, p)
+	fresh := reviewRooms(t, api, ctx, stamp)
+	require.Len(t, fresh, 2)
+	require.Equal(t, old[0], fresh[0])
+	require.NotEqual(t, old[1].GeometryDigest, fresh[1].GeometryDigest)
+	require.Equal(t, tokens[1], old[1].FenceToken)
+	require.Equal(t, fresh[1].FenceSetVersion, old[1].FenceSetVersion)
+
+	before, err := api.CurrentGeoFenceSetSnapshot(ctx)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.Database.WithContext(core.WithSystemContext(ctx)).AutoMigrate(&Device{}))
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	events := &captureFenceSets{}
+	api.GeoFenceSetPublisher = events
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", old...)
+	require.ErrorIs(t, err, ErrBuildingConflict)
+	require.Empty(t, events.events)
+	after, err := api.CurrentGeoFenceSetSnapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	still, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.Equal(t, live.Version.Version, still.Version.Version)
+	require.JSONEq(t, string(live.Version.Document), string(still.Version.Document))
+	require.Len(t, before.Fences, 2)
+	for _, frozen := range before.Fences {
+		f, err := api.GeoFencesByToken(ctx, []string{frozen.Token})
+		require.NoError(t, err)
+		require.JSONEq(t, string(frozen.Geometry), string(f[0].Geometry))
+	}
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", fresh...)
+	require.NoError(t, err)
+	require.Len(t, events.events, 1)
+}
+
+func TestRoomPublishRuleAfterReview(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	stamp := roomDraft(t, api, ctx, "a")
+	approval := reviewRooms(t, api, ctx, stamp)
+	require.Len(t, approval, 1)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	expr := fmt.Sprintf("geo.inFence(%q)", f.Token)
+	_, err := publishZoneRule(api, ctx, expr, "raiseAlarm")
+	require.NoError(t, err)
+	_, err = publishZoneRule(api, ctx, expr, "sendCommand")
+	require.ErrorIs(t, err, errZoneAction)
+
+	// A new alarm-only subscriber does not change the review. The denied
+	// command is still in the draft, so consulting drafts here would fail.
+	require.Equal(t, approval, reviewRooms(t, api, ctx, stamp))
+	caps := generousCaps()
+	caps.PositionBudget = 5
+	api.GeoFenceCapsResolver = &stubCapsResolver{caps: caps}
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", approval...)
+	require.ErrorContains(t, err, "distinct")
+	api.GeoFenceCapsResolver = nil
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", approval...)
+	require.NoError(t, err)
+}
+
+func TestRoomPublishRechecksActiveSnapshot(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	stamp := roomDraft(t, api, ctx, "a")
+	approval := reviewRooms(t, api, ctx, stamp)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+
+	// Today's profile writer already refuses commands against a room. Model
+	// a legacy active snapshot by changing just the token in a published
+	// command. The draft still names the harmless token.
+	v, err := publishZoneRule(api, ctx, `geo.inFence("other")`, "sendCommand")
+	require.NoError(t, err)
+	legacy := strings.ReplaceAll(string(v.Snapshot), "other", f.Token)
+	require.Contains(t, legacy, f.Token)
+	require.NoError(t, api.RDB.DB(ctx).Model(v).Update("snapshot", []byte(legacy)).Error)
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", approval...)
+	require.ErrorIs(t, err, errZoneAction)
+	vNow, err := api.CurrentFenceSetVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, approval[0].FenceSetVersion, vNow)
+	_, err = publishZoneRule(api, ctx, "true", "raiseAlarm")
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", approval...)
+	require.NoError(t, err)
 }

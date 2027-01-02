@@ -70,250 +70,73 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "attachCsv is sent only when ticked; an older pod's refusal of it then reads as available after the upgrade, and nothing is saved.",
 		OnlyInputField: "BoardReportSaveRequest.attachCsv",
 	},
-	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
-		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
-		Symbol: "packagesOffered",
-		Why:    "The Console asks with this operation before it offers anything. An older pod's refusal, recognised by packageProblem, reads as an upgrade in progress: the import page says so and a profile's versions show no export.",
+	"frontend/apps/console/src/gql/notification-management/graphql.ts#SmsPreview": {
+		Probe:  "frontend/apps/console/src/lib/api/sms.ts",
+		Symbol: "readSmsPreview",
+		Why:    "A read with no arguments. When an older pod refuses smsPreview the channel page hides the option and usage.",
 	},
-	"frontend/apps/console/src/gql/automation-packages/graphql.ts#PlanAutomationPackage": {
-		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
-		Symbol: "packageProblem",
-		Why:    "Sent only after the offer check. When it still reaches an older pod, packageProblem turns the refusal into the upgrade message and the person checks again later. It writes nothing.",
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
 	},
-	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ApplyAutomationPackageRule": {
-		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
-		Symbol: "packageProblem",
-		Why:    "An older pod runs nothing and packageProblem says that the upgrade is in progress. The first try returns to the comparison; a repeat after a lost answer keeps its request ID, so it can never add a second rule.",
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsNamedDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
 	},
-	"frontend/apps/console/src/gql/event-management/graphql.ts#LocalDwellGrid": {
-		Probe:  "frontend/apps/console/src/lib/api/local-dwell.ts",
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmsBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmTypeCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_TYPE_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmSeverityCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_SEVERITY_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
+	"frontend/apps/console/src/gql/assistant/graphql.ts#AskAssistant": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant.ts",
 		Symbol: "servedAfterUpgrade",
-		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
+		Why:    assistantSkew,
 	},
-	"frontend/apps/console/src/gql/event-management/graphql.ts#CalculatedWindowEvents": {
-		Probe:  "frontend/apps/console/src/lib/api/event-management.ts",
-		Symbol: "calculatedWindowEvents",
-		Why:    "Sent only for a formula with a time window, which an older pod cannot run at all. servedAfterUpgrade recognises its refusal and the panel says it is available after the upgrade. Every other formula sends CalculatedEvents, which the previous release serves.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#MetricDefinitions": {
-		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
-		Symbol: "HISTORY_ONLY_REFUSALS",
-		Why:    "An older pod does not serve historyOnly and refuses the document. listMetricDefinitions recognises exactly that refusal and lists the metrics again without it.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#LiveAveragesEnabled": {
-		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
-		Symbol: "liveAveragesEnabled",
-		Why:    "An older pod publishes no averages. liveAveragesEnabled recognises its refusal and answers false, so the formula editor says that an average works on stored readings only.",
-	},
-	"frontend/apps/console/src/gql/event-processing/graphql.ts#LiveAverageUsage": {
-		Probe:  "frontend/apps/console/src/lib/api/event-processing.ts",
-		Symbol: "liveAverageUsage",
-		Why:    "An older pod computes no averages. liveAverageUsage recognises its refusal and answers null, and the formula editor shows no usage.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
-		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#AssistantStatus": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
 		Symbol: "servedAfterUpgrade",
-		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+		Why:    assistantSkew,
 	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#CreateZone": {
-		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#SetAssistantEnabled": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
 		Symbol: "servedAfterUpgrade",
-		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#UpdateZone": {
-		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeIntents": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#CheckOutcomeIntent": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#PublishOutcomeIntent": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#RetireOutcomeIntent": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#DeclineOutcomeReview": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeReviewsWaiting": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "getOutcomeReviewsWaiting",
-		Why:    "An older pod does not serve waiting outcome reviews. getOutcomeReviewsWaiting recognises exactly that refusal and answers that it is served after the upgrade, so the inbox shows its other reviews.",
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeExecutions": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeStopTargets": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#StopOutcomeExecution": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ProfileOutcome": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#SetDeviceProfileOutcome": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ClearDeviceProfileOutcome": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeDevice": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#BuildingsOn": {
-		Probe:  "frontend/apps/console/src/lib/buildings-here.ts",
-		Symbol: "buildingsHere",
-		Why:    "It is the probe itself: a read with no tokens. A pod that refuses it answers unknown, and the Console offers no entry to buildings.",
-	},
-	"frontend/packages/dashboards/src/building.ts#DashboardBuildingView": {
-		Probe:  "frontend/packages/dashboards/src/building.ts",
-		Symbol: "NOT_SERVED",
-		Why:    "Sent only by a building widget, which no older board holds. readBuilding recognises an older pod's refusal of the field, and the widget says that the upgrade is not finished. It is a read, so nothing ran.",
-	},
-	"frontend/packages/dashboards/src/building.ts#DashboardBuildingsOn": {
-		Probe:  "frontend/packages/dashboards/src/building.ts",
-		Symbol: "readBuilding",
-		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#CreateBuilding": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#SaveBuildingDraft": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishBuilding": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#RuleRooms": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about rooms in alarm rules, and the building pages work without it.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomRules": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "A read, sent only by the building editor after RuleRooms was served. On an older pod's refusal, recognised by exactly the missing field, the kinds of zones it serves tell whether a room is offered, as before.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#RefreshBuildingFrame": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomOwner": {
-		Probe:  "frontend/apps/console/src/routes/geofences/resource.tsx",
-		Symbol: "roomOwnerOf",
-		Why:    "A read beside the geofence's own. Any refusal, an older pod's too, leaves the geofence on its page as an ordinary one, and the server still refuses a change of it.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#PreviewBuildingPublication": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "A read, sent only when RuleRooms named a room used in rules. An older pod's refusal, which writeProblem of buildings.ts recognises, reads as an upgrade in progress, and nothing is published.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishBuildingRooms": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only after PreviewBuildingPublication named a changed room. An older pod refuses the unknown argument before anything runs; writeProblem of buildings.ts recognises that, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#BindRoomFence": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#RetireRoomFence": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingReportedPositions": {
-		Probe:  "frontend/apps/console/src/lib/api/reported-positions.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about reported positions, and the building pages work without it.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#DeleteBuilding": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#PlaceDevice": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#UnplaceDevice": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingVersions": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "A read, sent only by the building editor, which opens after BuildingDraft was served.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#Buildings": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingDraft": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingByToken": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishedBuilding": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
-	},
-	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingView": {
-		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Only the building page of a member limited to some customers sends it. servedAfterUpgrade recognises an older pod's refusal and the page says it is available after the upgrade. It is a read, so nothing ran.",
+		Why:    assistantSkew,
 	},
 }
 
@@ -328,6 +151,9 @@ func undefinedInputFields(fields string) []string {
 
 // outcomeSkew is why every operation of an outcome intent may meet an older pod.
 const outcomeSkew = "Outcome intents are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says that it is available after the upgrade; nothing ran on the older pod."
+
+// assistantSkew is why every operation of the Console assistant may meet an older pod.
+const assistantSkew = "The Console assistant is new in this release and an older pod serves none of its operations. servedAfterUpgrade recognises that refusal: the button stays hidden, and a question or a switch that meets such a pod says that it is available after the upgrade. Nothing ran on the older pod."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

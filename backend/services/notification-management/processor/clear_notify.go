@@ -236,7 +236,7 @@ func (n *PolicyNotifier) announceClearIn(ctx context.Context, tenant string, cle
 		return false, nil
 	}
 
-	claimedAt := time.Now().UTC()
+	claimedAt := time.Now().UTC().Truncate(time.Microsecond)
 	won, err := n.api.ClaimClearAnnouncement(ctx, clear.AlarmToken, state.CycleRaisedAt, claimedAt)
 	if err != nil {
 		return false, fmt.Errorf("claiming the clear announcement: %w", err)
@@ -245,7 +245,13 @@ func (n *PolicyNotifier) announceClearIn(ctx context.Context, tenant string, cle
 		return false, nil
 	}
 
+	for i := range deliveries {
+		deliveries[i].clearClaim = claimedAt
+		deliveries[i].clearAlarm = clear.AlarmToken
+		deliveries[i].clearCycle = state.CycleRaisedAt.Time
+	}
 	tally := n.deliverAll(ctx, deliveries, renderNotification(clear), clear.AlarmToken, model.AttemptTriggerAlarm)
+	tally.countUnknown()
 	if tally.delivered > 0 {
 		if tally.retryable() > 0 {
 			return true, fmt.Errorf("%d of %d clear deliveries failed for alarm %q: %w",
@@ -297,10 +303,21 @@ func (n *PolicyNotifier) appendPagedDeliveries(policyToken string, rules []model
 }
 
 // pagedTargets is the identity of the deliveries that went out, for the state row.
-func pagedTargets(ds []delivery) []model.PagedTarget {
+func pagedTargets(ds []delivery, plan ...delivery) []model.PagedTarget {
+	var rules []uint
+	for _, d := range plan {
+		rules = append(rules, d.ruleID)
+	}
 	out := make([]model.PagedTarget, 0, len(ds))
 	for _, d := range ds {
-		out = append(out, model.PagedTarget{ChannelID: d.channel.ID, Channel: d.channel.Token, Recipients: d.recipients})
+		target := model.PagedTarget{ChannelID: d.channel.ID, Channel: d.channel.Token, Recipients: d.recipients}
+		if d.smsPage != "" {
+			target.SMSPages = map[string][]uint{d.smsPage: rules}
+			for _, step := range d.covered {
+				target.SMSPages[step.PageKey()] = nil
+			}
+		}
+		out = append(out, target)
 	}
 	return out
 }

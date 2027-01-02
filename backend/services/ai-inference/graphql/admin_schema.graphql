@@ -165,7 +165,8 @@ type AiProviderTenantGrant {
 
 """
 A job that a model can be assigned to. The set of functions is fixed by the platform and
-cannot be edited; currently it has two members, rule-drafting and solution-drafting.
+cannot be edited; currently it has three members: rule-drafting,
+solution-drafting and console-assistant (Preview: may change in a minor release).
 """
 # One member of the platform's AI-function vocabulary: a job a model can be assigned to
 # (ADR-065 S5c′). Platform-declared, never operator-authored — the tokens here are what a
@@ -413,7 +414,7 @@ type Query {
         """Token of the tenant."""
         tenant: String!
     ): [AiProviderTenantGrant!]!
-    """Lists the functions a model can be assigned to. Currently rule-drafting and solution-drafting. Requires ai:admin."""
+    """Lists the functions a model can be assigned to. Currently rule-drafting, solution-drafting and console-assistant (Preview: may change in a minor release). Requires ai:admin."""
     # The platform's AI-function vocabulary, for the per-tenant assignment picker
     # (requires ai:admin).
     aiFunctions: [AiFunction!]!
