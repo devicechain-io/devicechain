@@ -497,20 +497,23 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 			Msg("Holding the notification for quiet hours or an alarm suppression window; it is sent when the hold ends")
 	}
 
-	// An uncertain text armed the throttle on the first pass. Let the
-	// failed siblings of that same event through on broker redelivery.
-	if n.api.SMS != nil && state != nil && state.LastNotifiedAt.Valid &&
-		event.OccurredTime.UTC().Truncate(time.Microsecond).Equal(state.LastNotifiedAt.Time) {
-		for _, policy := range sendNow {
-			if n.throttled(event, policy, state) {
-				retry, err := n.api.UnconfirmedSMS(dctx, smsStepOf(event))
-				if err != nil {
-					return err
+	// An uncertain text armed the throttle for this event. Intersect the
+	// current routes with the first plan before bypassing that one stamp.
+	// A policy edit replaces its rules with fresh IDs.
+	if n.api.SMS != nil && state != nil {
+		step := smsStepOf(event)
+		if allowed, _ := state.SMSPage(step.PageKey()); len(allowed) > 0 {
+			retry, err := n.api.UnconfirmedSMS(dctx, step)
+			if err != nil {
+				return err
+			}
+			if retry {
+				for _, policy := range sendNow {
+					policy.Rules = slices.DeleteFunc(policy.Rules, func(rule model.NotificationRule) bool {
+						return !slices.Contains(allowed, rule.ID)
+					})
+					policy.ThrottleSeconds.Valid = false
 				}
-				if retry {
-					state = nil
-				}
-				break
 			}
 		}
 	}
@@ -586,13 +589,17 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	if original := tally.replayedSMS(false); !original.IsZero() {
 		record, at, pagedAt = n.api.RecoverSMSPage, original, original
 	}
+	var retryPlan []delivery
+	if len(tally.unknown) > 0 {
+		retryPlan = deliveries
+	}
 	var recorded *model.NotificationState
 	if err := storehold.Settle(ctx, func(c context.Context) error {
 		rctx, rcancel := context.WithTimeout(c, recordTimeout)
 		defer rcancel()
 		var err error
 		recorded, err = record(rctx, event.AlarmToken, event.AlarmKey, event.Severity,
-			event.RaisedTime, at, pagedTargets(tally.targets), eventSource(event), event.OccurredTime, pagedAt)
+			event.RaisedTime, at, pagedTargets(tally.targets, retryPlan...), eventSource(event), event.OccurredTime, pagedAt)
 		return err
 	}); err != nil {
 		log.Error().Err(err).Str("tenant", tenant).Str("alarm", event.AlarmToken).
@@ -862,6 +869,7 @@ type delivery struct {
 	heldSMS    *RenderedNotification
 	covered    []model.SMSStep
 	replayAt   time.Time
+	smsPage    string
 	clearClaim time.Time
 	clearAlarm string
 	clearCycle time.Time
@@ -1058,7 +1066,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	if !gate.firstAt.IsZero() && gate.checkErr == nil && (!gate.lost || tally.delivered > 0) {
 		settleErr = n.settleEscalation(ctx, claim, gate.firstAt)
 	}
-	if tally.delivered > 0 {
+	if len(tally.targets) > 0 {
 		// Best effort: a missed record can omit a clear notice to an escalation-only target.
 		if err := n.api.AddPagedTargets(ctx, state.AlarmToken, state.CycleRaisedAt, pagedTargets(tally.targets)); err != nil {
 			log.Warn().Err(err).Str("alarm", state.AlarmToken).

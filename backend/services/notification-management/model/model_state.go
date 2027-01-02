@@ -226,6 +226,9 @@ type PagedTarget struct {
 	ChannelID  uint     `json:"channelId,omitempty"`
 	Channel    string   `json:"channel"`
 	Recipients []string `json:"recipients,omitempty"`
+	// SMSPages records each alarm step with the original plan's rule IDs
+	// when an uncertain text left siblings to retry. A nil list means no retry.
+	SMSPages map[string][]uint `json:"smsPages,omitempty"`
 }
 
 // Key is the target's identity: the channel's id (its token only for a record that has no id)
@@ -241,17 +244,31 @@ func (t PagedTarget) Key() string {
 // set, which sends no clear (an unreadable record must not turn into a clear sent anywhere).
 func (s *NotificationState) PagedTargetSet() map[string]bool {
 	out := map[string]bool{}
-	if s == nil || s.PagedTargets == nil {
-		return out
-	}
-	var doc pagedDoc
-	if err := json.Unmarshal(*s.PagedTargets, &doc); err != nil || doc.Cycle != cycleLabel(s.CycleRaisedAt) {
-		return out
-	}
-	for _, t := range doc.Targets {
+	for _, t := range s.pagedTargets() {
 		out[t.Key()] = true
 	}
 	return out
+}
+
+// SMSPage looks up one recorded step in this alarm cycle, across all phones.
+func (s *NotificationState) SMSPage(key string) ([]uint, bool) {
+	for _, t := range s.pagedTargets() {
+		if rules, ok := t.SMSPages[key]; ok {
+			return rules, true
+		}
+	}
+	return nil, false
+}
+
+func (s *NotificationState) pagedTargets() []PagedTarget {
+	if s == nil || s.PagedTargets == nil {
+		return nil
+	}
+	var doc pagedDoc
+	if err := json.Unmarshal(*s.PagedTargets, &doc); err != nil || doc.Cycle != cycleLabel(s.CycleRaisedAt) {
+		return nil
+	}
+	return doc.Targets
 }
 
 // pagedDoc is the stored form of the paged set. It names the cycle it describes so that a

@@ -355,6 +355,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 	// Routes above use the held severity. Window release content uses live alarm facts,
 	// then a known same-cycle state, then the held event. Missing/failed lookups keep
 	// the held event, so an optional status lookup adds no failure mode.
+	live := false
 	if status, ok := suppressions[alarm]; latest.HeldByWindow.Valid && ok {
 		severity := status.Severity
 		if !model.SeverityAtOrAbove(severity, "INDETERMINATE") && state != nil && state.CycleRaisedAt.Valid &&
@@ -367,9 +368,18 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 			}
 			event.Severity = severity
 			event.PreviousSeverity = ""
+			live = true
 		}
 	}
 	message := renderNotification(&event)
+	if live {
+		// Share the live facts with mail, keeping each phone's held step.
+		for _, dst := range deliveries {
+			if dst.heldSMS != nil {
+				dst.heldSMS.Alarm = message.Alarm
+			}
+		}
+	}
 	for _, d := range claimed {
 		if d.HeldByWindow.Valid {
 			explainSuppressionRelease(message, d.HeldByWindow.String, now)
