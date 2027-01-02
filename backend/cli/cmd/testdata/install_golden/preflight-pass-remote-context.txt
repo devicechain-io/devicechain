@@ -23,7 +23,7 @@ Preflight: all checks passed. ✨
 
 -- stderr (0 bytes) --
 
--- engine (1731 bytes) --
+-- engine (1758 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -44,6 +44,7 @@ Preflight: all checks passed. ✨
     "EnableAreas": null,
     "MqttFailClosed": null,
     "MqttDeviceUplinks": null,
+    "MQTTWebSocket": null,
     "Size": "",
     "Sharding": "",
     "MQTTExposure": "",

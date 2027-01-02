@@ -232,6 +232,11 @@ spec:
                 maxLength: 253
                 pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
                 type: string
+              mqttWebSocket:
+                description: |-
+                  MQTTWebSocket enables MQTT over WebSocket on the HTTPS Gateway (Preview).
+                  Absent means off.
+                type: boolean
               objectStore:
                 description: |-
                   ObjectStore is where the instance keeps opaque binaries that do not belong in
@@ -992,6 +997,11 @@ spec:
                 maxLength: 253
                 pattern: ^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
                 type: string
+              mqttWebSocket:
+                description: |-
+                  MQTTWebSocket enables MQTT over WebSocket on the HTTPS Gateway (Preview).
+                  Absent means off.
+                type: boolean
               objectStore:
                 description: |-
                   ObjectStore is where the instance keeps opaque binaries that do not belong in
