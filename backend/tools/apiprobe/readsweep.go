@@ -348,6 +348,9 @@ func selectionFor(t ast.Type, schema *ast.Schema, depth int) string {
 		if hasRequiredArgument(f) {
 			continue // its value is a choice, and this planner does not make choices
 		}
+		if _, exempt := sweepFieldExemptions[name+"."+f.Name]; exempt {
+			continue
+		}
 		sub := selectionFor(f.Type, schema, depth-1)
 		parts = append(parts, f.Name+sub)
 	}
@@ -584,6 +587,13 @@ var sweepTokenArgs = map[string]string{
 
 const alarmOwnersOff = "the probe runs with the alarm owners Preview off, so user-management refuses " +
 	"these reads. They check a live human session and read existing memberships, with no owner rows of their own."
+
+// sweepFieldExemptions names fields with a switch of their own, as "Type.field". The sweep
+// selects every field of a door, so one switched-off field would fail a door that answers.
+var sweepFieldExemptions = map[string]string{
+	"BuildingPlan.roomFences": "room fences have a separate Preview switch, which also needs the zones " +
+		"Preview; the seeded instance leaves both off, and the field refuses by design",
+}
 
 // sweepExemptions names the served doors this sweep will NOT call, and why.
 //
