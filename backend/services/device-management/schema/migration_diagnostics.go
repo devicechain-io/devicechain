@@ -58,6 +58,14 @@ type diagnosticQuota struct {
 
 func (diagnosticQuota) TableName() string { return "diagnostic_quotas" }
 
+type diagnosticConsent struct {
+	TenantId       string    `gorm:"primaryKey;not null;size:128"`
+	DeviceID       uint      `gorm:"primaryKey;autoIncrement:false;not null"`
+	TenantEpoch    time.Time `gorm:"not null"`
+	UnitGeneration uint      `gorm:"not null"`
+	Enabled        bool      `gorm:"not null"`
+}
+
 type diagnosticDeletion struct {
 	TenantId      string    `gorm:"primaryKey;not null;size:128"`
 	TenantEpoch   time.Time `gorm:"not null"`
@@ -74,7 +82,7 @@ func NewDiagnosticsSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270710000001",
 		Migrate: func(tx *gorm.DB) error {
-			for _, table := range []any{&diagnosticRequest{}, &diagnosticAttempt{}, &diagnosticQuota{}, &diagnosticDeletion{}} {
+			for _, table := range []any{&diagnosticRequest{}, &diagnosticAttempt{}, &diagnosticQuota{}, &diagnosticDeletion{}, &diagnosticConsent{}} {
 				if !tx.Migrator().HasTable(table) {
 					if err := tx.Migrator().CreateTable(table); err != nil {
 						return err
@@ -97,7 +105,7 @@ func NewDiagnosticsSchema() *gormigrate.Migration {
 			return nil
 		},
 		Rollback: func(tx *gorm.DB) error {
-			return dropTables(tx, []string{"diagnostic_deletions", "diagnostic_quotas", "diagnostic_attempts", "diagnostic_requests"})
+			return dropTables(tx, []string{"diagnostic_consents", "diagnostic_deletions", "diagnostic_quotas", "diagnostic_attempts", "diagnostic_requests"})
 		},
 	}
 }

@@ -376,6 +376,8 @@ ALTER TABLE ONLY "device-management".devices
 ALTER TABLE ONLY "device-management".devices ALTER COLUMN id SET DEFAULT nextval('"device-management".devices_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".diagnostic_attempts
  ADD CONSTRAINT diagnostic_attempts_pkey PRIMARY KEY (tenant_id, attempt_id);
+ALTER TABLE ONLY "device-management".diagnostic_consents
+ ADD CONSTRAINT diagnostic_consents_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".diagnostic_deletions
  ADD CONSTRAINT diagnostic_deletions_pkey PRIMARY KEY (tenant_id, attempt_id);
 ALTER TABLE ONLY "device-management".diagnostic_quotas
@@ -3473,6 +3475,13 @@ CREATE TABLE "device-management".diagnostic_attempts (
  charged_bytes bigint NOT NULL,
  lease_until timestamp with time zone,
  CONSTRAINT chk_diagnostic_attempt CHECK ((charged_bytes >= 0))
+);
+CREATE TABLE "device-management".diagnostic_consents (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ unit_generation bigint NOT NULL,
+ enabled boolean NOT NULL
 );
 CREATE TABLE "device-management".diagnostic_deletions (
  tenant_id character varying(128) NOT NULL,

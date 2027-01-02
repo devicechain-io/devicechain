@@ -163,9 +163,12 @@ func (api *Api) CheckConnectUnit(ctx context.Context, device *Device) error {
 // Like lockedGeneration include all journal rows. Adding zero keeps MAX
 // from walking the primary key backwards for a never-replaced device.
 func (api *Api) connectUnit(ctx context.Context, d *Device) (uint, error) {
+	return resolveConnectUnit(api.RDB.DB(ctx), d)
+}
+
+func resolveConnectUnit(db *gorm.DB, d *Device) (uint, error) {
 	// Each subquery is a typed, tenant-scoped read. Join the aggregate
 	// by tenant and owner, preserving credentials with no journal row.
-	db := api.RDB.DB(ctx)
 	matched := db.Model(&DeviceCredential{}).Select("tenant_id, device_id, prior_unit, replacement_generation").
 		Where("id = ? AND device_id = ?", d.ConnectCredentialID, d.ID)
 	latest := db.Unscoped().Model(&DeviceReplacement{}).

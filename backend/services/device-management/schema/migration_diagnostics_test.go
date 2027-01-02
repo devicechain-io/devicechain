@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var diagnosticTables = []string{"diagnostic_requests", "diagnostic_attempts", "diagnostic_quotas", "diagnostic_deletions"}
+var diagnosticTables = []string{"diagnostic_requests", "diagnostic_attempts", "diagnostic_quotas", "diagnostic_deletions", "diagnostic_consents"}
 
 func diagnosticsMigration(t *testing.T) *gormigrate.Migration {
 	t.Helper()
@@ -41,7 +41,7 @@ func TestDiagnosticRetryIsolation(t *testing.T) {
 func TestDiagnosticTenantColumns(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, diagnosticsMigration(t).Migrate(db))
-	for _, row := range []any{&diagnosticRequest{}, &diagnosticAttempt{}, &diagnosticQuota{}, &diagnosticDeletion{}} {
+	for _, row := range []any{&diagnosticRequest{}, &diagnosticAttempt{}, &diagnosticQuota{}, &diagnosticDeletion{}, &diagnosticConsent{}} {
 		stmt := &gorm.Statement{DB: db}
 		require.NoError(t, stmt.Parse(row))
 		field := stmt.Schema.LookUpField("tenant_id")
@@ -81,6 +81,8 @@ func checkDiagnosticsOldDeviceDelete(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.Exec(`INSERT INTO diagnostic_deletions
 		(tenant_id,tenant_epoch,attempt_id,object_ref,charged_bytes,next_attempt_at)
 		VALUES ('east','2026-10-01','old','old-object',42,CURRENT_TIMESTAMP)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO diagnostic_consents
+		(tenant_id,device_id,tenant_epoch,unit_generation,enabled) VALUES ('east',7,'2026-10-01',0,true)`).Error)
 	for range 2 {
 		require.NoError(t, m.Migrate(db))
 	}

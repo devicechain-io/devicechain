@@ -37,7 +37,7 @@ func (s *diagnosticStanding) PrincipalSessionStanding(ctx context.Context, pairs
 	return map[PrincipalSession]bool{who: live}, s.err
 }
 
-func diagnosticFixture(t *testing.T) (context.Context, *Api, *diagnosticStanding) {
+func diagnosticAccessFixture(t *testing.T) (context.Context, *Api, *diagnosticStanding) {
 	t.Helper()
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, db.AutoMigrate(&rdb.AuditEvent{}))
@@ -57,7 +57,7 @@ func diagnosticFixture(t *testing.T) (context.Context, *Api, *diagnosticStanding
 }
 
 func TestDiagnosticRechecksStanding(t *testing.T) {
-	ctx, api, peer := diagnosticFixture(t)
+	ctx, api, peer := diagnosticAccessFixture(t)
 	target := DiagnosticTarget{DeviceID: 7, RequestID: "sample-request", SizeBytes: 42}
 	read := func() error { return api.AuthorizeDiagnosticRead(ctx, target, CrashDownload) }
 	ask := func() error { return api.AuthorizeDiagnosticRequest(ctx, target) }
@@ -96,7 +96,7 @@ func TestDiagnosticRechecksStanding(t *testing.T) {
 }
 
 func TestDiagnosticPersonalAccess(t *testing.T) {
-	ctx, api, peer := diagnosticFixture(t)
+	ctx, api, peer := diagnosticAccessFixture(t)
 	base, _ := auth.ClaimsFromContext(ctx)
 	target := DiagnosticTarget{DeviceID: 7}
 	cases := map[string]func(*auth.Claims){
@@ -127,7 +127,7 @@ func TestDiagnosticPersonalAccess(t *testing.T) {
 }
 
 func TestDiagnosticSwitchesAndGrants(t *testing.T) {
-	ctx, api, peer := diagnosticFixture(t)
+	ctx, api, peer := diagnosticAccessFixture(t)
 	target := DiagnosticTarget{DeviceID: 7}
 	api.DiagnosticsPreview = config.DiagnosticsPreview{}
 	require.ErrorIs(t, api.AuthorizeDiagnosticRead(ctx, target, CrashList), auth.ErrForbidden)
