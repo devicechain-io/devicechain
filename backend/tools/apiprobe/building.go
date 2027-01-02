@@ -15,7 +15,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
+	"github.com/devicechain-io/dc-apiprobe/internal/buildingwriter"
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
@@ -41,6 +43,24 @@ type buildingEvidence struct {
 
 func buildingSwitchOff(err error) bool {
 	return userclient.AllHaveCode(err, "FEATURE_SWITCHED_OFF")
+}
+
+// Poll the create itself while the baseline's writer census settles. Reuse
+// the same token and document. A lost response ends the seed immediately.
+func seedBuilding(ctx context.Context, q querier, url string, e entity, vars map[string]any, st *state, out io.Writer) ([]Recorded, error) {
+	const window = 90 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, window)
+	defer cancel()
+	for {
+		rows, err := seedOne(ctx, q, url, e, vars, st, nil, out)
+		if !buildingwriter.InventoryPending(err) {
+			return rows, err
+		}
+		fmt.Fprintln(out, "  retry   createBuilding: "+buildingwriter.Pending)
+		if err := sleepCtx(ctx, settleInterval); err != nil {
+			return nil, failWith(exitRefused, "building writes did not settle within %s: %w", window, err)
+		}
+	}
 }
 
 func loadBuildingFrame(ctx context.Context, q querier, endpoint string, st *state) error {
