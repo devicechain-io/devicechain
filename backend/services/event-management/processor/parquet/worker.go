@@ -18,7 +18,9 @@ import (
 	"github.com/devicechain-io/dc-event-management/internal/parquetstore"
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"gorm.io/gorm"
 )
 
@@ -32,10 +34,67 @@ type Worker struct {
 	store        objectStore
 }
 
+func NewWorker(ms *core.Microservice, api *model.Api, pressure func() bool, hosts []string, vault secrets.SecretStore) *Worker {
+	if !api.ParquetExportEnabled {
+		return nil
+	}
+	w := &Worker{api: api, pod: NewPod(pressure)}
+	w.Pressure = pressure
+	w.Destinations = model.ParquetDestinations{Store: vault, Hosts: hosts}
+	w.open = func(s model.ParquetDestinations, d model.ParquetDestination) (*parquetstore.Client, error) {
+		s.Store, s.Hosts = w.Destinations.Store, w.Destinations.Hosts
+		credential, err := s.Resolve(d)
+		if err != nil {
+			return nil, model.ErrDestination
+		}
+		defer clear(credential)
+		id, secret, ok := splitCredential(credential)
+		guard, err := egress.FromConfig(ms.InstanceConfiguration.Infrastructure.Egress)
+		if !ok || err != nil {
+			return nil, model.ErrDestination
+		}
+		return parquetstore.New(guard, d.Endpoint, d.Region, d.Bucket, d.Prefix, string(id), string(secret))
+	}
+	w.PeriodicTask = core.NewPeriodicTask(ms.FunctionalArea, "parquet_export", 5*time.Second, w.RunOnce,
+		core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("parquet_export"))
+	return w
+}
+
 // retryStep waits two minutes, plus jitter, after every failed turn.
 const retryStep = 2
 
 var errRetry = errors.New("Parquet turn deferred")
+
+func (w *Worker) RunOnce(ctx context.Context) error {
+	if !w.api.ParquetExportEnabled {
+		return nil
+	}
+	// Discovery spans tenants. Next switches to the claimed tenant before running the turn.
+	sys := w.api.RDB.DB(core.WithSystemContext(ctx))
+	err := w.pod.Next(sys, core.RandomHexToken(), func(t *Turn, pin model.ParquetRun) error {
+		x := &export{Turn: t, api: w.api, pin: pin, store: w.store}
+		x.DB = w.api.RDB.DB(t.ctx)
+		err := x.resume(w)
+		if err == nil || errors.Is(err, model.ErrParquetLeaseLost) || errors.Is(err, model.ErrParquetBalanceConflict) {
+			return err
+		}
+		if errors.Is(err, ErrYield) {
+			// A used-up turn is progress, not a failure. If this cannot be
+			// stored because the turn has expired, the lease has too.
+			_ = x.Release(x.pin)
+			return err
+		}
+		return x.park(err)
+	})
+	switch {
+	case err == nil, errors.Is(err, ErrYield), errors.Is(err, model.ErrParquetLeaseLost):
+		return nil
+	case errors.Is(err, ErrHold), errors.Is(err, model.ErrParquetBalanceConflict):
+		return ErrHold
+	default:
+		return errRetry
+	}
+}
 
 type export struct {
 	*Turn
