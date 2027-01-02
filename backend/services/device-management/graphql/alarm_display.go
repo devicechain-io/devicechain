@@ -11,10 +11,14 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 )
 
-// Alarm siblings and field aliases share these reads. The two lookups are lazy
+// Alarm siblings and field aliases share these reads. The lookups are lazy
 // and independent so selecting a name never loads a profile snapshot.
 type alarmDisplayPage struct {
 	alarms []model.Alarm
+
+	dispositionsOnce sync.Once
+	dispositions     map[uint]*model.AlarmDisposition
+	dispositionsErr  error
 
 	assignmentOnce sync.Once
 	assignments    map[uint]*assignmentResolver

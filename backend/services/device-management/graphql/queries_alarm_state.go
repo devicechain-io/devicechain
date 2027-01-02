@@ -13,6 +13,18 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 )
 
+type alarmLabelFeaturesResolver struct{ buttons bool }
+
+func (r *alarmLabelFeaturesResolver) Buttons() bool    { return r.buttons }
+func (r *alarmLabelFeaturesResolver) ReportCard() bool { return false }
+
+func (r *SchemaResolver) AlarmLabelFeatures(ctx context.Context) (*alarmLabelFeaturesResolver, error) {
+	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
+		return nil, err
+	}
+	return &alarmLabelFeaturesResolver{buttons: r.AlarmRuleReportPreview}, nil
+}
+
 // Find alarms by unique id.
 func (r *SchemaResolver) AlarmsById(ctx context.Context, args struct {
 	Ids []string

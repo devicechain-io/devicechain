@@ -413,6 +413,10 @@ spec:
             - name: DC_GATEWAY_DESIRED_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.alarmRuleReportPreview | default dict).enabled) }}
+            - name: DC_ALARM_RULE_REPORT_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.liveAveragesPreview | default dict).enabled) }}
             - name: DC_LIVE_AVERAGES_PREVIEW
               value: "true"
@@ -680,6 +684,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if eq (get $e "name") "DC_ALARM_RULE_REPORT_PREVIEW" }}
+            {{- fail "Use alarmRuleReportPreview.enabled to set DC_ALARM_RULE_REPORT_PREVIEW. Remove it from extraEnv." }}
             {{- end }}
             {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
             {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}

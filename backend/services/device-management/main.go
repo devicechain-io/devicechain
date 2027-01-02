@@ -1538,13 +1538,17 @@ func wireControlHolds() error {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	alarmRuleReport, err := mscfg.AlarmRuleReportPreviewEnabled(os.Getenv)
+	if err != nil {
+		return err
+	}
 	ownerProcess = controljournal.NewOwner(Microservice, controljournal.DeviceManagement)
 	if err := model.ConfigureFleetMembershipPreview(os.Getenv); err != nil {
 		return err
 	}
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
 	// Parse configuration.
-	err := parseConfiguration()
+	err = parseConfiguration()
 	if err != nil {
 		return err
 	}
@@ -1760,7 +1764,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		GraphQL: &service.GraphQLSpec{
 			Schema: graphql.SchemaContent,
 			Resolver: func() interface{} {
-				return &graphql.SchemaResolver{EvidenceExport: evidence, AlarmOwners: alarmOwners}
+				return &graphql.SchemaResolver{EvidenceExport: evidence, AlarmOwners: alarmOwners, AlarmRuleReportPreview: alarmRuleReport}
 			},
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription

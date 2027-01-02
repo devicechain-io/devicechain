@@ -92,6 +92,44 @@ func (r *dispositionRig) rows(t *testing.T) int64 {
 	return n
 }
 
+func TestAlarmPageDispositionsStayInCustomerScope(t *testing.T) {
+	r := newDispositionRig(t)
+	suppressionReadSQLiteOverlap(t, r.db)
+	ctx := tenantCtx("acme")
+	var alarms []Alarm
+	for _, token := range []string{"one", "two"} {
+		a := r.alarm(t, "acme", token, time.Unix(10, 0).UTC())
+		a.ScopeAnchors = rdb.Anchors{"customer:" + token}
+		require.NoError(t, r.db.WithContext(ctx).Model(a).Update("scope_anchors", a.ScopeAnchors).Error)
+		_, _, err := r.api.SetAlarmDisposition(ctx, AlarmDispositionRequest{
+			Token: token, Disposition: string(AlarmDispositionExpected)}, nil)
+		require.NoError(t, err)
+		alarms = append(alarms, *a)
+	}
+	labels, err := r.api.AlarmDispositionsFor(suppressionCaller(ctx, false, "customer:one"), alarms)
+	require.NoError(t, err)
+	require.Len(t, labels, 1)
+	require.NotNil(t, labels[alarms[0].ID])
+	require.Nil(t, labels[alarms[1].ID])
+}
+
+func TestAlarmPageDispositionsStayInTenant(t *testing.T) {
+	r := newDispositionRig(t)
+	at := time.Unix(10, 0).UTC()
+	own := r.alarm(t, "A", "one", at)
+	other := r.alarm(t, "B", "two", at)
+	for _, alarm := range []*Alarm{own, other} {
+		_, _, err := r.api.SetAlarmDisposition(tenantCtx(alarm.TenantId), AlarmDispositionRequest{
+			Token: alarm.Token, Disposition: string(AlarmDispositionExpected)}, nil)
+		require.NoError(t, err)
+	}
+	labels, err := r.api.AlarmDispositionsFor(tenantCtx("A"), []Alarm{*own, *other})
+	require.NoError(t, err)
+	require.Len(t, labels, 1)
+	require.NotNil(t, labels[own.ID])
+	require.Nil(t, labels[other.ID])
+}
+
 func TestAlarmDispositionLabelVocabulary(t *testing.T) {
 	for _, l := range []AlarmDispositionLabel{AlarmDispositionTruePositive, AlarmDispositionFalsePositive,
 		AlarmDispositionExpected} {

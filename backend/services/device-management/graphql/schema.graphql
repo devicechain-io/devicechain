@@ -2630,6 +2630,14 @@ type AlarmAssignmentHistoryPage {
     """Preview: may change in a minor release. True when older changes remain.""" hasMore: Boolean!
 }
 
+"""(Preview: may change in a minor release.) Availability of alarm labelling features on this server."""
+type AlarmLabelFeatures {
+    """(Preview: may change in a minor release.) Whether the Console can offer label buttons. Writing a label still requires tenant-wide alarm:write."""
+    buttons: Boolean!
+    """(Preview: may change in a minor release.) Whether the rule report card is available."""
+    reportCard: Boolean!
+}
+
 """
 A raised alarm, the operational alarm object. A DETECT rule whose condition holds raises it; there
 is at most one live alarm per originator and alarm key, so a repeated crossing is folded into the
@@ -8989,6 +8997,8 @@ type Query {
         """Preview: may change in a minor release. Cursor from the preceding page.""" after: String
         """Preview: may change in a minor release. Page size, capped at 50.""" first: Int
     ): AlarmAssignmentHistoryPage!
+    """(Preview: may change in a minor release.) Read the alarm labelling switches. Requires alarm:read."""
+    alarmLabelFeatures: AlarmLabelFeatures!
     """
     Lists alarm disposition labels, newest labelled cycle first: every labelled cycle, including
     those before an alarm's current one. It is the read a backtest scores a rule against.

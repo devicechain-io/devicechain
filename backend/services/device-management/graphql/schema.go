@@ -39,7 +39,8 @@ type CertificateCheck func(ctx context.Context, tenant string, device *string, c
 const ContextCertificateCheckKey = gqlcore.ContextKey("certificate-check")
 
 type SchemaResolver struct {
-	AlarmOwners *alarmowners.Client
+	AlarmOwners            *alarmowners.Client
+	AlarmRuleReportPreview bool
 
 	// EvidenceExport serves bulkChangeEvidenceExport. Nil refuses it with EVIDENCE_UNAVAILABLE.
 	EvidenceExport *evidenceexport.Service

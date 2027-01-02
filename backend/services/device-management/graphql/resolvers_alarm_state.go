@@ -118,11 +118,14 @@ func (r *AlarmResolver) LastValue() *float64 { return nullFloat(r.M.LastValue) }
 func (r *AlarmResolver) Disposition(ctx context.Context) (*AlarmDispositionResolver, error) {
 	label := r.disposition
 	if !r.dispositionKnown {
-		found, err := r.S.GetApi(ctx).AlarmDispositionOf(ctx, &r.M)
-		if err != nil {
-			return nil, err
+		page := r.displayFields()
+		page.dispositionsOnce.Do(func() {
+			page.dispositions, page.dispositionsErr = r.S.GetApi(ctx).AlarmDispositionsFor(ctx, page.alarms)
+		})
+		if page.dispositionsErr != nil {
+			return nil, page.dispositionsErr
 		}
-		label = found
+		label = page.dispositions[r.M.ID]
 	}
 	if label == nil {
 		return nil, nil

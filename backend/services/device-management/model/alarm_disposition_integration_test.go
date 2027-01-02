@@ -103,6 +103,14 @@ func TestAlarmDispositionUnderAScopedMember(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, got, "a member read another customer's label")
 
+	// Ask for both cycles directly so filtering the parent alarms cannot mask a label leak.
+	own, other := r.alarm(t, "acme-hot"), r.alarm(t, "globex-hot")
+	page, err := r.api.AlarmDispositionsFor(acme, []Alarm{*own, *other})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.NotNil(t, page[own.ID])
+	require.Nil(t, page[other.ID])
+
 	// Writing is refused, on its own alarm as much as on another's (which it cannot even find).
 	_, _, err = r.api.SetAlarmDisposition(acme, AlarmDispositionRequest{
 		Token: r.alarm(t, "acme-hot").Token, Disposition: string(AlarmDispositionTruePositive)}, nil)

@@ -1044,3 +1044,37 @@ func TestHarborpulseRigValuesOverlay(t *testing.T) {
 		t.Fatalf("rig values overlay refused: %v", err)
 	}
 }
+
+func TestAlarmRuleReportValuesOverlay(t *testing.T) {
+	const key = "DC_ALARM_RULE_REPORT_PREVIEW"
+	st := automationChartState(t, "full")
+	check := func(enabled bool) {
+		t.Helper()
+		found := false
+		for _, d := range renderChartDocs(t, shippedChart(t), authoringValues(st)) {
+			if d["kind"] != "Deployment" {
+				continue
+			}
+			if value, ok := containerEnv(d)[key]; ok {
+				name := d["metadata"].(map[string]interface{})["name"]
+				if name != "device-management" || value != "true" {
+					t.Fatalf("%s received %s=%v", name, key, value)
+				}
+				found = true
+			}
+		}
+		if found != enabled {
+			t.Fatalf("switch present=%t, want %t", found, enabled)
+		}
+	}
+	check(false)
+	values, err := LoadValuesOverlay([]string{writeOverlayFile(t, "labels.yaml", "alarmRuleReportPreview:\n  enabled: true\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.ValuesOverlay = values
+	check(true)
+	if _, err := LoadValuesOverlay([]string{writeOverlayFile(t, "invalid.yaml", "alarmRuleReportPreview:\n  enabled: 'true'\n")}); err == nil {
+		t.Fatal("accepted a string switch")
+	}
+}

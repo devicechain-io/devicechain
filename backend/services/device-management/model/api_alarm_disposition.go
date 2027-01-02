@@ -124,15 +124,25 @@ func (api *Api) writeAlarmDisposition(ctx context.Context, row *AlarmDisposition
 // unlabelled. A label written on an earlier cycle is never returned for a later one: that is the
 // whole reason labels are keyed by cycle.
 func (api *Api) AlarmDispositionOf(ctx context.Context, alarm *Alarm) (*AlarmDisposition, error) {
-	var found []AlarmDisposition
-	if err := api.RDB.DB(ctx).Where("alarm_id = ? AND raised_time = ?", alarm.ID, alarm.RaisedTime).
-		Limit(1).Find(&found).Error; err != nil {
+	labels, err := api.AlarmDispositionsFor(ctx, []Alarm{*alarm})
+	return labels[alarm.ID], err
+}
+
+// AlarmDispositionsFor reads one current cycle per alarm on the page. Only
+// after matching both ID and raise time can we index the answers by alarm ID.
+func (api *Api) AlarmDispositionsFor(ctx context.Context, alarms []Alarm) (map[uint]*AlarmDisposition, error) {
+	labels := make(map[uint]*AlarmDisposition)
+	if len(alarms) == 0 {
+		return labels, nil
+	}
+	var rows []AlarmDisposition
+	if err := findAlarmCycles(api.RDB.DB(ctx), alarms, &rows); err != nil {
 		return nil, err
 	}
-	if len(found) == 0 {
-		return nil, nil
+	for i := range rows {
+		labels[rows[i].AlarmId] = &rows[i]
 	}
-	return &found[0], nil
+	return labels, nil
 }
 
 // AlarmDispositions lists labels, newest cycle first. It is the read a backtest scores against:

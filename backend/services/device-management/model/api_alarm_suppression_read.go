@@ -17,6 +17,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// findAlarmCycles matches the cycles on the page, even if an alarm is raised
+// again before this read. Find on the destination keeps its own visibility rules.
+func findAlarmCycles(db *gorm.DB, alarms []Alarm, dest any) error {
+	pairs := make([][]any, 0, len(alarms))
+	for _, a := range alarms {
+		pairs = append(pairs, []any{a.ID, a.RaisedTime})
+	}
+	return db.Where("(alarm_id, raised_time) IN ?", pairs).Find(dest).Error
+}
+
 // AlarmCycleSuppressionsFor reads only the supplied current cycles, in one query.
 // Tenant, scope and position withholding apply to the history model itself.
 func (api *Api) AlarmCycleSuppressionsFor(ctx context.Context, alarms []Alarm) (map[uint]string, error) {
@@ -24,12 +34,8 @@ func (api *Api) AlarmCycleSuppressionsFor(ctx context.Context, alarms []Alarm) (
 	if len(alarms) == 0 {
 		return out, nil
 	}
-	pairs := make([][]any, 0, len(alarms))
-	for _, a := range alarms {
-		pairs = append(pairs, []any{a.ID, a.RaisedTime})
-	}
 	var rows []AlarmCycleSuppression
-	if err := api.RDB.DB(ctx).Where("(alarm_id, raised_time) IN ?", pairs).Find(&rows).Error; err != nil {
+	if err := findAlarmCycles(api.RDB.DB(ctx), alarms, &rows); err != nil {
 		return nil, err
 	}
 	for _, row := range rows {

@@ -778,6 +778,17 @@
         }
       }
     },
+    "alarmRuleReportPreview": {
+      "type": "object",
+      "description": "Preview opt-in for alarm labels in the Console.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Show alarm label buttons to operators with tenant-wide alarm write access. Turn on in a separate upgrade after every pod runs v2.5 or later."
+        }
+      }
+    },
     "liveAveragesPreview": {
       "type": "object",
       "description": "Preview opt-in for publishing averages over a time window.",

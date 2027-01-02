@@ -131,6 +131,11 @@ func TestGeofenceAlarmsWithheldWithoutLocationRead(t *testing.T) {
 		t.Fatalf("counts must not count the geofence alarm: %+v", counts)
 	}
 
+	page, err := api.AlarmDispositionsFor(viewer, []Alarm{*fence, *temp})
+	if err != nil || len(page) != 1 || page[temp.ID] == nil || page[fence.ID] != nil {
+		t.Fatalf("page must withhold the geofence label: %v %v", page, err)
+	}
+
 	labels, err := api.AlarmDispositions(viewer, AlarmDispositionSearchCriteria{})
 	if err != nil {
 		t.Fatalf("labels: %v", err)

@@ -62,6 +62,25 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 	}
 }
 
+func TestAlarmRuleReportValuesOverlayRelease(t *testing.T) {
+	for _, version := range []string{"v2.4.9", "v2.5.0"} {
+		typed := fake.NewSimpleClientset()
+		pod := skipAreaPod("device-management", "device-management", "device-management:"+version, corev1.PodRunning)
+		if err := typed.Tracker().Add(pod); err != nil {
+			t.Fatal(err)
+		}
+		values := map[string]any{"alarmRuleReportPreview": map[string]any{"enabled": true}}
+		err := precheckSwitchReleases(t.Context(), typed, &State{Instance: "i", ValuesOverlay: values})
+		if version == "v2.4.9" {
+			if err == nil || !strings.Contains(err.Error(), "alarmRuleReportPreview.enabled needs every pod at v2.5.0") {
+				t.Fatalf("upgrade with an old pod: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSwitchReleases(t *testing.T) {
 	const nested = "functionalAreas.user-management.samlPreview"
 	original := switchReleases

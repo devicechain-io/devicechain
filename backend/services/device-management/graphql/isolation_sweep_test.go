@@ -20,6 +20,7 @@ import (
 // customer-hidden marker can honestly be planted in them.
 func sweepCatalogueExceptions() map[string]string {
 	return map[string]string{
+		"query alarmLabelFeatures":                 "The server returns two feature flags without reading any alarm or customer data.",
 		"query deviceTypes":                        "Device types are a tenant-wide catalogue (rdb.Catalogue), with no customer-hidden rows.",
 		"query deviceTypes (all arguments)":        "Device type name filtering still reads the tenant-wide catalogue, with no customer-hidden rows.",
 		"query deviceTypesById":                    "Device types are a tenant-wide catalogue (rdb.Catalogue), with no customer-hidden rows.",

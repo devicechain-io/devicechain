@@ -6,17 +6,21 @@ package graphql
 import (
 	"context"
 	"encoding/json"
-	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
+	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -211,4 +215,71 @@ func TestTheListingReadsAPagesAlarmsOnce(t *testing.T) {
 	if page.page == nil || page.page.reads != 1 {
 		t.Fatalf("the page read its alarms %+v times, want once", page.page)
 	}
+}
+
+func TestAlarmLabelFeatures(t *testing.T) {
+	ctx, off, _ := dispositionWireCtx(t, auth.AlarmRead)
+	const query = `{ alarmLabelFeatures { buttons reportCard } }`
+	for on, schema := range map[bool]*gql.Schema{
+		false: off,
+		true:  gql.MustParseSchema(SchemaContent, &SchemaResolver{AlarmRuleReportPreview: true}),
+	} {
+		res := schema.Exec(ctx, query, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, fmt.Sprintf(`{"alarmLabelFeatures":{"buttons":%t,"reportCard":false}}`, on), string(res.Data))
+	}
+}
+
+func TestAlarmPageBatchesDispositions(t *testing.T) {
+	ctx, schema, api := dispositionWireCtx(t, auth.AlarmRead, auth.AlarmWrite)
+	db := api.RDB.DB(ctx)
+	// SQLite opens a separate in-memory database per connection. Concurrent
+	// field reads must reach the seeded table even if batching regresses.
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	for i := 4; i <= 25; i++ {
+		a := &model.Alarm{AlarmKey: fmt.Sprint(i), RaisedTime: time.Unix(1, 0).UTC()}
+		a.Token = fmt.Sprintf("alarm-%02d", i)
+		require.NoError(t, db.Create(a).Error)
+	}
+	_, _, err = api.SetAlarmDisposition(ctx, model.AlarmDispositionRequest{Token: "alarm-01", Disposition: "EXPECTED"}, nil)
+	require.NoError(t, err)
+
+	var reads atomic.Int32
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:labels", func(q *gorm.DB) {
+		if q.Statement.Table == "alarm_dispositions" {
+			reads.Add(1)
+		}
+	}))
+	const query = `{ alarms(criteria:{pageNumber:1,pageSize:25}) { results { token %s } } }`
+	bare := schema.Exec(ctx, fmt.Sprintf(query, ""), "", nil)
+	require.Empty(t, bare.Errors)
+	require.Zero(t, reads.Load())
+	res := schema.Exec(ctx, fmt.Sprintf(query, "disposition { label } copy:disposition { label }"), "", nil)
+	require.Empty(t, res.Errors)
+	require.EqualValues(t, 1, reads.Load())
+	require.Equal(t, 25, strings.Count(string(res.Data), `"token":`))
+	require.Equal(t, 2, strings.Count(string(res.Data), "EXPECTED"))
+}
+
+func TestAlarmPageDispositionAfterReraise(t *testing.T) {
+	ctx, schema, api := dispositionWireCtx(t, auth.AlarmRead, auth.AlarmWrite)
+	for _, token := range []string{"alarm-01", "alarm-02"} {
+		_, _, err := api.SetAlarmDisposition(ctx, model.AlarmDispositionRequest{Token: token, Disposition: "EXPECTED"}, nil)
+		require.NoError(t, err)
+	}
+	// The old raise time is still on this page, but on a different alarm.
+	original := time.Date(2026, 11, 2, 8, 30, 0, 250000000, time.UTC)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.Alarm{}).Where("token = ?", "alarm-03").Update("raised_time", original).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.Alarm{}).Where("token = ?", "alarm-01").
+		Updates(map[string]any{"raised_time": original.Add(time.Microsecond), "state": model.AlarmStateActive}).Error)
+
+	res := schema.Exec(ctx, `{ alarms(criteria:{pageNumber:1,pageSize:25}) { results { token disposition { label } } } }`, "", nil)
+	require.Empty(t, res.Errors)
+	require.JSONEq(t, `{"alarms":{"results":[
+		{"token":"alarm-02","disposition":{"label":"EXPECTED"}},
+		{"token":"alarm-01","disposition":null},
+		{"token":"alarm-03","disposition":null}
+	]}}`, string(res.Data))
 }
