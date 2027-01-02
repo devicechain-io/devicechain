@@ -145,6 +145,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    assistantSkew,
 	},
+	"frontend/apps/console/src/gql/assistant-ack/graphql.ts#ProposeAssistantAlarmAck": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-ack.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only a click sends it. ackFault reads an older pod's refusal, which stores nothing, as not offered here: the offers go away and the assistant still answers.",
+	},
 	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeIntents": {
 		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
 		Symbol: "servedAfterUpgrade",

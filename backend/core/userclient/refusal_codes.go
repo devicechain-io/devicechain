@@ -212,6 +212,7 @@ var knownRefusalCodes = map[string]bool{
 	"ORIGINAL_STILL_DISPATCHING":                       true,
 	"OTA_HANDOFF_UNANSWERED":                           true,
 	"OTA_STATUS_UNREADABLE":                            true,
+	"OUTCOME_UNKNOWN":                                  true,
 	"OUTSIDE_ENVELOPE":                                 true,
 	"OUT_OF_RANGE":                                     true,
 	"OVERLAPPING_INTENT":                               true,

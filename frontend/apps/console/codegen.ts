@@ -230,6 +230,13 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },
     },
+    './src/gql/assistant-ack/': {
+      schema: '../../../backend/services/user-management/graphql/schema.graphql',
+      documents: ['src/lib/api/assistant-ack.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     // The opt-in OTA area, served by update-management: the artifact catalogue, the
     // signer registry, signatures and update assignments. One schema, one client; the
     // console pages that use it are gated on the area being deployed at all.

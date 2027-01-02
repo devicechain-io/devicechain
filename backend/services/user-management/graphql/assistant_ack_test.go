@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -44,7 +45,8 @@ func TestAssistantAck(t *testing.T) {
 		{"noAI", "FORBIDDEN", nil},
 		{"noRead", "FORBIDDEN", nil},
 		{"noWrite", "FORBIDDEN", nil},
-		{"submit", "BAD_USER_INPUT", nil},
+		{"missingDigest", "BAD_USER_INPUT", nil},
+		{"blankDigest", "BAD_USER_INPUT", nil},
 		{"digestOnPreview", "BAD_USER_INPUT", nil},
 		{"tenantOff", "ASSISTANT_DISABLED", []string{"status"}},
 		{"instanceOff", "ASSISTANT_DISABLED", []string{"status"}},
@@ -141,9 +143,11 @@ func TestAssistantAck(t *testing.T) {
 				r.AssistantProposals.client.Transport = peer
 			}
 			schema := gqlcore.MustParseSchema(SchemaContent, r)
-			vars := map[string]any{"dry": tc.name != "submit"}
-			if tc.name == "digestOnPreview" || tc.name == "submit" {
+			vars := map[string]any{"dry": tc.name != "missingDigest" && tc.name != "blankDigest"}
+			if tc.name == "digestOnPreview" {
 				vars["digest"] = "reviewed"
+			} else if tc.name == "blankDigest" {
+				vars["digest"] = "  \t"
 			}
 			res := schema.Exec(ctx, doc, "", vars)
 			require.Equal(t, tc.calls, calls)
@@ -152,8 +156,17 @@ func TestAssistantAck(t *testing.T) {
 				require.Len(t, res.Errors, 1)
 				require.Equal(t, tc.code, res.Errors[0].Extensions["code"])
 				require.NotContains(t, res.Errors[0].Message, "private-grant")
-				if tc.name == "submit" {
-					require.Contains(t, res.Errors[0].Message, "nothing was stored")
+				if tc.name == "missingDigest" || tc.name == "blankDigest" {
+					require.Contains(t, res.Errors[0].Message, "expectedDigest")
+				}
+				// The same local, AI and issuance gates precede either call.
+				if tc.code != "BAD_USER_INPUT" && len(calls) < 3 {
+					calls = nil
+					res = schema.Exec(ctx, doc, "", map[string]any{"dry": false, "digest": "reviewed"})
+					require.Equal(t, tc.calls, calls)
+					require.Len(t, res.Errors, 1)
+					require.Equal(t, tc.code, res.Errors[0].Extensions["code"])
+					require.NotContains(t, res.Errors[0].Message, "private-grant")
 				}
 				return
 			}
@@ -170,4 +183,130 @@ func TestAssistantAck(t *testing.T) {
 
 func ackResponse(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestAssistantAckSubmit(t *testing.T) {
+	const doc = `mutation($digest:String) {
+		proposeAssistantAlarmAck(alarmToken:"a1", requestId:"original", dryRun:false, expectedDigest:$digest) {
+			status verdict reasons digest requiredApprovals expiresAt proposalToken proposalState
+			preview { alarmToken }
+		}
+	}`
+	const pending = `{"status":"PENDING_APPROVAL","verdict":"APPROVE","reasons":[],"requiredApprovals":2,
+		"digest":"reviewed","targetCount":1,"expiresAt":"2026-12-10T13:34:00Z","proposal":{"token":"p1","state":"PROPOSED"}}`
+	const existing = `{"status":"EXISTING","verdict":"APPROVE","reasons":[],"requiredApprovals":2,
+		"digest":"reviewed","targetCount":1,"expiresAt":null,"proposal":{"token":"p1","state":"EXECUTED"}}`
+	const refused = `{"status":"REFUSED","verdict":"REFUSE","reasons":["CLIENT_RATE_EXCEEDED"],"requiredApprovals":0,
+		"digest":"reviewed","targetCount":1,"expiresAt":null,"proposal":null}`
+	for _, tc := range []struct{ name, code string }{
+		{"pending", ""},
+		{"rateLimit", ""},
+		{"lostReply", "OUTCOME_UNKNOWN"},
+		{"timeout", "OUTCOME_UNKNOWN"},
+		{"truncated", "OUTCOME_UNKNOWN"},
+		{"empty", "OUTCOME_UNKNOWN"},
+		{"serverError", "OUTCOME_UNKNOWN"},
+		{"echo", "OUTCOME_UNKNOWN"},
+		{"refused", "DEPENDENCY_CHANGED"},
+		{"conflict", "CONFLICT"},
+		{"policy", "POLICY_UNAVAILABLE"},
+		{"unauthorized", "ASSISTANT_UNAVAILABLE"},
+		{"dial", "ASSISTANT_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := accessClaims(string(auth.AIAssistant), string(auth.AlarmRead), string(auth.AlarmWrite), string(auth.DeviceRead))
+			c.Email, c.SessionID = c.Username, "sid"
+			ctx := auth.WithBearer(core.WithTenant(auth.WithClaims(t.Context(), c), c.Tenant), "member")
+			var calls []string
+			a := NewAssistantProposals(func(ctx context.Context, member string) (string, error) {
+				require.Equal(t, "member", member)
+				calls = append(calls, "mint")
+				return "private-grant", nil
+			})
+			stored := false
+			a.client.Transport = ackPeer(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Hostname() == "ai-inference" {
+					calls = append(calls, "status")
+					require.Equal(t, "Bearer member", req.Header.Get("Authorization"))
+					return ackResponse(`{"data":{"assistantStatus":{"instanceEnabled":true,"tenantEnabled":true}}}`), nil
+				}
+				calls = append(calls, "ack")
+				require.Equal(t, "device-management", req.URL.Hostname())
+				require.Equal(t, "Bearer private-grant", req.Header.Get("Authorization"))
+				var body struct {
+					Query     string
+					Variables map[string]any
+				}
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				require.Contains(t, body.Query, "proposeAlarmAction")
+				require.Contains(t, body.Query, "proposal { token state }")
+				require.NotContains(t, body.Query, "preview")
+				require.Equal(t, map[string]any{"action": "ACK", "alarmTokens": []any{"a1"}, "requestId": "original",
+					"dryRun": false, "expectedDigest": "reviewed"}, body.Variables["input"])
+				reply := pending
+				switch tc.name {
+				case "lostReply":
+					if !stored {
+						stored = true // committed, then executed before the member retries
+						return nil, errors.New("lost reply private-grant")
+					}
+					reply = existing
+				case "rateLimit":
+					reply = refused
+				case "timeout":
+					return nil, context.DeadlineExceeded
+				case "truncated":
+					return ackResponse(`{"data":`), nil
+				case "empty":
+					return ackResponse(`{"data":null}`), nil
+				case "unauthorized", "serverError":
+					resp := ackResponse("private-grant")
+					resp.StatusCode = http.StatusUnauthorized
+					if tc.name == "serverError" {
+						resp.StatusCode = http.StatusBadGateway
+					}
+					return resp, nil
+				case "dial":
+					return nil, &net.OpError{Op: "dial", Err: errors.New("private-grant")}
+				case "echo":
+					reply = strings.Replace(pending, "p1", "private-grant", 1)
+				case "refused", "conflict", "policy":
+					return ackResponse(`{"errors":[{"message":"private-grant","extensions":{"code":"` + tc.code + `","detail":"private-grant"}}]}`), nil
+				}
+				return ackResponse(`{"data":{"proposeAlarmAction":` + reply + `}}`), nil
+			})
+			schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{AssistantProposals: a})
+			vars := map[string]any{"digest": "reviewed"}
+			res := schema.Exec(ctx, doc, "", vars)
+			require.Equal(t, []string{"status", "mint", "ack"}, calls)
+			raw, err := json.Marshal(res)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "private-grant")
+			if tc.code != "" {
+				require.Len(t, res.Errors, 1)
+				require.Equal(t, tc.code, res.Errors[0].Extensions["code"])
+				if tc.code == "OUTCOME_UNKNOWN" {
+					require.Contains(t, res.Errors[0].Message, "same request ID")
+				}
+				if tc.name != "lostReply" {
+					return
+				}
+				calls = nil
+				res = schema.Exec(ctx, doc, "", vars)
+				require.Equal(t, []string{"status", "mint", "ack"}, calls)
+			}
+			require.Empty(t, res.Errors)
+			switch tc.name {
+			case "lostReply":
+				require.JSONEq(t, `{"proposeAssistantAlarmAck":{"status":"EXISTING","verdict":"APPROVE","reasons":[],"digest":"reviewed",
+					"requiredApprovals":2,"expiresAt":null,"proposalToken":"p1","proposalState":"EXECUTED","preview":null}}`, string(res.Data))
+			case "rateLimit":
+				require.JSONEq(t, `{"proposeAssistantAlarmAck":{"status":"REFUSED","verdict":"REFUSE","reasons":["CLIENT_RATE_EXCEEDED"],
+					"digest":"reviewed","requiredApprovals":0,"expiresAt":null,"proposalToken":null,"proposalState":null,"preview":null}}`, string(res.Data))
+			default:
+				require.JSONEq(t, `{"proposeAssistantAlarmAck":{"status":"PENDING_APPROVAL","verdict":"APPROVE","reasons":[],"digest":"reviewed",
+					"requiredApprovals":2,"expiresAt":"2026-12-10T13:34:00Z","proposalToken":"p1","proposalState":"PROPOSED","preview":null}}`, string(res.Data))
+			}
+		})
+	}
 }
