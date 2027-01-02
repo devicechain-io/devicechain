@@ -237,8 +237,8 @@ func (e entity) arg() string {
 // Fields rather than written out, which is what keeps the two selections
 // identical; see the note on Fields.
 func (e entity) createDoc() string {
-	if e.Publish {
-		// Uniform across all four publishes, so it is rendered rather than spelled
+	if e.Publish && len(e.Params) == 0 {
+		// Standard publishes use a label, so it is rendered rather than spelled
 		// out per op — see publishes.go. `description` is deliberately not sent: it
 		// defaults to the parent's, and sending one would make the comparison assert
 		// this tool's own literal rather than what publishing preserved.
@@ -306,6 +306,10 @@ func (e entity) readDoc() string {
 type state struct {
 	tenant string
 	tokens map[string]string
+
+	// The plan pins the server-assigned frame ID. Each save yields the
+	// edit timestamp and placement revision consumed by publishBuilding.
+	frameJSON, draftRevision, placementEpoch string
 }
 
 func newState(tenant string) *state {
@@ -510,6 +514,21 @@ var entities = []entity{
 				"token": s.tok("local-frame"), "name": "apiprobe hall",
 				"description": "A hall turned 37.5 degrees from north.",
 				"latitude":    47.25, "longitude": 8.5, "elevationMeters": 412.5, "yawDegrees": 37.5,
+			}}
+		},
+	},
+	{
+		Name:     "building",
+		Area:     "device-management",
+		Mutation: "createBuilding",
+		Input:    "BuildingCreateRequest!",
+		Requires: []string{"BuildingCreateRequest.document", "Query.buildingVersion"},
+		Read:     "buildingsByToken",
+		Fields:   "token name",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"token": s.tok("building"), "name": "apiprobe hall",
+				"document": buildingDocument(s.frameJSON, "pending", "Initial", false),
 			}}
 		},
 	},
@@ -1982,7 +2001,6 @@ const tenantCreateMutations = 42
 // gap from a forgotten row. An entry here is a claim that a row CANNOT be seeded, not that it
 // is inconvenient.
 var unprobedCreates = map[string]string{
-	"createBuilding": buildingsPreviewOff,
 	"createDashboardShareLink": "public share links are off unless the dashboard-management pods list the " +
 		"tenant in DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the deployment, not tenant data), so on " +
 		"an instance the drill seeds the mutation is refused by design; it also needs a published version, a customer " +
