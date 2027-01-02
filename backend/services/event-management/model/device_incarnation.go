@@ -72,44 +72,48 @@ func (heldDeviceToken) TableName(namer schema.Namer) string {
 // ScopedBy admits every member, scoped or not, to read when a token was last held.
 func (heldDeviceToken) ScopedBy() rdb.ScopeRule { return rdb.Catalogue() }
 
-// deviceIncarnationBound looks up the bound for a read naming token: one primary-key read of
-// entity_deletion_watermarks and, only when the token has a recorded deletion, one of
-// device_token_holders. A failed lookup fails the read: answering without the bound would
-// return another device's events.
-//
-// A scoped caller gets the bound as well. Its reads are also limited to events whose anchors
-// are in its scope, and the deletion removes the deleted device's anchors with this same cut,
-// but that cleanup runs after the watermark commits and can fail; the read does not depend on
-// it having finished.
 func (api *Api) deviceIncarnationBound(ctx context.Context, token *string) (incarnationBound, error) {
 	if token == nil {
 		return incarnationBound{}, nil
 	}
-	var found []deletedDeviceBound
-	if err := api.RDB.DB(ctx).Model(&deletedDeviceBound{}).
-		Where("entity_type = ? AND entity_token = ?", string(entity.TypeDevice), *token).
-		Limit(1).Find(&found).Error; err != nil {
+	bounds, err := api.DeviceReceiptBounds(ctx, []string{*token})
+	if err != nil {
 		return incarnationBound{}, err
 	}
-	if len(found) == 0 {
-		return incarnationBound{}, nil
-	}
-	var held []heldDeviceToken
-	if err := api.RDB.DB(ctx).Model(&heldDeviceToken{}).Where("device_token = ?", *token).
-		Limit(1).Find(&held).Error; err != nil {
-		return incarnationBound{}, err
-	}
-	if !recreated(held, found[0].DeletedTime) {
-		// Deleted and not (yet known to be) created again: the history is the token's own.
-		return incarnationBound{}, nil
-	}
-	return incarnationBound{token: *token, deleted: found[0].DeletedTime}, nil
+	return incarnationBound{token: *token, deleted: bounds[*token]}, nil
 }
 
-// recreated reports whether a live device is recorded holding the token at or after its latest
-// deletion. A holder from before the deletion is the deleted device itself (or an earlier one).
-func recreated(held []heldDeviceToken, deleted time.Time) bool {
-	return len(held) > 0 && !held[0].HeldSince.Before(deleted)
+// DeviceReceiptBounds returns inclusive receipt cutoffs only for tokens held
+// again since deletion. A failed lookup must fail the read, even for scoped
+// callers whose anchor cleanup may still be pending. Pass the snapshot context
+// so both lookups and the payload scan see the same tenant state.
+func (api *Api) DeviceReceiptBounds(ctx context.Context, tokens []string) (map[string]time.Time, error) {
+	var found []deletedDeviceBound
+	db := api.RDB.DB(ctx).Where("entity_type = ?", string(entity.TypeDevice))
+	if err := rdb.FindByKeys(db, &found, "entity_token", tokens); err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	deletions := make(map[string]time.Time, len(found))
+	deletedTokens := make([]string, 0, len(found))
+	for _, row := range found {
+		deletions[row.EntityToken] = row.DeletedTime
+		deletedTokens = append(deletedTokens, row.EntityToken)
+	}
+	var held []heldDeviceToken
+	if err := rdb.FindByKeys(api.RDB.DB(ctx), &held, "device_token", deletedTokens); err != nil {
+		return nil, err
+	}
+	bounds := make(map[string]time.Time, len(held))
+	for _, holder := range held {
+		deleted := deletions[holder.DeviceToken]
+		if !holder.HeldSince.Before(deleted) {
+			bounds[holder.DeviceToken] = deleted
+		}
+	}
+	return bounds, nil
 }
 
 // baseEvents bounds a read of the base event table, which carries its own receipt time.

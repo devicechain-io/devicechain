@@ -60,7 +60,7 @@ func (s *Service) Series(ctx context.Context, group string, grid fleetseries.Gri
 	}
 	var readings []fleetseries.Reading
 	var now time.Time
-	err = s.Database.ReadSnapshot(ctx, rdb.SnapshotOptions{StatementTimeout: budget}, func(ctx context.Context, tx *gorm.DB) error {
+	err = s.Database.ReadSnapshot(ctx, rdb.SnapshotOptions{StatementTimeout: rdb.SnapshotTimeoutForCaller(ctx)}, func(ctx context.Context, tx *gorm.DB) error {
 		var err error
 		now, err = rdb.WallNow(tx, time.Now)
 		if err != nil {

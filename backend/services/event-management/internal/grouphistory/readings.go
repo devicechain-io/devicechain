@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
+	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/limit"
@@ -42,14 +43,14 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 		return nil, nil
 	}
 
-	args := make([]any, 0, 2*len(members)+5)
+	tokens := make([]string, 0, len(members))
 	seen := make(map[uint64]bool, len(members))
 	for token, id := range members {
 		if core.ValidateToken(token) != nil || deviceidentity.ValidateID(id) != nil || seen[id] {
 			return nil, ErrUnverified
 		}
 		seen[id] = true
-		args = append(args, token, int64(id))
+		tokens = append(tokens, token)
 	}
 	start := grid.From.UTC().Add(grid.Interval).Add(-grid.MaxAge)
 	// PostgreSQL stores microseconds. Round the inclusive lower bound up
@@ -57,13 +58,14 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 	if floor := start.Truncate(time.Microsecond); floor.Before(start) {
 		start = floor.Add(time.Microsecond)
 	}
-	args = append(args, tenant, grid.Name, start, grid.To.UTC().Truncate(time.Microsecond), fleetseries.MaxReadings+1)
-
 	var readings []fleetseries.Reading
-	opts := rdb.SnapshotOptions{Timeout: budget, StatementTimeout: budget}
-	err = manager.ReadSnapshot(ctx, opts, func(_ context.Context, tx *gorm.DB) error {
-		var err error
-		readings, err = scanReadings(tx, len(members), args)
+	opts := rdb.SnapshotOptions{StatementTimeout: rdb.SnapshotTimeoutForCaller(ctx)}
+	err = manager.ReadSnapshot(ctx, opts, func(ctx context.Context, tx *gorm.DB) error {
+		bounds, err := model.NewApi(manager).DeviceReceiptBounds(ctx, tokens)
+		if err != nil {
+			return err
+		}
+		readings, err = scanReadings(tx, members, bounds, tenant, grid, start)
 		return err
 	})
 	if err != nil {
@@ -75,15 +77,38 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 	return readings, nil
 }
 
-// The bare payload time predicates prune chunks and the roster supplies
-// (tenant, device, name, time) index probes. A parent can live in any chunk.
-// Count candidates before identity or value filtering. EXISTS also keeps a
-// redelivered parent from multiplying a payload.
-func scanReadings(tx *gorm.DB, members int, args []any) ([]fleetseries.Reading, error) {
-	pairs := strings.TrimSuffix(strings.Repeat("(?, CAST(? AS bigint)),", members), ",")
-	query := `WITH roster(token, registry_id) AS (VALUES ` + pairs + `),
+// Keep the limit ahead of filtering. With no reused tokens even payloads
+// whose parents have expired are readable, so omit events from the SQL.
+// In mixed rosters only reused tokens need a parent, in any chunk. EXISTS
+// admits a redelivered parent at most once per payload.
+func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time.Time, tenant string, grid fleetseries.Grid, start time.Time) ([]fleetseries.Reading, error) {
+	receiptCheck := "TRUE"
+	stamp := "NULL"
+	if len(bounds) != 0 {
+		stamp = "?"
+		if tx.Dialector.Name() == "postgres" {
+			stamp = "CAST(? AS timestamptz)"
+		}
+		receiptCheck = `CASE WHEN c.deleted_time IS NULL THEN TRUE ELSE EXISTS (
+			SELECT 1 FROM events e
+			WHERE e.tenant_id = c.tenant_id AND e.event_id = c.event_id
+			  AND e.device_token = c.device_token AND e.processed_time >= c.deleted_time
+			  AND e.device_incarnation IN (0, c.registry_id)
+		) END`
+	}
+	args := make([]any, 0, 3*len(members)+5)
+	for token, id := range members {
+		args = append(args, token, int64(id))
+		if len(bounds) != 0 {
+			deleted, ok := bounds[token]
+			args = append(args, sql.NullTime{Time: deleted, Valid: ok})
+		}
+	}
+	args = append(args, tenant, grid.Name, start, grid.To.UTC().Truncate(time.Microsecond), fleetseries.MaxReadings+1)
+	pairs := strings.TrimSuffix(strings.Repeat("(?, CAST(? AS bigint), "+stamp+"),", len(members)), ",")
+	query := `WITH roster(token, registry_id, deleted_time) AS (VALUES ` + pairs + `),
 	candidates AS (
-		SELECT m.tenant_id, m.device_token, m.event_id, r.registry_id,
+		SELECT m.tenant_id, m.device_token, m.event_id, r.registry_id, r.deleted_time,
 		       m.occurred_time, m.payload_id, m.name, m.unit, m.data_type,
 		       CASE WHEN m.text_value IS NULL THEN m.value END AS number
 		FROM measurement_events m
@@ -92,10 +117,7 @@ func scanReadings(tx *gorm.DB, members int, args []any) ([]fleetseries.Reading, 
 		  AND m.occurred_time >= ? AND m.occurred_time <= ?
 		LIMIT ?
 	)
-	SELECT c.registry_id, c.occurred_time, c.payload_id, c.name, c.unit, c.data_type, c.number,
-	       EXISTS (SELECT 1 FROM events e
-	               WHERE e.tenant_id = c.tenant_id AND e.event_id = c.event_id
-	                 AND e.device_token = c.device_token AND e.device_incarnation = c.registry_id)
+	SELECT c.registry_id, c.occurred_time, c.payload_id, c.name, c.unit, c.data_type, c.number, ` + receiptCheck + `
 	FROM candidates c`
 	rows, err := tx.Raw(query, args...).Rows()
 	if err != nil {

@@ -52,11 +52,12 @@ func TestIntegrationGroupHistory(t *testing.T) {
 		check func(*testing.T, *rdb.RdbManager)
 	}{
 		{"tenant", checkTenantJoin},
-		{"incarnation", checkRecreatedDevice},
+		{"reused token", checkRecreatedDevice},
 		{"expiry", checkHistoryGrid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoError(t, db.Exec(`TRUNCATE "event-management".events, "event-management".measurement_events`).Error)
+			require.NoError(t, db.Exec(`TRUNCATE "event-management".events, "event-management".measurement_events,
+				"event-management".entity_deletion_watermarks, "event-management".device_token_holders`).Error)
 			tc.check(t, manager)
 		})
 	}

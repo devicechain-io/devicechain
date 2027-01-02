@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
+	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -22,6 +24,8 @@ func readingStore(t *testing.T) *rdb.RdbManager {
 	t.Helper()
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.EntityDeletionWatermark{}, &model.DeviceTokenHolder{}))
+	require.NoError(t, db.Exec("CREATE UNIQUE INDEX holder_key ON device_token_holders (tenant_id, device_token)").Error)
 	require.NoError(t, db.Exec(`CREATE TABLE events (
 		tenant_id text, event_id blob, device_token text, device_incarnation bigint,
 		occurred_time datetime, event_type integer, processed_time datetime)`).Error)
@@ -53,6 +57,21 @@ func payload(t *testing.T, db *gorm.DB, tenant, token string, event, id byte, at
 		VALUES (?, ?, ?, ?, ?, 1, 'power', 'kW', 'DOUBLE', ?)`, tenant, token, []byte{event}, []byte{id}, at, value).Error)
 }
 
+func deletion(t *testing.T, manager *rdb.RdbManager, tenant, token string, at time.Time) {
+	t.Helper()
+	ctx := core.WithTenant(t.Context(), tenant)
+	require.NoError(t, manager.DB(ctx).Create(&model.EntityDeletionWatermark{
+		EntityType: "device", EntityToken: token, DeletedTime: at,
+	}).Error)
+}
+
+func reuseMeter(t *testing.T, manager *rdb.RdbManager) {
+	t.Helper()
+	at := historyGrid().From
+	deletion(t, manager, "sample", "meter", at)
+	require.NoError(t, model.NewApi(manager).RecordDeviceTokenHeld(core.WithTenant(t.Context(), "sample"), "meter", at))
+}
+
 func TestReadingsTenantJoin(t *testing.T) {
 	checkTenantJoin(t, readingStore(t))
 }
@@ -60,6 +79,7 @@ func TestReadingsTenantJoin(t *testing.T) {
 func checkTenantJoin(t *testing.T, manager *rdb.RdbManager) {
 	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
 	g := historyGrid()
+	reuseMeter(t, manager)
 	// The other tenant can prove an orphan in ours if the parent join
 	// loses tenant equality. Its own measurement must also stay out.
 	parent(t, db, "other", "meter", 1, 7)
@@ -81,19 +101,78 @@ func TestReadingsRecreatedDevice(t *testing.T) {
 func checkRecreatedDevice(t *testing.T, manager *rdb.RdbManager) {
 	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
 	g := historyGrid()
-	// Zero is legacy, 6 is deleted, 7 is current. Another device in
-	// the same roster cannot lend its ID to the old meter.
+	reuseMeter(t, manager)
+	// Live writes carry zero. Reject conflicting replay IDs on the same probe.
 	for i, id := range []int64{0, 6, 7, 8} {
 		parent(t, db, "sample", "meter", byte(i), id)
 		payload(t, db, "sample", "meter", byte(i), byte(i), g.To, i)
 	}
 	parent(t, db, "sample", "other-device", 4, 7)
 	payload(t, db, "sample", "meter", 4, 4, g.To, 4)
+	payload(t, db, "sample", "meter", 5, 5, g.To, 5) // expired parent
+	payload(t, db, "sample", "idle", 6, 6, g.To, 6)  // no bound
+	// The same parent again, in another chunk.
+	require.NoError(t, db.Exec(`INSERT INTO events
+		(tenant_id, device_token, event_id, device_incarnation, occurred_time, event_type, processed_time)
+		VALUES ('sample', 'meter', ?, 0, ?, 1, ?)`, []byte{0}, g.To.Add(28*24*time.Hour), g.To.Add(28*24*time.Hour)).Error)
 	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7, "idle": 8}, g)
 	require.NoError(t, err)
-	require.Len(t, got, 1)
-	require.Equal(t, uint64(7), got[0].DeviceID)
-	require.Equal(t, []byte{2}, got[0].PayloadID)
+	var ids []byte
+	for _, row := range got {
+		ids = append(ids, row.PayloadID[0])
+	}
+	require.ElementsMatch(t, []byte{0, 2, 6}, ids)
+}
+
+func TestReadingsStoredReceipt(t *testing.T) {
+	manager := readingStore(t)
+	db := manager.Database
+	g := historyGrid()
+	reuseMeter(t, manager)
+	for i, offset := range []time.Duration{-time.Minute, 0, time.Minute} {
+		occurred := g.From.Add(-offset)
+		require.NoError(t, db.Exec(`INSERT INTO events
+			(tenant_id, device_token, event_id, device_incarnation, occurred_time, processed_time)
+			VALUES ('sample', 'meter', ?, 0, ?, ?)`, []byte{byte(i)}, occurred, g.From.Add(offset)).Error)
+		payload(t, db, "sample", "meter", byte(i), byte(i), occurred, i)
+	}
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, g)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.ElementsMatch(t, []byte{1, 2}, []byte{got[0].PayloadID[0], got[1].PayloadID[0]})
+}
+
+func TestReadingsDeletedWithoutReuse(t *testing.T) {
+	manager := readingStore(t)
+	db := manager.Database
+	g := historyGrid()
+	deletion(t, manager, "sample", "meter", g.To)
+	deletion(t, manager, "sample", "idle", g.To)
+	api := model.NewApi(manager)
+	require.NoError(t, api.RecordDeviceTokenHeld(core.WithTenant(t.Context(), "sample"), "meter", g.From))
+	require.NoError(t, api.RecordDeviceTokenHeld(core.WithTenant(t.Context(), "other"), "meter", g.To))
+	require.NoError(t, db.Exec("DROP TABLE events").Error)
+	payload(t, db, "sample", "meter", 1, 1, g.From, 10)
+	payload(t, db, "sample", "idle", 2, 2, g.From, 20)
+	lookups := rdbtest.NewStatementCounter("device_token_holders")
+	manager.Database = db.Session(&gorm.Session{Logger: lookups})
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7, "idle": 8}, g)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	_, holders := lookups.Counts()
+	require.EqualValues(t, 1, holders)
+}
+
+func TestReadingsBoundLookupFailure(t *testing.T) {
+	for _, table := range []string{"entity_deletion_watermarks", "device_token_holders"} {
+		manager := readingStore(t)
+		reuseMeter(t, manager)
+		payload(t, manager.Database, "sample", "meter", 1, 1, historyGrid().To, 10)
+		require.NoError(t, manager.Database.Exec("DROP TABLE "+table).Error)
+		got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, historyGrid())
+		require.Error(t, err, table)
+		require.Nil(t, got)
+	}
 }
 
 func TestReadingsExpiryAndTies(t *testing.T) {
@@ -104,8 +183,6 @@ func checkHistoryGrid(t *testing.T, manager *rdb.RdbManager) {
 	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
 	g := historyGrid()
 	start := g.To.Add(-g.MaxAge)
-	parent(t, db, "sample", "left", 1, 7)
-	parent(t, db, "sample", "right", 2, 8)
 	payload(t, db, "sample", "left", 1, 1, start.Add(-time.Microsecond), 99)
 	payload(t, db, "sample", "left", 1, 2, start, 12)
 	payload(t, db, "sample", "right", 2, 3, start.Add(time.Microsecond), 5)
@@ -152,6 +229,7 @@ func TestReadingsCandidateLimit(t *testing.T) {
 	manager := readingStore(t)
 	db := manager.Database
 	g := historyGrid()
+	reuseMeter(t, manager)
 	// Even orphaned rows count. Only one row in this scan is verifiable.
 	parent(t, db, "sample", "meter", 1, 7)
 	payload(t, db, "sample", "meter", 1, 1, g.To, 5)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/graphql"
 	"github.com/devicechain-io/dc-event-management/internal/grouphistory"
+	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -58,12 +59,10 @@ func TestFleetMeasurementSeries(t *testing.T) {
 	end := time.Now().UTC().Truncate(time.Minute).Add(-time.Minute)
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
-	require.NoError(t, db.Exec(`CREATE TABLE events (tenant_id text, device_token text, event_id blob, device_incarnation bigint)`).Error)
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.EntityDeletionWatermark{}, &model.DeviceTokenHolder{}))
 	require.NoError(t, db.Exec(`CREATE TABLE measurement_events (tenant_id text, device_token text, event_id blob,
 		payload_id blob, occurred_time datetime, name text, unit text, data_type text, value real, text_value text)`).Error)
 	for i, token := range []string{"a", "b"} {
-		require.NoError(t, db.Exec("INSERT INTO events VALUES ('sample', ?, ?, ?)", token, []byte{byte(i)}, i+1).Error)
 		require.NoError(t, db.Exec("INSERT INTO measurement_events VALUES ('sample', ?, ?, ?, ?, 'power', 'kW', 'DOUBLE', ?, NULL)",
 			token, []byte{byte(i)}, []byte{byte(i)}, end, 2+i*4).Error)
 	}
