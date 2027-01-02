@@ -1,17 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sbom validates offline advisory snapshots.
+// Package sbom validates offline advisory snapshots and firmware parts lists.
 package sbom
 
 import (
-	"encoding/json/jsontext"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -41,40 +38,26 @@ type Advisory struct {
 }
 
 type feedParser struct {
-	*jsontext.Decoder
-	canonical func(string) (string, error)
-	pairs     int
-	owners    map[string]string
-	byID      map[string]*Advisory
-	seen      map[Pair]bool
+	*reader
+	pairs  int
+	owners map[string]string
+	byID   map[string]*Advisory
+	seen   map[Pair]bool
 }
 
 // ParseFeed reads the projection in testdata/feed.json. Count includes every
-// affected URL before deduplication. The caller supplies the exact-version
-// package URL parser. Never propagate errors containing untrusted input.
-func ParseFeed(r io.Reader, canonical func(string) (string, error)) (*Feed, error) {
-	if canonical == nil {
-		return nil, errors.New("byte 0: missing package URL parser")
-	}
-	input := &io.LimitedReader{R: r, N: MaxFeedBytes + 1}
-	p := feedParser{
-		Decoder:   jsontext.NewDecoder(input),
-		canonical: canonical,
-		owners:    make(map[string]string),
-		byID:      make(map[string]*Advisory),
-		seen:      make(map[Pair]bool),
-	}
-	feed, err := p.snapshot()
-	if input.N == 0 {
-		return nil, fmt.Errorf("byte %d: feed exceeds 20 MiB", MaxFeedBytes+1)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("byte %d: %w", p.InputOffset(), err)
-	}
-	return feed, nil
+// affected URL before deduplication.
+func ParseFeed(r io.Reader) (*Feed, error) {
+	return document(r, MaxFeedBytes, snapshot)
 }
 
-func (p *feedParser) snapshot() (*Feed, error) {
+func snapshot(d *reader) (*Feed, error) {
+	p := feedParser{
+		reader: d,
+		owners: make(map[string]string),
+		byID:   make(map[string]*Advisory),
+		seen:   make(map[Pair]bool),
+	}
 	feed := new(Feed)
 	var complete, listed bool
 	count := -1
@@ -97,15 +80,8 @@ func (p *feedParser) snapshot() (*Feed, error) {
 				return errors.New("invalid pair count")
 			}
 		case "advisories":
-			if !p.take('[') {
-				return errors.New("expected advisory list")
-			}
-			for p.PeekKind() != ']' {
-				if err := p.advisory(feed); err != nil {
-					return err
-				}
-			}
-			listed = p.take(']')
+			listed = true
+			return p.array(func() error { return p.advisory(feed) })
 		default:
 			return errors.New("unknown snapshot field")
 		}
@@ -113,9 +89,6 @@ func (p *feedParser) snapshot() (*Feed, error) {
 	})
 	if err != nil {
 		return nil, err
-	}
-	if _, err := p.ReadToken(); err != io.EOF {
-		return nil, errors.New("trailing data or read failure")
 	}
 	if !complete || !listed || feed.Source == "" {
 		return nil, errors.New("incomplete snapshot")
@@ -192,52 +165,8 @@ func (p *feedParser) advisory(feed *Feed) error {
 	return nil
 }
 
-// jsontext checks decoded member uniqueness and UTF-8. Read only the tokens
-// allowed at each level so malformed nested values cannot build a generic tree.
-func (p *feedParser) object(field func(string) error) error {
-	if !p.take('{') {
-		return errors.New("expected object")
-	}
-	for p.PeekKind() != '}' {
-		name, err := p.ReadToken()
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return errors.New("truncated object")
-		}
-		if err != nil || name.Kind() != '"' {
-			return errors.New("invalid or duplicate field")
-		}
-		if err := field(name.String()); err != nil {
-			return err
-		}
-	}
-	if !p.take('}') {
-		return errors.New("truncated object")
-	}
-	return nil
-}
-
-func (p *feedParser) take(kind jsontext.Kind) bool {
-	t, err := p.ReadToken()
-	return err == nil && t.Kind() == kind
-}
-
-func (p *feedParser) text(dst *string) error {
-	t, err := p.ReadToken()
-	if err != nil || t.Kind() != '"' {
-		return errors.New("expected string")
-	}
-	if strings.TrimSpace(t.String()) == "" {
-		return errors.New("expected nonempty string")
-	}
-	*dst = t.String()
-	return nil
-}
-
 func (p *feedParser) list(dst *[]string, packages bool) error {
-	if !p.take('[') {
-		return errors.New("expected list")
-	}
-	for p.PeekKind() != ']' {
+	return p.array(func() error {
 		var value string
 		if err := p.text(&value); err != nil {
 			return err
@@ -247,16 +176,13 @@ func (p *feedParser) list(dst *[]string, packages bool) error {
 				return errors.New("too many affected pairs")
 			}
 			p.pairs++
-			key, err := p.canonical(value)
+			key, err := CanonicalPackage(value)
 			if err != nil || key == "" {
 				return errors.New("invalid affected package")
 			}
 			value = key
 		}
 		*dst = append(*dst, value)
-	}
-	if !p.take(']') {
-		return errors.New("truncated list")
-	}
-	return nil
+		return nil
+	})
 }

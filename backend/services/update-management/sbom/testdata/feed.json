@@ -18,7 +18,7 @@
       "revision": "draft-two",
       "published": "2026-01-02T03:04:05Z",
       "severity": "high",
-      "affected": ["pkg:example/MADEUP@1"],
+      "affected": ["pkg:EXAMPLE/madeup@1"],
       "fix": "try the next build"
     }
   ]

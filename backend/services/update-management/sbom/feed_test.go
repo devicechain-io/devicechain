@@ -12,14 +12,6 @@ import (
 	"testing"
 )
 
-// Stand in for the exact-version package URL parser.
-func examplePackage(s string) (string, error) {
-	if !strings.HasPrefix(s, "pkg:example/") || !strings.Contains(s, "@") {
-		return "", errors.New("private parser detail: " + s)
-	}
-	return strings.ToLower(s), nil
-}
-
 func fixture(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("testdata/feed.json")
@@ -31,7 +23,7 @@ func fixture(t *testing.T) string {
 
 func reject(t *testing.T, doc, reason string) {
 	t.Helper()
-	got, err := ParseFeed(strings.NewReader(doc), examplePackage)
+	got, err := ParseFeed(strings.NewReader(doc))
 	if got != nil || err == nil {
 		t.Fatalf("expected atomic rejection (%s)", reason)
 	}
@@ -43,7 +35,7 @@ func reject(t *testing.T, doc, reason string) {
 }
 
 func TestFeedCanonicalPairs(t *testing.T) {
-	got, err := ParseFeed(strings.NewReader(fixture(t)), examplePackage)
+	got, err := ParseFeed(strings.NewReader(fixture(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,8 +100,8 @@ func TestFeedStrictFields(t *testing.T) {
 }
 
 func TestFeedRedacted(t *testing.T) {
-	doc := strings.Replace(fixture(t), "pkg:example/MADEUP@1", "private input", 1)
-	_, err := ParseFeed(strings.NewReader(doc), examplePackage)
+	doc := strings.Replace(fixture(t), "pkg:EXAMPLE/madeup@1", "private input", 1)
+	_, err := ParseFeed(strings.NewReader(doc))
 	if err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "invalid affected package") {
 		t.Fatalf("unexpected refusal: %v", err)
 	}
@@ -130,7 +122,7 @@ func TestFeedPairLimit(t *testing.T) {
 			reject(t, doc.String(), "too many affected pairs")
 			continue
 		}
-		got, err := ParseFeed(strings.NewReader(doc.String()), examplePackage)
+		got, err := ParseFeed(strings.NewReader(doc.String()))
 		if err != nil || len(got.Pairs) != n {
 			t.Fatalf("exact pair limit: %v", err)
 		}
@@ -148,7 +140,7 @@ func (p *padding) Read(b []byte) (int, error) {
 }
 
 func TestFeedReadFailure(t *testing.T) {
-	got, err := ParseFeed(io.MultiReader(strings.NewReader(fixture(t)), failedRead{}), examplePackage)
+	got, err := ParseFeed(io.MultiReader(strings.NewReader(fixture(t)), failedRead{}))
 	if got != nil || err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatalf("read failure after complete object: %v", err)
 	}
@@ -162,13 +154,33 @@ func TestFeedByteLimit(t *testing.T) {
 	doc := fixture(t)
 	const limit = 20 << 20
 	pad := new(padding)
-	got, err := ParseFeed(io.MultiReader(strings.NewReader(doc), io.LimitReader(pad, int64(limit-len(doc)))), examplePackage)
+	got, err := ParseFeed(io.MultiReader(strings.NewReader(doc), io.LimitReader(pad, int64(limit-len(doc)))))
 	if err != nil || len(got.Pairs) != 2 {
 		t.Fatalf("exact byte limit: %v", err)
 	}
 	pad.read = 0
-	got, err = ParseFeed(io.MultiReader(strings.NewReader(doc), io.LimitReader(pad, 2*limit)), examplePackage)
+	got, err = ParseFeed(io.MultiReader(strings.NewReader(doc), io.LimitReader(pad, 2*limit)))
 	if got != nil || err == nil || !strings.Contains(err.Error(), "exceeds") || pad.read+len(doc) != limit+1 {
 		t.Fatalf("oversized input: read %d padding bytes, err %v", pad.read, err)
+	}
+}
+
+func TestFeedStringBytes(t *testing.T) {
+	doc := fixture(t)
+	for _, field := range []string{"example workshop", "blue", "sky", "draft-two", "high", "try the next build", "pkg:example/madeup@1", "2026-01-02T03:04:05Z"} {
+		value := strings.Repeat("\u00e9", 512)
+		if strings.HasPrefix(field, "pkg:") {
+			value = field + strings.Repeat("a", 1024-len(field))
+		}
+		over := value + "x"
+		if strings.HasSuffix(field, "Z") {
+			// RFC 3339 permits an arbitrary number of fractional digits.
+			value = field[:19] + "." + strings.Repeat("0", 1003) + "Z"
+			over = value[:1023] + "0Z"
+		}
+		if _, err := ParseFeed(strings.NewReader(strings.ReplaceAll(doc, field, value))); err != nil {
+			t.Fatalf("%s at 1024 bytes: %v", field, err)
+		}
+		reject(t, strings.ReplaceAll(doc, field, over), "")
 	}
 }
