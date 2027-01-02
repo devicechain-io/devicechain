@@ -236,7 +236,7 @@ func (n *PolicyNotifier) announceClearIn(ctx context.Context, tenant string, cle
 		return false, nil
 	}
 
-	claimedAt := time.Now().UTC()
+	claimedAt := time.Now().UTC().Truncate(time.Microsecond)
 	won, err := n.api.ClaimClearAnnouncement(ctx, clear.AlarmToken, state.CycleRaisedAt, claimedAt)
 	if err != nil {
 		return false, fmt.Errorf("claiming the clear announcement: %w", err)
@@ -245,6 +245,11 @@ func (n *PolicyNotifier) announceClearIn(ctx context.Context, tenant string, cle
 		return false, nil
 	}
 
+	for i := range deliveries {
+		deliveries[i].clearClaim = claimedAt
+		deliveries[i].clearAlarm = clear.AlarmToken
+		deliveries[i].clearCycle = state.CycleRaisedAt.Time
+	}
 	tally := n.deliverAll(ctx, deliveries, renderNotification(clear), clear.AlarmToken, model.AttemptTriggerAlarm)
 	tally.countUnknown()
 	if tally.delivered > 0 {
