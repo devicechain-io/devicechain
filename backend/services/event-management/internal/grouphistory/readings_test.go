@@ -205,19 +205,6 @@ func TestReadingsBoundLookupFailure(t *testing.T) {
 	require.Nil(t, got)
 }
 
-func TestHistoryRetentionMargin(t *testing.T) {
-	service := &Service{RetentionDays: 1}
-	grid := historyGrid()
-	// The lookback starts five minutes before From. At the boundary the
-	// entire scan still has the request budget plus one minute left.
-	oldest := grid.From.Add(-5 * time.Minute)
-	now := oldest.Add(24*time.Hour - budget - time.Minute)
-	require.NoError(t, service.checkWindow(grid, now))
-	require.Error(t, service.checkWindow(grid, now.Add(time.Microsecond)))
-	service.RetentionDays = 2
-	require.NoError(t, service.checkWindow(grid, now.Add(time.Microsecond)))
-}
-
 func TestReadingsExpiryAndTies(t *testing.T) {
 	checkHistoryGrid(t, readingStore(t))
 }

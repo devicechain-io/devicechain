@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -19,6 +20,9 @@ import (
 )
 
 const MaxMembers = fleetseries.MaxMembers
+
+// budget bounds one whole request: both roster reads and the stored readings.
+const budget = 5 * time.Second
 
 var (
 	ErrTooLarge   = fmt.Errorf("group exceeds %d devices", MaxMembers)

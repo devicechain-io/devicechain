@@ -18,8 +18,6 @@ import (
 	"gorm.io/gorm"
 )
 
-const budget = 5 * time.Second
-
 // Readings loads payloads for the verified roster from Members. The caller
 // checks retention, closed endpoints and roster stability before serving it.
 // Pass the request deadline through both roster reads and this snapshot.
