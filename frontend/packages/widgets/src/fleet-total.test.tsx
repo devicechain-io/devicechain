@@ -75,6 +75,12 @@ const none = total({ sum: null, average: null, min: null, max: null, count: 0, u
 const strings = fleetTotalStrings('en');
 
 describe('a fleet total', () => {
+  it('counts one stale device in the singular in Spanish', () => {
+    const es = fleetTotalStrings('es');
+    expect(es.coverage(1, 3, 1, 1)).toBe('1 de 3 dispositivos, 1 desactualizado, 1 sin lectura');
+    expect(es.coverage(1, 3, 2, 0)).toBe('1 de 3 dispositivos, 2 desactualizados');
+  });
+
   it('displays a code from the server without changing the total', () => {
     show(ready(total({ unit: 'Cel' })));
     expect(readout()?.textContent).toBe('480°C');
