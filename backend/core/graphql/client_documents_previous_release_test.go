@@ -80,6 +80,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "readOwners",
 		Why:    "The batched assignment probe runs separately. An old pod leaves both alarm views without ownership.",
 	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmsByOwner": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "Only a positive assignment probe enables filtering. A later refusal fails the list or export without dropping the owner.",
+	},
 	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#SetAlarmOwner": {
 		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
 		Symbol: "readOwners",

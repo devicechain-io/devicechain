@@ -4,6 +4,7 @@
 import '@/i18n/lazy/alarmOwners';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ChevronsUpDown } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
@@ -12,9 +13,10 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useToast } from '@/components/ui/toast';
 import { ownerCandidates } from '@/lib/api/alarm-directory';
-import { readOwners, changeOwner, type Assignment, type AlarmOwnerTarget } from '@/lib/api/alarm-owners';
+import { readOwners, changeOwner, type Assignment, type AlarmOwnerFilter, type AlarmOwnerTarget } from '@/lib/api/alarm-owners';
 import type { Alarm } from '@/lib/api/alarms';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
+import { cn } from '@/lib/utils';
 
 export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'data' | 'current' | 'error' | 'refetch'>, reload?: () => void) {
   const { claims } = useAuth();
@@ -160,6 +162,48 @@ function OwnerDialog({ assignment, owner, disabled, write, release }: ActionProp
   </Dialog>;
 }
 
+export interface OwnerChoice {
+  filter: AlarmOwnerFilter;
+  name?: string;
+}
+
+export function OwnerFilter({ choice, change, members }: {
+  choice?: OwnerChoice;
+  change: (choice?: OwnerChoice) => void;
+  members: boolean;
+}) {
+  const { t } = useTranslation('alarmOwners');
+  const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const label = choice?.filter.mine ? t('mine') : choice?.filter.nobody ? t('nobody') :
+    choice ? (members && choice.name) || t('assigned') : t('all');
+  function choose(value?: OwnerChoice) {
+    change(value);
+    setOpen(false);
+  }
+  return <Dialog open={open} onOpenChange={next => {
+    setPicking(false);
+    setOpen(next);
+  }}>
+    <DialogTrigger asChild>
+      <Button variant="outline" className="h-9 max-w-full justify-between px-3 font-normal max-sm:min-h-10 sm:max-w-72" aria-label={`${t('column')} · ${label}`}>
+        <span className={cn('truncate', !choice && 'text-muted-foreground')}>{t('column')} · {label}</span>
+        <ChevronsUpDown className="size-3.5! opacity-50" aria-hidden />
+      </Button>
+    </DialogTrigger>
+    {open && <DialogContent className="wrap-anywhere">
+      <DialogTitle className="pe-6 font-semibold">{t('column')} · {t('preview')}</DialogTitle>
+      {picking && members ? <Candidates select={(member, name) => choose({ filter: { member }, name })} /> : <>
+        <DialogDescription>{t('activeOnly')}</DialogDescription>
+        <Button variant="outline" onClick={() => choose()}>{t('all')}</Button>
+        <Button variant="outline" onClick={() => choose({ filter: { mine: true } })}>{t('mine')}</Button>
+        <Button variant="outline" onClick={() => choose({ filter: { nobody: true } })}>{t('nobody')}</Button>
+        {members && <Button variant="outline" onClick={() => setPicking(true)}>{t('member')}</Button>}
+      </>}
+    </DialogContent>}
+  </Dialog>;
+}
+
 function Candidates({ disabled, select, current }: {
   disabled?: boolean;
   select: (reference: string, name: string) => void;
@@ -171,7 +215,7 @@ function Candidates({ disabled, select, current }: {
   const members = page?.members.filter(m => m.available && m.reference !== current) ?? [];
   return <>
     <DialogDescription>{loading ? t('common:loading') : error ? t('directory') :
-      members.length ? t('choose') : t('empty')}</DialogDescription>
+      members.length ? t(current === undefined ? 'pick' : 'choose') : t('empty')}</DialogDescription>
     {error && <Button variant="outline" onClick={refetch}>{t('common:retry')}</Button>}
     {members.map(m => {
       const name = m.displayName || t('identifier', { reference: m.reference });
