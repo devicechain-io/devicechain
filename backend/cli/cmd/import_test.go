@@ -18,6 +18,16 @@ import (
 
 const importManifest = `{"source":"paper-canary","tenant":"one","options":["credentials"],"expected":{"ASSET":1},"mapping":{}}`
 
+func TestDeviceCreationNeedsPriorApproval(t *testing.T) {
+	for _, args := range [][]string{{}, {"--check"}, {"--journal", "demo"}, {"--check", "--journal", "demo", "--approve", "demo"}} {
+		c := newImportEntities()
+		c.SetArgs(append([]string{"--preview", "demo", "--create-devices"}, args...))
+		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "previously approved journal") {
+			t.Fatal("accepted device creation without prior approval", err)
+		}
+	}
+}
+
 func TestImportOffline(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	network := newCloudFakes(t)

@@ -32,6 +32,7 @@ type declarationMetric struct {
 type Journal struct {
 	Approval, Run string
 	Steps         []Receipt
+	Devices       []DeviceReceipt `json:",omitempty"`
 }
 
 type Receipt struct {
@@ -143,7 +144,7 @@ func (m *model) verify() error {
 		if idErr != nil || createdErr != nil || updatedErr != nil {
 			return uncertainModel
 		}
-		got := Receipt{Fingerprint: m.fingerprint(c), ModelStamp: stamp}
+		got := Receipt{Fingerprint: m.journal.fingerprint(c), ModelStamp: stamp}
 		if c.Action == product.ActionPublish {
 			p := m.live.Profiles[c.Token]
 			got.Version, got.PublishedAt = p.Version, p.PublishedAt
@@ -160,8 +161,8 @@ func (m *model) verify() error {
 	return nil
 }
 
-func (m *model) fingerprint(c product.Change) string {
-	raw, _ := json.Marshal([]any{m.journal.Approval, m.options.Label, c})
+func (j *Journal) fingerprint(fields any) string {
+	raw, _ := json.Marshal([]any{j.Approval, j.Run, fields})
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
@@ -175,7 +176,7 @@ func (m *model) create(ctx context.Context, save func(Journal) error) error {
 		if c.Action != product.ActionCreate && c.Action != product.ActionPublish {
 			return uncertainModel
 		}
-		j.Steps = append(j.Steps, Receipt{Fingerprint: m.fingerprint(c)})
+		j.Steps = append(j.Steps, Receipt{Fingerprint: m.journal.fingerprint(c)})
 		if save(*j) != nil {
 			return uncertainModel
 		}

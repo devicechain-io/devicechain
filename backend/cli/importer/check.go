@@ -99,6 +99,7 @@ type Destination struct {
 	transport             *http.Transport
 	Journal               *Journal
 	Save                  func(Journal) error
+	CreateDevices         bool
 }
 
 func (d Destination) Check(ctx context.Context, dir string, input io.Reader, password string, otp userclient.OTPFunc) (Report, error) {
@@ -200,7 +201,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 			j = &Journal{}
 		}
 		if j.Run == "" {
-			if len(j.Steps) != 0 {
+			if len(j.Steps) != 0 || len(j.Devices) != 0 || d.CreateDevices {
 				return Report{}, uncertainModel
 			}
 			j.Run = uuid.NewString()
@@ -247,9 +248,11 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	if enc.Encode(existing) != nil {
 		return Report{}, refusedCheck
 	}
-	if err := m.checkRows(ctx, session, ep.DeviceMgmtGraphQL, items, existing, &report); err != nil {
+	rows, reasons := m.deviceRows(items, existing)
+	if err := dryRun(ctx, session, ep.DeviceMgmtGraphQL, rows, reasons); err != nil {
 		return Report{}, err
 	}
+	report.applyReasons(reasons)
 	if last, err := session.AccessToken(ctx); err != nil || last != access {
 		return Report{}, destinationError(err, changedApproval)
 	}
@@ -261,28 +264,42 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		report.Approval = fmt.Sprintf("%x", h.Sum(nil))
 	}
 	if d.Journal == nil {
+		if d.CreateDevices {
+			return Report{}, changedApproval
+		}
 		return report, nil
-	}
-	if d.Save != nil {
-		// Read authority again after the plan and dry runs, using the same reviewed bearer.
-		who, err := readCaller(ctx, session, ep.UserGraphQL)
-		if err != nil {
-			return Report{}, destinationError(err, permission)
-		}
-		if who.Tenant.Token != d.Tenant || who.Me.Email != claims.Email || who.Me.Scope == nil || len(who.Me.Scope) != 0 {
-			return Report{}, permission
-		}
-		if last, err := session.AccessToken(ctx); err != nil || last != access || who.Tenant.CreatedTime != incarnation {
-			return Report{}, destinationError(err, changedApproval)
-		}
 	}
 	if report.Approval == "" || report.Approval != d.Journal.Approval {
 		return Report{}, changedApproval
 	}
-	if d.Save == nil && len(d.Journal.Steps) < len(modelRun.plan.Changes) {
+	recheck := func() error {
+		if report.Approval == "" || report.Approval != d.Journal.Approval {
+			return changedApproval
+		}
+		// Check the same reviewed bearer after the dry runs and before dispatch.
+		now, err := readCaller(ctx, session, ep.UserGraphQL)
+		if err != nil {
+			return destinationError(err, permission)
+		}
+		if now.Tenant.Token != d.Tenant || now.Me.Email != claims.Email || now.Me.Scope == nil || len(now.Me.Scope) != 0 {
+			return permission
+		}
+		if last, err := session.AccessToken(ctx); err != nil || last != access || incarnation == "" || now.Tenant.CreatedTime != incarnation {
+			return destinationError(err, changedApproval)
+		}
+		return nil
+	}
+	complete := len(d.Journal.Steps) == len(modelRun.plan.Changes)
+	if (!complete && (d.CreateDevices || len(d.Journal.Devices) > 0)) || (d.CreateDevices && d.Save == nil) {
+		return Report{}, uncertainModel
+	}
+	if d.Save == nil && !complete {
 		return report, nil
 	}
-	if d.Save != nil {
+	if d.Save != nil && !d.CreateDevices {
+		if err := recheck(); err != nil {
+			return Report{}, err
+		}
 		if err := modelRun.create(ctx, d.Save); err != nil {
 			return Report{}, err
 		}
@@ -290,9 +307,32 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	for _, typ := range modelRun.bundle.DeviceTypes {
 		existing[typ.Token] = object{"id": modelRun.live.Stamps[product.KindDeviceType][typ.Token].ID}
 	}
-	if err := m.checkRows(ctx, session, ep.DeviceMgmtGraphQL, items, existing, &report); err != nil {
+	for _, item := range items {
+		if item.Kind != "DEVICE" {
+			continue
+		}
+		f := Finding{Kind: item.Kind, ID: m.token(item), SourceID: item.ID}
+		report.add(f, "new credentials", 1)
+		entity := obj(item.Doc["entity"])
+		if label, _ := entity["label"].(string); label != "" {
+			report.add(f, "device label", 1)
+		}
+		if obj(entity["externalId"])["id"] != nil {
+			report.add(f, "external ID", 1)
+		}
+		if sourceType, _ := entity["type"].(string); sourceType != "" {
+			report.add(f, "source type", 1)
+		}
+		info := obj(entity["additionalInfo"])
+		if info["gateway"] == true || info["lastConnectedGateway"] != nil {
+			report.add(f, "gateway link", 1)
+		}
+	}
+	rows, reasons = m.deviceRows(items, existing)
+	if err := d.devices(ctx, session, ep.DeviceMgmtGraphQL, rows, reasons, recheck); err != nil {
 		return Report{}, err
 	}
+	report.applyReasons(reasons)
 	report.sortFindings()
 	if report.Blocked {
 		report.Approval = ""
@@ -300,7 +340,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	return report, nil
 }
 
-func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSession, endpoint string, items []Item, existing map[string]object, report *Report) error {
+func (m manifest) deviceRows(items []Item, existing map[string]object) ([]object, map[string]string) {
 	var rows []object
 	reasons := map[string]string{}
 	for _, item := range items {
@@ -327,44 +367,17 @@ func (m manifest) checkRows(ctx context.Context, session *userclient.TenantSessi
 			}
 		}
 	}
-	for batch := range slices.Chunk(rows, checkBatch) {
-		var result struct {
-			ImportDevices struct {
-				DryRun bool
-				Rows   []struct {
-					Row            int
-					Token, Outcome string
-				}
-			}
-		}
-		err := session.Query(ctx, endpoint, preview, object{"rows": batch}, &result)
-		got := result.ImportDevices
-		if err != nil || !got.DryRun || len(got.Rows) != len(batch) {
-			return destinationError(err, refusedCheck)
-		}
-		for i, row := range got.Rows {
-			if row.Row != i+1 || row.Token != batch[i]["token"] {
-				return refusedCheck
-			}
-			switch row.Outcome {
-			case "CREATED":
-				reasons[row.Token] = "dry run"
-			case "EXISTS", "CONFLICT": // No creation receipt proves ownership yet.
-				reasons[row.Token] = "collision"
-			case "INVALID":
-				reasons[row.Token] = "invalid row"
-			case "REFUSED":
-				reasons[row.Token] = "refused row"
-			default:
-				return refusedCheck
-			}
-		}
-	}
+	return rows, reasons
+}
+
+func (report *Report) applyReasons(reasons map[string]string) {
 	for i, f := range report.Findings {
 		if reason := reasons[f.ID]; (f.Reason == "registry" || f.Status == "pending") && reason != "" {
+			if reason == "verified device" {
+				report.Moved++
+			}
 			report.Totals[f.Reason]--
 			report.classify(&report.Findings[i], reason)
 		}
 	}
-	return nil
 }

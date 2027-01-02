@@ -42,8 +42,11 @@ unit. Usa DOUBLE, INT, BOOLEAN o STRING. Revisa nombres, descripciones, claves y
 unidades por si contienen información privada. Mantén el acceso exclusivo al
 inquilino de pruebas durante la creación y la recuperación. Repite --check con
 --journal y --create-model para crear y publicar una sola vez y simular todas las
-filas pendientes. Conserva el diario para reanudar el proceso. La creación de
-dispositivos se realizará en otro paso.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+filas pendientes. Conserva el diario para reanudar el proceso. Tras verificar el
+modelo y las simulaciones, sustituye --create-model por --create-devices.
+Mantén el acceso exclusivo al recuperar respuestas perdidas con el mismo diario.
+Emite credenciales nuevas para cada dispositivo. Restaura las etiquetas y los
+enlaces con las puertas de enlace por separado.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
 必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
 请妥善保管两者，检查后将其删除。
 
@@ -66,8 +69,11 @@ device:write 权限。请选择可信的 HTTPS 端点。试运行会发送设备
 INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私密信息。
 创建和恢复期间请独占测试租户。再次运行 --check 并带上 --journal 和
 --create-model，即可创建模型、发布一次并试运行所有待处理行。
-请保留日志以便恢复。设备将在后续步骤中创建。`},
+请保留日志以便恢复。验证模型和所有试运行结果后，将 --create-model
+替换为 --create-devices。若响应丢失，请保持独占访问并使用同一日志恢复。
+请为每台设备签发新凭据，另行恢复标签和网关关联。`},
 	{"Enable the assessment (Preview)", "Activa la evaluación (vista previa)", "启用评估（预览）"},
+	{"Create devices with exclusive tenant access", "Crea dispositivos con acceso exclusivo al inquilino", "独占租户时创建设备"},
 	{"Create the approved model with exclusive tenant access", "Crea el modelo aprobado con acceso exclusivo al inquilino", "独占租户时创建已批准的模型"},
 	{"Write the loss report as JSON", "Genera el informe de pérdidas en JSON", "以 JSON 格式输出损失报告"},
 	{mqttWebSocketUsage, "ofrece MQTT por WebSocket en wss://HOST/mqtt (vista previa). Requiere una puerta de enlace HTTPS y un nombre DNS completo. Desactivado de forma predeterminada. Omite la opción para conservar la elección guardada o usa =false para desactivarla. Los cambios requieren actualizar la infraestructura", "通过 wss://HOST/mqtt 提供 MQTT over WebSocket（预览版）。需要 HTTPS 网关和完整的 DNS 名称。默认关闭。省略此选项可保留已记录的设置，使用 =false 可关闭。更改此设置需要更新基础设施"},

@@ -3752,7 +3752,10 @@ Use DOUBLE, INT, BOOLEAN or STRING. Review names, descriptions, keys and units
 for disclosure. Reserve exclusive access to the staging tenant throughout
 creation and recovery. Repeat --check with --journal and --create-model to
 create and publish once, then preview every pending row. Keep the journal for
-retries. Device creation is a later step.
+retries. After verifying the model and all previews, replace --create-model
+with --create-devices. Keep exclusive access while restoring a lost reply
+with the same journal. Each device needs new credentials. Restore labels
+and gateway links separately.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3761,19 +3764,20 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string              Approve the reviewed check digest
-      --check[=true|false]          Check the destination over HTTPS with dry runs
-      --create-model[=true|false]   Create the approved model with exclusive tenant access
-      --email string                Destination sign-in email
-  -h, --help[=true|false]           help for entities
-  -i, --instance string             instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string              Private local approval file
-      --json[=true|false]           Write the loss report as JSON
-      --otp string                  one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]        Enable the assessment (Preview)
-  -s, --server string               Destination host and optional port
-  -t, --tenant string               Exact destination tenant ID
-      --tls[=true|false]            Require HTTPS for the destination (default true)
+      --approve string                Approve the reviewed check digest
+      --check[=true|false]            Check the destination over HTTPS with dry runs
+      --create-devices[=true|false]   Create devices with exclusive tenant access
+      --create-model[=true|false]     Create the approved model with exclusive tenant access
+      --email string                  Destination sign-in email
+  -h, --help[=true|false]             help for entities
+  -i, --instance string               instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string                Private local approval file
+      --json[=true|false]             Write the loss report as JSON
+      --otp string                    one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]          Enable the assessment (Preview)
+  -s, --server string                 Destination host and optional port
+  -t, --tenant string                 Exact destination tenant ID
+      --tls[=true|false]              Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

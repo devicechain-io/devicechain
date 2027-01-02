@@ -41,7 +41,10 @@ Use DOUBLE, INT, BOOLEAN or STRING. Review names, descriptions, keys and units
 for disclosure. Reserve exclusive access to the staging tenant throughout
 creation and recovery. Repeat --check with --journal and --create-model to
 create and publish once, then preview every pending row. Keep the journal for
-retries. Device creation is a later step.`
+retries. After verifying the model and all previews, replace --create-model
+with --create-devices. Keep exclusive access while restoring a lost reply
+with the same journal. Each device needs new credentials. Restore labels
+and gateway links separately.`
 )
 
 func init() {
@@ -62,8 +65,8 @@ func newImportEntities() *cobra.Command {
 		Args: func(cmd *cobra.Command, args []string) error {
 			online := cmd.Flags().Changed("instance") || cmd.Flags().Changed("server") || cmd.Flags().Changed("tls") ||
 				dest.Email != "" || dest.Tenant != "" || otp != "" || journal != "" || approve != ""
-			if createModel && (!check || journal == "" || cmd.Flags().Changed("approve")) {
-				return errors.New("model creation requires --check and a previously approved journal")
+			if (createModel || dest.CreateDevices) && (!check || journal == "" || cmd.Flags().Changed("approve")) {
+				return errors.New("creation requires --check and a previously approved journal")
 			}
 			if !check && online || cmd.Flags().Changed("approve") && (approve == "" || journal == "") {
 				return errors.New("destination options require --check and approval requires a journal and digest")
@@ -93,14 +96,14 @@ func newImportEntities() *cobra.Command {
 					return errors.New("provide a trusted HTTPS destination")
 				}
 				run := func(j *importer.Journal) error {
-					if createModel {
+					if createModel || dest.CreateDevices {
 						dest.Save = func(state importer.Journal) error { return saveJournal(journal, state) }
 					}
-					if createModel || j != nil && j.Run != "" {
+					if createModel || dest.CreateDevices || j != nil && j.Run != "" {
 						dest.Journal = j
 					}
 					report, err = dest.Check(cmd.Context(), args[0], cmd.InOrStdin(), password, otpFunc(otp))
-					if err == nil && j != nil && j.Approval != report.Approval {
+					if err == nil && !report.Blocked && j != nil && j.Approval != report.Approval {
 						return errApproval
 					}
 					return err
@@ -133,7 +136,9 @@ func newImportEntities() *cobra.Command {
 	c.Flags().BoolVar(&asJSON, "json", false, "Write the loss report as JSON")
 	f := c.Flags()
 	f.BoolVar(&check, "check", false, "Check the destination over HTTPS with dry runs")
+	f.BoolVar(&dest.CreateDevices, "create-devices", false, "Create devices with exclusive tenant access")
 	f.BoolVar(&createModel, "create-model", false, "Create the approved model with exclusive tenant access")
+	c.MarkFlagsMutuallyExclusive("create-model", "create-devices")
 	f.StringP("server", "s", "", "Destination host and optional port")
 	addInstanceTargetFlags(c)
 	f.Bool("tls", true, "Require HTTPS for the destination")
