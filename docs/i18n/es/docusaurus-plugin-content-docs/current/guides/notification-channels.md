@@ -165,6 +165,73 @@ mutation {
 }
 ```
 
+### Mensajes de texto (vista previa) {#alarm-text-messages}
+
+En la versión 2.3 puedes usar una política de notificación para enviar avisos de alarma por SMS.
+El adaptador usa la API Messages de Twilio.
+El proveedor cobra por los mensajes.
+La vista previa está desactivada de forma predeterminada.
+
+**Activa los SMS para un inquilino.** Termina de actualizar todos los pods de notification-management a la versión 2.3 antes de activar los SMS.
+Una versión anterior del servicio puede confirmar que procesó la alarma sin enviar el mensaje.
+
+Si administras la instancia, añade el token del inquilino en `functionalAreas.notification-management.smsPreview.tenants` en tu archivo de valores.
+En `origin`, indica la dirección HTTPS del proveedor, por ejemplo `https://sms.example.com`.
+Incluye solo el esquema, el host y el puerto opcional.
+Asigna un número entero positivo a `dailyLimit`.
+En este ejemplo, `acme` puede reservar 25 mensajes por día UTC.
+
+```yaml
+functionalAreas:
+  notification-management:
+    smsPreview:
+      tenants:
+        acme:
+          origin: https://sms.example.com
+          dailyLimit: 25
+```
+
+Conserva los demás ajustes en el archivo porque `--values` sustituye la configuración personalizada que guardaste.
+Ejecuta `dcctl upgrade --values values.yaml local devicechain`.
+Sustituye `local` y `devicechain` por los nombres de tu proveedor de infraestructura y de tu instancia.
+
+**Configura el canal.** Primero pide permiso al destinatario para enviarle avisos de alarma por SMS.
+
+1. En la consola, crea un canal de **Mensajes de texto (vista previa)**.
+2. Introduce el identificador de la cuenta y el token de autenticación del proveedor.
+3. Introduce el número de origen y el de un solo destinatario. Escribe cada número con `+` seguido de entre 8 y 15 dígitos. El primer dígito debe ser distinto de cero.
+4. Elige inglés, español, alemán o chino simplificado.
+5. Confirma que el destinatario dio su consentimiento y guarda el canal.
+6. Activa el canal.
+7. Selecciona el canal en una política de notificación. Deja vacía la lista de destinatarios de la regla.
+
+Crea un canal nuevo para cada número de destino adicional.
+Si el destinatario retira su permiso, elige **Retirar el consentimiento** en el canal.
+Esto borra las credenciales y desactiva el canal.
+Para reanudar los envíos, vuelve a pedir permiso y a introducir las credenciales.
+
+**Contenido del mensaje.** Cada SMS indica la severidad y lo que ocurrió.
+Incluye la parte de la clave de la alarma que quepa.
+DeviceChain excluye el texto libre para que el mensaje ocupe un solo segmento facturable.
+DeviceChain también omite los nombres de los dispositivos y las lecturas.
+
+**Límite diario.** Todos los canales SMS del inquilino comparten el mismo límite.
+Cada reserva cuenta para el día UTC aunque el proveedor nunca confirme el envío.
+Si subes el límite tras la primera reserva del día, el aumento entra en vigor a la siguiente medianoche UTC.
+DeviceChain omite los mensajes que superan el límite.
+Tampoco los envía al día siguiente.
+
+**Entrega.** En el [registro de entregas](#delivery-ledger), `UNKNOWN` indica que DeviceChain no pudo confirmar si el proveedor aceptó el SMS.
+Para evitar duplicados, DeviceChain envía cada aviso al proveedor como máximo una vez por canal.
+Nunca reenvía un SMS sin confirmar.
+El destinatario podría quedarse sin recibir el aviso.
+Mantén un segundo canal para las alarmas críticas.
+
+**Desactiva la vista previa.** Elimina al inquilino de la lista.
+Antes de volver a una versión anterior, desactiva los SMS para todos con `tenants: {}`.
+Aplica el archivo actualizado con el mismo comando `dcctl upgrade --values`.
+Espera a que todos los pods de notification-management apliquen el cambio antes de iniciar procesos de la versión anterior.
+
 ### En la consola {#channels-in-the-console}
 
 **Canales de notificación**, junto a **Políticas de notificación** en la barra lateral, lista, crea, edita y elimina canales de todos los tipos con un formulario para cada uno. El campo de credencial es de solo escritura: en un canal existente indica que hay una credencial almacenada, y dejarlo vacío la conserva.
