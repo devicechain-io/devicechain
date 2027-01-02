@@ -66,6 +66,7 @@ How to choose:
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
 | read the alarm owners Preview switch in either service | `config.AlarmOwnersPreviewEnabled` | `backend/core/config` |
+| read the device diagnostics Preview switches in either service | `config.ReadDiagnosticsPreview` | `backend/core/config` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | register control writer logins and raise an owner's control writer floor | `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` | `backend/core/controljournal` |
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
@@ -139,6 +140,13 @@ How to choose:
 - **Replaces:** independent parsing of DC_ALARM_OWNERS_PREVIEW during startup
 - **Example:** backend/services/user-management/main.go mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
 - **Not for:** switches with different defaults or accepted values
+
+### read the device diagnostics Preview switches in either service
+
+- **Use:** `config.ReadDiagnosticsPreview` (`backend/core/config`)
+- **Replaces:** separate parsing of pod settings for device access and role grants
+- **Example:** backend/services/user-management/main.go mscfg.ReadDiagnosticsPreview()
+- **Not for:** deciding storage readiness, authorization or cleanup
 
 ### sign or verify exact activation evidence for a single purpose
 

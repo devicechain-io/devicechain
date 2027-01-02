@@ -417,6 +417,17 @@ spec:
             - name: DC_LIVE_AVERAGES_PREVIEW
               value: "true"
             {{- end }}
+            {{- if has $area (list "device-management" "user-management") }}
+            {{- $diagnostics := $root.Values.diagnosticsPreview | default dict }}
+            {{- if $diagnostics.crashFiles }}
+            - name: DC_DIAGNOSTICS_CRASH_FILES
+              value: "true"
+            {{- end }}
+            {{- if $diagnostics.requestedLogs }}
+            - name: DC_DIAGNOSTICS_REQUESTED_LOGS
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- if and (eq $area "device-management") (include "devicechain.buildingsPreview" $root) }}
             - name: DC_BUILDINGS_PREVIEW
               value: "true"
@@ -680,6 +691,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if hasPrefix "DC_DIAGNOSTICS_" (toString (get $e "name")) }}
+            {{- fail "Use diagnosticsPreview.crashFiles or diagnosticsPreview.requestedLogs. Remove DC_DIAGNOSTICS_ entries from extraEnv." }}
             {{- end }}
             {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
             {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}

@@ -10,16 +10,25 @@
 // Not for: switches with different defaults or accepted values
 package config
 
-import "errors"
+import "fmt"
 
 // AlarmOwnersPreviewEnabled reads the same default-off switch in both services.
 func AlarmOwnersPreviewEnabled(getenv func(string) string) (bool, error) {
-	switch getenv("DC_ALARM_OWNERS_PREVIEW") {
-	case "", "false":
+	const name = "DC_ALARM_OWNERS_PREVIEW"
+	value := getenv(name)
+	if value == "" {
+		return false, nil
+	}
+	return previewBool(name, value)
+}
+
+func previewBool(name, value string) (bool, error) {
+	switch value {
+	case "false":
 		return false, nil
 	case "true":
 		return true, nil
 	default:
-		return false, errors.New("DC_ALARM_OWNERS_PREVIEW must be true or false")
+		return false, fmt.Errorf("%s must be true or false", name)
 	}
 }

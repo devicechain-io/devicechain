@@ -1528,13 +1528,17 @@ func wireControlHolds() error {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
+	diagnostics, err := mscfg.ReadDiagnosticsPreview()
+	if err != nil {
+		return err
+	}
 	ownerProcess = controljournal.NewOwner(Microservice, controljournal.DeviceManagement)
 	if err := model.ConfigureFleetMembershipPreview(os.Getenv); err != nil {
 		return err
 	}
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
 	// Parse configuration.
-	err := parseConfiguration()
+	err = parseConfiguration()
 	if err != nil {
 		return err
 	}
@@ -1625,6 +1629,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			Api.DiagnosticsPreview = diagnostics
 			ownerTransport = controljournal.NewOwnerTransport(ownerProcess, Api)
 			ownerTransport.RouteOperation = Api.AnswerRouteOperation
 			ownerTransport.Routes = Api.AnswerRoutes

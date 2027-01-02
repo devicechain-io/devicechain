@@ -752,6 +752,9 @@ generated from the schema; do not edit it by hand.
 | `gatewayConfigPreview.enabled` | boolean | `false` | Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent. |
 | `liveAveragesPreview` | object | - | Preview opt-in for publishing averages over a time window. |
 | `liveAveragesPreview.enabled` | boolean | `false` | Let people publish profiles whose calculated metrics average over a time window. Turn it on in an upgrade of its own, after every pod runs v2.2 or later. Turning it off refuses the next publish; averages that are already published keep running. |
+| `diagnosticsPreview` | object | - | Preview switches for device diagnostics. Set these in a separate upgrade after every pod runs v2.4.0 or later. |
+| `diagnosticsPreview.crashFiles` | boolean | `false` | Stage the switch for device-offered crash files. Collection is unavailable in this build. |
+| `diagnosticsPreview.requestedLogs` | boolean | `false` | Stage the switch for requested device logs. Requests are unavailable in this build. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |
 | `usageReports.enabled` | boolean | `false` | Run event-management under a dedicated ServiceAccount that may get and patch the 62 usage ConfigMaps, and create the reader Role for the provider. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |

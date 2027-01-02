@@ -16,6 +16,7 @@ package admin
 
 import (
 	"context"
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"time"
@@ -69,6 +70,9 @@ type Service struct {
 	restrictCreation bool
 
 	delegatedAlarmAck bool
+
+	// DiagnosticsPreview is the pod opt-in for future diagnostic role grants.
+	DiagnosticsPreview config.DiagnosticsPreview
 
 	// settle and tokenHold are the purge coordinator's two windows (ADR-077), carried here
 	// so a caller asking what a deletion is waiting on gets an answer derived from the

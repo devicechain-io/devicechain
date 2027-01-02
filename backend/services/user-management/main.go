@@ -183,6 +183,10 @@ const envIdentityPassword = "DC_NATS_IDENTITY_PASSWORD"
 
 // Called after microservice has been initialized.
 func afterMicroserviceInitialized(ctx context.Context) error {
+	diagnostics, err := mscfg.ReadDiagnosticsPreview()
+	if err != nil {
+		return err
+	}
 	ownersEnabled, err := mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
 	if err != nil {
 		return err
@@ -458,6 +462,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// token. One instance, so the two planes cannot be wired to different stores.
 	AdminService = newAdminService(newIAMStore(), Configuration.TenantPurgeSettle(),
 		Configuration.TenantPurgeTokenHold(), DeadLetterStore, serviceAccountKey, secretStore, IdentityManager)
+	AdminService.DiagnosticsPreview = diagnostics
 	AdminService.SetAgentActuation(Configuration.AgentActuation.Enabled)
 	configureDelegatedAlarmAck(IdentityManager, AdminService)
 

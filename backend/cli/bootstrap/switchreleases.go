@@ -21,6 +21,8 @@ type switchRelease struct {
 var switchReleases = []switchRelease{
 	// Older pods drop time-window averages without a trace.
 	{liveAveragesValue, "v2.2.0"},
+	{"diagnosticsPreview.crashFiles", "v2.4.0"},
+	{"diagnosticsPreview.requestedLogs", "v2.4.0"},
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.

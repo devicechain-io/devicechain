@@ -789,6 +789,21 @@
         }
       }
     },
+    "diagnosticsPreview": {
+      "type": "object",
+      "description": "Preview switches for device diagnostics. Set these in a separate upgrade after every pod runs v2.4.0 or later.",
+      "additionalProperties": false,
+      "properties": {
+        "crashFiles": {
+          "type": "boolean",
+          "description": "Stage the switch for device-offered crash files. Collection is unavailable in this build."
+        },
+        "requestedLogs": {
+          "type": "boolean",
+          "description": "Stage the switch for requested device logs. Requests are unavailable in this build."
+        }
+      }
+    },
     "usageReports": {
       "type": "object",
       "description": "Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect.",
