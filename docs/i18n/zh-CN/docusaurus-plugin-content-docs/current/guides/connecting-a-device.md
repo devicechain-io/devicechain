@@ -270,15 +270,13 @@ mosquitto_pub \
 kubectl -n dci-devicechain get secret dc-nats-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > instance-ca.crt
 ```
 
-在本地 kind 集群上，代理位于 `localhost:1883`，但其证书并非为 `localhost` 或 `host.docker.internal` 签发，因此主机名校验会失败。仅在本地测试时，可给 `mosquitto_pub` 加上 `--insecure` 跳过主机名检查：
+在本地 kind 集群上，代理位于 `localhost:1883`，其证书包含 `localhost`，因此用这个名称连接时可以通过验证：
 
 ```bash
-mosquitto_pub --cafile instance-ca.crt --insecure -h localhost -p 1883 ...
+mosquitto_pub --cafile instance-ca.crt -h localhost -p 1883 ...
 ```
 
-:::warning 仅限本地测试
-`--insecure` 会关闭主机名校验，连接不再能证明连到的是你的代理。切勿在生产环境使用；请改为连接证书所覆盖的主机名。
-:::
+证书不包含 `127.0.0.1` 和 `host.docker.internal`，用这两个名称连接时验证会失败。
 
 ### 服务质量 {#quality-of-service}
 

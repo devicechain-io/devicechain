@@ -272,18 +272,14 @@ is in the instance namespace's `dc-nats-tls` Secret, under the key `ca.crt`. Sav
 kubectl -n dci-devicechain get secret dc-nats-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > instance-ca.crt
 ```
 
-On a local kind cluster the broker is on `localhost:1883`, but its certificate is not issued for
-`localhost` or `host.docker.internal`, so verification fails on the host name. For local testing
-only, add `--insecure` to `mosquitto_pub` to skip the host name check:
+On a local kind cluster the broker is on `localhost:1883`, and its certificate is issued for
+`localhost`, so verification succeeds when you dial that name:
 
 ```bash
-mosquitto_pub --cafile instance-ca.crt --insecure -h localhost -p 1883 ...
+mosquitto_pub --cafile instance-ca.crt -h localhost -p 1883 ...
 ```
 
-:::warning Local testing only
-`--insecure` turns off host name verification, so the connection no longer proves it reached your
-broker. Never use it in production; connect to a host name the certificate covers instead.
-:::
+The certificate does not cover `127.0.0.1` or `host.docker.internal`, so verification fails on those.
 
 ### Quality of service {#quality-of-service}
 

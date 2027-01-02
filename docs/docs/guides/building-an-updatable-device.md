@@ -92,7 +92,7 @@ bin/ota-boot --root "$ROOT" -- \
   --origin https://dc.example.com --trust trust.pem
 ```
 
-`--credential-id` is the credential id, not the MQTT username: the program sends `{tenant}:{credentialId}` as the username and `{instance}:{tenant}:{device}` as the client id, as [Connecting a Device](./connecting-a-device.md) describes. `--tls-server-name` verifies the broker certificate against a name other than the broker host, for a local cluster whose certificate does not cover `localhost`.
+`--credential-id` is the credential id, not the MQTT username: the program sends `{tenant}:{credentialId}` as the username and `{instance}:{tenant}:{device}` as the client id, as [Connecting a Device](./connecting-a-device.md) describes. `--tls-server-name` verifies the broker certificate against a name other than the broker host, for when you dial the broker by a name its certificate does not cover, such as `127.0.0.1`.
 
 Build a second image with a higher version, declare it as an artifact with component `firmware`, sign it, and assign it to the device. You can follow the attempt in the device's Updates section as it moves from `INITIATED` through `DOWNLOADING`, `VERIFIED` and `REBOOTING` to `UPDATED`. Assign an image signed by a key the device does not hold and the attempt ends `FAILED` with `UNKNOWN_SIGNER`, after the download. Assign one whose version is not newer and the device refuses it before downloading anything.
 
