@@ -3756,6 +3756,10 @@ INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私�
 验证所有设备后，使用 --check、已批准的 --journal 和 --create-entities。
 请预留新的类型令牌，保持独占访问并保留日志以便恢复。
 请单独审核归属、联系人和访问权限。
+创建记录后，保持独占访问，使用 --check、同一 --journal 和 --create-relations。
+可在清单的 plainRelations 中将已审核的源类型映射到现有的非跟踪类型令牌。
+请按 ID 检查授权。要更改访问权限，请将 --create-relations 替换为
+--assign-ownership 摘要，并使用单独的归属审批摘要。请另行恢复用户和网关关联。
 
 ```
 dcctl import entities <folder> [flags]
@@ -3764,22 +3768,24 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string                 Approve the reviewed check digest
-      --check[=true|false]             Check the destination over HTTPS with dry runs
-      --create-devices[=true|false]    独占租户时创建设备
-      --create-entities[=true|false]   独占租户时创建已批准的类型、客户和资产
-      --create-model[=true|false]      独占租户时创建已批准的模型
-      --email string                   Destination sign-in email
-  -h, --help[=true|false]              help for entities
-  -i, --instance string                instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string                 Private local approval file
-      --json[=true|false]              以 JSON 格式输出损失报告
-      --otp string                     one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]           启用评估（预览）
-  -s, --server string                  Destination host and optional port
-      --set-attributes[=true|false]    为已验证的设备添加缺失属性
-  -t, --tenant string                  Exact destination tenant ID
-      --tls[=true|false]               Require HTTPS for the destination (default true)
+      --approve string                  Approve the reviewed check digest
+      --assign-ownership string         使用单独的归属摘要授予访问权限
+      --check[=true|false]              Check the destination over HTTPS with dry runs
+      --create-devices[=true|false]     独占租户时创建设备
+      --create-entities[=true|false]    独占租户时创建已批准的类型、客户和资产
+      --create-model[=true|false]       独占租户时创建已批准的模型
+      --create-relations[=true|false]   恢复资产层级和已批准的非跟踪关联
+      --email string                    Destination sign-in email
+  -h, --help[=true|false]               help for entities
+  -i, --instance string                 instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string                  Private local approval file
+      --json[=true|false]               以 JSON 格式输出损失报告
+      --otp string                      one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]            启用评估（预览）
+  -s, --server string                   Destination host and optional port
+      --set-attributes[=true|false]     为已验证的设备添加缺失属性
+  -t, --tenant string                   Exact destination tenant ID
+      --tls[=true|false]                Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

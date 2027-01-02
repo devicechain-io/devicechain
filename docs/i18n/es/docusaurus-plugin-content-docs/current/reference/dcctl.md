@@ -3779,6 +3779,12 @@ activo distinto. Revisa en privado los nombres y títulos. Tras verificar los
 dispositivos, usa --create-entities con --check y el --journal aprobado.
 Reserva tokens de tipo nuevos. Mantén el acceso exclusivo y conserva el diario
 para la recuperación. Revisa por separado la propiedad, los contactos y el acceso.
+Tras crear los registros, usa --create-relations con --check y el mismo
+--journal bajo acceso exclusivo. En el manifiesto, plainRelations permite
+asignar un tipo revisado a un token de tipo existente sin seguimiento.
+Revisa las concesiones por ID. Para cambiar el acceso, sustituye --create-relations
+por --assign-ownership RESUMEN con el resumen de propiedad independiente.
+Restaura los usuarios y enlaces de puerta de enlace por separado.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3787,22 +3793,24 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string                 Approve the reviewed check digest
-      --check[=true|false]             Check the destination over HTTPS with dry runs
-      --create-devices[=true|false]    Crea dispositivos con acceso exclusivo al inquilino
-      --create-entities[=true|false]   Crea tipos, clientes y activos aprobados con acceso exclusivo al inquilino
-      --create-model[=true|false]      Crea el modelo aprobado con acceso exclusivo al inquilino
-      --email string                   Destination sign-in email
-  -h, --help[=true|false]              help for entities
-  -i, --instance string                instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string                 Private local approval file
-      --json[=true|false]              Genera el informe de pérdidas en JSON
-      --otp string                     one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]           Activa la evaluación (vista previa)
-  -s, --server string                  Destination host and optional port
-      --set-attributes[=true|false]    Añade atributos ausentes a dispositivos verificados
-  -t, --tenant string                  Exact destination tenant ID
-      --tls[=true|false]               Require HTTPS for the destination (default true)
+      --approve string                  Approve the reviewed check digest
+      --assign-ownership string         Aplica las concesiones con el resumen de propiedad independiente
+      --check[=true|false]              Check the destination over HTTPS with dry runs
+      --create-devices[=true|false]     Crea dispositivos con acceso exclusivo al inquilino
+      --create-entities[=true|false]    Crea tipos, clientes y activos aprobados con acceso exclusivo al inquilino
+      --create-model[=true|false]       Crea el modelo aprobado con acceso exclusivo al inquilino
+      --create-relations[=true|false]   Restaura la jerarquía de activos y los enlaces sin seguimiento aprobados
+      --email string                    Destination sign-in email
+  -h, --help[=true|false]               help for entities
+  -i, --instance string                 instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string                  Private local approval file
+      --json[=true|false]               Genera el informe de pérdidas en JSON
+      --otp string                      one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]            Activa la evaluación (vista previa)
+  -s, --server string                   Destination host and optional port
+      --set-attributes[=true|false]     Añade atributos ausentes a dispositivos verificados
+  -t, --tenant string                   Exact destination tenant ID
+      --tls[=true|false]                Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

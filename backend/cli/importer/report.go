@@ -15,20 +15,30 @@ import (
 )
 
 type Report struct {
-	Read, Moved int
-	Blocked     bool
-	Approval    string `json:",omitempty"`
-	Totals      map[string]int
-	Findings    []Finding
+	Read, Moved       int
+	Blocked           bool
+	Approval          string `json:",omitempty"`
+	OwnershipApproval string `json:",omitempty"`
+	Totals            map[string]int
+	Findings          []Finding
 }
 
 type Finding struct {
 	Status, Kind, ID, Reason, Action string
 	SourceID                         string   `json:",omitempty"`
+	TargetKind                       string   `json:",omitempty"`
+	TargetID                         string   `json:",omitempty"`
 	Name                             string   `json:",omitzero"`
 	Fields                           []string `json:",omitempty"`
 	Count                            int      `json:",omitzero"`
 	Expected                         *int     `json:",omitempty"`
+}
+
+func (r *Report) hideDetails() {
+	for i := range r.Findings {
+		r.Findings[i].Name = ""
+		r.Findings[i].Fields = nil
+	}
 }
 
 func displayName(entity object) string {
@@ -47,6 +57,17 @@ func displayName(entity object) string {
 type decision struct{ status, action string }
 
 var decisions = map[string]decision{
+	"unique relation":            {"review", "Review the directed link once"},
+	"invalid relation":           {"blocked", "Check the typed endpoints and relation type"},
+	"relation disagreement":      {"blocked", "Export both copies from the same snapshot"},
+	"missing endpoint":           {"loss", "Export both endpoints before restoring the link"},
+	"invalid asset tree":         {"blocked", "Check for cycles, multiple parents or more than 64 levels"},
+	"unsupported relation":       {"loss", "Review unsupported links and gateway behavior separately"},
+	"stale gateway":              {"loss", "Resolve the stale gateway ID privately"},
+	"ownership grant":            {"review", "Review access before approving ownership separately"},
+	"verified relation":          {"verified", "Verified both endpoints and the relationship"},
+	"plain edge":                 {"review", "Verify the approved untracked type"},
+	"asset parent":               {"review", "Verify the asset hierarchy"},
 	"customer access":            {"loss", "Review users, memberships and grants separately"},
 	"pending ownership":          {"review", "Verify the customer reference before assigning ownership"},
 	"asset fields":               {"loss", "Review the source label and type separately"},
@@ -176,6 +197,9 @@ func (r Report) Write(out io.Writer, asJSON bool) error {
 				line += fmt.Sprintf(" %q", f.Name)
 			}
 		}
+		if f.TargetID != "" {
+			line += " -> " + f.TargetKind + " " + f.TargetID
+		}
 		if f.Count > 0 {
 			line += fmt.Sprintf(" read=%d", f.Count)
 		}
@@ -193,6 +217,11 @@ func (r Report) Write(out io.Writer, asJSON bool) error {
 	if r.Approval != "" {
 		if _, err := fmt.Fprintln(out, "Approval digest", r.Approval); err != nil {
 			return err
+		}
+		if r.OwnershipApproval != "" {
+			if _, err := fmt.Fprintln(out, "Ownership digest", r.OwnershipApproval); err != nil {
+				return err
+			}
 		}
 	}
 	_, err := fmt.Fprintf(out, "Entities read=%d moved=%d. Totals %v\n", r.Read, r.Moved, r.Totals)

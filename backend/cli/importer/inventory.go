@@ -33,6 +33,7 @@ type manifest struct {
 	Expected       map[string]*int
 	Mapping        map[string]string
 	Metrics        map[string][]declarationMetric `json:",omitempty"`
+	PlainRelations map[string]string              `json:",omitempty"`
 }
 
 var options = []string{"attributes", "relations", "credentials", "calculatedFields"}
@@ -101,6 +102,12 @@ func Assess(dir string, input io.Reader) (Report, error) {
 	report, err := m.inventory(items)
 	if err == nil {
 		m.attributePlan(items, &report)
+		m.relations(items, &report)
+		if slices.ContainsFunc(items, func(item Item) bool {
+			return item.Doc["relations"] != nil || obj(item.Doc["entity"])["customerId"] != nil
+		}) {
+			report.hideDetails()
+		}
 		m.entityPlan(items, &report, false)
 		report.sortFindings()
 	}
@@ -130,6 +137,13 @@ func readManifest(input io.Reader) (manifest, error) {
 		if uuid.Validate(id) != nil || core.ValidateToken(target) != nil {
 			return manifest{}, errors.New("invalid profile mapping")
 		}
+	}
+	used := map[string]bool{}
+	for _, typ := range m.PlainRelations {
+		if used[typ] || core.ValidateToken(typ) != nil || typ == "assigned" || typ == "contains" || typ == "member" {
+			return manifest{}, errors.New("invalid plain relationship mapping")
+		}
+		used[typ] = true
 	}
 	for _, option := range m.Options {
 		if !slices.Contains(options, option) {

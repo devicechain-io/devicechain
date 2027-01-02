@@ -59,7 +59,12 @@ and each asset profile ID to a distinct asset type token in mapping. Review
 names and titles privately. With --check and the approved --journal, use
 --create-entities under exclusive access after verifying any devices. Reserve
 new type tokens. Keep the journal for recovery. Ownership, contacts and
-access require separate review.`
+access require separate review.
+After creating the records, use --create-relations with --check and the same
+--journal under exclusive access. In the manifest, plainRelations can map a
+reviewed source type to an existing untracked type token. Review grants by ID.
+To change access, replace --create-relations with --assign-ownership DIGEST
+using the separate ownership digest. Restore users and gateway links separately.`
 )
 
 func init() {
@@ -73,7 +78,7 @@ func newImportEntities() *cobra.Command {
 }
 
 func importEntitiesWithCheck(checkDestination func(importer.Destination, context.Context, string, io.Reader, string, userclient.OTPFunc) (importer.Report, error)) *cobra.Command {
-	var preview, asJSON, check, createModel bool
+	var preview, asJSON, check, createModel, writing bool
 	var dest importer.Destination
 	var journal, approve, otp string
 	c := &cobra.Command{
@@ -84,8 +89,12 @@ func importEntitiesWithCheck(checkDestination func(importer.Destination, context
 		Args: func(cmd *cobra.Command, args []string) error {
 			online := cmd.Flags().Changed("instance") || cmd.Flags().Changed("server") || cmd.Flags().Changed("tls") ||
 				dest.Email != "" || dest.Tenant != "" || otp != "" || journal != "" || approve != ""
-			if (createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities) && (!check || journal == "" || cmd.Flags().Changed("approve")) {
+			writing = createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities || dest.CreateRelations || cmd.Flags().Changed("assign-ownership")
+			if writing && (!check || journal == "" || cmd.Flags().Changed("approve")) {
 				return errors.New("writing requires --check and a previously approved journal")
+			}
+			if cmd.Flags().Changed("assign-ownership") && dest.AssignOwnership == "" {
+				return errors.New("provide the separate ownership digest")
 			}
 			if !check && online || cmd.Flags().Changed("approve") && (approve == "" || journal == "") {
 				return errors.New("destination options require --check and approval requires a journal and digest")
@@ -115,10 +124,10 @@ func importEntitiesWithCheck(checkDestination func(importer.Destination, context
 					return errors.New("provide a trusted HTTPS destination")
 				}
 				run := func(j *importer.Journal) error {
-					if createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities {
+					if writing {
 						dest.Save = func(state importer.Journal) error { return saveJournal(journal, state) }
 					}
-					if createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities || j != nil && j.Run != "" {
+					if writing || j != nil && j.Run != "" {
 						dest.Journal = j
 					}
 					report, err = checkDestination(dest, cmd.Context(), args[0], cmd.InOrStdin(), password, otpFunc(otp))
@@ -159,7 +168,9 @@ func importEntitiesWithCheck(checkDestination func(importer.Destination, context
 	f.BoolVar(&createModel, "create-model", false, "Create the approved model with exclusive tenant access")
 	f.BoolVar(&dest.SetAttributes, "set-attributes", false, "Set missing attributes on verified devices")
 	f.BoolVar(&dest.CreateEntities, "create-entities", false, "Create approved types, customers and assets with exclusive tenant access")
-	c.MarkFlagsMutuallyExclusive("create-entities", "create-model", "create-devices", "set-attributes")
+	f.BoolVar(&dest.CreateRelations, "create-relations", false, "Restore asset parents and approved untracked links")
+	f.StringVar(&dest.AssignOwnership, "assign-ownership", "", "Apply access grants with the separate ownership digest")
+	c.MarkFlagsMutuallyExclusive("create-relations", "assign-ownership", "create-entities", "create-model", "create-devices", "set-attributes")
 	f.StringP("server", "s", "", "Destination host and optional port")
 	addInstanceTargetFlags(c)
 	f.Bool("tls", true, "Require HTTPS for the destination")

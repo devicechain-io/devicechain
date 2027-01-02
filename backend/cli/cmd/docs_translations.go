@@ -59,7 +59,13 @@ token de tipo de cliente y cada ID de perfil de activo a un token de tipo de
 activo distinto. Revisa en privado los nombres y títulos. Tras verificar los
 dispositivos, usa --create-entities con --check y el --journal aprobado.
 Reserva tokens de tipo nuevos. Mantén el acceso exclusivo y conserva el diario
-para la recuperación. Revisa por separado la propiedad, los contactos y el acceso.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+para la recuperación. Revisa por separado la propiedad, los contactos y el acceso.
+Tras crear los registros, usa --create-relations con --check y el mismo
+--journal bajo acceso exclusivo. En el manifiesto, plainRelations permite
+asignar un tipo revisado a un token de tipo existente sin seguimiento.
+Revisa las concesiones por ID. Para cambiar el acceso, sustituye --create-relations
+por --assign-ownership RESUMEN con el resumen de propiedad independiente.
+Restaura los usuarios y enlaces de puerta de enlace por separado.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
 必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
 请妥善保管两者，检查后将其删除。
 
@@ -94,7 +100,13 @@ INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私�
 将每个资产配置 ID 映射到不同的资产类型令牌。请私下审核名称和标题。
 验证所有设备后，使用 --check、已批准的 --journal 和 --create-entities。
 请预留新的类型令牌，保持独占访问并保留日志以便恢复。
-请单独审核归属、联系人和访问权限。`},
+请单独审核归属、联系人和访问权限。
+创建记录后，保持独占访问，使用 --check、同一 --journal 和 --create-relations。
+可在清单的 plainRelations 中将已审核的源类型映射到现有的非跟踪类型令牌。
+请按 ID 检查授权。要更改访问权限，请将 --create-relations 替换为
+--assign-ownership 摘要，并使用单独的归属审批摘要。请另行恢复用户和网关关联。`},
+	{"Apply access grants with the separate ownership digest", "Aplica las concesiones con el resumen de propiedad independiente", "使用单独的归属摘要授予访问权限"},
+	{"Restore asset parents and approved untracked links", "Restaura la jerarquía de activos y los enlaces sin seguimiento aprobados", "恢复资产层级和已批准的非跟踪关联"},
 	{"Create approved types, customers and assets with exclusive tenant access", "Crea tipos, clientes y activos aprobados con acceso exclusivo al inquilino", "独占租户时创建已批准的类型、客户和资产"},
 	{"Enable the assessment (Preview)", "Activa la evaluación (vista previa)", "启用评估（预览）"},
 	{"Set missing attributes on verified devices", "Añade atributos ausentes a dispositivos verificados", "为已验证的设备添加缺失属性"},

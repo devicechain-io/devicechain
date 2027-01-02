@@ -68,9 +68,6 @@ func (m manifest) entityPlan(items []Item, report *Report, required bool) []enti
 				report.add(f, "missing asset profile", 1)
 			}
 			target = m.Mapping[id]
-			if obj(e["customerId"])["id"] != nil {
-				report.add(f, "pending ownership", 1)
-			}
 			if e["label"] != nil || e["type"] != nil {
 				report.add(f, "asset fields", 1)
 			}
@@ -136,6 +133,7 @@ func (e entityCreate) read(ctx context.Context, client product.Client, endpoint 
 	} else if parent["token"] != e.TypeToken || parent["id"] == nil || parent["id"] != parents[e.Kind+"Type/"+e.TypeToken] {
 		return "", uncertainEntity
 	}
+	parents[e.Token] = stamp.ID
 	for _, key := range []string{"description", "imageUrl", "icon", "backgroundColor", "foregroundColor", "borderColor", "properties", "propertySchema", "activeVersion"} {
 		if row[key] != nil {
 			return "", uncertainEntity
@@ -153,6 +151,9 @@ func (d Destination) entities(ctx context.Context, client product.Client, endpoi
 	j := d.Journal
 	var current entityCreate
 	parents := map[string]string{}
+	if d.endpointIDs != nil {
+		parents = d.endpointIDs
+	}
 	read := func(i int, dispatch bool) (string, error) {
 		current = plan[i]
 		return current.read(ctx, client, endpoint, j, parents)
@@ -169,7 +170,7 @@ func (d Destination) entities(ctx context.Context, client product.Client, endpoi
 	err := d.fillMissing(&j.Entities, len(plan), uncertainEntity, intent, read, send, recheck)
 	if err == uncertainEntity && current.Token != "" {
 		report.add(current.Source, "entity conflict", 1)
-		report.Approval = ""
+		report.Approval, report.OwnershipApproval = "", ""
 		return nil
 	}
 	if err != nil || !d.CreateEntities {

@@ -36,6 +36,7 @@ type Journal struct {
 	Devices       []DeviceReceipt `json:",omitempty"`
 	Entities      []string        `json:",omitempty"`
 	Attributes    []string        `json:",omitempty"`
+	Relations     []string        `json:",omitempty"`
 }
 
 // ValidRun distinguishes a persisted run from a bare approval or lost intent.
