@@ -6,6 +6,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -26,7 +27,15 @@ Use [] for no options and {} for an empty mapping. For example, for one asset:
   {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
 
 The report counts relation copies at both endpoints. A blocked finding or an
-input error returns a nonzero exit status. This command only reads local data.`
+input error returns a nonzero exit status. The default assessment is offline.
+
+With --check, specify --server host[:port], --tenant ID and --email. Supply the
+password through DCCTL_IMPORT_PASSWORD. The tenant must grant tenant-wide
+device:read and device:write. Use a trusted HTTPS endpoint. The check sends
+device names and proposed IDs for dry runs. Review the manifest and losses,
+then repeat with --approve DIGEST and --journal FILE in a private directory
+outside the export. Use --journal alone with --check to verify an approval.
+Pending rows require another check after type creation. The check moves zero entities.`
 )
 
 func init() {
@@ -36,13 +45,20 @@ func init() {
 }
 
 func newImportEntities() *cobra.Command {
-	var preview, asJSON bool
+	var preview, asJSON, check bool
+	var dest importer.Destination
+	var journal, approve, otp string
 	c := &cobra.Command{
 		Use:          "entities <folder>",
 		Short:        entitiesShort,
 		Long:         entitiesHelp,
 		SilenceUsage: true,
-		Args: func(_ *cobra.Command, args []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			online := cmd.Flags().Changed("instance") || cmd.Flags().Changed("server") || cmd.Flags().Changed("tls") ||
+				dest.Email != "" || dest.Tenant != "" || otp != "" || journal != "" || approve != ""
+			if !check && online || cmd.Flags().Changed("approve") && (approve == "" || journal == "") {
+				return errors.New("destination options require --check and approval requires a journal and digest")
+			}
 			if !preview || len(args) != 1 {
 				return errors.New("provide --preview and one export folder")
 			}
@@ -52,7 +68,18 @@ func newImportEntities() *cobra.Command {
 			if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Warning: the folder and Git history may contain credentials. Protect both and delete them after review."); err != nil {
 				return errors.New("cannot display credential warning")
 			}
-			report, err := importer.Assess(args[0], cmd.InOrStdin())
+			var report importer.Report
+			var err error
+			if check {
+				var tls bool
+				dest.Server, tls, err = targetFlags(cmd)
+				if err != nil || !tls || dest.Server == "" {
+					return errors.New("provide a trusted HTTPS destination")
+				}
+				report, err = dest.Check(cmd.Context(), args[0], cmd.InOrStdin(), os.Getenv("DCCTL_IMPORT_PASSWORD"), otpFunc(otp))
+			} else {
+				report, err = importer.Assess(args[0], cmd.InOrStdin())
+			}
 			if err != nil {
 				return err
 			}
@@ -62,11 +89,24 @@ func newImportEntities() *cobra.Command {
 			if report.Blocked {
 				return errors.New("resolve the blocked findings")
 			}
+			if journal != "" {
+				return confirmImport(journal, approve, report.Approval)
+			}
 			return nil
 		},
 	}
 	c.SetFlagErrorFunc(func(*cobra.Command, error) error { return errors.New("invalid report options") })
-	c.Flags().BoolVar(&preview, "preview", false, "Enable the offline assessment (Preview)")
+	c.Flags().BoolVar(&preview, "preview", false, "Enable the assessment (Preview)")
 	c.Flags().BoolVar(&asJSON, "json", false, "Write the loss report as JSON")
+	f := c.Flags()
+	f.BoolVar(&check, "check", false, "Check the destination over HTTPS with dry runs")
+	f.StringP("server", "s", "", "Destination host and optional port")
+	addInstanceTargetFlags(c)
+	f.Bool("tls", true, "Require HTTPS for the destination")
+	f.StringVarP(&dest.Tenant, "tenant", "t", "", "Exact destination tenant ID")
+	f.StringVar(&dest.Email, "email", "", "Destination sign-in email")
+	f.StringVar(&otp, "otp", "", otpFlagHelp)
+	f.StringVar(&journal, "journal", "", "Private local approval file")
+	f.StringVar(&approve, "approve", "", "Approve the reviewed check digest")
 	return c
 }

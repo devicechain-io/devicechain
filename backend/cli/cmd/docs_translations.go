@@ -28,7 +28,15 @@ si la asignación está vacía. Ejemplo para un activo:
   {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
 
 El informe cuenta las copias de cada relación en ambos extremos. Los bloqueos y los
-errores de entrada devuelven un código distinto de cero. El comando solo lee datos locales.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+errores de entrada devuelven un código distinto de cero. La evaluación predeterminada se realiza sin conexión.
+
+Con --check, indica --server host[:puerto], --tenant ID y --email. Suministra la
+contraseña mediante DCCTL_IMPORT_PASSWORD. Necesitas device:read y device:write
+para todo el inquilino. Usa un destino HTTPS de confianza. La simulación envía
+nombres e identificadores propuestos. Revisa el manifiesto y las pérdidas y
+repite con --approve RESUMEN y --journal ARCHIVO en un directorio privado fuera
+de la exportación. Con --check y --journal puedes verificar una aprobación.
+Vuelve a comprobar las filas pendientes tras crear los tipos. La comprobación solo simula la importación.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
 必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
 请妥善保管两者，检查后将其删除。
 
@@ -39,8 +47,15 @@ errores de entrada devuelven un código distinto de cero. El comando solo lee da
   {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
 
 报告会统计关系两端的副本。遇到阻塞项或输入错误时，退出码为非零。
-此命令仅读取本地数据。`},
-	{"Enable the offline assessment (Preview)", "Activa la evaluación sin conexión (vista previa)", "启用离线评估（预览）"},
+默认在离线状态下评估。
+
+使用 --check 时，请指定 --server 主机[:端口]、--tenant 租户 ID 和 --email，
+并通过 DCCTL_IMPORT_PASSWORD 提供密码。需要整个租户的 device:read 和
+device:write 权限。请选择可信的 HTTPS 端点。试运行会发送设备名称和拟用的标识。
+核查清单和损失后，添加 --approve 摘要和 --journal 文件再次执行。
+请将文件保存在导出目录之外的私有目录中。使用 --check 和 --journal 可验证审批。
+创建类型后请重新检查待处理的行。检查仅模拟导入。`},
+	{"Enable the assessment (Preview)", "Activa la evaluación (vista previa)", "启用评估（预览）"},
 	{"Write the loss report as JSON", "Genera el informe de pérdidas en JSON", "以 JSON 格式输出损失报告"},
 	{mqttWebSocketUsage, "ofrece MQTT por WebSocket en wss://HOST/mqtt (vista previa). Requiere una puerta de enlace HTTPS y un nombre DNS completo. Desactivado de forma predeterminada. Omite la opción para conservar la elección guardada o usa =false para desactivarla. Los cambios requieren actualizar la infraestructura", "通过 wss://HOST/mqtt 提供 MQTT over WebSocket（预览版）。需要 HTTPS 网关和完整的 DNS 名称。默认关闭。省略此选项可保留已记录的设置，使用 =false 可关闭。更改此设置需要更新基础设施"},
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},

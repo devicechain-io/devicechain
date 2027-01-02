@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -70,5 +71,37 @@ func TestImportOffline(t *testing.T) {
 	}
 	if len(network.methods) != 0 {
 		t.Fatal("offline assessment attempted HTTP")
+	}
+}
+
+func TestImportJournalInterrupted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "review")
+	digest := strings.Repeat("a", 64)
+	if confirmImport(path, "", digest) == nil || confirmImport(path, "other", digest) == nil {
+		t.Fatal("missing approval accepted")
+	}
+	if confirmImport(path, digest, digest) != nil {
+		t.Fatal("approval failed")
+	}
+	info, err := os.Stat(path)
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatal("approval is not private")
+	}
+	if saveJournal(path, make(chan int)) == nil || confirmImport(path, "", digest) != nil {
+		t.Fatal("interrupted replacement lost the last complete approval")
+	}
+	if confirmImport(path, "changed", "changed") == nil || confirmImport(path, "", "changed") == nil {
+		t.Fatal("approval silently replaced")
+	}
+	lock, err := lockJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirmImport(path, "", digest) == nil {
+		t.Error("concurrent access")
+	}
+	lock.Close()
+	if os.Truncate(path, 10) != nil || confirmImport(path, digest, digest) == nil {
+		t.Fatal("damaged journal reused")
 	}
 }

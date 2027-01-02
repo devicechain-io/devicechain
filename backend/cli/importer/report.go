@@ -17,6 +17,7 @@ import (
 type Report struct {
 	Read, Moved int
 	Blocked     bool
+	Approval    string `json:",omitempty"`
 	Totals      map[string]int
 	Findings    []Finding
 }
@@ -64,9 +65,16 @@ var decisions = map[string]decision{
 	"connection":                 {"loss", "Review routing"},
 	"script":                     {"loss", "Rewrite logic manually"},
 	"notification":               {"loss", "Recreate and verify recipients before enabling"},
+	"dashboard sharing":          {"loss", "Review customer access before sharing again"},
 	"dashboard":                  {"loss", "Rebuild the board privately"},
 	"widget":                     {"loss", "Review data bindings"},
 	"alias":                      {"loss", "Resolve targets"},
+	"pending type":               {"pending", "Review the missing device type"},
+	"pending row":                {"pending", "Check again after type creation"},
+	"dry run":                    {"review", "Would create this device"},
+	"collision":                  {"blocked", "Resolve the destination conflict"},
+	"invalid row":                {"blocked", "Correct the device data"},
+	"refused row":                {"blocked", "Check destination limits and permissions"},
 	"registry":                   {"review", "Verify types and ownership"},
 	"SERVER_SCOPE":               {"review", "Allowlist safe server attributes"},
 	"SHARED_SCOPE":               {"review", "Allowlist safe shared attributes"},
@@ -74,11 +82,16 @@ var decisions = map[string]decision{
 }
 
 func (r *Report) add(row Finding, reason string, count int) {
+	row.Count = count
+	r.classify(&row, reason)
+	r.Findings = append(r.Findings, row)
+}
+
+func (r *Report) classify(row *Finding, reason string) {
 	d := decisions[reason]
 	r.Blocked = r.Blocked || d.status == "blocked"
-	r.Totals[reason] += count
-	row.Status, row.Reason, row.Action, row.Count = d.status, reason, d.action, count
-	r.Findings = append(r.Findings, row)
+	r.Totals[reason] += row.Count
+	row.Status, row.Reason, row.Action = d.status, reason, d.action
 }
 
 func (r *Report) reconcile(m manifest, actual map[string]int) {
@@ -107,6 +120,10 @@ func (r *Report) reconcile(m manifest, actual map[string]int) {
 			r.Findings = append(r.Findings, Finding{Status: "missing", Kind: option, Reason: "export disabled", Action: "Review export options"})
 		}
 	}
+	r.sortFindings()
+}
+
+func (r *Report) sortFindings() {
 	slices.SortFunc(r.Findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(a.Status, b.Status), cmp.Compare(a.Kind, b.Kind),
 			cmp.Compare(a.ID, b.ID), cmp.Compare(a.Reason, b.Reason))
@@ -142,6 +159,11 @@ func (r Report) Write(out io.Writer, asJSON bool) error {
 			reason += " [" + strings.Join(f.Fields, ", ") + "]"
 		}
 		if _, err := fmt.Fprintln(out, line, reason, "-", f.Action); err != nil {
+			return err
+		}
+	}
+	if r.Approval != "" {
+		if _, err := fmt.Fprintln(out, "Approval digest", r.Approval); err != nil {
 			return err
 		}
 	}

@@ -6,6 +6,7 @@ package importer
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"os"
@@ -19,9 +20,10 @@ import (
 
 // Item contains sensitive data. Only Kind and ID are safe to report.
 type Item struct {
-	Kind string
-	ID   string
-	Doc  map[string]any `json:"-"`
+	Kind     string
+	ID       string
+	Doc      map[string]any `json:"-"`
+	snapshot [32]byte
 }
 
 func (i Item) String() string   { return i.Kind + " " + i.ID }
@@ -222,7 +224,7 @@ func decode(raw []byte, kind, id string, depth int) (Item, string) {
 	if doc["entityType"] != kind || ref["entityType"] != kind || ref["id"] != id {
 		return Item{}, mismatch
 	}
-	return Item{Kind: kind, ID: id, Doc: doc}, ""
+	return Item{Kind: kind, ID: id, Doc: doc, snapshot: sha256.Sum256(raw)}, ""
 }
 
 // Only these two discriminators repeat in the source platform's checkout.

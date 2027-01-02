@@ -46,6 +46,17 @@ func entityFields(kind string, entity object, counts map[string]int) string {
 	const contacts = "address address2 city country email phone state zip"
 	var optional string
 	switch kind {
+	case "NOTIFICATION_RULE":
+		return registry + " additionalConfig enabled recipientsConfig templateId triggerConfig triggerType"
+	case "NOTIFICATION_TEMPLATE":
+		return registry + " notificationType"
+	case "DASHBOARD":
+		if assigned := entity["assignedCustomers"]; assigned != nil {
+			if customers, ok := assigned.([]any); !ok || len(customers) > 0 {
+				counts["dashboard sharing"]++
+			}
+		}
+		return registry + " assignedCustomers image mobileHide mobileOrder resources"
 	case "CUSTOMER":
 		for _, key := range strings.Fields(contacts) {
 			if _, present := entity[key]; present {
@@ -78,6 +89,18 @@ func entityFields(kind string, entity object, counts map[string]int) string {
 // Most records carry no tenant. Require an independent declaration and
 // cross-check the tenant references that are present.
 func Assess(dir string, input io.Reader) (Report, error) {
+	m, err := readManifest(input)
+	if err != nil {
+		return Report{}, err
+	}
+	items, err := Read(dir)
+	if err != nil {
+		return Report{}, err
+	}
+	return m.inventory(items)
+}
+
+func readManifest(input io.Reader) (manifest, error) {
 	const limit = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(input, limit+1))
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -88,28 +111,24 @@ func Assess(dir string, input io.Reader) (Report, error) {
 		json.Unmarshal(raw, &keys) != nil || len(keys) != 5 || json.Unmarshal(raw, &m) != nil ||
 		core.ValidateToken(m.Source) != nil || core.ValidateToken(m.Tenant) != nil ||
 		m.Options == nil || len(m.Expected) == 0 || m.Mapping == nil {
-		return Report{}, errors.New("invalid or incomplete inventory manifest")
+		return manifest{}, errors.New("invalid or incomplete inventory manifest")
 	}
 	for kind, n := range m.Expected {
 		if !slices.Contains(kinds, kind) || n == nil || *n < 0 {
-			return Report{}, errors.New("invalid expected kind or count")
+			return manifest{}, errors.New("invalid expected kind or count")
 		}
 	}
 	for id, target := range m.Mapping {
 		if uuid.Validate(id) != nil || core.ValidateToken(target) != nil {
-			return Report{}, errors.New("invalid profile mapping")
+			return manifest{}, errors.New("invalid profile mapping")
 		}
 	}
 	for _, option := range m.Options {
 		if !slices.Contains(options, option) {
-			return Report{}, errors.New("invalid export option")
+			return manifest{}, errors.New("invalid export option")
 		}
 	}
-	items, err := Read(dir)
-	if err != nil {
-		return Report{}, err
-	}
-	return m.inventory(items)
+	return m, nil
 }
 
 func (m manifest) inventory(items []Item) (Report, error) {
@@ -223,7 +242,11 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		case "DEVICE", "DEVICE_PROFILE":
 			id := item.ID
 			if item.Kind == "DEVICE" {
-				id, _ = obj(entity["deviceProfileId"])["id"].(string)
+				ref := obj(entity["deviceProfileId"])
+				id, _ = ref["id"].(string)
+				if kind := ref["entityType"]; kind != nil && kind != "DEVICE_PROFILE" {
+					id = ""
+				}
 			}
 			if !profiles[id] || m.Mapping[id] == "" {
 				reason = "missing profile or mapping"
@@ -238,7 +261,7 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		if counts["tenant conflict"] > 0 {
 			return Report{}, errors.New("export conflicts with declared tenant")
 		}
-		id := fmt.Sprintf("vc-%x", sha256.Sum256([]byte(m.Source+"/"+m.Tenant+"/"+item.Kind+"/"+item.ID)))
+		id := m.token(item)
 		row := Finding{Kind: item.Kind, ID: id, SourceID: item.ID, Name: displayName(entity)}
 		r.add(row, reason, 1)
 		for feature, n := range counts {
@@ -254,6 +277,10 @@ func (m manifest) inventory(items []Item) (Report, error) {
 	}
 	r.reconcile(m, actual)
 	return r, nil
+}
+
+func (m manifest) token(item Item) string {
+	return fmt.Sprintf("vc-%x", sha256.Sum256([]byte(m.Source+"/"+m.Tenant+"/"+item.Kind+"/"+item.ID)))
 }
 
 func scripts(v any) int {

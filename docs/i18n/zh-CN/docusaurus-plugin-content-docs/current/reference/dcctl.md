@@ -3731,7 +3731,14 @@ dcctl ha verify-db [flags]
 ```
 
 报告会统计关系两端的副本。遇到阻塞项或输入错误时，退出码为非零。
-此命令仅读取本地数据。
+默认在离线状态下评估。
+
+使用 --check 时，请指定 --server 主机[:端口]、--tenant 租户 ID 和 --email，
+并通过 DCCTL_IMPORT_PASSWORD 提供密码。需要整个租户的 device:read 和
+device:write 权限。请选择可信的 HTTPS 端点。试运行会发送设备名称和拟用的标识。
+核查清单和损失后，添加 --approve 摘要和 --journal 文件再次执行。
+请将文件保存在导出目录之外的私有目录中。使用 --check 和 --journal 可验证审批。
+创建类型后请重新检查待处理的行。检查仅模拟导入。
 
 ```
 dcctl import entities <folder> [flags]
@@ -3740,9 +3747,18 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
+      --approve string         Approve the reviewed check digest
+      --check[=true|false]     Check the destination over HTTPS with dry runs
+      --email string           Destination sign-in email
   -h, --help[=true|false]      help for entities
+  -i, --instance string        instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string         Private local approval file
       --json[=true|false]      以 JSON 格式输出损失报告
-      --preview[=true|false]   启用离线评估（预览）
+      --otp string             one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]   启用评估（预览）
+  -s, --server string          Destination host and optional port
+  -t, --tenant string          Exact destination tenant ID
+      --tls[=true|false]       Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

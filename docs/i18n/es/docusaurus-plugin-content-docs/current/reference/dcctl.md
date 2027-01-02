@@ -3747,7 +3747,15 @@ si la asignación está vacía. Ejemplo para un activo:
 ```
 
 El informe cuenta las copias de cada relación en ambos extremos. Los bloqueos y los
-errores de entrada devuelven un código distinto de cero. El comando solo lee datos locales.
+errores de entrada devuelven un código distinto de cero. La evaluación predeterminada se realiza sin conexión.
+
+Con --check, indica --server host[:puerto], --tenant ID y --email. Suministra la
+contraseña mediante DCCTL_IMPORT_PASSWORD. Necesitas device:read y device:write
+para todo el inquilino. Usa un destino HTTPS de confianza. La simulación envía
+nombres e identificadores propuestos. Revisa el manifiesto y las pérdidas y
+repite con --approve RESUMEN y --journal ARCHIVO en un directorio privado fuera
+de la exportación. Con --check y --journal puedes verificar una aprobación.
+Vuelve a comprobar las filas pendientes tras crear los tipos. La comprobación solo simula la importación.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3756,9 +3764,18 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
+      --approve string         Approve the reviewed check digest
+      --check[=true|false]     Check the destination over HTTPS with dry runs
+      --email string           Destination sign-in email
   -h, --help[=true|false]      help for entities
+  -i, --instance string        instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string         Private local approval file
       --json[=true|false]      Genera el informe de pérdidas en JSON
-      --preview[=true|false]   Activa la evaluación sin conexión (vista previa)
+      --otp string             one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]   Activa la evaluación (vista previa)
+  -s, --server string          Destination host and optional port
+  -t, --tenant string          Exact destination tenant ID
+      --tls[=true|false]       Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

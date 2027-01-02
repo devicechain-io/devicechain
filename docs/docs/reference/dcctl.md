@@ -3738,7 +3738,15 @@ Use [] for no options and \{\} for an empty mapping. For example, for one asset:
 ```
 
 The report counts relation copies at both endpoints. A blocked finding or an
-input error returns a nonzero exit status. This command only reads local data.
+input error returns a nonzero exit status. The default assessment is offline.
+
+With --check, specify --server host[:port], --tenant ID and --email. Supply the
+password through DCCTL_IMPORT_PASSWORD. The tenant must grant tenant-wide
+device:read and device:write. Use a trusted HTTPS endpoint. The check sends
+device names and proposed IDs for dry runs. Review the manifest and losses,
+then repeat with --approve DIGEST and --journal FILE in a private directory
+outside the export. Use --journal alone with --check to verify an approval.
+Pending rows require another check after type creation. The check moves zero entities.
 
 ```
 dcctl import entities <folder> [flags]
@@ -3747,9 +3755,18 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
+      --approve string         Approve the reviewed check digest
+      --check[=true|false]     Check the destination over HTTPS with dry runs
+      --email string           Destination sign-in email
   -h, --help[=true|false]      help for entities
+  -i, --instance string        instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string         Private local approval file
       --json[=true|false]      Write the loss report as JSON
-      --preview[=true|false]   Enable the offline assessment (Preview)
+      --otp string             one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]   Enable the assessment (Preview)
+  -s, --server string          Destination host and optional port
+  -t, --tenant string          Exact destination tenant ID
+      --tls[=true|false]       Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

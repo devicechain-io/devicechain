@@ -27,24 +27,36 @@ func lockTenantAttempt(endpoint, email string) (string, *os.File, error) {
 	}
 	key := sha256.Sum256([]byte(endpoint + "\x00" + email))
 	path := filepath.Join(dir, fmt.Sprintf("%x.json", key))
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	f, err := lockJournal(path)
 	if err != nil {
-		return "", nil, err
-	}
-	if err := lockTenantFile(f); err != nil {
-		f.Close()
 		return "", nil, fmt.Errorf("could not lock the tenant attempt at %s: %w", path, err)
 	}
 	return path, f, nil
 }
 
+func lockJournal(path string) (*os.File, error) {
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockTenantFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 func saveTenantAttempt(path string, attempt tenantAttempt) error {
+	return saveJournal(path, attempt)
+}
+
+func saveJournal(path string, record any) error {
 	f, err := bootstrap.CreateOwnerOnlyTemp(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err := errors.Join(json.NewEncoder(f).Encode(attempt), f.Sync(), f.Close()); err != nil {
+	if err := errors.Join(json.NewEncoder(f).Encode(record), f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), path)
