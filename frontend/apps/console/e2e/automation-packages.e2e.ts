@@ -6,7 +6,7 @@
 // names a directory to also save a picture of every case.
 
 import { expect, test, type Page } from '@playwright/test';
-import { faults, fullPageShot } from './page-checks';
+import { faults, fullPageShot, openPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 type Json = Record<string, unknown>;
@@ -72,7 +72,7 @@ const importPath = '/solution-setup/import';
 const pickFile = (page: Page) => page.locator('main input[type=file]').setInputFiles({ name: 'cold-rooms-r2.json', mimeType: 'application/json', buffer: Buffer.from(fileJson) });
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name });
 async function mapped(page: Page) {
-  await page.goto(importPath);
+  await openPage(page, importPath);
   await expect(button(page, 'Choose a file')).toBeVisible();
   await pickFile(page);
   await button(page, /Device profile/).click();
@@ -94,10 +94,10 @@ async function sent(page: Page) {
 }
 
 const cases: { name: string; over?: typeof answers; go: (page: Page) => Promise<void>; says: RegExp }[] = [
-  { name: 'solution-setup', go: async (page) => { await page.goto('/solution-setup'); }, says: /Or import alarm rules/ },
-  { name: 'import-file', go: async (page) => { await page.goto(importPath); }, says: /1. Choose the file/ },
+  { name: 'solution-setup', go: async (page) => { await openPage(page, '/solution-setup'); }, says: /Or import alarm rules/ },
+  { name: 'import-file', go: async (page) => { await openPage(page, importPath); }, says: /1. Choose the file/ },
   { name: 'import-refused', over: { PlanAutomationPackage: () => plan([], { refusal: 'UNKNOWN_FORMAT' }) },
-    go: async (page) => { await page.goto(importPath); await expect(button(page, 'Choose a file')).toBeVisible(); await pickFile(page); }, says: /made by a newer version/ },
+    go: async (page) => { await openPage(page, importPath); await expect(button(page, 'Choose a file')).toBeVisible(); await pickFile(page); }, says: /made by a newer version/ },
   { name: 'import-readings', go: mapped, says: /The type is different/ },
   { name: 'import-compared', go: compared, says: /never changes an existing rule/ },
   { name: 'import-unprotected', over: { PlanAutomationPackage: () => plan(alarms.slice(0, 1).map((a) => ({ ...a, ...blocked, refusals: ['NOT_PROTECTED'] }))) }, go: compared, says: /without an approved review/ },

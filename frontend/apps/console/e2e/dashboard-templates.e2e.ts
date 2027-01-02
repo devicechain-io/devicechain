@@ -3,6 +3,7 @@
 
 import { expect, test } from '@playwright/test';
 import axe from 'axe-core';
+import { openPage } from './page-checks';
 
 const fixture = '/e2e/page/dashboard-templates.html';
 const cards = '[data-shot="dashboard-template"]';
@@ -90,7 +91,7 @@ const widgetsByStarter = {
 for (const [id, count] of Object.entries(widgetsByStarter)) {
   test(`${id} opens unbound and stacks without overlap on a phone`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(fixture + '?unbound&board=' + id);
+    await openPage(page, fixture + '?unbound&board=' + id);
     const board = page.getByTestId('starter-board');
     const widgets = board.locator('[data-widget]');
     await expect(widgets).toHaveCount(count);

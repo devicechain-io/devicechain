@@ -3,6 +3,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { join } from 'node:path';
+import { openPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 const deviceToken = 'pier-04-temperature-sensor';
@@ -48,7 +49,7 @@ test('a seed that loses to a device report shows no success', async ({ page, bas
       return false;
     },
   });
-  await page.goto(device);
+  await openPage(page, device);
   await expect(page.getByText(/No eSIM inventory yet/)).toBeVisible();
   await page.getByRole('button', { name: 'Record eSIM' }).click();
   const dialog = page.getByRole('dialog');
@@ -126,7 +127,7 @@ test('a device page still loads when the previous schema refuses eSIM', async ({
   await mockInventory(page, { old: true });
   const refusal = page.waitForResponse((r) => r.url().endsWith('/device-management/graphql') &&
     /query DeviceESIM\b/.test(r.request().postDataJSON()?.query));
-  await page.goto(device);
+  await openPage(page, device);
   await refusal;
   await expect(page.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: /Pier 04 temperature sensor/ })).toBeVisible();
@@ -158,7 +159,7 @@ for (const { name, theme, width } of [
     await page.setViewportSize({ width, height: 900 });
     await prepareReview(page, device, 'populated', 'en', theme, baseURL!, ['device:read']);
     await mockInventory(page);
-    await page.goto(device);
+    await openPage(page, device);
     await expect(page.getByText(provider)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     if (process.env.ESIM_SCREENSHOTS) {

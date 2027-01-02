@@ -6,7 +6,7 @@
 import { expect, test } from '@playwright/test';
 import { join } from 'node:path';
 import { BUILDING_BOARD, buildingAnswer } from '../../../testdata/building-board';
-import { faults } from './page-checks';
+import { faults, openPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 const shots = process.env.BUILDING_WIDGET_SHOTS;
@@ -28,7 +28,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`bu
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`), animations: 'disabled' });
   };
-  await page.goto(route);
+  await openPage(page, route);
   await expect(page.locator('[data-room-drawing]')).toHaveCount(2);
   await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-label', /Alarm, 9\.6 temperature/);
   expect(await faults(page)).toEqual([]);
