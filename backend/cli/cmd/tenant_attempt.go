@@ -35,13 +35,51 @@ func lockTenantAttempt(endpoint, email string) (string, *os.File, error) {
 }
 
 func lockJournal(path string) (*os.File, error) {
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	path += ".lock"
+	info, err := lstatPinned(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	f, err := openJournalFile(path, info, os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
 	if err := lockTenantFile(f); err != nil {
 		f.Close()
 		return nil, err
+	}
+	return f, nil
+}
+
+// lstatPinned is os.Lstat with the file's identity read now. On Windows a FileInfo reads
+// it only when first compared, by path, and would then name a replacement file instead.
+func lstatPinned(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	os.SameFile(info, info)
+	return info, nil
+}
+
+func openJournalFile(path string, info os.FileInfo, flags int) (*os.File, error) {
+	if info == nil && flags == os.O_RDWR {
+		// Never follow a link installed after Lstat reported an absent lock.
+		flags |= os.O_CREATE | os.O_EXCL
+	} else if info == nil || !info.Mode().IsRegular() {
+		return nil, errors.New("journal requires a regular file")
+	}
+	f, err := os.OpenFile(path, flags, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		info, err = lstatPinned(path)
+	}
+	opened, statErr := f.Stat()
+	if err != nil || statErr != nil || !info.Mode().IsRegular() || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, errors.New("journal file changed during open")
 	}
 	return f, nil
 }

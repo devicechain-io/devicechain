@@ -103,11 +103,22 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		return Report{}, refusedCheck
 	}
 
-	// Bind the exact checkout, plan, grants and type incarnations in one digest.
+	// Tenant tokens can be reused. A destination that withholds the creation
+	// time from tenant sessions can still preview rows, but cannot be approved.
+	var binding struct {
+		TenantGovernance struct{ Incarnation string }
+	}
+	err = session.Query(ctx, ep.UserGraphQL, "query { tenantGovernance { incarnation } }", nil, &binding)
+	incarnation := binding.TenantGovernance.Incarnation
+	if err != nil || strings.TrimSpace(incarnation) == "" {
+		report.add(Finding{Kind: "TENANT"}, "tenant ID only", 1)
+	}
+
+	// Bind the exact checkout, plan, grants and destination incarnations in one digest.
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	slices.Sort(claims.Authorities)
-	if enc.Encode([]any{"check-v1", m, ep.UserGraphQL, ep.DeviceMgmtGraphQL, who.Tenant.Token,
+	if enc.Encode([]any{"check-v2", m, ep.UserGraphQL, ep.DeviceMgmtGraphQL, who.Tenant.Token, incarnation,
 		who.Me.Email, claims.Subject, claims.Authorities, claims.ActingAsSuperuser}) != nil {
 		return Report{}, refusedCheck
 	}

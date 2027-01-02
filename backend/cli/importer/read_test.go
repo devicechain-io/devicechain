@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -174,6 +175,23 @@ func TestLayout(t *testing.T) {
 	refused(t, dir+"/device/..", unsafePath)
 	put(t, dir, "device/deeper/"+fixtureID+".json", "{}")
 	refused(t, dir, unsafePath)
+}
+
+func TestCheckoutRejectsDriveRelativePaths(t *testing.T) {
+	// Exercise drive semantics even on hosts where VolumeName returns "".
+	for _, dir := range []string{"C:../outside", "C:export", "C:", "C:/export/../outside"} {
+		if !unsafeCheckoutPath(dir, "C:") {
+			t.Errorf("accepted %q", dir)
+		}
+	}
+	if unsafeCheckoutPath("C:/export", "C:") {
+		t.Error("refused absolute path")
+	}
+	if runtime.GOOS == "windows" {
+		for _, dir := range []string{"C:../outside", `C:..\outside`, "C:export", "C:"} {
+			refused(t, dir, unsafePath)
+		}
+	}
 }
 
 func TestLinks(t *testing.T) {

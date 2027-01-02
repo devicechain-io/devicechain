@@ -50,8 +50,9 @@ func TestNothingCapturedIsNothingGiven(t *testing.T) {
 
 func TestScrubDropsOnlyTheSecret(t *testing.T) {
 	in := []string{"A=1", EscrowPassphrase + "=x", "DCCTL_ESCROW_PASSPHRASE_FILE=y", "B=" + EscrowPassphrase + "=z"}
+	in = append(in, ImportPassword+"=demo")
 	if runtime.GOOS == "windows" {
-		in = append(in, "dcctl_escrow_passphrase=w")
+		in = append(in, "dcctl_escrow_passphrase=w", "dcctl_import_password=demo")
 	}
 	got := Scrub(in)
 	want := []string{"A=1", "DCCTL_ESCROW_PASSPHRASE_FILE=y", "B=" + EscrowPassphrase + "=z"}

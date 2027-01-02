@@ -6,11 +6,11 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
 	"github.com/devicechain-io/dcctl/importer"
+	"github.com/devicechain-io/dcctl/internal/secretenv"
 )
 
 const (
@@ -71,12 +71,19 @@ func newImportEntities() *cobra.Command {
 			var report importer.Report
 			var err error
 			if check {
+				if journal != "" {
+					journal, err = importJournalPath(args[0], journal)
+					if err != nil {
+						return err
+					}
+				}
+				password, _ := secretenv.LookupImportPassword()
 				var tls bool
 				dest.Server, tls, err = targetFlags(cmd)
 				if err != nil || !tls || dest.Server == "" {
 					return errors.New("provide a trusted HTTPS destination")
 				}
-				report, err = dest.Check(cmd.Context(), args[0], cmd.InOrStdin(), os.Getenv("DCCTL_IMPORT_PASSWORD"), otpFunc(otp))
+				report, err = dest.Check(cmd.Context(), args[0], cmd.InOrStdin(), password, otpFunc(otp))
 			} else {
 				report, err = importer.Assess(args[0], cmd.InOrStdin())
 			}

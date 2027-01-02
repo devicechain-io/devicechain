@@ -115,13 +115,20 @@ func read(dir string, budget limits) ([]Item, error) {
 	return items, nil
 }
 
+// A drive-relative path depends on the drive's current directory, and
+// the volume prefix can hide a leading ".." component.
+func unsafeCheckoutPath(dir, volume string) bool {
+	path := filepath.ToSlash(strings.TrimPrefix(dir, volume))
+	return volume != "" && !strings.HasPrefix(path, "/") || slices.Contains(strings.Split(path, "/"), "..")
+}
+
 // Check the original components before cleaning can erase a traversal or link.
 // os.Root confines subsequent opens to one level of the checkout at a time.
 func openCheckout(dir string) (*os.Root, string) {
 	if dir == "" || strings.HasPrefix(filepath.ToSlash(dir), "//") {
 		return nil, unsafePath
 	}
-	if slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+	if unsafeCheckoutPath(dir, filepath.VolumeName(dir)) {
 		return nil, unsafePath
 	}
 	for path := filepath.Clean(dir); ; path = filepath.Dir(path) {

@@ -37,6 +37,7 @@ func TestCheckOnlyDryRun(t *testing.T) {
 	body := document("DEVICE", `"deviceProfileId":{"id":"`+fixtureID+`"},"name":"private-canary"`)
 	put(t, dir, device, body)
 	tenant, caller, grants := "one", "operator", "device:read,device:write"
+	created := "2026-01-01T00:00:00Z"
 	outcome, present, redirect := "CREATED", true, false
 	dryRuns := 0
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +70,12 @@ func TestCheckOnlyDryRun(t *testing.T) {
 			data = object{"selectTenant": object{"accessToken": "demo." + base64.RawURLEncoding.EncodeToString(raw) + ".demo", "expiresAt": "2099-01-01T00:00:00Z"}}
 		case req.Query == identity:
 			data = object{"tenant": object{"token": tenant}, "me": object{"email": caller, "scope": []object{}}}
+		case req.Query == "query { tenantGovernance { incarnation } }":
+			if created == "denied" {
+				_ = json.NewEncoder(w).Encode(object{"errors": []object{{"message": "forbidden"}}})
+				return
+			}
+			data = object{"tenantGovernance": object{"incarnation": created}}
 		case req.Query == types:
 			found := []object{}
 			if present {
@@ -109,6 +116,19 @@ func TestCheckOnlyDryRun(t *testing.T) {
 			t.Fatal("accepted changed approval binding")
 		}
 	}
+	t.Run("TenantRecreatedUnderSameToken", func(t *testing.T) {
+		defer func() { created = "2026-01-01T00:00:00Z" }()
+		created = "2026-01-02T00:00:00Z"
+		if r := run(checkInput); r.Approval == "" || r.Approval == original.Approval {
+			t.Error("replacement tenant needs its own approval digest")
+		}
+		for _, created = range []string{"denied", ""} {
+			r := run(checkInput)
+			if !r.Blocked || r.Approval != "" || r.Totals["tenant ID only"] != 1 || r.Totals["dry run"] != 1 {
+				t.Error("a tenant ID alone must block approval and explain why")
+			}
+		}
+	})
 	t.Run("TenantSwitchAfterApproval", func(t *testing.T) {
 		dest.Tenant, tenant = "two", "two"
 		if run(checkInput).Approval == original.Approval {

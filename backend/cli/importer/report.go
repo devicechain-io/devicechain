@@ -76,6 +76,7 @@ var decisions = map[string]decision{
 	"invalid row":                {"blocked", "Correct the device data"},
 	"refused row":                {"blocked", "Check destination limits and permissions"},
 	"registry":                   {"review", "Verify types and ownership"},
+	"tenant ID only":             {"blocked", "Approval requires the destination tenant creation time because a tenant ID can be reused"},
 	"SERVER_SCOPE":               {"review", "Allowlist safe server attributes"},
 	"SHARED_SCOPE":               {"review", "Allowlist safe shared attributes"},
 	"relation copy":              {"review", "Deduplicate endpoint copies and check ownership"},

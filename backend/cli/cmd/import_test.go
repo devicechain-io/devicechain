@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dcctl/internal/secretenv"
 )
 
 const importManifest = `{"source":"paper-canary","tenant":"one","options":["credentials"],"expected":{"ASSET":1},"mapping":{}}`
@@ -71,6 +73,99 @@ func TestImportOffline(t *testing.T) {
 	}
 	if len(network.methods) != 0 {
 		t.Fatal("offline assessment attempted HTTP")
+	}
+}
+
+func TestImportPasswordCapturedBeforeCheck(t *testing.T) {
+	t.Cleanup(secretenv.Forget)
+	t.Setenv("DCCTL_IMPORT_PASSWORD", "demo")
+	secretenv.Capture()
+	if _, ok := os.LookupEnv("DCCTL_IMPORT_PASSWORD"); ok {
+		t.Fatal("a child could inherit the import password")
+	}
+	c := newImportEntities()
+	c.SetArgs([]string{"--preview", "--check", "--server", "demo.invalid", "--tenant", "one", "--email", "demo", t.TempDir()})
+	c.SetIn(strings.NewReader("{}"))
+	// A missing password fails before the command can read the manifest.
+	if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "manifest") {
+		t.Fatalf("check lost the captured password: %v", err)
+	}
+}
+
+func TestImportJournalOutsideExport(t *testing.T) {
+	dir := t.TempDir()
+	export := filepath.Join(dir, "export")
+	if err := os.MkdirAll(filepath.Join(export, "asset"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(path string) error {
+		c := newImportEntities()
+		c.SetArgs([]string{"--preview", "--check", "--journal", path, "--server", "demo.invalid", export})
+		c.SetIn(strings.NewReader("{}"))
+		return c.Execute()
+	}
+	if err := run(filepath.Join(dir, "review")); err == errApproval {
+		t.Fatal("refused sibling journal")
+	}
+	for _, parent := range []string{export, filepath.Join(export, "asset")} {
+		if err := run(filepath.Join(parent, "review")); err != errApproval {
+			t.Fatalf("journal inside export reached destination check: %v", err)
+		}
+	}
+	link := filepath.Join(dir, "alias")
+	if err := os.Symlink(export, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(filepath.Join(link, "review")); err != errApproval {
+		t.Fatalf("journal through export alias reached destination check: %v", err)
+	}
+}
+
+func TestImportJournalLinkedLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review")
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("\"demo\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if confirmImport(path, "demo", "demo") == nil {
+		t.Fatal("followed a linked lock to publish approval")
+	}
+	if err := os.Remove(path + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if confirmImport(path, "", "demo") == nil {
+		t.Fatal("accepted a linked approval")
+	}
+}
+
+func TestImportJournalReplacedBeforeOpen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := lstatPinned(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range []int{os.O_RDONLY, os.O_RDWR} {
+		if f, err := openJournalFile(path, info, flags); err == nil {
+			f.Close()
+			t.Fatal("opened a different regular file from the one inspected")
+		}
 	}
 }
 

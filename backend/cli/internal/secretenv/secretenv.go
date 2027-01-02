@@ -6,15 +6,9 @@
 //
 // dcctl execs docker, kind, ko, OpenTofu and its providers, helm plugins and kubeconfig
 // exec plugins, and each inherits the process environment; OpenTofu writes its whole
-// environment to its log under TF_LOG=trace. A passphrase that is still in dcctl's
-// environment when the first of them starts is a passphrase every one of them holds.
-//
-// 🔴 SO IT IS TAKEN OUT ONCE, AT PROCESS START, BEFORE ANY COMMAND RUNS (Capture), and held
-// in memory for the code that needs it. Unsetting it where it is read is not enough:
-// that is after the cluster, the registry and the build have already been started, and
-// it never happens at all on a path that does not read it (a passphrase file that wins,
-// --no-escrow, a command that has no escrow). Scrub is the second barrier, for the places
-// that build a child's environment by hand.
+// environment to its log under TF_LOG=trace. Capture takes the escrow passphrase and
+// import password into memory at startup, before even commands that never read them
+// can start a child. Scrub also protects child environments assembled by hand.
 package secretenv
 
 import (
@@ -28,8 +22,11 @@ import (
 // no terminal to prompt at.
 const EscrowPassphrase = "DCCTL_ESCROW_PASSPHRASE"
 
+// ImportPassword supplies the destination password for an online import check.
+const ImportPassword = "DCCTL_IMPORT_PASSWORD"
+
 // names are the variables that never reach a child.
-var names = []string{EscrowPassphrase}
+var names = []string{EscrowPassphrase, ImportPassword}
 
 var (
 	mu   sync.Mutex
@@ -54,13 +51,22 @@ func Capture() {
 // still in the environment — set after Capture, or with no Capture, as a test does — is
 // returned and removed from it; otherwise the one Capture took.
 func LookupEscrowPassphrase() (string, bool) {
+	return lookup(EscrowPassphrase)
+}
+
+// LookupImportPassword returns the destination password under the same rules.
+func LookupImportPassword() (string, bool) {
+	return lookup(ImportPassword)
+}
+
+func lookup(name string) (string, bool) {
 	mu.Lock()
 	defer mu.Unlock()
-	if v, ok := os.LookupEnv(EscrowPassphrase); ok {
-		_ = os.Unsetenv(EscrowPassphrase)
+	if v, ok := os.LookupEnv(name); ok {
+		_ = os.Unsetenv(name)
 		return v, true
 	}
-	v, ok := held[EscrowPassphrase]
+	v, ok := held[name]
 	return v, ok
 }
 

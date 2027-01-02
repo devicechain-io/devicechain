@@ -30,14 +30,15 @@ const (
 func TestExecuteKeepsTheEscrowPassphraseFromEveryChild(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSecretEnvChild$", "-test.count=1")
 	cmd.Env = append(os.Environ(), secretEnvChildEnv+"=1", bootstrap.EscrowPassphraseEnv+"="+secretEnvValue)
+	cmd.Env = append(cmd.Env, secretenv.ImportPassword+"=demo")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
 	case errors.As(err, &exit) && exit.ExitCode() == 3:
-		t.Fatalf("a child dcctl started inherited %s:\n%s", bootstrap.EscrowPassphraseEnv, out)
+		t.Fatalf("a child inherited %s or %s:\n%s", bootstrap.EscrowPassphraseEnv, secretenv.ImportPassword, out)
 	case errors.As(err, &exit) && exit.ExitCode() == 4:
-		t.Fatalf("dcctl lost the passphrase it was given:\n%s", out)
+		t.Fatalf("dcctl lost the escrow passphrase or import password:\n%s", out)
 	default:
 		t.Fatalf("the child did not run to a verdict: %v\n%s", err, out)
 	}
@@ -47,6 +48,9 @@ func TestExecuteKeepsTheEscrowPassphraseFromEveryChild(t *testing.T) {
 // unallowed skips, and there is nothing to do.
 func TestSecretEnvChild(t *testing.T) {
 	if os.Getenv(secretEnvGrandchildEnv) != "" {
+		if _, ok := os.LookupEnv(secretenv.ImportPassword); ok {
+			os.Exit(3)
+		}
 		if _, ok := os.LookupEnv(bootstrap.EscrowPassphraseEnv); ok {
 			os.Exit(3)
 		}
@@ -76,6 +80,9 @@ func TestSecretEnvChild(t *testing.T) {
 			os.Exit(5)
 		}
 		if v, ok := secretenv.LookupEscrowPassphrase(); !ok || v != secretEnvValue {
+			os.Exit(4)
+		}
+		if v, ok := secretenv.LookupImportPassword(); !ok || v != "demo" {
 			os.Exit(4)
 		}
 		os.Exit(0)
