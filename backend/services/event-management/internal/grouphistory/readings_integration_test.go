@@ -7,6 +7,7 @@ package grouphistory
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"testing"
@@ -65,6 +66,7 @@ func TestIntegrationGroupHistory(t *testing.T) {
 	}{
 		{"tenant", checkTenantJoin},
 		{"reused token", checkRecreatedDevice},
+		{"replaced group", checkReplacedGroup},
 		{"candidate limit", checkCandidateLimit},
 		{"expiry", checkHistoryGrid}, // Leave the cross-chunk fixture for MeasurementChunks.
 	} {
@@ -77,6 +79,33 @@ func TestIntegrationGroupHistory(t *testing.T) {
 	chunks, err := model.NewApi(manager).MeasurementChunks(core.WithTenant(t.Context(), "sample"))
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(chunks), 2)
+}
+
+// A group whose devices were all replaced under their old tokens needs the
+// parent of every reading. It must still be answered within the budget.
+func checkReplacedGroup(t *testing.T, manager *rdb.RdbManager) {
+	const devices, minutes = 1000, 120
+	grid := historyGrid()
+	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
+	each := ` FROM generate_series(1, 1000) d, generate_series(0, 119) m`
+	require.NoError(t, db.Exec(`INSERT INTO entity_deletion_watermarks (tenant_id, entity_type, entity_token, deleted_time)
+		SELECT 'sample', 'device', 'meter-' || d, ? FROM generate_series(1, 1000) d`, grid.From).Error)
+	require.NoError(t, db.Exec(`INSERT INTO events
+		(tenant_id, device_token, event_id, device_incarnation, occurred_time, event_type, processed_time)
+		SELECT 'sample', 'meter-' || d, int4send(d * 1000 + m), 0, CAST(? AS timestamptz) - m * interval '4 seconds', 2, ?`+each,
+		grid.To, grid.To).Error)
+	require.NoError(t, db.Exec(`INSERT INTO measurement_events
+		(tenant_id, device_token, event_id, payload_id, occurred_time, event_type, name, unit, data_type, value)
+		SELECT 'sample', 'meter-' || d, int4send(d * 1000 + m), int4send(d * 1000 + m),
+		       CAST(? AS timestamptz) - m * interval '4 seconds', 2, 'power', 'kW', 'DOUBLE', d`+each, grid.To).Error)
+	require.NoError(t, db.Exec("ANALYZE events, measurement_events").Error)
+	members := make(map[string]uint64, devices)
+	for d := 1; d <= devices; d++ {
+		members[fmt.Sprintf("meter-%d", d)] = uint64(d)
+	}
+	got, err := Readings(viewer(t), manager, members, grid)
+	require.NoError(t, err)
+	require.Len(t, got, devices*minutes)
 }
 
 func checkCandidateLimit(t *testing.T, manager *rdb.RdbManager) {

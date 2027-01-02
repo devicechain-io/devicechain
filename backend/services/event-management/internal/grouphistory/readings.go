@@ -77,54 +77,25 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 	return readings, nil
 }
 
-// Keep the limit ahead of filtering. With no reused tokens even payloads
-// whose parents have expired are readable, so omit events from the SQL.
-// In mixed rosters only reused tokens need a parent, in any chunk. EXISTS
-// admits a redelivered parent at most once per payload.
+// scanReadings keeps the limit ahead of filtering. A token that was never
+// reused needs no parent, so its payloads stay readable after their parents
+// expire. A reused token's payload counts only with a proven parent.
 func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time.Time, tenant string, grid fleetseries.Grid, start time.Time) ([]fleetseries.Reading, error) {
-	receiptCheck := "TRUE"
-	stamp := "NULL"
-	if len(bounds) != 0 {
-		stamp = "?"
-		if tx.Dialector.Name() == "postgres" {
-			stamp = "CAST(? AS timestamptz)"
-		}
-		receiptCheck = `CASE WHEN c.deleted_time IS NULL THEN TRUE ELSE EXISTS (
-			SELECT 1 FROM events e
-			WHERE e.tenant_id = c.tenant_id AND e.event_id = c.event_id
-			  AND e.device_token = c.device_token AND e.processed_time >= c.deleted_time
-			  AND e.device_incarnation IN (0, c.registry_id)
-		) END`
-	}
-	args := make([]any, 0, 3*len(members)+5)
-	for token, id := range members {
-		args = append(args, token, int64(id))
-		if len(bounds) != 0 {
-			deleted, ok := bounds[token]
-			args = append(args, sql.NullTime{Time: deleted, Valid: ok})
-		}
-	}
+	pairs, args := rosterValues(tx, members, bounds)
 	args = append(args, tenant, grid.Name, start, grid.To.UTC().Truncate(time.Microsecond), fleetseries.MaxReadings+1)
-	pairs := strings.TrimSuffix(strings.Repeat("(?, CAST(? AS bigint), "+stamp+"),", len(members)), ",")
-	query := `WITH roster(token, registry_id, deleted_time) AS (VALUES ` + pairs + `),
-	candidates AS (
-		SELECT m.tenant_id, m.device_token, m.event_id, r.registry_id, r.deleted_time,
-		       m.occurred_time, m.payload_id, m.name, m.unit, m.data_type,
-		       CASE WHEN m.text_value IS NULL THEN m.value END AS number
-		FROM measurement_events m
-		JOIN roster r ON r.token = m.device_token
-		WHERE m.tenant_id = ? AND m.name = ?
-		  AND m.occurred_time >= ? AND m.occurred_time <= ?
-		LIMIT ?
-	)
-	SELECT c.registry_id, c.occurred_time, c.payload_id, c.name, c.unit, c.data_type, c.number, ` + receiptCheck + `
-	FROM candidates c`
-	rows, err := tx.Raw(query, args...).Rows()
+	rows, err := tx.Raw(`WITH roster(token, registry_id, deleted_time) AS (VALUES `+pairs+`)
+	SELECT r.token, r.registry_id, m.event_id, m.occurred_time, m.payload_id, m.name, m.unit, m.data_type,
+	       CASE WHEN m.text_value IS NULL THEN m.value END
+	FROM measurement_events m
+	JOIN roster r ON r.token = m.device_token
+	WHERE m.tenant_id = ? AND m.name = ? AND m.occurred_time >= ? AND m.occurred_time <= ?
+	LIMIT ?`, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var readings []fleetseries.Reading
+	unproven := map[string]map[string][]fleetseries.Reading{} // by token, then event
 	count := 0
 	for rows.Next() {
 		count++
@@ -132,15 +103,93 @@ func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time
 			return nil, limit.Exceeded("candidate readings", count, fleetseries.MaxReadings)
 		}
 		var r fleetseries.Reading
-		var verified bool
+		var token string
+		var event []byte
 		var unit, dataType sql.NullString
-		if err := rows.Scan(&r.DeviceID, &r.Occurred, &r.PayloadID, &r.Name, &unit, &dataType, &r.Value, &verified); err != nil {
+		if err := rows.Scan(&token, &r.DeviceID, &event, &r.Occurred, &r.PayloadID, &r.Name, &unit, &dataType, &r.Value); err != nil {
 			return nil, err
 		}
-		if verified {
-			r.Unit, r.DataType = unit.String, dataType.String
+		r.Unit, r.DataType = unit.String, dataType.String
+		if _, reused := bounds[token]; !reused {
 			readings = append(readings, r)
+			continue
+		}
+		if unproven[token] == nil {
+			unproven[token] = map[string][]fleetseries.Reading{}
+		}
+		unproven[token][string(event)] = append(unproven[token][string(event)], r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Nearly every parent is as recent as its readings. Only a device still
+	// without one has its older events read.
+	for _, age := range []string{">=", "<"} {
+		if len(unproven) == 0 {
+			break
+		}
+		if readings, err = proveParents(tx, unproven, readings, members, bounds, tenant, grid, start, age); err != nil {
+			return nil, err
+		}
+	}
+	return readings, nil
+}
+
+// proveParents moves the readings whose parent was received for the current
+// device to readings. It joins sets: one probe per reading would read a
+// device's whole event history each time, and a group of replaced devices
+// would never finish within the budget.
+func proveParents(tx *gorm.DB, unproven map[string]map[string][]fleetseries.Reading, readings []fleetseries.Reading,
+	members map[string]uint64, bounds map[string]time.Time, tenant string, grid fleetseries.Grid, start time.Time, age string) ([]fleetseries.Reading, error) {
+	reused := make(map[string]uint64, len(unproven))
+	for token := range unproven {
+		reused[token] = members[token]
+	}
+	pairs, args := rosterValues(tx, reused, bounds)
+	args = append(args, tenant, grid.Name, start, grid.To.UTC().Truncate(time.Microsecond), fleetseries.MaxReadings+1, tenant, start)
+	rows, err := tx.Raw(`WITH roster(token, registry_id, deleted_time) AS (VALUES `+pairs+`),
+	candidates AS (
+		SELECT m.device_token, m.event_id
+		FROM measurement_events m
+		JOIN roster r ON r.token = m.device_token
+		WHERE m.tenant_id = ? AND m.name = ? AND m.occurred_time >= ? AND m.occurred_time <= ?
+		LIMIT ?
+	)
+	SELECT DISTINCT r.token, e.event_id
+	FROM roster r
+	JOIN events e ON e.device_token = r.token
+	JOIN candidates c ON c.device_token = e.device_token AND c.event_id = e.event_id
+	WHERE e.tenant_id = ? AND e.occurred_time `+age+` ? AND e.processed_time >= r.deleted_time
+	  AND e.device_incarnation IN (0, r.registry_id)`, args...).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var token string
+		var event []byte
+		if err := rows.Scan(&token, &event); err != nil {
+			return nil, err
+		}
+		readings = append(readings, unproven[token][string(event)]...)
+		delete(unproven[token], string(event))
+		if len(unproven[token]) == 0 {
+			delete(unproven, token)
 		}
 	}
 	return readings, rows.Err()
+}
+
+// rosterValues lists token, registry ID and deletion time for a VALUES clause.
+func rosterValues(tx *gorm.DB, members map[string]uint64, bounds map[string]time.Time) (string, []any) {
+	stamp := "?"
+	if tx.Dialector.Name() == "postgres" {
+		stamp = "CAST(? AS timestamptz)"
+	}
+	args := make([]any, 0, 3*len(members)+7)
+	for token, id := range members {
+		deleted, ok := bounds[token]
+		args = append(args, token, int64(id), sql.NullTime{Time: deleted, Valid: ok})
+	}
+	return strings.TrimSuffix(strings.Repeat("(?, CAST(? AS bigint), "+stamp+"),", len(members)), ","), args
 }

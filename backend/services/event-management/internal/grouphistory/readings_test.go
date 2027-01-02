@@ -142,6 +142,29 @@ func TestReadingsStoredReceipt(t *testing.T) {
 	require.ElementsMatch(t, []byte{1, 2}, []byte{got[0].PayloadID[0], got[1].PayloadID[0]})
 }
 
+// A device that reports late can date the parent before or after the readings
+// it carries, so both sides of the scan's first moment have to be looked at.
+func TestReadingsParentOutsideTheScan(t *testing.T) {
+	manager := readingStore(t)
+	db := manager.Database
+	g := historyGrid()
+	reuseMeter(t, manager)
+	for i, at := range []time.Time{g.From.Add(-48 * time.Hour), g.To, g.To.Add(48 * time.Hour)} {
+		require.NoError(t, db.Exec(`INSERT INTO events
+			(tenant_id, device_token, event_id, device_incarnation, occurred_time, processed_time)
+			VALUES ('sample', 'meter', ?, 7, ?, ?)`, []byte{byte(i)}, at, g.To).Error)
+		payload(t, db, "sample", "meter", byte(i), byte(i), g.To.Add(-time.Duration(i)*time.Second), i)
+		payload(t, db, "sample", "meter", byte(i), byte(i+10), g.To.Add(-time.Duration(i)*time.Minute), i)
+	}
+	got, err := Readings(viewer(t), manager, map[string]uint64{"meter": 7}, g)
+	require.NoError(t, err)
+	var ids []byte
+	for _, row := range got {
+		ids = append(ids, row.PayloadID[0])
+	}
+	require.ElementsMatch(t, []byte{0, 1, 2, 10, 11, 12}, ids)
+}
+
 func TestReadingsLiveRosterWithoutCurrentHolder(t *testing.T) {
 	manager := readingStore(t)
 	db := manager.Database

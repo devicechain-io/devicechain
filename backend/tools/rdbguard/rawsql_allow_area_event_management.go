@@ -7,8 +7,12 @@ var rawAllowEventManagement = rawAreaAllowList{
 	sql: []siteEntry{
 		{
 			Path: "backend/services/event-management/internal/grouphistory/readings.go", Func: "scanReadings", Count: 1,
-			Why: "binds the authorized context tenant on measurement_events and requires the same tenant_id, " +
-				"event_id and device token on events with the current registry ID. Only roster placeholders vary. " +
+			Why: "binds the authorized context tenant on measurement_events. Only roster placeholders vary",
+		},
+		{
+			Path: "backend/services/event-management/internal/grouphistory/readings.go", Func: "proveParents", Count: 1,
+			Why: "binds the authorized context tenant on measurement_events and again on events, and requires the same " +
+				"event_id and device token with the current registry ID. Only roster placeholders and the time comparison vary. " +
 				"TestReadingsTenantJoin exercises a colliding event ID in another tenant",
 		},
 		{
