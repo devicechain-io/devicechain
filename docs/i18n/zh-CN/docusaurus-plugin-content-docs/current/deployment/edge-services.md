@@ -621,6 +621,63 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 你自己安装的程序保持不变，由它启动正在使用的版本。要手动回退，或不经过平台换到其他版本，请安装那个程序并重启代理：它会取代平台发送的任何版本。在容器中，这就是一个新镜像。
 
+### 读取 Modbus 设备（预览） {#read-equipment}
+
+代理可以读取现场网络中 Modbus TCP 设备的寄存器，并将其存储为代理后方设备的测量值。它只读取，从不向设备写入。该功能默认关闭，并且需要两项彼此一致的设置：代理自身配置文件中的清单，以及平台下发的计划。
+
+**1. 现场列出允许读取的内容**，写在代理的配置文件中。更改后需要重启代理。
+
+:::warning 请先替换已安装的程序
+添加此配置块之前，请先将已安装的代理程序或容器镜像替换为此版本。仅[从平台升级](#agent-upgrade)是不够的：已安装的程序会先读取配置文件，再启动升级后的版本，而旧版程序会拒绝此配置块。这样整个代理都会停止运行，本地设备的事件也不再处理。出于同样的原因，恢复到旧版程序或镜像之前，请先删除此配置块。
+:::
+
+```json
+"industrialReads": {
+  "enabled": true,
+  "endpoints": [
+    {
+      "name": "press7",
+      "driver": "modbus-tcp",
+      "address": "10.20.0.17:502",
+      "children": ["press7-motor"],
+      "registers": [{ "unit": 1, "table": "input", "first": 0, "last": 99 }]
+    }
+  ]
+}
+```
+
+`address` 是确切的私有 IP 地址和端口，不能是主机名；暂不支持链路本地地址（169.254.x.x）。`children` 是可以接收该设备数值的设备，每个都必须已分配给该网关。`registers` 从零开始计数，首尾都包含在内。
+
+**2. 平台说明要读取什么。**在网关设备上设置属性 `industrialReadsV1`，作用域为 `SHARED`，类型为 `JSON`，并在网关使用的设备配置文件中将该键声明为[设备配置](../guides/connecting-a-device.md#reserved-device-topics)，然后发布该设备配置文件。
+
+```json
+{
+  "enabled": true,
+  "sources": [
+    {
+      "endpoint": "press7",
+      "driver": "modbus-tcp",
+      "intervalSeconds": 5,
+      "points": [
+        { "child": "press7-motor", "metric": "temperatureC", "unit": 1, "table": "input",
+          "address": 12, "type": "int16", "scale": 0.1 }
+      ]
+    }
+  ]
+}
+```
+
+- `address` 是从零开始的寄存器偏移量，而不是许多手册中的 3xxxx 或 4xxxx 编号：30013 对应 `input` 12。
+- `type` 为 `int16`、`uint16`、`int32`、`uint32` 或 `float32`。`byteOrder` 默认为 `big`。仅当类型为 `int32`、`uint32` 或 `float32` 时才能设置 `wordOrder`，其默认值也是 `big`。两项均可设为 `little`。存储的值等于寄存器值乘以 `scale` 再加上 `offset`。
+- 一个计划最多包含 8 个端点和 256 个点，合计每秒最多需要 20 个请求。对于同一单元和同一张表，代理将连续的寄存器合并读取，每个请求最多读取 100 个寄存器。
+- 计划只要请求了现场清单以外的内容，就会被整体拒绝。此时设备的配置状态显示**已拒绝**及原因。
+
+**预期行为。**每个读数都带有该次读取完成的时间，并与其他数据一样经过同一个[缓冲存储](#the-spool)。失败或跳过的读取不会存储任何内容。从平台上次发送已接受的计划时算起，代理最多可继续读取 24 小时。之后读取会停止，直到平台再次发送该计划。如果无法写入存储目录，读取会在大约十分钟内停止。若要在现场立即停止所有读取，请在 `local.storeDir` 中创建名为 `industrial-reads.stop` 的文件。删除该文件后，如果计划仍然有效且缓冲存储有足够空间，代理即可恢复读取。
+
+代理每秒检查一次缓冲存储的占用率。占用率达到 80% 时暂停设备读取，低于 70% 时恢复。如果使用[优先级类别](#priority-classes)且 `shedToFraction` 低于 0.8，则在达到该比例时暂停，低于该比例的八分之七时恢复。如果缓冲存储在两次检查之间填满，设备读数仍可能挤掉较早的本地事件。此时设备的配置状态显示**已拒绝**，原因为“the local spool is nearly full”；恢复读取后重新显示**已应用**。
+
+Modbus 没有身份验证，也没有加密。请将设备放在只有代理和工厂自身系统能够访问的网络中。不支持串行 Modbus 和 OPC UA。
+
 ### 缓冲存储 {#the-spool}
 
 **缓冲采用丢弃最旧内容的环形存储。** 本地存储是持久磁盘缓冲，默认 `1 GiB`。满时丢弃**最旧**的尚未转发事件，以接收新事件，不丢弃最新事件。
@@ -707,6 +764,8 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `update.confirmSeconds` | `600` | 新版本必须在多长时间内连接，否则重新启动之前的版本，60 到 86400。打开主机上已存储事件所需的时间也计算在内：磁盘较慢的主机请保留默认值或设得更大。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
+| `industrialReads.enabled` | `false` | 允许代理[读取 Modbus 和 OPC UA 设备](#read-equipment)（预览）。 |
+| `industrialReads.endpoints` | 无 | 允许使用的设备地址、寄存器或节点，以及设备，最多 8 项。 |
 
 ## 应监控什么 {#what-to-watch}
 
@@ -830,6 +889,9 @@ Chart 为 sparkplug-ingest 和 lwm2m-ingest 附带十三条告警规则，见[�
 | `refused_kept_total` / `refused_unmatched_total` | 写入 `refused-events.jsonl` 的被拒绝事件数 / 其事件已不在本机保留的拒绝数（平台的 `failed-events` 记录中有它）。 |
 | `uplink_inflight` | 等待确认的发布数，最多 64。积压排空期间保持在 64 是正常的。 |
 | `local_auth_enabled` | 0 表示现场 MQTT 监听不要求凭据。 |
+| `industrial_active` | 仅在启用 `industrialReads.enabled` 时存在：正在按[读取计划](#read-equipment)读取时为 1，没有计划或已停止时为 0。 |
+| `industrial_spool_paused` | 仅在启用 `industrialReads.enabled` 时存在：缓冲存储过满、因而不读取设备时为 1。 |
+| `industrial_readings_total` / `industrial_faults_total` | 仅在启用 `industrialReads.enabled` 时存在：写入缓冲存储的读数 / 失败的读取、连接和缓冲存储写入。失败不会存储任何值。 |
 
 ## 验证范围限制 {#what-is-not-validated}
 
