@@ -26,10 +26,10 @@
 #             publish the replay protocol manifest (the replay areas' image digests and
 #             protocol levels) as a signed Release asset.
 #             The release maintainer approves it separately (replay-manifest-approval.yml).
-#   - npm-packages / nuget:
-#             publish the five @devicechain/* npm packages and the C# SDK, after
-#             the correctness gates — these are the only IMMUTABLE artifacts a
-#             release produces, so they go last.
+#   - npm-packages / nuget / pypi:
+#             publish the five @devicechain/* npm packages, the C# SDK and the Python
+#             device SDK, after the correctness gates — these are the only IMMUTABLE
+#             artifacts a release produces, so they go last.
 #
 # Auth is the built-in GITHUB_TOKEN -- no PAT. New ghcr packages come out PUBLIC:
 # measured on v0.9.0-rc.1, which pushed three package names for the first time
@@ -62,6 +62,7 @@ on:
 #     frontend
 #   npm-packages      — npm trusted publishing (OIDC)        -> id-token: write
 #   nuget             — nuget.org trusted publishing (OIDC)  -> id-token: write
+#   pypi              — pypi.org trusted publishing (OIDC)   -> id-token: write
 #   cli-package       — build and stage                     -> contents: read
 #   cli-attest        — attest six archives                  -> id-token + attestations: write
 #   cli-check         — verify both drill inputs             -> contents + attestations: read
@@ -1349,6 +1350,90 @@ jobs:
           done
           echo "::error::DeviceChain.Sdk $version did not appear on nuget.org within 15 minutes."
           echo "::error::The push was accepted; this is nuget.org's validation pipeline. Re-run this job."
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # Publish the Python device SDK (devicechain-device) to pypi.org.
+  #
+  # Keyless, like npm and NuGet: PyPI validates the job's OIDC token against a trusted
+  # publisher and issues a short-lived upload token. No API token is stored anywhere.
+  #
+  # 🔴 WHAT MAKES THIS JOB TRUSTED IS A SETTING ON pypi.org, AND IT NAMES THIS FILE:
+  # project devicechain-device, owner devicechain-io, repository devicechain, workflow
+  # release.yml, no environment. Before the first release it is a "pending publisher",
+  # which creates the project on first use. Renaming this workflow, moving these steps
+  # into a reusable workflow, or adding an `environment:` here revokes publishing; the
+  # symptom is a refused token exchange.
+  #
+  # Without that setting this job fails and nothing else does: no job needs `pypi`, which
+  # is the same as for `nuget`. The run shows red; re-running the failed job after the
+  # setting is added publishes.
+  #
+  # The version comes from the tag (v2.3.0-rc.1 -> 2.3.0rc1); pip, like npm's `next` tag
+  # and NuGet, installs a prerelease only when asked. PyPI has no "latest" pointer to
+  # protect from a patch of an older line: pip picks the highest version.
+  #
+  # ci.yml's python-device-sdk job runs the same build script on every pull request.
+  pypi:
+    needs: [guard, loadtest-gate, upgrade-gate, verify-signatures, release-indexes, candidate-verdict]
+    # Names its own needs, as npm-packages does: see there.
+    if: >-
+      !cancelled() && needs.guard.result == 'success' && needs.verify-signatures.result == 'success' &&
+      needs.release-indexes.result == 'success' &&
+      ((needs.guard.outputs.candidate == 'false' && needs.loadtest-gate.result == 'success' &&
+        needs.upgrade-gate.result == 'success' && needs.candidate-verdict.result == 'skipped') ||
+       (needs.guard.outputs.candidate == 'true' && needs.candidate-verdict.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # pypi.org trusted publishing (OIDC) — see above
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/stamped-publication
+        if: needs.guard.outputs.candidate == 'true' || github.ref_name == 'v2.0.0'
+        with:
+          verdict-session: ${{ needs.candidate-verdict.outputs.session || needs.guard.outputs.final_session }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Into the workspace, not $RUNNER_TEMP: the publish action runs in a container that
+      # sees the workspace under its own path.
+      - name: Build and check the package
+        id: build
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          python -m venv "$RUNNER_TEMP/build-venv"
+          "$RUNNER_TEMP/build-venv/bin/python" -m pip install --require-hashes -r sdks/python/requirements-build.txt
+          "$RUNNER_TEMP/build-venv/bin/python" hack/build-python-sdk.py --tag "$VERSION" --out pypi-dist
+
+      # skip-existing makes a re-run survivable: PyPI refuses a file name it has already
+      # accepted, for ever, so without it re-running this job after a later failure would
+      # fail on the upload that already worked. It skips file by file, so a half-finished
+      # upload is completed. A skip is not proof of publication; the next step is.
+      - name: Publish to pypi.org
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist
+          skip-existing: true
+
+      # Assert the registry, not the exit status. A timeout means "re-run this job".
+      - name: Confirm pypi.org serves it
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          url="https://pypi.org/pypi/devicechain-device/$VERSION/json"
+          for i in $(seq 1 45); do
+            if curl -fsS "$url" | jq -e '[.urls[].packagetype] | contains(["sdist", "bdist_wheel"])' >/dev/null 2>&1; then
+              echo "pypi.org lists devicechain-device $VERSION with its wheel and sdist."
+              exit 0
+            fi
+            echo "attempt $i: $VERSION not listed yet"
+            sleep 20
+          done
+          echo "::error::devicechain-device $VERSION did not appear on pypi.org within 15 minutes. Re-run this job."
           exit 1
 
   # ---------------------------------------------------------------------------

@@ -302,11 +302,11 @@ func TestReleaseRequiresPushedImageIndexes(t *testing.T) {
 	}
 }
 
-// A missing index stops every IMMUTABLE publication, not only the CLI Release: npm and NuGet
-// versions can never be published again, so each waits for the index check.
+// A missing index stops every IMMUTABLE publication, not only the CLI Release: npm, NuGet and
+// PyPI versions can never be published again, so each waits for the index check.
 func TestAMissingIndexStopsEveryImmutablePublication(t *testing.T) {
 	wf := loadReleaseWorkflow(t)
-	for _, job := range []string{"npm-packages", "nuget", "cli"} {
+	for _, job := range []string{"npm-packages", "nuget", "pypi", "cli"} {
 		needs, _ := wf.Jobs[job].Needs.([]interface{})
 		found := false
 		for _, n := range needs {
