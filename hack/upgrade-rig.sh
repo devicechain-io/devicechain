@@ -3104,9 +3104,11 @@ cmd_tablesweep() {
   local idp_args=()
   mapfile -t idp_args < <(idp_seed_args)
 
+  # The services have just restarted, and device-management refuses building writes until it
+  # has confirmed that every pod runs one release. The wait covers that refusal only.
   DC_ADMIN_PASSWORD="$admin_pw" "$apiprobe" seed --instance "$instance" --receipt "$sweep_receipt" \
     --tenant "$sweep_tenant" --deployed-areas "$deployed_areas" \
-    --server "$api_server" --scheme "$api_scheme" \
+    --server "$api_server" --scheme "$api_scheme" --wait-building-writes \
     "${idp_args[@]}" ||
     fail "the UPGRADED release could not create one of every entity (apiprobe exit $?).
 This is a finding about the release, not about the upgrade: verify and the read sweep
