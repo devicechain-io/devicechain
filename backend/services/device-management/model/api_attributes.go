@@ -30,6 +30,11 @@ import (
 // validates both the type and the entity's existence (ADR-012).
 func (api *Api) SetEntityAttribute(ctx context.Context,
 	request *EntityAttributeSetRequest) (*EntityAttribute, error) {
+	return api.setEntityAttribute(ctx, request, nil)
+}
+
+func (api *Api) setEntityAttribute(ctx context.Context, request *EntityAttributeSetRequest,
+	edge *edgeDeployment) (*EntityAttribute, error) {
 	// Cap the free-form fields before anything else is done with them.
 	if err := checkBytes("attribute key", request.AttrKey, MaxAttributeKeyBytes); err != nil {
 		return nil, err
@@ -72,10 +77,17 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 	api.awaitAttributeControl(ctx, read)
 	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope, stamp,
 		func(db *gorm.DB) error {
+			if edge != nil {
+				value, err := api.buildEdgeRules(ctx, db, entityId, edge)
+				if err != nil {
+					return err
+				}
+				request.Value = &value
+			}
 			*created = EntityAttribute{}
 			receipt, err := api.applyAttributePatchTx(ctx, db, request.EntityType, entityId, AttributePatch{{
 				Scope: request.Scope, Key: request.AttrKey, ValueType: request.ValueType, Value: request.Value, LastUpdated: updatedAt,
-			}}, stamp, attributeControlAttempt{kind: control.KindDirect, read: read})
+			}}, stamp, attributeControlAttempt{kind: control.KindDirect, read: read, edge: edge != nil})
 			if err == nil {
 				*created = *receipt.Changes[0].After
 				audit = receipt

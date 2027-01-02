@@ -19,14 +19,15 @@ import (
 // have an effect fixture, even if they share the posting implementation.
 func TestAttributeEntryPointCoverage(t *testing.T) {
 	inventory := map[string][]string{
-		"applyAttributePatchTx":         {"SetEntityAttribute", "DeleteEntityAttribute", "applyConfigurationDocument", "importFacetValue", "PostFleetLine"},
+		"setEntityAttribute":            {"SetEntityAttribute", "writeEdgeRules"},
+		"applyAttributePatchTx":         {"setEntityAttribute", "DeleteEntityAttribute", "applyConfigurationDocument", "importFacetValue", "PostFleetLine"},
 		"applyConfigurationDocument":    {"RestoreDeviceConfiguration", "CopyDeviceConfiguration"},
 		"importFacetValue":              {"ImportFacetValues"},
 		"attributeControlRow":           {"applyAttributePatchTx", "prepareConfigurationAdmission"},
 		"upsertAttributeOnTx":           {"applyAttributePatchTx"},
 		"bumpAttributeGenerationTx":     {"applyAttributePatchTx"},
 		"PostFleetLine":                 {"DriveFleetOperation"},
-		"observeControlAttributeEffect": {"SetEntityAttribute", "DeleteEntityAttribute", "applyConfigurationDocument", "importFacetValue"},
+		"observeControlAttributeEffect": {"setEntityAttribute", "DeleteEntityAttribute", "applyConfigurationDocument", "importFacetValue"},
 	}
 	packages, err := parser.ParseDir(token.NewFileSet(), ".", func(info os.FileInfo) bool {
 		return !strings.HasSuffix(info.Name(), "_test.go")

@@ -352,6 +352,7 @@ type Api struct {
 	// which disables delivery without disabling the revision.
 	DeviceDesiredPublisher DeviceDesiredPublisher
 	EdgeAlarmsWriter       messaging.MessageWriter
+	CompileEdgeRules       EdgeCompiler
 	GatewayDesiredInstance string
 	GatewayReply           func(subject string, body []byte) error
 

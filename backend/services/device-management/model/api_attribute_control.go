@@ -347,6 +347,7 @@ func markControlWrite(fact *gorm.DB, stamp control.PolicyStamp) error {
 }
 
 type attributeControlAttempt struct {
+	edge          bool
 	kind          control.Kind
 	read          *attributeControlRead
 	requireClaims bool

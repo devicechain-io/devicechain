@@ -950,11 +950,15 @@ func ParseProfileSnapshot(raw datatypes.JSON) (*ProfileSnapshot, error) {
 // ActiveDeviceProfileVersion returns the published version row a profile currently
 // resolves through, or nil when the profile has never been published.
 func (api *Api) ActiveDeviceProfileVersion(ctx context.Context, profile *DeviceProfile) (*DeviceProfileVersion, error) {
+	return activeProfileVersionOnDB(api.RDB.DB(ctx), profile)
+}
+
+func activeProfileVersionOnDB(db *gorm.DB, profile *DeviceProfile) (*DeviceProfileVersion, error) {
 	if !profile.ActiveVersion.Valid {
 		return nil, nil
 	}
 	var row DeviceProfileVersion
-	result := api.RDB.DB(ctx).Where("device_profile_id = ? AND version = ?",
+	result := db.Where("device_profile_id = ? AND version = ?",
 		profile.ID, profile.ActiveVersion.Int32).First(&row)
 	if result.Error != nil {
 		return nil, result.Error

@@ -474,6 +474,14 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			receipt.Duplicates = true
 		}
 	}
+	if shared && (len(attempts) == 0 || !attempts[0].edge) {
+		for _, op := range ops {
+			if op.Key == edgeRulesKey && op.Scope == string(AttributeScopeShared) &&
+				(api.EdgeAlarmsWriter != nil || enrolledEdgePlan(images[[2]string{op.Scope, op.Key}])) {
+				return nil, errEdgeReserved
+			}
+		}
+	}
 	effect := control.Effect{Kind: control.KindDirect, Stamp: stamp}
 	var capture attributeControlCapture
 	var incarnation *rdb.TenantIncarnation

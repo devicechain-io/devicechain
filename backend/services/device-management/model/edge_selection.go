@@ -36,35 +36,36 @@ func (api *Api) EdgeProfiles(ctx context.Context, pairs []contract.EdgePair) (ma
 		if err := rdb.FindByKeys(tx.Preload("DeviceType.Profile"), &children, "token", tokens); err != nil {
 			return err
 		}
-		loaded := make(map[uint]contract.EdgeProfile)
-		for _, child := range children {
-			out[child.Token] = contract.EdgeProfile{Tenant: tenant, Disabled: child.IsDisabled()}
-			if child.IsDisabled() || child.DeviceType == nil || child.DeviceType.Profile == nil {
-				continue
-			}
-			p := child.DeviceType.Profile
-			if !p.ActiveVersion.Valid {
-				continue
-			}
-			if _, found := loaded[p.ID]; !found {
-				v, err := api.ActiveDeviceProfileVersion(ctx, p)
-				if err != nil {
-					return err
-				}
-				profile, err := edgeProfile(tenant, p.Token, v)
-				if err != nil {
-					return err
-				}
-				loaded[p.ID] = profile
-			}
-			out[child.Token] = loaded[p.ID]
-		}
-		return nil
+		return loadEdgeProfiles(tx, tenant, children, out)
 	})
-	if err != nil {
-		return nil, err
+	return out, err
+}
+
+func loadEdgeProfiles(tx *gorm.DB, tenant string, children []*Device, out map[string]contract.EdgeProfile) error {
+	loaded := make(map[uint]contract.EdgeProfile)
+	for _, child := range children {
+		out[child.Token] = contract.EdgeProfile{Tenant: tenant, Disabled: child.IsDisabled()}
+		if child.IsDisabled() || child.DeviceType == nil || child.DeviceType.Profile == nil {
+			continue
+		}
+		p := child.DeviceType.Profile
+		if !p.ActiveVersion.Valid {
+			continue
+		}
+		if _, found := loaded[p.ID]; !found {
+			v, err := activeProfileVersionOnDB(tx, p)
+			if err != nil {
+				return err
+			}
+			profile, err := edgeProfile(tenant, p.Token, v)
+			if err != nil {
+				return err
+			}
+			loaded[p.ID] = profile
+		}
+		out[child.Token] = loaded[p.ID]
 	}
-	return out, nil
+	return nil
 }
 
 func edgeProfile(tenant, token string, v *DeviceProfileVersion) (contract.EdgeProfile, error) {
