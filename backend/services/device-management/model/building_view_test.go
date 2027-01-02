@@ -87,7 +87,13 @@ func checkViewScope(t *testing.T, f viewFixture) {
 		Floor: 1, Key: "b", AreaToken: "west", OutlineMm: [][2]int64{{0, 0}, {4000, 0}, {4000, 4000}, {0, 4000}},
 		Devices: []BuildingViewDevice{{Token: "mine", XMm: 1500, YMm: 1000, ZMm: 100}},
 	}}}, got)
-	require.Len(t, counter.taken(), 2)
+	// Two statements still allow a correlated room scan per pin. Keep the
+	// pin read independent of the room index even in the untagged gate.
+	queries := counter.taken()
+	require.Len(t, queries, 2)
+	require.Contains(t, queries[0], "building_spaces")
+	require.Contains(t, queries[1], "placements")
+	require.NotContains(t, queries[1], "building_spaces", "the room set is already in memory")
 	counter.reset()
 	all := f.read(t, f.db.Statement.Context)
 	require.Len(t, all.Rooms, 2)
