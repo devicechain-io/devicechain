@@ -32,6 +32,8 @@ func seedTenantUpdateManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "update-management".sbom_components
 		(tenant_id,revision,ordinal,name,version,package_url,unmatched_reason)
 		VALUES (?, 'sample', 1, 'part', '1', 'pkg:generic/part@1', '')`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".sbom_finding_pages
+		(tenant_id,artifact_id,number,snapshot,exact,possible,items) VALUES (?,1,1,'sample',0,0,'[]')`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".sbom_heads
 		(tenant_id,artifact_id,revision) VALUES (?, 1, 'sample')`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".sbom_feed_generations

@@ -66,7 +66,7 @@ func TestTheOperationSetIsExactlyTheCatalogue(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
-	require.Equal(t, []string{"artifact", "artifactSigner", "artifactSigners", "artifacts", "controlAdmissionReadinessEvidence", "otaAssignmentEligibility", "otaFleetAttemptStatus", "otaFleetReceipt", "updateAssignment", "updateAssignments", "updateManagementInfo", "updateRollout", "updateRolloutTargets", "updateRollouts"}, names(got.Schema.QueryType.Fields))
+	require.Equal(t, []string{"artifact", "artifactFindings", "artifactSigner", "artifactSigners", "artifacts", "controlAdmissionReadinessEvidence", "otaAssignmentEligibility", "otaFleetAttemptStatus", "otaFleetReceipt", "updateAssignment", "updateAssignments", "updateManagementInfo", "updateRollout", "updateRolloutTargets", "updateRollouts"}, names(got.Schema.QueryType.Fields))
 	require.Equal(t, []string{"abandonUnknownUpdate", "abortUpdateRollout", "addArtifactSignature", "assignArtifact", "cancelUpdate", "controlFirmwareRoute", "createArtifact", "createUpdateRollout", "otaFleetHandoff", "otaFleetUnitClose", "otaFleetUnitRelease", "pauseUpdateRollout", "promoteUpdateRollout", "registerArtifactSigner", "resumeHaltedUpdateRollout", "resumeUpdateRollout", "retireArtifact", "revokeArtifactSigner", "startUpdateRollout"}, names(got.Schema.MutationType.Fields))
 	require.Nil(t, got.Schema.SubscriptionType)
 }
@@ -310,4 +310,11 @@ func TestAPlaneWithoutItsAPIFailsLoudly(t *testing.T) {
 	resp := p.exec(ctx, `{ artifacts(criteria:{pageNumber:1,pageSize:5}){ results { token } } }`, nil)
 	require.NotEmpty(t, resp.Errors)
 	require.Contains(t, resp.Errors[0].Message, "not wired")
+}
+
+func TestFindingsDisabledBeforeQuery(t *testing.T) {
+	p := newPlane(t)
+	reader := p.ctx("sample", auth.ArtifactRead)
+	p.api.RDB = nil
+	require.Equal(t, "SBOM_DISABLED", code(p.exec(reader, `{artifactFindings(token:"sample"){status}}`, nil)))
 }

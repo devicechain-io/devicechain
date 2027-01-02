@@ -25,6 +25,7 @@ var scopedOptIns = []string{"updateAssignment", "updateAssignments", "updateMana
 const scopedOTARequest = `{sourceInstance:"test",operationId:"1",lineId:"1",tenantEpoch:"0001-01-01T00:00:00Z",deviceToken:"d",deviceIncarnation:"1",artifactId:"1",artifactToken:"fw",digest:"sha256:00",component:"c",minimumTrust:"UNVERIFIED",signerToken:""}`
 
 var scopedRefusals = map[string]string{
+	"artifactFindings":       `{ artifactFindings(token:"fw"){ status } }`,
 	"artifact":               `{ artifact(token: "fw") { token } }`,
 	"artifacts":              `{ artifacts(criteria: {pageNumber: 1, pageSize: 5}) { results { token } } }`,
 	"artifactSigner":         `{ artifactSigner(token: "s") { token } }`,

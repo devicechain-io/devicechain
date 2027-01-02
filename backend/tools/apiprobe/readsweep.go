@@ -655,6 +655,7 @@ var sweepExemptions = map[string]string{
 	"update-management.updateAssignment": "an assignment is addressed by a token the platform mints when " +
 		"the artifact is assigned, so the sweep has no value to supply; the update-assignment entity " +
 		"reads the SAME door back by the token its receipt recorded, and updateAssignments is swept",
+	"update-management.artifactFindings": "The probe runs with parts lists disabled. TestFindingsDisabledBeforeQuery covers the refusal and TestFindingsSnapshot exercises the enabled read.",
 	"update-management.artifactSigner": "a signer is addressed by a token the platform derives from its " +
 		"public key, so the sweep has no value to supply; the artifact-signer entity reads the SAME " +
 		"door back by the token its receipt recorded, and artifactSigners is swept",

@@ -833,8 +833,63 @@ type OtaFleetOpenPublication {
     ended: Boolean!
 }
 
+"""(Preview: may change in a minor release.) One advisory with its strongest matching package."""
+type ArtifactFinding {
+    """(Preview: may change in a minor release.) Primary advisory ID. Aliases count once."""
+    advisory: String!
+    """(Preview: may change in a minor release.) Canonical package URL in the parts list."""
+    package: String!
+    """(Preview: may change in a minor release.) Canonical package URL in the advisory."""
+    affected: String!
+    """(Preview: may change in a minor release.) Severity supplied by the source."""
+    severity: String!
+    """(Preview: may change in a minor release.) Fixed version or guidance, when supplied."""
+    fix: String
+    """(Preview: may change in a minor release.) EXACT for identical URLs. POSSIBLE means possible match, check the package details. Only qualifiers differ."""
+    match: String!
+}
+
+"""(Preview: may change in a minor release.) Coverage and known vulnerabilities for one build."""
+type ArtifactFindings {
+    """(Preview: may change in a minor release.) MISSING_PARTS, MISSING_FEED or PENDING means coverage is incomplete. STALE means the active file is over seven days old. COMPLETE means the comparison is current."""
+    status: String!
+    """(Preview: may change in a minor release.) Both input identities. Restart on SBOM_INPUT_CHANGED. Retry PENDING."""
+    snapshot: String!
+    """(Preview: may change in a minor release.) Current parts revision, empty when unavailable."""
+    revision: String!
+    """(Preview: may change in a minor release.) Parts revisions newest first, including the current one."""
+    history: [String!]!
+    """(Preview: may change in a minor release.) Another page of revisions is available."""
+    moreHistory: Boolean!
+    """(Preview: may change in a minor release.) Total parts list entries."""
+    components: Int!
+    """(Preview: may change in a minor release.) Entries without a usable versioned package URL."""
+    unidentified: Int!
+    """(Preview: may change in a minor release.) Advisory source, empty until available."""
+    source: String!
+    """(Preview: may change in a minor release.) Time the active advisory file took effect, in RFC 3339."""
+    feedTime: String
+    """(Preview: may change in a minor release.) Most recent advisory import rejection, empty if none."""
+    lastRejection: String!
+    """(Preview: may change in a minor release.) Distinct confirmed advisories across all pages."""
+    exact: Int!
+    """(Preview: may change in a minor release.) Distinct advisories with only possible matches across all pages."""
+    possible: Int!
+    """(Preview: may change in a minor release.) Up to 100 advisories ordered by primary ID. Check status and coverage before interpreting empty results."""
+    items: [ArtifactFinding!]!
+}
+
 """The update-management read operations."""
 type Query {
+    """(Preview: may change in a minor release.) Compare the current parts list with the active advisory file. Requires tenant-wide artifact:read. Returns null for an unknown artifact."""
+    artifactFindings(
+        """(Preview: may change in a minor release.) Artifact token."""
+        token: String!
+        """(Preview: may change in a minor release.) One-based page of findings and history, starting at one."""
+        page: Int
+        """(Preview: may change in a minor release.) Supply the first page snapshot on every subsequent page."""
+        snapshot: String
+    ): ArtifactFindings
     """Bound OTA peer only. Read the original attempt identified by a receipt."""
     otaFleetAttemptStatus(
         """The original sealed reservation."""

@@ -49,6 +49,8 @@ ALTER TABLE ONLY "update-management".sbom_feed_generations
  ADD CONSTRAINT sbom_feed_generations_pkey PRIMARY KEY (tenant_id, generation);
 ALTER TABLE ONLY "update-management".sbom_feed_heads
  ADD CONSTRAINT sbom_feed_heads_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "update-management".sbom_finding_pages
+ ADD CONSTRAINT sbom_finding_pages_pkey PRIMARY KEY (tenant_id, artifact_id, number);
 ALTER TABLE ONLY "update-management".sbom_heads
  ADD CONSTRAINT sbom_heads_pkey PRIMARY KEY (tenant_id, artifact_id);
 ALTER TABLE ONLY "update-management".sbom_import_attempts
@@ -392,6 +394,15 @@ CREATE TABLE "update-management".sbom_feed_heads (
  tenant_id character varying(128) NOT NULL,
  generation bigint NOT NULL,
  activated_at timestamp with time zone NOT NULL
+);
+CREATE TABLE "update-management".sbom_finding_pages (
+ tenant_id character varying(128) NOT NULL,
+ artifact_id bigint NOT NULL,
+ number integer NOT NULL,
+ snapshot character varying(192) NOT NULL,
+ exact integer NOT NULL,
+ possible integer NOT NULL,
+ items text NOT NULL
 );
 CREATE TABLE "update-management".sbom_heads (
  tenant_id character varying(128) NOT NULL,

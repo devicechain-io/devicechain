@@ -14,6 +14,7 @@ var purgeCoverageUpdateManagement = purgeCoverageArea{
 		{"update-management.sbom_components", `"update-management".sbom_components`, "tenant_id = ?", 1},
 		{"update-management.sbom_feed_generations", `"update-management".sbom_feed_generations`, "tenant_id = ?", 1},
 		{"update-management.sbom_feed_heads", `"update-management".sbom_feed_heads`, "tenant_id = ?", 1},
+		{"update-management.sbom_finding_pages", `"update-management".sbom_finding_pages`, "tenant_id = ?", 1},
 		{"update-management.sbom_heads", `"update-management".sbom_heads`, "tenant_id = ?", 1},
 		{"update-management.sbom_import_attempts", `"update-management".sbom_import_attempts`, "tenant_id = ?", 1},
 		{"update-management.sbom_revisions", `"update-management".sbom_revisions`, "tenant_id = ?", 1},

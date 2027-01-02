@@ -90,3 +90,19 @@ type SBOMImportAttempt struct {
 	LeaseID       string `gorm:"type:text"`
 	BodyDigest    string `gorm:"type:text"`
 }
+
+// SBOMFindingPage replaces the previous comparison for an artifact atomically.
+// Page one is the completion record even when the comparison found nothing.
+type SBOMFindingPage struct {
+	TenantId   string    `gorm:"primaryKey;size:128;not null"`
+	ArtifactID uint      `gorm:"primaryKey;autoIncrement:false;not null"`
+	Number     int32     `gorm:"primaryKey;autoIncrement:false;not null"`
+	Snapshot   string    `gorm:"not null;size:192"`
+	Exact      int32     `gorm:"not null"`
+	Possible   int32     `gorm:"not null"`
+	Items      []Finding `gorm:"type:text;serializer:json;not null"`
+}
+
+// AuditExempt: these rows are a cache of a comparison, rewritten when somebody READS the findings,
+// so journaling them would record a reader as the author of a change.
+func (SBOMFindingPage) AuditExempt() bool { return true }
