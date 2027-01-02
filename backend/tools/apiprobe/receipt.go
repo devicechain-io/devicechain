@@ -74,7 +74,8 @@ type Recorded struct {
 	// about the tool. Recorded here so verify can refuse instead: an
 	// inconclusive setup error, which is what a tool that changed underneath its
 	// own measurement deserves.
-	Fields string `json:"fields"`
+	Fields   string            `json:"fields"`
+	Building *buildingEvidence `json:"building,omitempty"`
 }
 
 func writeReceipt(path string, r Receipt) error {

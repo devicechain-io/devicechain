@@ -365,9 +365,9 @@ func TestDeviceManagementSecretsExemptionBothDirections(t *testing.T) {
 	assertTableExemptionBothDirections(t, "device-management", "secrets")
 }
 
-// The purge drill seeds the building tables even when the upgrade probe
-// leaves Preview off. Check its inventory against the real sweep in both directions.
-func TestBuildingsPreviewOffTableExemptions(t *testing.T) {
+// Once the tenant has a building, every building table except the separate fence workflow and
+// deletion queue must hold a row. With the Preview off they are all empty, and that is no finding.
+func TestBuildingTableCoverage(t *testing.T) {
 	seeds, err := os.ReadFile(filepath.Join("..", "migrationdiff", "purge_coverage_area_device_management_test.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -380,7 +380,12 @@ func TestBuildingsPreviewOffTableExemptions(t *testing.T) {
 		}
 		table := strings.TrimPrefix(name, `{"device-management.`)
 		if strings.HasPrefix(table, "building") || table == "placements" || table == "room_fences" {
-			assertTableExemptionBothDirections(t, "device-management", table)
+			switch table {
+			case "room_fences", "building_picture_deletions":
+				assertTableExemptionBothDirections(t, "device-management", table)
+			default:
+				testUsageExemptionIsConditional(t, "device-management", table)
+			}
 			found++
 		}
 	}
