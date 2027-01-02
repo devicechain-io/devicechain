@@ -55,9 +55,10 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 
 	stream := h.importStream(w, r.WithContext(ctx), lease, sbom.MaxFeedBytes)
 	// Drain a rejected document through the same cap to bind its entire digest.
+	var feed *sbom.Feed
 	var parseErr error
 	if !lease.Replay() {
-		_, parseErr = sbom.ParseFeed(stream)
+		feed, parseErr = sbom.ParseFeed(stream)
 	}
 	_, readErr := io.Copy(io.Discard, stream)
 	var digest, rejection string
@@ -72,7 +73,7 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 			rejection = "invalid advisory snapshot"
 		}
 	}
-	rejection, err = lease.Finish(ctx, digest, rejection)
+	rejection, err = lease.Finish(ctx, digest, rejection, feed)
 	switch {
 	case errors.Is(err, model.ErrImportConflict), errors.Is(err, model.ErrImportLost):
 		refuse(w, r, http.StatusConflict, err.Error())

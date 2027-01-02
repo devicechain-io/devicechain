@@ -142,19 +142,56 @@ func (l *FeedLease) Renew(ctx context.Context) error {
 	if l.Replay() {
 		return nil
 	}
-	return l.update(ctx, "", "", nil)
+	return l.update(ctx, "", nil)
 }
 
-// Finish records validation only. A stream interrupted before EOF has no digest.
-func (l *FeedLease) Finish(ctx context.Context, digest, rejection string) (string, error) {
-	err := l.update(ctx, digest, rejection, nil)
-	if err == nil && l.attempt.BodyDigest != "" {
+// Finish stages only a fully read, validated snapshot. An interrupted stream has no digest.
+func (l *FeedLease) Finish(ctx context.Context, digest, rejection string, feed *sbom.Feed) (string, error) {
+	var stage *SBOMFeedGeneration
+	if !l.Replay() && rejection == "" && digest != "" {
+		if feed == nil {
+			return "", errors.New("missing parsed snapshot")
+		}
+		var err error
+		stage, err = l.stage(ctx, digest, feed)
+		if err != nil {
+			return "", err
+		}
+	}
+	err := l.update(ctx, digest, func(tx *gorm.DB, now time.Time) (map[string]any, error) {
+		state := "activated"
+		if stage != nil {
+			var err error
+			rejection, err = activateFeed(tx, stage, now)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if rejection != "" {
+			state = "rejected"
+		}
+		if digest == "" {
+			state = "interrupted"
+		}
+		return finished(state, digest, rejection), nil
+	})
+	if err == nil && l.Replay() {
 		rejection = l.attempt.RejectionCode
 	}
 	return rejection, err
 }
 
-func (l *FeedLease) update(ctx context.Context, digest, rejection string, publish func(*gorm.DB) error) error {
+// finished ends an attempt and gives its reservation back.
+func finished(state, digest, rejection string) map[string]any {
+	return map[string]any{
+		"lease_until": nil, "reserved_bytes": 0, "state": state,
+		"body_digest": digest, "rejection_code": rejection,
+	}
+}
+
+// Each effect holds the attempt row through commit. A nil change renews the
+// deadline. Finishing returns the terminal attempt fields in the same transaction.
+func (l *FeedLease) update(ctx context.Context, digest string, effect func(*gorm.DB, time.Time) (map[string]any, error)) error {
 	a := l.attempt
 	return l.api.feedTx(ctx, l.op, func(tx *gorm.DB, epoch time.Time) error {
 		if !epoch.Equal(a.TenantEpoch) {
@@ -176,42 +213,36 @@ func (l *FeedLease) update(ctx context.Context, digest, rejection string, publis
 			}
 			return nil
 		}
-		now, err := rdb.WallNow(tx, l.api.now)
+		now, err := l.checkDeadline(tx, current.LeaseUntil)
 		if err != nil {
 			return err
 		}
-		if current.LeaseUntil == nil || !now.Before(*current.LeaseUntil) {
-			return ErrImportLost
-		}
-		change := map[string]any{"lease_until": now.Add(3 * FeedRenewal)}
-		if digest != "" || rejection != "" {
-			state := "validated"
-			if rejection != "" {
-				state = "rejected"
-			}
-			if digest == "" {
-				state = "interrupted"
-			}
-			change = map[string]any{
-				"lease_until": nil, "reserved_bytes": 0, "finished_at": now, "state": state,
-				"body_digest": digest, "rejection_code": rejection,
-			}
-		}
-		if publish != nil {
-			if err := publish(tx); err != nil {
+		var change map[string]any
+		if effect != nil {
+			change, err = effect(tx, now)
+			if err != nil {
 				return err
 			}
-			// Include artifact lock waits and component writes in the lease budget.
-			if now, err = rdb.WallNow(tx, l.api.now); err != nil {
+			now, err = l.checkDeadline(tx, current.LeaseUntil)
+			if err != nil {
 				return err
 			}
-			if !now.Before(*current.LeaseUntil) {
-				return ErrImportLost
-			}
-			change["finished_at"] = now
+		}
+		if change != nil {
+			change["finished_at"] = now // after lock waits and the effect's own writes
+		} else {
+			change = map[string]any{"lease_until": now.Add(3 * FeedRenewal)}
 		}
 		return tx.Model(&current).Updates(change).Error
 	})
+}
+
+func (l *FeedLease) checkDeadline(tx *gorm.DB, until *time.Time) (time.Time, error) {
+	now, err := rdb.WallNow(tx, l.api.now)
+	if err == nil && (until == nil || !now.Before(*until)) {
+		return now, ErrImportLost
+	}
+	return now, err
 }
 
 func (api *Api) expireFeed(db *gorm.DB) error {
@@ -221,25 +252,46 @@ func (api *Api) expireFeed(db *gorm.DB) error {
 			"state": "interrupted", "rejection_code": "lease expired"}).Error
 }
 
-// SweepFeedLeases reclaims at most one reservation per selected tenant.
+// SweepFeedLeases releases expired reservations and removes one bounded
+// batch per tenant, including generations left behind by successful switches.
 func (api *Api) SweepFeedLeases(ctx context.Context) error {
 	if !api.SBOMPreview.Enabled || len(api.SBOMPreview.Tenants) == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	selected := slices.Collect(maps.Keys(api.SBOMPreview.Tenants))
 	tenants, err := api.RDB.TenantsWithMatching(ctx, &SBOMImportAttempt{}, func(db *gorm.DB) *gorm.DB {
-		return db.Where("tenant_id IN ?", slices.Collect(maps.Keys(api.SBOMPreview.Tenants))).
+		return db.Where("tenant_id IN ?", selected).
 			Where("lease_until <= ?", rdb.WallNowExpr(db, api.now)).Limit(32)
 	})
 	if err != nil {
 		return err
 	}
-	_, err = core.ForEachTenant(ctx, tenants, func(turn context.Context, tenant string) error {
+	stale, err := api.RDB.TenantsWithMatching(ctx, &SBOMFeedGeneration{}, func(db *gorm.DB) *gorm.DB {
+		return unusedFeed(db).Where("tenant_id IN ?", selected).Limit(32)
+	})
+	if err != nil {
+		return err
+	}
+	work := slices.Concat(tenants, stale)
+	slices.Sort(work)
+	_, err = core.ForEachTenant(ctx, slices.Compact(work), func(turn context.Context, tenant string) error {
 		if !api.SBOMPreview.Tenants[tenant] {
 			return nil
 		}
-		return api.expireFeed(api.RDB.DB(rdb.WithAuditActor(turn, "import recovery")))
+		return api.RDB.DB(rdb.WithAuditActor(turn, "import recovery")).Transaction(func(tx *gorm.DB) error {
+			if err := controljournal.LockCaptureFence(tx); err != nil {
+				return err
+			}
+			if err := lockTenantArtifacts(turn, tx); err != nil {
+				return err
+			}
+			if err := api.expireFeed(tx); err != nil {
+				return err
+			}
+			return sweepFeedBatch(tx)
+		})
 	})
 	return err
 }

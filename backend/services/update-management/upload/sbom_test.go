@@ -106,3 +106,34 @@ func TestFeedTwoPerPod(t *testing.T) {
 	}
 	require.Equal(t, 429, e.sendFeed(e.feedRequest("c", "other", panicBody{t})).Code)
 }
+
+func TestFeedLastGoodAfterRejection(t *testing.T) {
+	e := feedEnv(t)
+	send := func(id, body string, status int) {
+		w := e.sendFeed(e.feedRequest("a", id, strings.NewReader(body)))
+		require.Equal(t, status, w.Code, w.Body.String())
+	}
+	snapshot := func(revision string) string {
+		return strings.Replace(emptyFeed, `"count"`, `"revision":"`+revision+`","count"`, 1)
+	}
+	db := e.api.RDB.DB(ctxFor("a"))
+	send("good", snapshot("12"), 204)
+	var good model.SBOMFeedHead
+	require.NoError(t, db.First(&good).Error)
+	send("duplicate", snapshot("12"), 204)
+	send("broken", snapshot("invalid"), 400)
+	var afterInvalid model.SBOMFeedHead
+	require.NoError(t, db.First(&afterInvalid).Error)
+	require.Equal(t, good, afterInvalid)
+	send("old", snapshot("11"), 400)
+	send("old", snapshot("11"), 400)
+	var current model.SBOMFeedHead
+	require.NoError(t, db.First(&current).Error)
+	require.Equal(t, good, current)
+	var attempts []model.SBOMImportAttempt
+	require.NoError(t, db.Order("request_id").Find(&attempts).Error)
+	require.Len(t, attempts, 4)
+	require.Equal(t, "rejected", attempts[0].State)
+	require.Equal(t, "activated", attempts[2].State)
+	require.Equal(t, "rejected", attempts[3].State)
+}

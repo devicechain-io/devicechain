@@ -71,13 +71,13 @@ func (l *FeedLease) AttachParts(ctx context.Context, expected string, body []byt
 		Format: parts.Format, ParserVersion: "parts-v1", UploadedBy: a.Actor, UploadedAt: api.now(),
 		ComponentCount: len(parts.Entries), IdentifiedCount: parts.Identified,
 	}
-	err = l.update(ctx, rev.Digest, "", func(tx *gorm.DB) error {
-		return l.publishParts(tx, expected, &rev, parts)
+	err = l.update(ctx, rev.Digest, func(tx *gorm.DB, _ time.Time) (map[string]any, error) {
+		return finished("validated", rev.Digest, ""), l.publishParts(tx, expected, &rev, parts)
 	})
 	if err != nil {
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if _, releaseErr := l.Finish(check, "", "publication failed"); releaseErr == nil {
+		if _, releaseErr := l.Finish(check, "", "publication failed", nil); releaseErr == nil {
 			_ = api.Blobs.Delete(check, ref)
 			return "", err
 		}

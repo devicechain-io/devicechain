@@ -35,3 +35,11 @@ func TestFeedConcurrentReplicasPostgres(t *testing.T) {
 	require.NoError(t, first)
 	require.ErrorIs(t, second, ErrImportBusy)
 }
+
+func TestFeedFullSnapshotPostgres(t *testing.T) {
+	e := newPGRollouts(t, 1)
+	ctx := auth.WithClaims(e.ctx(), &auth.Claims{Tenant: e.tenant, Username: "sample", TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}})
+	api := e.bareReplica()
+	api.SBOMPreview = config.SBOMPreview{Enabled: true, Tenants: map[string]bool{e.tenant: true}}
+	checkFullFeed(t, api, ctx)
+}

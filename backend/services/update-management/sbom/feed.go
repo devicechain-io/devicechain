@@ -23,8 +23,9 @@ const (
 
 // Feed contains one source's complete snapshot in first occurrence order.
 type Feed struct {
-	Source string
-	Pairs  []Pair
+	Source   string
+	Revision uint64 // Increasing snapshot number. Legacy snapshots start at zero.
+	Pairs    []Pair
 }
 
 type Pair struct {
@@ -76,6 +77,16 @@ func snapshot(d *reader) (*Feed, error) {
 			complete = true
 		case "source":
 			return p.text(&feed.Source)
+		case "revision":
+			var revision string
+			if err := p.text(&revision); err != nil {
+				return err
+			}
+			n, err := strconv.ParseUint(revision, 10, 64)
+			if err != nil {
+				return errors.New("invalid snapshot revision")
+			}
+			feed.Revision = n
 		case "count":
 			raw, err := p.ReadToken()
 			if err != nil || raw.Kind() != '0' {

@@ -50,7 +50,7 @@ func (h *Handler) putParts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBudget)
 		defer cancel()
-		_, _ = lease.Finish(cleanup, "", "attachment failed")
+		_, _ = lease.Finish(cleanup, "", "attachment failed", nil)
 		partsError(w, r, err)
 		return
 	}
