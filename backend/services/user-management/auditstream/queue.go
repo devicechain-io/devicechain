@@ -79,7 +79,7 @@ type deliveryState struct {
 	Singleton                               bool
 	Generation, Revision, Sequence, Attempt int64
 	Failures                                int
-	Destination                             string
+	Destination, Incarnation                string
 	BatchIDs                                *string
 	LeaseUntil, RetryAt                     *time.Time
 }
@@ -87,7 +87,7 @@ type deliveryState struct {
 func (deliveryState) TableName() string { return "audit_stream_state" }
 
 const eligible = `singleton AND revision > 0 AND tested_revision = revision AND started_at IS NOT NULL
-	AND (stopped_at IS NULL OR EXISTS (SELECT 1 FROM audit_stream_pending))`
+	AND stopped_at IS NULL AND incarnation <> ''`
 
 func (w Worker) claim(db *gorm.DB) (*attempt, error) {
 	var s deliveryState
@@ -102,7 +102,7 @@ func (w Worker) claim(db *gorm.DB) (*attempt, error) {
 		if err != nil || (s.LeaseUntil != nil && now.Before(*s.LeaseUntil)) || (s.RetryAt != nil && now.Before(*s.RetryAt)) {
 			return err
 		}
-		next := &attempt{Batch: Batch{Incarnation: w.Incarnation}, generation: s.Generation,
+		next := &attempt{Batch: Batch{Incarnation: s.Incarnation}, generation: s.Generation,
 			revision: s.Revision, sequence: s.Sequence, fence: s.Attempt + 1, failures: s.Failures}
 		if json.Unmarshal([]byte(s.Destination), &next.receiver) != nil {
 			return ErrDestination
@@ -111,7 +111,7 @@ func (w Worker) claim(db *gorm.DB) (*attempt, error) {
 		if s.BatchIDs == nil {
 			if selectionErr = next.selectPending(tx); selectionErr != nil {
 				// Even an oversized first event must not cause a tight loop.
-				return tx.Exec("UPDATE audit_stream_state SET failures = failures + 1, retry_at = ? WHERE singleton",
+				return tx.Exec("UPDATE audit_stream_state SET failures = failures + 1, last_failure = 'selection', retry_at = ? WHERE singleton",
 					retryAt(now, s.Failures)).Error
 			}
 			if len(next.IDs) == 0 {
@@ -135,10 +135,10 @@ func (w Worker) claim(db *gorm.DB) (*attempt, error) {
 }
 
 const authority = eligible + ` AND generation = ? AND revision = ?
-	AND sequence = ? AND attempt = ? AND batch_ids = ? AND lease_until > ?`
+	AND incarnation = ? AND sequence = ? AND attempt = ? AND batch_ids = ? AND lease_until > ?`
 
 func (a *attempt) args(db *gorm.DB, now func() time.Time) []any {
-	return []any{a.generation, a.revision, a.sequence, a.fence, a.literal(), rdb.WallNowExpr(db, now)}
+	return []any{a.generation, a.revision, a.Incarnation, a.sequence, a.fence, a.literal(), rdb.WallNowExpr(db, now)}
 }
 
 // Losing a reply (including the COMMIT reply) must leave either the whole
@@ -156,11 +156,16 @@ func (w Worker) finish(db *gorm.DB, a *attempt, failure error) error {
 			if err != nil {
 				return err
 			}
-			return tx.Exec(`UPDATE audit_stream_state SET lease_until = NULL, failures = failures + 1,
-				retry_at = ? WHERE `+authority, append([]any{retryAt(now, a.failures)}, args...)...).Error
+			saved := tx.Exec(`UPDATE audit_stream_state SET lease_until = NULL, failures = failures + 1,
+				last_failure = ?, retry_at = ? WHERE `+authority, append([]any{failureClass(failure), retryAt(now, a.failures)}, args...)...)
+			if saved.Error == nil && saved.RowsAffected == 0 {
+				return ErrStale
+			}
+			return saved.Error
 		}
 		const advance = `UPDATE audit_stream_state SET sequence = sequence + 1, batch_ids = NULL,
-			lease_until = NULL, failures = 0, retry_at = NULL WHERE ` + authority
+			accepted_at = ?, last_failure = NULL, lease_until = NULL, failures = 0, retry_at = NULL WHERE ` + authority
+		args = append([]any{rdb.WallNowExpr(tx, w.now)}, args...)
 		const remove = "DELETE FROM audit_stream_pending WHERE event_id IN ?"
 		var result *gorm.DB
 		if tx.Dialector.Name() == "sqlite" {

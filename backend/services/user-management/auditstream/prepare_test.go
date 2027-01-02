@@ -21,6 +21,10 @@ func TestAuditPrepareRequiresExplicitOptIn(t *testing.T) {
 		} else {
 			require.NoError(t, err)
 		}
+		worker, pool, err := (Manager{DB: db}).OpenWorker()
+		require.NoError(t, err)
+		require.Nil(t, worker)
+		require.Nil(t, pool)
 		require.False(t, db.Migrator().HasTable("audit_stream_state"))
 		require.False(t, db.Migrator().HasTable("audit_stream_pending"))
 	}

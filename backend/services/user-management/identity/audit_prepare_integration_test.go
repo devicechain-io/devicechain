@@ -48,18 +48,20 @@ func TestAuditPreparePostgresOverlap(t *testing.T) {
 	require.NoError(t, auditstream.Start(ctx, db, 1))
 	require.NoError(t, db.Exec(insert).Error)
 	require.NoError(t, auditstream.Prepare(ctx, mgr))
+	require.NoError(t, db.Exec(`INSERT INTO audit_stream_coverage (generation, started_at, stopped_at, reason)
+		VALUES (0, now(), now(), 'pause')`).Error)
 	plan, err := tenantpurge.Classify(ctx, db)
 	require.NoError(t, err)
 	found := 0
 	for _, e := range plan.Entries {
 		switch e.Table.String() {
-		case "user-management.audit_stream_pending", "user-management.audit_stream_state":
+		case "user-management.audit_stream_pending", "user-management.audit_stream_state", "user-management.audit_stream_coverage":
 			require.Equal(t, tenantpurge.ClassDirect, e.Class)
 			require.Equal(t, "tenant_id", e.Column)
 			found++
 		}
 	}
-	require.Equal(t, 2, found)
+	require.Equal(t, 3, found)
 	epoch := time.Now().UTC()
 	_, err = tenantpurge.PlantFence(ctx, db, plan, "green", epoch, epoch, nil)
 	require.NoError(t, err)
@@ -67,4 +69,5 @@ func TestAuditPreparePostgresOverlap(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, streamCount(t, db, "SELECT count(*) FROM audit_stream_pending WHERE tenant_id IS NULL"))
 	require.EqualValues(t, 1, streamCount(t, db, "SELECT generation FROM audit_stream_state WHERE tenant_id IS NULL"))
+	require.EqualValues(t, 1, streamCount(t, db, "SELECT count(*) FROM audit_stream_coverage WHERE tenant_id IS NULL"))
 }

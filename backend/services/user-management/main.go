@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -58,6 +59,8 @@ var (
 	GraphQLManager  *gqlcore.GraphQLManager
 	IdentityManager *identity.Manager
 	AuditReceiver   auditstream.Manager
+	auditDelivery   *core.PeriodicTask
+	auditPool       *sql.DB
 	// ControlActivationSigner signs and checks the claims activation journal, and endorses
 	// the owners that enrol. While enforcement is off it has no key, so it signs nothing.
 	ControlActivationSigner *identity.ActivationSigner
@@ -225,6 +228,17 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		return err
 	}
 	AuditReceiver = auditstream.Manager{DB: RdbManager.Database, Store: secretStore}
+	worker, pool, err := AuditReceiver.OpenWorker()
+	if err != nil {
+		return err
+	}
+	if worker != nil {
+		auditPool = pool
+		auditDelivery = auditTask(Microservice, worker.Pass)
+		if err := auditDelivery.Initialize(ctx); err != nil {
+			return errors.Join(err, pool.Close())
+		}
+	}
 	// The first activation creates its key, never this start. A key that cannot be used blocks
 	// claims activation only, so it is reported and the service starts.
 	ControlActivationSigner = identity.NewActivationSigner(RdbManager, secretStore)
@@ -767,6 +781,13 @@ func registerAdminHandler() {
 	Microservice.Mux().Handle("/admin/graphql", graphql.NewAdminHandler(adminProviders, Microservice.Readiness))
 }
 
+func auditTask(ms *core.Microservice, pass func(context.Context) error) *core.PeriodicTask {
+	const name = "audit_stream_delivery"
+	return core.NewPeriodicTask(ms.FunctionalArea, name, time.Second, func(ctx context.Context) error {
+		return pass(core.WithSystemContext(ctx))
+	}, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
+}
+
 func claimsTask(name string, every time.Duration, run func(context.Context) error) *core.PeriodicTask {
 	return core.NewPeriodicTask(Microservice.FunctionalArea, name, every, run,
 		core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
@@ -1065,6 +1086,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if auditDelivery != nil {
+		if err := auditDelivery.Start(ctx); err != nil {
+			return err
+		}
+	}
 	if ClaimsResume != nil {
 		if err := errors.Join(ClaimsResume.Start(ctx), ClaimsRenewal.Start(ctx), ClaimsReview.Start(ctx)); err != nil {
 			return err
@@ -1077,6 +1103,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 func beforeMicroserviceStopped(ctx context.Context) error {
 	if OwnerSignerBootstrap != nil {
 		if err := errors.Join(OwnerSignerBootstrap.Stop(ctx), ClaimsPublisherRecovery.Stop(ctx)); err != nil {
+			return err
+		}
+	}
+	if auditDelivery != nil {
+		if err := auditDelivery.Stop(ctx); err != nil {
 			return err
 		}
 	}
@@ -1146,6 +1177,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 func beforeMicroserviceTerminated(ctx context.Context) error {
 	if OwnerSignerBootstrap != nil {
 		if err := errors.Join(OwnerSignerBootstrap.Terminate(ctx), ClaimsPublisherRecovery.Terminate(ctx)); err != nil {
+			return err
+		}
+	}
+	if auditDelivery != nil {
+		if err := errors.Join(auditDelivery.Terminate(ctx), auditPool.Close()); err != nil {
 			return err
 		}
 	}

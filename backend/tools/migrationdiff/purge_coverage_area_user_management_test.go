@@ -19,6 +19,7 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 	},
 	exemptions: map[string]string{
 		"user-management.audit_events":                           sharedJournal,
+		"user-management.audit_stream_coverage":                  "Instance coverage intervals with enforced NULL tenant_id. TestAuditPreparePostgresOverlap checks they survive erasure.",
 		"user-management.audit_stream_pending":                   "Instance journal IDs with enforced NULL tenant_id. TestAuditPreparePostgresOverlap sweeps the prepared queue.",
 		"user-management.audit_stream_state":                     "Instance singleton with enforced NULL tenant_id. TestAuditPreparePostgresOverlap checks it survives erasure.",
 		"user-management.dead_letters":                           representedTenantPredicate,

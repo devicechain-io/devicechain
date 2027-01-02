@@ -8,18 +8,15 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
-// Worker runs one instance delivery per pass. Supply the stable instance
-// incarnation and a bounded instance pool when registering the periodic task.
+// Worker runs one instance delivery per pass on a bounded instance pool.
 type Worker struct {
 	Manager
-	Incarnation string
-	clock       func() time.Time
-	send        func(context.Context, Destination, []string, string, []byte) error
+	clock func() time.Time
+	send  func(context.Context, Destination, []string, string, []byte) error
 }
 
 func (w Worker) now() time.Time {
@@ -30,7 +27,7 @@ func (w Worker) now() time.Time {
 }
 
 func (w Worker) Pass(ctx context.Context) error {
-	if _, tenant := core.TenantFromContext(ctx); tenant || !core.IsSystemContext(ctx) || w.Incarnation == "" {
+	if !instanceScope(ctx) {
 		return ErrBatch
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -69,7 +66,11 @@ func (w Worker) transmit(ctx context.Context, a *attempt) error {
 	if err != nil {
 		return err
 	}
-	keys, err := signingSlots(ctx, w.Store)
+	var keys []string
+	err = rdb.ReadSnapshotDB(ctx, w.DB, rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
+		keys, err = w.readSlots(tx)
+		return err
+	})
 	if err != nil {
 		return err
 	}

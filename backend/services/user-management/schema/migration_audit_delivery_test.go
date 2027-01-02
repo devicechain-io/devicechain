@@ -29,11 +29,16 @@ func TestAuditDeliveryReplayKeepsInstanceState(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, PrepareAuditDelivery(db))
 	require.NoError(t, db.Exec("INSERT INTO audit_stream_pending (event_id, admitted_at) VALUES (42, CURRENT_TIMESTAMP)").Error)
-	require.NoError(t, db.Exec("UPDATE audit_stream_state SET generation = 8, batch_ids = '{42}'").Error)
+	var incarnation string
+	require.NoError(t, db.Raw("SELECT incarnation FROM audit_stream_state").Row().Scan(&incarnation))
+	require.NotEmpty(t, incarnation)
+	require.NoError(t, db.Exec(`UPDATE audit_stream_state SET generation = 8, batch_ids = '{42}',
+		started_at = CURRENT_TIMESTAMP, stopped_at = CURRENT_TIMESTAMP`).Error)
 	require.NoError(t, PrepareAuditDelivery(db))
 	var rows int64
 	require.NoError(t, db.Raw(`SELECT count(*) FROM audit_stream_state CROSS JOIN audit_stream_pending
-		WHERE generation = 8 AND batch_ids = '{42}' AND event_id = 42`).Row().Scan(&rows))
+		WHERE generation = 8 AND batch_ids = '{42}' AND event_id = 42
+		AND stopped_at IS NOT NULL AND incarnation = ?`, incarnation).Row().Scan(&rows))
 	require.EqualValues(t, 1, rows)
 	for _, table := range []string{"audit_stream_pending", "audit_stream_state"} {
 		require.ErrorContains(t, db.Exec("UPDATE "+table+" SET tenant_id = 'green'").Error, "CHECK")

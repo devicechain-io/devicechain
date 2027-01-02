@@ -46,7 +46,7 @@ func setupReceiver(t *testing.T, db *gorm.DB) (context.Context, Manager, Destina
 	for _, table := range schema.AuditDeliveryTablesV1() {
 		require.NoError(t, db.Migrator().CreateTable(table))
 	}
-	require.NoError(t, db.Exec("INSERT INTO audit_stream_state (singleton) VALUES (true)").Error)
+	require.NoError(t, db.Exec("INSERT INTO audit_stream_state (singleton, incarnation) VALUES (true, 'fixture')").Error)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
 	kp, err := secrets.NewInstanceKeyProvider(make([]byte, 32))

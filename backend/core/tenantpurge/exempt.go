@@ -85,6 +85,12 @@ var exemptions = []Exemption{
 			"Each row stores the bucket key, window minute, spend, admitted count and throttled count. The share-budget sweep removes buckets whose window is more than seven days old.",
 	},
 	// ---- user-management: the instance's own control plane -------------------
+	// As with audit_stream_pending and audit_stream_state, the NULL-only tenant_id
+	// lets older catalogs classify coverage as direct during the rollout.
+	{
+		Schema: "user-management", Name: "audit_stream_coverage", Class: ClassExempt,
+		Reason: "Instance coverage boundaries and stop reasons only. The tenant marker is constrained to NULL.",
+	},
 	//
 	// This area is where "no tenant column" most often means "genuinely shared"
 	// rather than "unmarked", because it holds the catalog every tenant is defined

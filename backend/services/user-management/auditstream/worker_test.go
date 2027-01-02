@@ -23,7 +23,7 @@ func delivery(t *testing.T, ctx context.Context, m Manager, d Destination) Worke
 	db := m.DB.WithContext(ctx)
 	require.NoError(t, db.Migrator().CreateTable(&rdb.AuditEvent{}))
 	require.NoError(t, db.Exec("UPDATE audit_stream_state SET tested_revision = revision, started_at = CURRENT_TIMESTAMP").Error)
-	return Worker{Manager: m, Incarnation: "fixture"}
+	return Worker{Manager: m}
 }
 
 func queued(t *testing.T) (context.Context, Worker, *time.Time) {
@@ -164,7 +164,6 @@ func TestWireLimits(t *testing.T) {
 	ctx, w, _ := queued(t)
 	db := w.DB.WithContext(ctx)
 	require.NoError(t, db.Exec("UPDATE audit_events SET actor = ?", strings.Repeat("x", maxBytes-512)).Error)
-	require.NoError(t, db.Exec("UPDATE audit_stream_state SET stopped_at = CURRENT_TIMESTAMP").Error)
 	admit(t, db, 3)
 	admit(t, db, 4)
 	a := take(t, ctx, w)

@@ -213,10 +213,11 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 			victim, bystander)
 	}
 
-	// An instance that prepared its audit stream has two tables the ordinary chain leaves out.
+	// An instance that prepared its audit stream has three tables the ordinary chain leaves out.
 	require.NoError(t, umschema.PrepareAuditDelivery(db))
 	t.Cleanup(func() {
-		mustExec(t, db, `DROP TABLE "user-management".audit_stream_pending, "user-management".audit_stream_state`)
+		mustExec(t, db, `DROP TABLE "user-management".audit_stream_pending, "user-management".audit_stream_state,
+			"user-management".audit_stream_coverage`)
 	})
 	seedShared(t, db)
 	seedTenant(t, db, victim, 1000)

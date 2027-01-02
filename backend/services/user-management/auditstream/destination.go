@@ -17,6 +17,11 @@ import (
 	"gorm.io/gorm"
 )
 
+func instanceScope(ctx context.Context) bool {
+	_, tenant := core.TenantFromContext(ctx)
+	return !tenant && core.IsSystemContext(ctx)
+}
+
 // Manager uses the instance pool and its existing envelope store.
 type Manager struct {
 	DB    *gorm.DB
@@ -55,7 +60,7 @@ func (m Manager) Bind(ctx context.Context, revision int64, d Destination) (strin
 // slot. Pause drains journal writers before publishing stopped_at, so the
 // following statement sees their pending IDs even after a lock wait.
 func (m Manager) edit(ctx context.Context, revision int64, d *Destination, change func(secrets.SecretStore) error) error {
-	if _, tenant := core.TenantFromContext(ctx); tenant || !core.IsSystemContext(ctx) {
+	if !instanceScope(ctx) {
 		return ErrDestination
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -95,7 +100,7 @@ func (m Manager) Test(ctx context.Context, revision int64) error {
 }
 
 func (m Manager) probe(ctx context.Context, revision int64, sender func(*egress.Guard) *Sender) error {
-	if _, tenant := core.TenantFromContext(ctx); tenant || !core.IsSystemContext(ctx) {
+	if !instanceScope(ctx) {
 		return ErrDestination
 	}
 	var d Destination
@@ -106,11 +111,7 @@ func (m Manager) probe(ctx context.Context, revision int64, sender func(*egress.
 		if err != nil || json.Unmarshal([]byte(raw), &d) != nil {
 			return ErrStale
 		}
-		store, err := secrets.BindTx(m.Store, tx)
-		if err != nil {
-			return ErrSigning
-		}
-		keys, err = signingSlots(tx.Statement.Context, store)
+		keys, err = m.readSlots(tx)
 		return err
 	})
 	if err != nil {
@@ -132,4 +133,13 @@ func (m Manager) probe(ctx context.Context, revision int64, sender func(*egress.
 		return ErrStale
 	}
 	return nil
+}
+
+// Bind both slot reads to the snapshot's connection, including on the worker pool.
+func (m Manager) readSlots(tx *gorm.DB) ([]string, error) {
+	store, err := secrets.BindTx(m.Store, tx)
+	if err != nil {
+		return nil, ErrSigning
+	}
+	return signingSlots(tx.Statement.Context, store)
 }

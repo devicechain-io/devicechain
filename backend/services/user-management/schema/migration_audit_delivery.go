@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-gormigrate/gormigrate/v2"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
@@ -37,8 +38,8 @@ func NewAuditDeliveryMigration() *gormigrate.Migration {
 	}
 }
 
-// Old purge workers must classify both tables as direct even while empty.
-// Both markers are constrained to NULL. Only journal IDs survive here.
+// Old purge workers must classify all tables as direct even while empty.
+// All markers are constrained to NULL. Only journal IDs survive here.
 type auditPendingSnapshot struct {
 	EventID    int64     `gorm:"primaryKey;autoIncrement:false"`
 	AdmittedAt time.Time `gorm:"type:timestamptz;not null;default:(clock_timestamp())"`
@@ -48,16 +49,19 @@ type auditPendingSnapshot struct {
 func (auditPendingSnapshot) TableName() string { return "audit_stream_pending" }
 
 type auditStateSnapshot struct {
-	Singleton  bool       `gorm:"primaryKey;check:audit_singleton,singleton"`
-	StartedAt  *time.Time `gorm:"type:timestamptz"`
-	StoppedAt  *time.Time `gorm:"type:timestamptz"`
-	Generation int64      `gorm:"not null;default:0"`
-	BatchIDs   *string    `gorm:"type:bigint[]"`
-	Sequence   int64      `gorm:"not null;default:0"`
-	Attempt    int64      `gorm:"not null;default:0"`
-	LeaseUntil *time.Time
-	RetryAt    *time.Time
-	Failures   int `gorm:"not null;default:0"`
+	Singleton   bool       `gorm:"primaryKey;check:audit_singleton,singleton"`
+	StartedAt   *time.Time `gorm:"type:timestamptz"`
+	StoppedAt   *time.Time `gorm:"type:timestamptz"`
+	Incarnation string     `gorm:"not null"`
+	AcceptedAt  *time.Time
+	LastFailure *string
+	Generation  int64   `gorm:"not null;default:0"`
+	BatchIDs    *string `gorm:"type:bigint[]"`
+	Sequence    int64   `gorm:"not null;default:0"`
+	Attempt     int64   `gorm:"not null;default:0"`
+	LeaseUntil  *time.Time
+	RetryAt     *time.Time
+	Failures    int `gorm:"not null;default:0"`
 	// The bound receiver, its settings revision and the revision last tested.
 	Destination    *string
 	Revision       int64 `gorm:"not null;default:0"`
@@ -67,10 +71,21 @@ type auditStateSnapshot struct {
 
 func (auditStateSnapshot) TableName() string { return "audit_stream_state" }
 
+// Completed intervals are immutable. The current interval lives on the singleton.
+type auditCoverageSnapshot struct {
+	Generation int64     `gorm:"primaryKey;autoIncrement:false"`
+	StartedAt  time.Time `gorm:"not null"`
+	StoppedAt  time.Time `gorm:"not null"`
+	Reason     string    `gorm:"not null"`
+	TenantID   *string   `gorm:"size:128;check:audit_stream_coverage_instance,tenant_id IS NULL"`
+}
+
+func (auditCoverageSnapshot) TableName() string { return "audit_stream_coverage" }
+
 // AuditDeliveryTablesV1 is the opt-in portion of the purge drill catalog.
 // The ordinary schema dump sees only the dormant function.
 func AuditDeliveryTablesV1() []schema.Tabler {
-	return []schema.Tabler{&auditPendingSnapshot{}, &auditStateSnapshot{}}
+	return []schema.Tabler{&auditPendingSnapshot{}, &auditStateSnapshot{}, &auditCoverageSnapshot{}}
 }
 
 // PrepareAuditDelivery runs under the instance preparation lock. The tables
@@ -93,7 +108,7 @@ func PrepareAuditDelivery(db *gorm.DB) error {
 				return errors.New("audit delivery requires the instance tenant constraint")
 			}
 		}
-		return tx.Exec(`INSERT INTO audit_stream_state (singleton) VALUES (true)
-			ON CONFLICT (singleton) DO NOTHING`).Error
+		return tx.Exec(`INSERT INTO audit_stream_state (singleton, incarnation) VALUES (true, ?)
+			ON CONFLICT (singleton) DO NOTHING`, uuid.NewString()).Error
 	})
 }

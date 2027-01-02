@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -134,6 +135,26 @@ func TestAuditStreamPauseRemovesTrigger(t *testing.T) {
 	require.NoError(t, e.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeTenant, Token: "paused"}))
 	require.Equal(t, before+1, streamCount(t, db, "SELECT count(*) FROM audit_events"))
 	require.EqualValues(t, 1, streamCount(t, db, "SELECT count(*) FROM audit_stream_pending"))
+}
+
+func TestPostgresPauseDuringDelivery(t *testing.T) {
+	ctx := core.WithSystemContext(t.Context())
+	db := capturing(t).db
+	m := auditstream.Manager{DB: db}
+	w := auditstream.Worker{Manager: m}
+	insert := "INSERT INTO audit_events (occurred_time, category, operation) VALUES (CURRENT_TIMESTAMP, 'auth', 'login')"
+	require.NoError(t, db.Exec(insert).Error)
+	require.NoError(t, db.Exec("UPDATE audit_stream_state SET lease_until = clock_timestamp(), batch_ids = ARRAY(SELECT event_id FROM audit_stream_pending)").Error)
+	require.NoError(t, m.Pause(ctx))
+	require.NoError(t, schema.PrepareAuditDelivery(db))
+	require.NoError(t, db.Exec(insert).Error)
+	require.NoError(t, w.Pass(ctx))
+	require.EqualValues(t, 1, streamCount(t, db, "SELECT count(*) FROM audit_stream_pending"))
+	require.EqualValues(t, 1, streamCount(t, db, "SELECT count(*) FROM audit_stream_coverage WHERE reason = 'pause'"))
+	require.Error(t, m.Resume(ctx, 2))
+	require.NoError(t, m.Resume(ctx, 1))
+	require.NoError(t, db.Exec(insert).Error)
+	require.EqualValues(t, 2, streamCount(t, db, "SELECT count(*) FROM audit_stream_pending"))
 }
 
 func TestAuditStreamCommitOrder(t *testing.T) {

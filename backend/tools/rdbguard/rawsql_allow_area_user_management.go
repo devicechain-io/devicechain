@@ -25,10 +25,13 @@ var rawAllowUserManagement = rawAreaAllowList{
 		{umMigration + "control_receipts_v20.go", "NewControlReceiptsV20", 1, "protect the parent during journal FK installation"},
 		{umMigration + "control_placement_intervals.go", "NewControlPlacementIntervals", 1, "capture placement intervals under the existing journal transaction"},
 
-		// The instance's audit capture switches one trigger on the journal. None of the three reads or
-		// writes a journal row.
-		{umAuditCapture, "Start", 2, "CREATE TRIGGER on the journal, which reads and writes no rows, and the instance's one state row, whose tenant_id is always NULL. Capture covers every tenant on purpose."},
-		{umAuditCapture, "Pause", 2, "DROP TRIGGER on the journal, which reads and writes no rows, and the instance's one state row, whose tenant_id is always NULL."},
+		// Instance controls operate on the singleton and its queue under system scope.
+		{umAuditCapture, "beginInterval", 1, "open a tested interval on the instance singleton, whose tenant marker is always NULL."},
+		{umAuditCapture, "Manager.reset", 1, "fence attempts on the paused instance singleton, constrained to NULL tenant_id."},
+		{umAuditCapture, "Manager.Discard", 2, "discard the confirmed instance backlog and retire its batch sequence. Both tables constrain tenant_id to NULL."},
+		{umAuditCapture, "Manager.ResetIncarnation", 1, "replace the restored instance identity on the singleton whose tenant marker is always NULL."},
+		{umAuditCapture, "openCoverage", 1, "CREATE TRIGGER on the journal, which reads and writes no rows, at a journal boundary. Capture covers every tenant on purpose."},
+		{umAuditCapture, "Pause", 2, "DROP TRIGGER on the journal, which reads and writes no rows, and archive the closed interval. State and coverage constrain tenant_id to NULL."},
 		{umAuditCapture, "verify", 1, "names the journal only to look up its trigger in the catalog, beside the instance-wide state row. It reads no journal rows."},
 		{umAuditReceiver, "Manager.edit", 3, "the instance's one receiver setting and, to refuse a change while rows wait, whether the queue is empty. Both tables' tenant_id is always NULL."},
 		{umAuditReceiver, "Manager.probe", 2, "the instance's one receiver setting, whose tenant_id is always NULL."},

@@ -29,6 +29,15 @@ var (
 	ErrUnconfirmed = errors.New("audit delivery unconfirmed")
 )
 
+func failureClass(err error) string {
+	for _, class := range []error{ErrDestination, ErrBatch, ErrSigning, ErrBlocked, ErrRefused, ErrTimeout, ErrCanceled} {
+		if errors.Is(err, class) {
+			return class.Error()
+		}
+	}
+	return ErrUnconfirmed.Error()
+}
+
 // ValidateDestinationURL checks the receiver at approval and again at send.
 func ValidateDestinationURL(raw string) error {
 	u, err := httpsink.ValidateURL(raw)

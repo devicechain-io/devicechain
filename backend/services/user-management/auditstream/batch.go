@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -34,7 +33,7 @@ type envelope struct {
 // bytes after the attempt. A purge can change the next body under the same
 // (instanceIncarnation, source, id), even after a receiver accepted a copy.
 func (b Batch) Encode(ctx context.Context, db *rdb.RdbManager) ([]byte, error) {
-	if _, tenant := core.TenantFromContext(ctx); tenant || !core.IsSystemContext(ctx) {
+	if !instanceScope(ctx) {
 		return nil, errors.New("audit stream requires instance scope")
 	}
 	if b.Incarnation == "" || len(b.IDs) == 0 {
