@@ -1,0 +1,22 @@
+{
+  "column": "Zuständig",
+  "preview": "Vorschau",
+  "you": "Sie",
+  "nobody": "Niemand",
+  "assigned": "Zugewiesen",
+  "unavailable": "Nicht verfügbar",
+  "unknown": "Unbekannt",
+  "take": "Übernehmen",
+  "assign": "Zuweisen an…",
+  "release": "Freigeben",
+  "change": "Zuständigkeit ändern?",
+  "replace": "Möchten Sie {{owner}} durch {{name}} ersetzen?",
+  "remove": "Möchten Sie die Zuweisung an {{owner}} aufheben?",
+  "identifier": "Mitglied {{reference}}",
+  "directory": "Mitgliederverzeichnis nicht verfügbar.",
+  "changed": "Die Zuständigkeit wurde nicht wie gewünscht geändert, oder das Ergebnis ist unbekannt. Die Liste zeigt jetzt den aktuellen Stand.",
+  "failed": "Aktualisierung fehlgeschlagen. Prüfen Sie die Zuständigkeit vor einem neuen Versuch.",
+  "releaseHidden": "Möchten Sie die aktuelle Zuweisung aufheben?",
+  "choose": "Wählen Sie eine zuständige Person aus.",
+  "empty": "Auf dieser Seite gibt es keine berechtigten Mitglieder."
+}

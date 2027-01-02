@@ -49,6 +49,7 @@ function esChunk(shape: 'real' | 'rejects' | 'undefined' | 'empty'): void {
       },
     },
     DEFERRED: {
+      alarmOwners: { es: () => import('./locales/es/alarmOwners.json') },
       buildings: {
         es: () => {
           esBuildingLoads++;
@@ -143,7 +144,9 @@ describe('first load', () => {
     await i18nReady;
 
     const missing = NAMESPACES.filter((ns) => !i18n.hasResourceBundle('es', ns));
-    expect(missing).toEqual(['buildings']);
+    expect(missing).toEqual(['alarmOwners', 'buildings']);
+    await i18n.loadNamespaces('alarmOwners');
+    expect(i18n.t('alarmOwners:preview')).toBe('Vista previa');
     expect(esBuildingLoads).toBe(0);
   });
 

@@ -1,0 +1,22 @@
+{
+  "column": "负责人",
+  "preview": "预览",
+  "you": "你",
+  "nobody": "无人负责",
+  "assigned": "已指派",
+  "unavailable": "不可用",
+  "unknown": "未知",
+  "take": "接手",
+  "assign": "指派给…",
+  "release": "取消指派",
+  "change": "要更改负责人吗？",
+  "replace": "你要将负责人从 {{owner}} 改为 {{name}} 吗？",
+  "remove": "你要取消 {{owner}} 的指派吗？",
+  "identifier": "成员 {{reference}}",
+  "directory": "成员目录不可用。",
+  "changed": "负责人未按你的要求更改，或结果未知。列表现已显示当前负责人。",
+  "failed": "刷新失败。请先确认负责人再重试。",
+  "releaseHidden": "你要取消当前负责人的指派吗？",
+  "choose": "请选择新负责人。",
+  "empty": "本页没有符合条件的成员。"
+}
