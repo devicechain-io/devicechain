@@ -106,8 +106,7 @@ func TestInventoryReadsAreBounded(t *testing.T) {
 		})
 	}
 	require.Eventually(t, func() bool { return int(active.Load()) >= cap(readSlots) }, 5*time.Second, time.Millisecond)
-	time.Sleep(50 * time.Millisecond) // let a reader past the bound show itself
-	require.EqualValues(t, cap(readSlots), peak.Load())
+	require.Never(t, func() bool { return int(peak.Load()) > cap(readSlots) }, 50*time.Millisecond, time.Millisecond, "a reader went past the bound")
 	cancel()
 	close(release)
 	group.Wait()
