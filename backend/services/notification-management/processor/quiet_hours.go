@@ -330,6 +330,8 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 
 	rctx, cancel := context.WithTimeout(ctx, n.wholeDispatchBudget())
 	defer cancel()
+	// The text's step is the event that was held, whatever the content below says about it now.
+	step := smsStepOf(&event)
 	// Routes above use the held severity. Window release content uses live alarm facts,
 	// then a known same-cycle state, then the held event. Missing/failed lookups keep
 	// the held event, so an optional status lookup adds no failure mode.
@@ -348,6 +350,7 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 	}
 	message := renderNotification(&event)
+	message.SMSStep = step
 	for _, d := range claimed {
 		if d.HeldByWindow.Valid {
 			explainSuppressionRelease(message, d.HeldByWindow.String, now)
@@ -355,6 +358,10 @@ func (n *PolicyNotifier) releaseAlarm(ctx context.Context, alarm string, due []*
 		}
 	}
 	tally := n.deliverAll(rctx, deliveries, message, alarm, model.AttemptTriggerQuietHoursRelease)
+	// Each policy is settled by its own destinations below, so a text that may have gone is a page
+	// even while another policy's destination is to be tried again.
+	tally.delivered += len(tally.unknown)
+	tally.targets = append(tally.targets, tally.unknown...)
 	// Earlier releases and this send may have consumed the entire reminder window.
 	deliveredAt := n.clock()
 	failure := fmt.Errorf("all %d deliveries failed releasing held notifications for alarm %q",
@@ -456,7 +463,7 @@ func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
 	if len(indices) == 0 {
 		return outcomeNoRoute
 	}
-	failed, skipped := false, false
+	failed, skipped, unknown := false, false, false
 	for _, i := range indices {
 		switch deliveries[i].result {
 		case deliveryOK:
@@ -465,6 +472,8 @@ func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
 			failed = true
 		case deliveryUnattempted:
 			skipped = true
+		case deliveryUnknown:
+			unknown = true
 		}
 	}
 	switch {
@@ -472,6 +481,8 @@ func releaseOutcome(indices []int, deliveries []delivery) releaseResult {
 		return outcomeFailed
 	case skipped:
 		return outcomeSkipped
+	case unknown:
+		return outcomeDelivered
 	}
 	return outcomeRefused
 }
