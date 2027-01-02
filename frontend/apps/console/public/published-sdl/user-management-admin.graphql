@@ -1703,6 +1703,8 @@ description. A superuser holds every authority.
 """
 # Admin queries. Each requires a system authority (superusers hold "*").
 type Query {
+    """(Preview: may change in a minor release.) Superusers only. Read instance audit delivery settings and health."""
+    auditStream: AuditStreamStatus!
     """Liveness check. Always returns the string "pong"."""
     # Liveness placeholder.
     ping: String!
@@ -2178,6 +2180,47 @@ description. A superuser holds every authority.
 # Admin mutations. Identity + membership administration requires user:write
 # (superusers hold "*"). All return the affected identity (re-loaded) unless noted.
 type Mutation {
+    """(Preview: may change in a minor release.) Superusers only. Approve a receiver and return its new signing key once."""
+    setAuditStreamDestination(
+        """(Preview: may change in a minor release.) Settings revision read from auditStream.""" revision: String!
+        """(Preview: may change in a minor release.) HTTPS URL without credentials, query or fragment.""" destination: String!
+        """(Preview: may change in a minor release.) Approved network prefixes in CIDR notation.""" addresses: [String!]!
+        """(Preview: may change in a minor release.) Explicit consent to include verified actors.""" includeActors: Boolean!
+    ): String!
+    """(Preview: may change in a minor release.) Superusers only. Return a new signing key once and retain the previous key during rotation."""
+    rotateAuditStreamKey(
+        """(Preview: may change in a minor release.) Settings revision read from auditStream.""" revision: String!
+    ): String!
+    """(Preview: may change in a minor release.) Superusers only. Retire the previous key after the current key passes a test."""
+    revokePreviousAuditStreamKey(
+        """(Preview: may change in a minor release.) Settings revision read from auditStream.""" revision: String!
+    ): Boolean!
+    """(Preview: may change in a minor release.) Superusers only. Send a signed test without journal data."""
+    testAuditStream(
+        """(Preview: may change in a minor release.) Settings revision read from auditStream.""" revision: String!
+    ): Boolean!
+    """(Preview: may change in a minor release.) Superusers only. Begin capture at the tested revision."""
+    startAuditStream(
+        """(Preview: may change in a minor release.) Settings revision read from auditStream.""" revision: String!
+    ): Boolean!
+    """(Preview: may change in a minor release.) Superusers only. Resume capture at the tested revision."""
+    resumeAuditStream(
+        """(Preview: may change in a minor release.) Settings revision read from auditStream.""" revision: String!
+    ): Boolean!
+    """(Preview: may change in a minor release.) Superusers only. Stop capture and retain pending entries."""
+    pauseAuditStream(
+        """(Preview: may change in a minor release.) Delivery generation read from auditStream.""" generation: String!
+    ): Boolean!
+    """(Preview: may change in a minor release.) Superusers only. Discard all pending entries while paused."""
+    discardAuditStream(
+        """(Preview: may change in a minor release.) Delivery generation read from auditStream.""" generation: String!
+        """(Preview: may change in a minor release.) DISCARD followed by a space and the pending count.""" confirmation: String!
+    ): Boolean!
+    """(Preview: may change in a minor release.) Superusers only. After a restore, replace the paused stream identifier and retain pending entries."""
+    restoreAuditStream(
+        """(Preview: may change in a minor release.) Delivery generation read from auditStream.""" generation: String!
+        """(Preview: may change in a minor release.) RESET followed by a space and the old incarnation.""" confirmation: String!
+    ): Boolean!
     """
     Creates an identity with the given system roles and returns it. Fails if the email is
     already in use (error code CONFLICT), if the password is empty, or if a system role does
@@ -2965,4 +3008,28 @@ type AdminTenantAgentActuation {
 schema {
     query: Query
     mutation: Mutation
+}
+
+"""(Preview: may change in a minor release.) One interval of journal capture."""
+type AuditStreamInterval {
+    """(Preview: may change in a minor release.) Start in RFC 3339.""" startedAt: String!
+    """(Preview: may change in a minor release.) End in RFC 3339, or null while active.""" stoppedAt: String
+}
+
+"""(Preview: may change in a minor release.) Instance audit delivery settings and health."""
+type AuditStreamStatus {
+    """(Preview: may change in a minor release.) Approved HTTPS address, or null before setup.""" destination: String
+    """(Preview: may change in a minor release.) Approved destination networks.""" addresses: [String!]!
+    """(Preview: may change in a minor release.) Whether to include verified actors.""" includeActors: Boolean!
+    """(Preview: may change in a minor release.) Settings revision in decimal. Zero before setup.""" revision: String!
+    """(Preview: may change in a minor release.) Revision that passed the signed test, cleared on any settings or key change.""" testedRevision: String
+    """(Preview: may change in a minor release.) Current delivery generation in decimal.""" generation: String!
+    """(Preview: may change in a minor release.) Stream identifier used for deduplication.""" incarnation: String!
+    """(Preview: may change in a minor release.) Capture state, one of NOT_STARTED, ACTIVE or PAUSED. Delivery also requires a tested revision.""" state: String!
+    """(Preview: may change in a minor release.) Number of queued journal entries in decimal.""" pendingCount: String!
+    """(Preview: may change in a minor release.) Age in seconds of the oldest pending entry, or null for an empty queue.""" oldestPendingSeconds: Float
+    """(Preview: may change in a minor release.) Up to 50 capture intervals, newest first, including any open interval.""" coverage: [AuditStreamInterval!]!
+    """(Preview: may change in a minor release.) Last batch acceptance in RFC 3339.""" acceptedAt: String
+    """(Preview: may change in a minor release.) Most recent delivery failure class, cleared on acceptance.""" lastFailure: String
+    """(Preview: may change in a minor release.) Next scheduled retry in RFC 3339.""" retryAt: String
 }
