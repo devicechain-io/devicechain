@@ -29,7 +29,7 @@ const (
 	historyDoc = `query($token:String!){first:buildingVersion(token:$token,version:1)
 		second:buildingVersion(token:$token,version:2)
 		buildingDraft(token:$token){document}
-		publishedBuilding(token:$token){building{publishedVersion} floor{picture{token}} placements{deviceToken roomKey}}}`
+		publishedBuilding(token:$token){building{publishedVersion} floor{picture{token}} placements{deviceToken roomKey point{x y z}}}}`
 )
 
 // The versions list carries metadata only. Keep each compact document as a
@@ -240,7 +240,10 @@ func verifyBuilding(ctx context.Context, q querier, client *http.Client, endpoin
 		PublishedBuilding struct {
 			Building   struct{ PublishedVersion int }
 			Floor      struct{ Picture struct{ Token string } }
-			Placements []struct{ DeviceToken, RoomKey string }
+			Placements []struct {
+				DeviceToken, RoomKey string
+				Point                *struct{ X, Y, Z float64 }
+			}
 		}
 	}
 	if err := q.Query(ctx, endpoint, historyDoc, map[string]any{"token": row.Token}, &got); err != nil {
@@ -259,6 +262,10 @@ func verifyBuilding(ctx context.Context, q querier, client *http.Client, endpoin
 	if live.Building.PublishedVersion != 2 || live.Floor.Picture.Token != want.Picture || len(live.Placements) != 1 ||
 		live.Placements[0].DeviceToken != want.Device || live.Placements[0].RoomKey != "a" {
 		return failWith(exitMismatch, "published building version, picture or placement changed")
+	}
+	point := live.Placements[0].Point
+	if point == nil || point.X != 2 || point.Y != 2 || point.Z != 1 {
+		return failWith(exitMismatch, "expected building placement at (2, 2, 1), got %+v", point)
 	}
 	body, err := readBuildingPicture(ctx, client, pictureURL(endpoint, row.Token), want.Picture)
 	if err != nil {

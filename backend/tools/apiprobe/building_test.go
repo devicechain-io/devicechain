@@ -123,9 +123,10 @@ func TestBuildingHistory(t *testing.T) {
 	}
 	req := map[string]any{"building": st.tokens["building"], "deviceToken": st.tokens["device"], "version": 2, "expectedEpoch": "0",
 		"roomKey": "a", "point": map[string]any{"x": 2, "y": 2, "z": 1}}
+	const point = `{"x":2,"y":2,"z":1}`
 	history := fmt.Sprintf(`{"first":%q,"second":%q,"buildingDraft":{"document":%q},
 		"publishedBuilding":{"building":{"publishedVersion":2},"floor":{"picture":{"token":"pic"}},
-		"placements":[{"deviceToken":%q,"roomKey":"a"}]}}`, plans[0], plans[1], plans[2], st.tokens["device"])
+		"placements":[{"deviceToken":%q,"roomKey":"a","point":%s}]}}`, plans[0], plans[1], plans[2], st.tokens["device"], point)
 	q.calls = append(q.calls, lifecycleCall{"placeDevice", map[string]any{"req": req}, `{"placeDevice":"1"}`},
 		lifecycleCall{"first:buildingVersion", key, history})
 	endpoint := server.URL + "/graphql"
@@ -145,6 +146,16 @@ func TestBuildingHistory(t *testing.T) {
 		return verifyBuilding(context.Background(), &stubQuerier{responses: []string{reply}}, server.Client(), endpoint, row)
 	}
 	require.NoError(t, verify(history))
+	for _, tc := range []struct{ name, point string }{
+		{"changed height", `{"x":2,"y":2,"z":0}`},
+		{"changed x", `{"x":3,"y":2,"z":1}`},
+		{"missing point", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := strings.Replace(history, point, tc.point, 1)
+			require.Equal(t, exitMismatch, codeOf(verify(bad)))
+		})
+	}
 	t.Run("old writer", func(t *testing.T) {
 		rewritten := buildingDocument(st.frameJSON, "pic", "Workshop", false)
 		bad := strings.Replace(history, fmt.Sprintf("%q", plans[1]), fmt.Sprintf("%q", rewritten), 1)
