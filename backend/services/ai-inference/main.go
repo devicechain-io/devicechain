@@ -5,9 +5,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"time"
 
 	"github.com/devicechain-io/dc-ai-inference/config"
+	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-ai-inference/graphql"
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
@@ -15,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -38,6 +42,9 @@ var (
 	SecretStore       secrets.SecretStore
 	Api               *model.Api
 	InferenceResolver *inference.Resolver
+	AssistantResolver *inference.Resolver // nil unless the Preview is on
+	// AssistantPrune deletes old assistant records and daily counts. It runs with the Preview off too.
+	AssistantPrune *core.PeriodicTask
 	// Receipts is the process's best-effort usage-receipt batcher and ReceiptStore what it
 	// writes through: the receipt pools, never the live pool (usagereceipt.Pools).
 	Receipts     *usagereceipt.Batcher
@@ -127,6 +134,20 @@ func buildInferenceResolver() *inference.Resolver {
 	return inference.NewResolver(Api, facts, rate, bounds, nil)
 }
 
+// buildAssistantResolver is the drafting resolver over the Console assistant's guarded
+// connection, or nil when the instance has not opted in to the Preview.
+func buildAssistantResolver(drafts *inference.Resolver) (*inference.Resolver, error) {
+	enabled, err := config.AssistantPreview(os.Getenv)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	allow, err := egress.ParsePrefixes(Configuration.AssistantAllowedDestinations)
+	if err != nil {
+		return nil, err
+	}
+	return drafts.WithAssistantClient(inference.NewAssistantClient(egress.NewGuard(allow)))
+}
+
 // buildRateLimiter is the per-tenant inference rate gate. With client nil (no service auth
 // or user-management configured) every tenant is metered at the platform default — the gate
 // is still wired, since the default is itself a limit. Otherwise per-tenant overrides are read
@@ -187,6 +208,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// external-routing consent gate + key resolution + provider construction. It is
 			// the ONE place external routing is authorized (ADR-056). The root resolver holds it.
 			InferenceResolver = buildInferenceResolver()
+			if AssistantResolver, err = buildAssistantResolver(InferenceResolver); err != nil {
+				return err
+			}
 
 			providers = map[gqlcore.ContextKey]interface{}{
 				gqlcore.ContextRdbKey: RdbManager,
@@ -203,6 +227,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Receipts = usagereceipt.NewMeteredBatcher(ReceiptStore, Microservice,
 				"ai_inference_usage_receipts_lost_by_tenant_total", "inference", metrics.RecordReceiptsLost)
 
+			AssistantPrune = core.NewPeriodicTask(Microservice.FunctionalArea, "assistant-record-prune", time.Hour, Api.PruneAssistantTurns,
+				core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("assistant_record_prune"))
+			if err := AssistantPrune.Initialize(context.Background()); err != nil {
+				return err
+			}
+
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},
@@ -212,6 +242,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return &graphql.SchemaResolver{
 					Area:      string(Microservice.FunctionalArea),
 					Inference: InferenceResolver,
+					Assistant: AssistantResolver,
+					Reads:     consoleread.New(),
 					Metrics:   metrics,
 					Receipts:  Receipts,
 				}
@@ -267,7 +299,10 @@ func graphQLExecTimeout() time.Duration {
 
 // afterMicroserviceStarted starts components after the microservice is started.
 func afterMicroserviceStarted(ctx context.Context) error {
-	return Svc.Start(ctx)
+	if err := Svc.Start(ctx); err != nil {
+		return err
+	}
+	return AssistantPrune.Start(ctx)
 }
 
 // receiptDrainTimeout bounds how long a stop waits to write the usage receipts still pending.
@@ -275,7 +310,11 @@ const receiptDrainTimeout = 10 * time.Second
 
 // beforeMicroserviceStopped stops components in reverse dependency order.
 func beforeMicroserviceStopped(ctx context.Context) error {
-	err := Svc.Stop(ctx)
+	var pruneErr error
+	if AssistantPrune != nil { // nil when initialization did not get that far
+		pruneErr = AssistantPrune.Stop(ctx)
+	}
+	err := errors.Join(pruneErr, Svc.Stop(ctx))
 	// The GraphQL server has stopped admitting calls, so drain the receipts they admitted,
 	// bounded so a stalled database cannot hold the stop.
 	drain, cancel := context.WithTimeout(ctx, receiptDrainTimeout)

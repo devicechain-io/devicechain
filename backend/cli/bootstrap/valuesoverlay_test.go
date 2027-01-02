@@ -171,6 +171,8 @@ zones3dPreview:
   enabled: true
 automationPackagesPreview:
   enabled: true
+consoleAssistantPreview:
+  enabled: true
 gatewayConfigPreview:
   enabled: true
 usageReports:
