@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -23,6 +26,7 @@ func TestParquetMigrationReplay(t *testing.T) {
 	require.EqualValues(t, 2, marker.Count)
 	require.Equal(t, "20270622000401", Migrations[migrationPosition(t, NewParquetSchema().ID)].ID)
 }
+
 func TestParquetTenantPurge(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, createParquetTables(db))
@@ -46,6 +50,7 @@ func TestParquetTenantPurge(t *testing.T) {
 	require.Len(t, markers, 1)
 	require.Equal(t, "kept", markers[0].TenantId)
 }
+
 func TestParquetCaptureOff(t *testing.T) {
 	db, mock := analyticsOwnershipDB(t)
 	require.NoError(t, reconcileParquetCapture(db, false))
@@ -60,4 +65,42 @@ func TestParquetCaptureSQL(t *testing.T) {
 	require.NotContains(t, parquetLookup+parquetStamp, "parquet_markers")
 	require.Contains(t, parquetMark, "FROM inserted_rows")
 	require.Contains(t, parquetMark, "count(*)")
+}
+
+func TestParquetEnrollmentRequiresCapture(t *testing.T) {
+	db, mock := analyticsOwnershipDB(t)
+	api := NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(t.Context(), "acme")
+	_, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
+	require.ErrorIs(t, err, ErrParquetDisabled)
+	api.ParquetExportEnabled = true
+	for _, installed := range []bool{false, true} {
+		mock.ExpectBegin()
+		mock.ExpectExec("SET LOCAL lock_timeout").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("LOCK TABLE .*parquet_exports IN SHARE ROW EXCLUSIVE MODE$").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SELECT pg_advisory_xact_lock").WithArgs(parquetWriterKey).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery("pg_catalog.pg_trigger").WillReturnRows(sqlmock.NewRows([]string{"ready"}).AddRow(installed))
+		if installed {
+			mock.ExpectQuery("FROM .*parquet_exports").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}))
+			mock.ExpectQuery("FROM .*purged_tenants").WillReturnRows(sqlmock.NewRows([]string{"token"}))
+			mock.ExpectQuery("FROM .*parquet_jobs").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}))
+			mock.ExpectQuery("FROM .*parquet_destinations").WillReturnRows(sqlmock.NewRows(
+				[]string{"destination_id", "generation", "probed_generation"}).AddRow("dest", 1, 1))
+			mock.ExpectQuery("clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(time.Now()))
+			mock.ExpectExec("INSERT INTO .*parquet_jobs").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("INSERT INTO .*parquet_exports").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectCommit()
+		} else {
+			mock.ExpectRollback()
+		}
+		export, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
+		if installed {
+			require.NoError(t, err)
+			require.True(t, export.Enabled)
+			require.NotEmpty(t, export.Token)
+		} else {
+			require.ErrorIs(t, err, ErrParquetCapture)
+		}
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
 }

@@ -103,6 +103,41 @@ func TestDestinationAllowedHosts(t *testing.T) {
 	require.ErrorIs(t, err, ErrDestination)
 }
 
+func TestDestinationPins(t *testing.T) {
+	api, s, d := lifecycleDB(t)
+	require.NoError(t, NewParquetPartsSchema().Migrate(s.DB))
+	require.NoError(t, NewParquetGapsSchema().Migrate(s.DB))
+	changed := target
+	changed.Bucket = "elsewhere"
+	_, err := s.SaveDestination(time.Now(), 1, changed, []byte("new"))
+	require.ErrorIs(t, err, ErrParquetRevision)
+	_, err = s.SaveDestination(d.Incarnation, 0, changed, []byte("new"))
+	require.ErrorIs(t, err, ErrParquetRevision)
+	e := changeDelivery(t, api, s, 0, ParquetActive)
+	require.NoError(t, s.DB.Create(&ParquetMarker{TenantId: e.TenantId, ExportID: e.Token, BatchID: 1, Count: 1}).Error)
+	require.NoError(t, s.DB.Model(&ParquetJob{}).Where("export_id = ?", e.Token).Update("next_cycle", e.CoverageStart).Error)
+	c := ParquetClaims{DB: s.DB}
+	run := firstClaim(t, c)
+	require.Equal(t, d.DestinationID, run.DestinationID)
+	for _, state := range []string{ParquetRunActive, ParquetRunHold} {
+		require.NoError(t, s.DB.Model(&run).Update("state", state).Error)
+		_, err = s.SaveDestination(d.Incarnation, 1, changed, []byte("new"))
+		require.ErrorIs(t, err, ErrDestination)
+	}
+	_, err = s.SaveDestination(d.Incarnation, 1, target, []byte("rotated"))
+	require.NoError(t, err)
+	changeDelivery(t, api, s, e.Revision+1, ParquetDraining)
+	require.NoError(t, s.DB.Model(&run).Update("state", ParquetRunActive).Error)
+	settleSingleMarker(t, c, run)
+	_, err = s.SaveDestination(d.Incarnation, 2, changed, []byte("new"))
+	require.ErrorIs(t, err, ErrDestination)
+	closeEmptyDrain(t, c)
+	next, err := s.SaveDestination(d.Incarnation, 2, changed, []byte("new"))
+	require.NoError(t, err)
+	require.NotEqual(t, d.DestinationID, next.DestinationID)
+	require.NotEqual(t, d.Prefix, next.Prefix)
+}
+
 func checkDestinationPurge(t *testing.T, db *gorm.DB, plan *tenantpurge.Plan) {
 	t.Helper()
 	for _, tenant := range []string{"gone", "kept"} {

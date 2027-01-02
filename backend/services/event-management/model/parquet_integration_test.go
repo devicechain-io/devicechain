@@ -7,6 +7,7 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -35,4 +36,9 @@ func TestIntegrationParquetMigrationReplay(t *testing.T) {
 			Table: tenantpurge.Table{Schema: "event-management", Name: name}, Class: tenantpurge.ClassDirect, Column: "tenant_id",
 		})
 	}
+}
+func parquetReading(tenant string, hour int) *MeasurementEventCreateRequest {
+	at := time.Date(2025, 1, 1, hour, 0, 0, 0, time.UTC)
+	return &MeasurementEventCreateRequest{Event: pgEvent(tenant, "d", "", at, "temp"),
+		EntryOccurredTime: at, Name: "temp", Value: f64(21)}
 }
