@@ -68,7 +68,7 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 | `outbound-connectors` | per-tenant outbound connector CRUD |
 | `notification-management` | notification channels and policies |
 | `update-management` | over-the-air updates: the artifact catalogue, device assignments and group rollouts. The `default` and `full` profiles include the area; deployments using `telemetry` or `ingest-only` must opt in (see below) |
-| `ai-inference` | When you enable the service, `inferRuleCandidate` drafts rules from natural language and requires `ai:infer`. The service also offers `aiInferenceInfo`. Only `event-processing` can call `inferSolutionCandidate`. To draft a solution, call `draftSolutionFromText` (Preview) on `event-processing`. |
+| `ai-inference` | When you enable the service, `inferRuleCandidate` drafts rules from natural language and requires `ai:infer`. The service also offers `aiInferenceInfo`. Only `event-processing` can call `inferSolutionCandidate`. To draft a solution, call `draftSolutionFromText` (Preview) on `event-processing`. The Console assistant (Preview) adds `askAssistant`, `assistantStatus` and `setAssistantEnabled`. |
 | `automation` | When the area is deployed, `/api/automation/graphql` serves declared intents, shadow evaluations, configuration counts and intent events |
 
 `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.

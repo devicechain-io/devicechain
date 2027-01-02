@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/glebarez/sqlite"
+	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -230,5 +232,55 @@ func TestAssistantNeedsATenant(t *testing.T) {
 	rig := newAssistantRig(t)
 	_, _, err := rig.root.askAssistantModel(auth.WithClaims(context.Background(), rig.claims), assistantQuestion{"q", "en"})
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	require.Zero(t, rig.calls)
+}
+
+func TestAssistantSwitchOverTheWire(t *testing.T) {
+	rig := newAssistantRig(t)
+	rig.setEnabled(t, false)
+	schema := gql.MustParseSchema(SchemaContent, rig.root)
+	run := func(claims *auth.Claims, doc string) *gql.Response { return schema.Exec(rig.ctx(claims), doc, "", nil) }
+	const status = `{ assistantStatus { instanceEnabled tenantEnabled } }`
+	const on = `mutation { setAssistantEnabled(enabled: true) { instanceEnabled tenantEnabled } }`
+	asker, admin := member(string(auth.AIAssistant)), member(string(auth.AIAssistantPolicy))
+
+	require.JSONEq(t, `{"assistantStatus":{"instanceEnabled":true,"tenantEnabled":false}}`, string(run(asker, status).Data))
+	limited := member("*")
+	limited.ScopeAnchors = []string{"customer:acme"}
+	for _, claims := range []*auth.Claims{asker, limited, member("ai:infer")} {
+		require.Len(t, run(claims, on).Errors, 1, "%v changed the tenant's switch", claims.Authorities)
+	}
+	require.Len(t, run(member("ai:infer"), status).Errors, 1)
+	require.Empty(t, run(admin, on).Errors)
+	require.JSONEq(t, `{"assistantStatus":{"instanceEnabled":true,"tenantEnabled":true}}`, string(run(asker, status).Data))
+
+	// The instance switch: a tenant can still leave, and cannot join.
+	rig.root.Assistant = nil
+	require.ErrorContains(t, run(admin, on).Errors[0], errAssistantOff.Error())
+	require.Equal(t, "INFERENCE_NOT_ALLOWED", run(admin, on).Errors[0].Extensions["code"])
+	rig.setEnabled(t, false)
+	require.JSONEq(t, `{"assistantStatus":{"instanceEnabled":false,"tenantEnabled":false}}`, string(run(admin, status).Data))
+
+	// One tenant's switch is not another's.
+	rig.root.Assistant = rig.root.Inference
+	rig.setEnabled(t, true)
+	other := core.WithTenant(rig.ctx(admin), "other")
+	row, err := rig.api.AssistantOptIn(other)
+	require.NoError(t, err)
+	require.False(t, row.Enabled)
+}
+
+// During a rolling upgrade a pod of the previous release can answer. It refuses both operations
+// as unknown, so the Console reads "no assistant" and nothing is asked.
+func TestAssistantOnAPodOfThePreviousRelease(t *testing.T) {
+	sdl, err := os.ReadFile("../../../core/graphql/testdata/previous-release/ai-inference/schema.graphql")
+	require.NoError(t, err)
+	rig := newAssistantRig(t)
+	old := gql.MustParseSchema(string(sdl), rig.root)
+	for _, doc := range []string{`{ assistantStatus { tenantEnabled } }`, `mutation { setAssistantEnabled(enabled: true) { tenantEnabled } }`} {
+		resp := old.Exec(rig.ctx(member("*")), doc, "", nil)
+		require.Len(t, resp.Errors, 1)
+		require.Contains(t, resp.Errors[0].Message, "Cannot query field")
+	}
 	require.Zero(t, rig.calls)
 }
