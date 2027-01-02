@@ -9,11 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/devicechain-io/dc-microservice/calcfield"
 	platform "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 )
@@ -35,7 +39,7 @@ type Definition struct {
 }
 
 // Message is one ordered capture. Each sample carries its own bounded time.
-// Received and Stored are the original receipt and append times, zero if unknown.
+// Received and Stored are the original receipt and append times and are required.
 type Message struct {
 	Seq      uint64
 	Occurred time.Time
@@ -57,6 +61,7 @@ type Transition struct {
 // Engine belongs to a single ordered reader. Compile once per activation.
 type Engine struct {
 	definition Definition
+	metric     string
 	registry   *runtime.RuleRegistry
 	engine     *core.Engine
 }
@@ -74,6 +79,7 @@ func Compile(d Definition) (*Engine, error) {
 	}})
 	return &Engine{
 		definition: d,
+		metric:     compiled.GateMetric,
 		registry:   registry,
 		engine:     core.NewEngine(registry.Cores(), d.Lateness),
 	}, nil
@@ -81,10 +87,17 @@ func Compile(d Definition) (*Engine, error) {
 
 // Eligibility and activation must agree on the exact subset the agent runs.
 func compileThreshold(d Definition) (*rules.CompiledRule, error) {
-	if d.Semantics != SemanticsV1 || d.Lateness < 0 || d.ProfileVersionToken == "" {
+	if len(d.RuleJSON) > maxDefinitionBytes {
+		return nil, refusal("rule_too_large")
+	}
+	id := runtime.PublishedRuleID(d.Tenant, d.ProfileVersionToken, d.RuleToken)
+	profile, _, ok := runtime.ProfileAndRuleToken(id)
+	_, version, _ := strings.Cut(d.ProfileVersionToken, "@")
+	n, err := strconv.ParseInt(version, 10, 32)
+	if d.Semantics != SemanticsV1 || d.Lateness < 0 || !ok || err != nil || n < 1 || strconv.FormatInt(n, 10) != version {
 		return nil, errors.New("invalid threshold semantics, lateness or profile version")
 	}
-	for _, token := range []string{d.Tenant, d.Device, d.RuleToken} {
+	for _, token := range []string{d.Tenant, d.Device, profile, d.RuleToken} {
 		if err := platform.ValidateToken(token); err != nil {
 			return nil, err
 		}
@@ -111,19 +124,45 @@ func compileThreshold(d Definition) (*rules.CompiledRule, error) {
 	case r.Actions[0].RaiseAlarm.AlarmKeyTemplate != "":
 		return nil, refusal("key_template")
 	}
-	r.ID = runtime.PublishedRuleID(d.Tenant, d.ProfileVersionToken, d.RuleToken)
+	r.ID = id
 	return rules.Compile(r, rules.DefaultLimits())
 }
 
 // Process evaluates the whole message in entry order under one sequence.
 // ProcessReceived owns replay suppression, watermark advancement and stale samples.
 func (e *Engine) Process(m Message) ([]Transition, error) {
-	if m.Seq == 0 || m.Occurred.IsZero() || len(m.Samples) == 0 {
+	if m.Seq == 0 || m.Occurred.IsZero() || m.Received.IsZero() || m.Stored.IsZero() || len(m.Samples) == 0 {
 		return nil, errors.New("expected a sequenced, timestamped measurement batch")
 	}
 	for i, sample := range m.Samples {
 		if sample.OccurredTime.IsZero() {
 			return nil, fmt.Errorf("sample %d has no occurrence time", i)
+		}
+		// Resolution rejects the entire event on one bad declared reading.
+		// The pinned double is known even before capture fills in the types.
+		for _, entry := range sample.Entries {
+			kind := calcfield.Double
+			if entry.Name != e.metric {
+				if entry.DataType == nil {
+					continue
+				}
+				kind, _ = calcfield.ParseType(*entry.DataType)
+			}
+			var v float64
+			var err error
+			switch kind {
+			case calcfield.Double:
+				v, err = strconv.ParseFloat(entry.Value, 64)
+			case calcfield.Integer:
+				var n int64
+				n, err = strconv.ParseInt(entry.Value, 10, 64)
+				v = float64(n)
+			default:
+				continue
+			}
+			if err != nil || math.IsNaN(v) || math.Abs(v) >= calcfield.StoredMagnitude {
+				return nil, nil
+			}
 		}
 	}
 	d := e.definition

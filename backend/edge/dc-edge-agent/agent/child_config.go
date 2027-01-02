@@ -130,12 +130,16 @@ func (a *Agent) ensureChildCapture(js nats.JetStreamContext) error {
 	return err
 }
 
+func (up *Uplink) childConfigFile() string {
+	return "child-config-" + up.instanceID + "." + up.tenant + "." + up.gateway
+}
+
 func (a *Agent) startChildConfig(ctx context.Context) error {
 	up := a.uplink
 	b := up.bridge
 	b.children = make(map[string]childState)
 	b.client = nil
-	b.file = "child-config-" + up.instanceID + "." + up.tenant + "." + up.gateway
+	b.file = up.childConfigFile()
 	data, err := os.ReadFile(filepath.Join(a.cfg.Local.StoreDir, b.file))
 	if err == nil {
 		if err := json.Unmarshal(data, &b.children); err != nil {

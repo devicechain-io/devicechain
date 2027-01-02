@@ -5,6 +5,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,19 +49,23 @@ func trialBinding(n uint64) edgeBinding {
 		Boundary: 10 * n, Children: map[string]string{"pump": "first"}, Digest: "plan-" + strconv.FormatUint(n, 10)}
 }
 
-func trialReplace(t *testing.T, c *gatewayConfig, n uint64) {
+func trialState(t *testing.T, c *gatewayConfig, n uint64) gatewayState {
 	t.Helper()
 	rev, err := ota.DecodeConfigRevision(gatewayRevision(t, int64(n), `{"trial":`+strconv.FormatUint(n, 10)+`}`))
 	require.NoError(t, err)
-	next := gatewayState{Owner: c.owner, Accepted: rev, Last: ota.ConfigStatusReport{
+	return gatewayState{Owner: c.owner, Accepted: rev, Last: ota.ConfigStatusReport{
 		V: ota.ReportVersion, Kind: ota.KindConfigStatus, Revision: rev.Revision, Digest: rev.Digest, Status: ota.ConfigApplied,
 	}}
-	require.NoError(t, c.replaceEdge(next, trialBinding(n-1), trialBinding(n), &trialEngine{state: byte(10 * n)}))
+}
+
+func trialReplace(t *testing.T, c *gatewayConfig, n uint64) {
+	t.Helper()
+	require.NoError(t, c.replaceEdge(trialState(t, c, n), trialBinding(n-1), trialBinding(n), &trialEngine{state: byte(10 * n)}))
 }
 
 func trialAdvance(c *gatewayConfig, stop func(string)) error {
 	return c.advanceEdge(trialBinding(1), 10, 11, &trialEngine{state: 11, stop: stop, out: []edgeTransition{
-		{Pair: "pump/hot", Raised: true, Evidence: []byte("reading")},
+		{Pair: "pump/hot", Kind: "raised", Evidence: []byte("reading")},
 	}})
 }
 
@@ -110,7 +115,7 @@ func TestEdgeCheckpointRestart(t *testing.T) {
 					committed := point == "before-ack" || point == ""
 					want, cursor, count := trialBinding(1), uint64(11), uint64(1)
 					if step == "replace" && committed {
-						want, cursor = trialBinding(2), 20
+						want, cursor, count = trialBinding(2), 20, 2
 					}
 					if step == "evaluate" && !committed || step == "engine" && point != "" {
 						cursor, count = 10, 0
@@ -120,16 +125,149 @@ func TestEdgeCheckpointRestart(t *testing.T) {
 					require.Equal(t, int64(want.Generation), c.state.Accepted.Revision)
 					require.Equal(t, cursor, s.Cursor)
 					require.Equal(t, count, s.Transitions)
-					require.Equal(t, cursor == 11, s.Levels["pump/hot"])
+					_, active := s.Levels["pump/hot"]
+					require.Equal(t, cursor == 11, active)
 					require.Equal(t, []byte{0, 255, byte(cursor)}, s.Snapshot)
 					if count == 0 || step == "ack" && committed {
 						require.Empty(t, s.Pending)
 					} else {
-						require.Equal(t, []edgeTransition{{1, "pump/hot", true, []byte("reading")}}, s.Pending)
+						events := []edgeTransition{{1, "pump/hot", "raised", []byte("reading")}}
+						if count == 2 {
+							events = append(events, edgeTransition{2, "pump/hot", "ended", []byte("reading")})
+						}
+						require.Equal(t, events, s.Pending)
 					}
 				},
 			})
 		})
+	}
+}
+
+func TestEdgeReplacementEndsRaisedPairs(t *testing.T) {
+	c := openGateway(t, t.TempDir(), "site", nil)
+	trialReplace(t, c, 1)
+	b := trialBinding(1)
+	require.NoError(t, c.advanceEdge(b, 10, 11, &trialEngine{out: []edgeTransition{
+		{Pair: "z", Kind: "raised", Evidence: []byte("old")},
+		{Pair: "b", Kind: "raised"}, {Pair: "b", Kind: "cleared"},
+		{Pair: "a", Kind: "raised"},
+	}}))
+	require.NoError(t, c.ackEdge(b, 1))
+	trialReplace(t, c, 2)
+	s, err := c.restoreEdge(trialBinding(2))
+	require.NoError(t, err)
+	require.Empty(t, s.Levels)
+	require.Len(t, s.Pending, 5)
+	require.Equal(t, "cleared", s.Pending[1].Kind)
+	require.Equal(t, []edgeTransition{
+		{5, "a", "ended", nil}, {6, "z", "ended", []byte("old")},
+	}, s.Pending[3:])
+}
+
+func TestEdgeDisableDrainsBeforeOrdinaryPlan(t *testing.T) {
+	dir := t.TempDir()
+	c := openGateway(t, dir, "site", nil)
+	trialReplace(t, c, 1)
+	require.NoError(t, trialAdvance(c, nil))
+	off := trialBinding(2)
+	off.Children = nil
+	next := trialState(t, c, 2)
+	require.ErrorIs(t, c.replaceEdge(next, trialBinding(1), off, &trialEngine{}), errEdgeMismatch)
+	off.Disabled = true
+	require.ErrorIs(t, c.replaceEdge(next, trialBinding(1), off, &trialEngine{}), errEdgeMismatch)
+	require.NoError(t, c.replaceEdge(next, trialBinding(1), off, nil))
+	require.NoError(t, c.ackEdge(off, 1))
+	c = openGateway(t, dir, "site", nil)
+	plain := gatewayRevision(t, 3, "{}")
+	c.receive(plain)
+	require.Equal(t, int64(2), c.state.Accepted.Revision)
+	s, err := c.restoreEdge(off)
+	require.NoError(t, err)
+	require.Empty(t, s.Levels)
+	require.Equal(t, []edgeTransition{{2, "pump/hot", "ended", []byte("reading")}}, s.Pending)
+	require.NoError(t, c.ackEdge(off, 2))
+	c = openGateway(t, dir, "site", nil)
+	c.receive(plain)
+	require.Equal(t, int64(3), c.state.Accepted.Revision)
+}
+
+func TestEdgeRetryDigestFence(t *testing.T) {
+	dir := t.TempDir()
+	c := openGateway(t, dir, "site", nil)
+	trialReplace(t, c, 1)
+	next := trialState(t, c, 3)
+	rejected := c.state
+	rejected.Last = next.Last
+	rejected.Last.Status, rejected.Last.Errors = ota.ConfigRejected, []string{"fixture refusal"}
+	require.True(t, c.save(rejected))
+	c = openGateway(t, dir, "site", nil)
+	attempt := func(state gatewayState) error {
+		return c.replaceEdge(state, trialBinding(1), trialBinding(3), &trialEngine{})
+	}
+	require.ErrorIs(t, attempt(trialState(t, c, 2)), errEdgeMismatch)
+	other := next
+	rev, err := ota.DecodeConfigRevision(gatewayRevision(t, 3, "{}"))
+	require.NoError(t, err)
+	other.Accepted, other.Last.Digest = rev, rev.Digest
+	require.ErrorIs(t, attempt(other), errEdgeMismatch)
+	require.NoError(t, attempt(next))
+	require.ErrorIs(t, attempt(next), errEdgeMismatch)
+}
+
+func TestEdgeCommitAfterEndedGateway(t *testing.T) {
+	dir := t.TempDir()
+	c := openGateway(t, dir, "site", nil)
+	c.receive(gatewayRevision(t, 1, "{}"))
+	c.end()
+	c = openGateway(t, dir, "site", nil)
+	require.Equal(t, writeFailed, c.unrunnable)
+	trialReplace(t, c, 2)
+	require.Equal(t, ota.ConfigApplied, c.outcome().Status)
+	require.NoFileExists(t, filepath.Join(dir, gatewayEndedFile))
+}
+
+func TestEdgeStoreTempNames(t *testing.T) {
+	dir := t.TempDir()
+	child := (&Uplink{instanceID: "demo", tenant: "site", gateway: "box"}).childConfigFile()
+	targets := []string{installIdFile, streamEpochFile, ackedCountFile, gatewayFile, child, edgeFiles[0], edgeFiles[1]}
+	for _, name := range targets {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".tmp-123"), nil, 0600))
+	}
+	sub := filepath.Join(dir, gatewayFile+".tmp-9")
+	require.NoError(t, os.Mkdir(sub, 0700))
+	link := filepath.Join(dir, "edge-state-0.tmp-77")
+	require.NoError(t, os.Symlink("fixture", link))
+	keep := []string{gatewayFile, gatewayEndedFile, "foreign.tmp-2", "edge-state-2.tmp-2",
+		"edge-state-0.tmp-", "edge-state-0.tmp-1.bak", "edge-state-1.tmp-004", "gateway-config.tmp-4294967296",
+		"gateway-config.ended.tmp-5", "child-config-other.tmp-1", filepath.Join(filepath.Base(sub), "gateway-config.tmp-1")}
+	for _, name := range keep {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
+	}
+	require.NoError(t, cleanTokenTemps(dir, child))
+	for _, name := range targets {
+		require.NoFileExists(t, filepath.Join(dir, name+".tmp-123"))
+	}
+	for _, name := range keep {
+		require.FileExists(t, filepath.Join(dir, name))
+	}
+	_, err := os.Lstat(link)
+	require.NoError(t, err)
+}
+
+func TestEdgeBoundedGatewayRead(t *testing.T) {
+	for _, name := range []string{gatewayFile, gatewayEndedFile} {
+		c := newGateway(t.TempDir(), "site", nil)
+		state := trialState(t, c, 1)
+		payload, err := json.Marshal(state)
+		require.NoError(t, err)
+		// Include the checksum and both newlines. One byte beyond the cap
+		// must fail even with valid JSON and an intact checksum.
+		payload = append(payload, bytes.Repeat([]byte(" "), edgeRecordLimit-len(state.record()))...)
+		record := gatewaySum(payload) + "\n" + string(payload)
+		require.Equal(t, edgeRecordLimit+1, len(record)+1)
+		require.NoError(t, writeTokenAtomic(c.dir, name, record))
+		require.Error(t, c.load())
+		require.True(t, c.blocked)
 	}
 }
 
@@ -184,10 +322,11 @@ func TestEdgePendingPressure(t *testing.T) {
 	b := trialBinding(1)
 	burst := make([]edgeTransition, edgePendingLimit)
 	for i := range burst {
-		burst[i] = edgeTransition{Pair: "pump/hot", Raised: i%2 == 0}
+		burst[i] = edgeTransition{Pair: "pump/hot", Kind: "raised"}
 	}
 	require.NoError(t, c.advanceEdge(b, 10, 11, &trialEngine{out: burst}))
 	require.ErrorIs(t, c.advanceEdge(b, 11, 12, &trialEngine{out: burst[:1]}), errEdgeFull)
+	require.ErrorIs(t, c.replaceEdge(trialState(t, c, 2), b, trialBinding(2), &trialEngine{}), errEdgeFull)
 	require.ErrorIs(t, c.ackEdge(b, 2), errEdgeMismatch)
 	require.ErrorIs(t, trialAdvance(c, nil), errEdgeMismatch)
 	c = openGateway(t, dir, "site", nil)
@@ -209,7 +348,7 @@ func TestEdgeFailedCommit(t *testing.T) {
 	c := openGateway(t, dir, "site", nil)
 	trialReplace(t, c, 1)
 	b := trialBinding(1)
-	large := edgeTransition{Pair: "pump/hot", Evidence: make([]byte, edgeRecordLimit)}
+	large := edgeTransition{Pair: "pump/hot", Kind: "raised", Evidence: make([]byte, edgeRecordLimit)}
 	require.ErrorIs(t, c.advanceEdge(b, 10, 11, &trialEngine{out: []edgeTransition{large}}), errEdgeFull)
 	require.NoError(t, trialAdvance(c, nil))
 	c.pay()

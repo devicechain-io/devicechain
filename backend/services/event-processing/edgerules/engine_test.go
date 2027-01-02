@@ -4,6 +4,7 @@
 package edgerules_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-event-processing/edgerules"
 	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/devicechain-io/dc-microservice/calcfield"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 )
 
@@ -121,6 +123,66 @@ func (p *pair) check(t *testing.T, m edgerules.Message, want ...edgerules.Transi
 	// A shared defect can make both implementations agree on the wrong edges.
 	if !slices.Equal(got, cloud) || !slices.Equal(got, want) {
 		t.Fatalf("seq %d: edge %+v, cloud %+v, want %+v", m.Seq, got, cloud, want)
+	}
+}
+
+func TestEdgeRequiresReceiptTimes(t *testing.T) {
+	p := newPair(t)
+	for _, field := range []string{"received", "stored"} {
+		m := message(1, 1, "11")
+		if field == "received" {
+			m.Received = time.Time{}
+		} else {
+			m.Stored = time.Time{}
+		}
+		if _, err := p.edge.Process(m); err == nil {
+			t.Fatalf("accepted missing %s", field)
+		}
+	}
+	p.check(t, message(1, 1, "11"), raise(1, 11))
+}
+
+func TestEdgeStorageRejectsWholeMessage(t *testing.T) {
+	p := newPair(t)
+	limit := fmt.Sprint(float64(calcfield.StoredMagnitude))
+	for i, invalid := range []string{limit, "-" + limit, "NaN", "Inf", "bad"} {
+		m := message(uint64(i+1), 120, invalid)
+		m.Samples = append(m.Samples, sample(121, "heat", "12"))
+		if got, err := p.edge.Process(m); err != nil || len(got) != 0 {
+			t.Fatalf("invalid batch %q: %v %v", invalid, got, err)
+		}
+	}
+	p.check(t, message(6, 1, "11"), raise(1, 11))
+	m := message(7, 2, "0")
+	m.Samples = append(m.Samples, sample(3, "heat", "-"+limit))
+	if got, err := p.edge.Process(m); err != nil || len(got) != 0 {
+		t.Fatalf("cleared on refused batch: %v %v", got, err)
+	}
+	p.check(t, message(8, 4, "0"), clearAt(4))
+	m = message(9, 5, "11")
+	other := sample(6, "battery", limit)
+	declared := calcfield.Double.String()
+	other.Entries[0].DataType = &declared
+	m.Samples = append(m.Samples, other)
+	if got, err := p.edge.Process(m); err != nil || len(got) != 0 {
+		t.Fatalf("raised despite invalid sibling: %v %v", got, err)
+	}
+	other.Entries[0].DataType = nil // the server admits undeclared entries
+	p.check(t, m, raise(5, 11))
+}
+
+func TestEdgeCompilePinsAndSize(t *testing.T) {
+	for _, pin := range []string{"demo", "bad/name@1", "@1", "demo@", "demo@0", "demo@-1", "demo@abc", "demo@1@2"} {
+		d := definition()
+		d.ProfileVersionToken = pin
+		if _, err := edgerules.Compile(d); err == nil {
+			t.Errorf("accepted profile %q", pin)
+		}
+	}
+	d := definition()
+	d.RuleJSON += strings.Repeat(" ", 12<<10)
+	if _, err := edgerules.Compile(d); err == nil {
+		t.Fatal("accepted oversized rule")
 	}
 }
 

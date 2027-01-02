@@ -98,7 +98,12 @@ func edgeProfile(tenant, token string, v *DeviceProfileVersion) (contract.EdgePr
 		if _, exists := p.Metrics[m.MetricKey]; exists {
 			return contract.EdgeProfile{}, errors.New("duplicate frozen metric")
 		}
-		p.Metrics[m.MetricKey] = contract.EdgeMetric{Double: m.DataType == string(MetricDouble), Calculated: m.Calculated()}
+		resolved := m.Resolved()
+		p.Metrics[m.MetricKey] = contract.EdgeMetric{
+			Double:     m.DataType == string(MetricDouble),
+			Calculated: m.Calculated(),
+			Validated:  m.MinValue.Valid || m.MaxValue.Valid || resolved.AllowedValueCount() > 0,
+		}
 	}
 	return p, nil
 }

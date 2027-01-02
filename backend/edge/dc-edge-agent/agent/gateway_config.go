@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -86,11 +87,26 @@ func (s gatewayState) record() string {
 
 func gatewaySum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
+// Both the active pointer and its ended revision fence must fit in one
+// bounded record, even if the checksum on an oversized file is valid.
+func readStoreRecord(dir, name string) ([]byte, error) {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, edgeRecordLimit+1))
+	if len(data) > edgeRecordLimit {
+		return nil, errors.New("store record too large")
+	}
+	return data, err
+}
+
 func (c *gatewayConfig) load() error {
-	data, err := os.ReadFile(filepath.Join(c.dir, gatewayFile))
+	data, err := readStoreRecord(c.dir, gatewayFile)
 	ended := errors.Is(err, os.ErrNotExist)
 	if ended {
-		data, err = os.ReadFile(filepath.Join(c.dir, gatewayEndedFile))
+		data, err = readStoreRecord(c.dir, gatewayEndedFile)
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

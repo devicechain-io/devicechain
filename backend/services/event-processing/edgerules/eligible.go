@@ -32,17 +32,13 @@ type Selection struct {
 // Explain checks the original request against the active profiles keyed by child.
 // An empty request cannot authorize deployment. Disable is a separate operation.
 func Explain(tenant string, pairs []contract.EdgePair, profiles map[string]contract.EdgeProfile, lateness time.Duration) Selection {
-	result := Selection{Pairs: make([]Assessment, len(pairs))}
 	if len(pairs) == 0 {
 		return Selection{Reason: "empty_selection"}
 	}
 	if len(pairs) > contract.MaxEdgePairs {
-		result.Reason = "too_many_pairs"
-		for i, pair := range pairs {
-			result.Pairs[i] = Assessment{pair, result.Reason}
-		}
-		return result
+		return Selection{Reason: "too_many_pairs"}
 	}
+	result := Selection{Pairs: make([]Assessment, len(pairs))}
 
 	counts := make(map[contract.EdgePair]int)
 	for _, pair := range pairs {
@@ -88,8 +84,6 @@ func assess(tenant string, pair contract.EdgePair, p contract.EdgeProfile, laten
 		return Definition{}, "rule_disabled"
 	case rule.Scoped:
 		return Definition{}, "group_scope"
-	case len(rule.Definition) > maxDefinitionBytes:
-		return Definition{}, "rule_too_large"
 	}
 	d := Definition{
 		Semantics:           SemanticsV1,
@@ -113,6 +107,8 @@ func assess(tenant string, pair contract.EdgePair, p contract.EdgeProfile, laten
 		return Definition{}, "metric_missing"
 	case metric.Calculated:
 		return Definition{}, "calculated_metric"
+	case metric.Validated:
+		return Definition{}, "metric_limits"
 	case !metric.Double:
 		return Definition{}, "metric_type"
 	}

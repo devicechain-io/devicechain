@@ -70,6 +70,12 @@ func TestEdgeHistoryPreset(t *testing.T) {
 	}
 }
 
+func TestEdgeMetricLimits(t *testing.T) {
+	p := fixture()
+	p.Metrics["heat"] = contract.EdgeMetric{Double: true, Validated: true}
+	assertRefused(t, p, "metric_limits")
+}
+
 func TestEdgeSnapshotRefusals(t *testing.T) {
 	p := fixture()
 	p.Metrics["heat"] = contract.EdgeMetric{}
@@ -122,7 +128,7 @@ func TestEdgeSelectionLimits(t *testing.T) {
 		p.Rules[token] = p.Rules["hot"]
 		pairs = append(pairs, contract.EdgePair{Child: "probe", Rule: token})
 	}
-	if got := checkSelection(p, pairs...); got.Reason != "too_many_pairs" || len(got.Pairs) != 17 || got.Definitions != nil {
+	if got := checkSelection(p, pairs...); got.Reason != "too_many_pairs" || len(got.Pairs) != 0 || got.Definitions != nil {
 		t.Fatal(got)
 	}
 	if got := checkSelection(p, pairs[:16]...); len(got.Definitions) != 16 {

@@ -327,6 +327,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		return fmt.Errorf("remote upgrade: %w", err)
 	}
 
+	if err := cleanTokenTemps(a.cfg.Local.StoreDir, a.uplink.childConfigFile()); err != nil {
+		return fmt.Errorf("clean interrupted store writes: %w", err)
+	}
 	installId, err := loadOrCreateInstallId(a.cfg.Local.StoreDir)
 	if err != nil {
 		return fmt.Errorf("resolve install id: %w", err)

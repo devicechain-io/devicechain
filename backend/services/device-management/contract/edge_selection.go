@@ -30,4 +30,5 @@ type EdgeRule struct {
 type EdgeMetric struct {
 	Double     bool
 	Calculated bool
+	Validated  bool
 }

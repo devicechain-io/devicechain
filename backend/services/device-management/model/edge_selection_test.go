@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 )
 
 func TestEdgeProfilesFrozenScopeAndProvenance(t *testing.T) {
@@ -28,10 +29,14 @@ func TestEdgeProfilesFrozenScopeAndProvenance(t *testing.T) {
 	scoped := &DetectionRule{Enabled: true, EntityGroupToken: &group, EntityGroupVersion: &pin}
 	scoped.Token, scoped.Definition = "scoped", snap.Rules[0].Definition
 	snap.Rules = append(snap.Rules, scoped)
+	enum := datatypes.JSON(`["1","2"]`)
 	snap.Metrics = []*MetricDefinition{
 		{MetricKey: "heat", DataType: string(MetricDouble)},
 		{MetricKey: "temp_gap", DataType: string(MetricDouble), Expression: sql.NullString{Valid: true, String: "heat - 3.0"}},
 		{MetricKey: "count", DataType: string(MetricInt)},
+		{MetricKey: "floor", DataType: string(MetricDouble), MinValue: sql.NullFloat64{Valid: true}},
+		{MetricKey: "ceiling", DataType: string(MetricDouble), MaxValue: sql.NullFloat64{Valid: true}},
+		{MetricKey: "allowed", DataType: string(MetricDouble), Enum: &enum},
 	}
 	raw, err := json.Marshal(snap)
 	require.NoError(t, err)
@@ -50,6 +55,9 @@ func TestEdgeProfilesFrozenScopeAndProvenance(t *testing.T) {
 	require.True(t, p.Rules["scoped"].Scoped && p.Rules["scoped"].Enabled)
 	require.Equal(t, contract.EdgeMetric{Double: true}, p.Metrics["heat"])
 	require.Equal(t, contract.EdgeMetric{Double: true, Calculated: true}, p.Metrics["temp_gap"])
+	for _, name := range []string{"floor", "ceiling", "allowed"} {
+		require.True(t, p.Metrics[name].Validated, name)
+	}
 	require.Contains(t, p.Metrics, "count")
 	require.False(t, p.Metrics["count"].Double)
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -147,6 +148,36 @@ func loadOrMintToken(storeDir, name, label string) (string, error) {
 	return id, nil
 }
 
+const tempInfix = ".tmp-"
+
+// Run before starting any writers. CreateTemp appends a decimal uint32.
+// Restrict cleanup to this store's exact atomic targets and regular files.
+func cleanTokenTemps(dir, childFile string) error {
+	files, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	names := []string{installIdFile, streamEpochFile, ackedCountFile, gatewayFile, childFile}
+	names = append(names, edgeFiles[:]...)
+	for _, file := range files {
+		base, suffix, ok := strings.Cut(file.Name(), tempInfix)
+		if !ok || !slices.Contains(names, base) || !file.Type().IsRegular() {
+			continue
+		}
+		n, err := strconv.ParseUint(suffix, 10, 32)
+		if err != nil || strconv.FormatUint(n, 10) != suffix {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, file.Name())); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeTokenAtomic writes a token durably: to a temp file, fsync, rename into place, then
 // fsync the directory. A crash mid-write leaves either the old token or none (surfaced by
 // the not-exist / empty guards on next boot), never a torn value that silently re-keys.
@@ -155,7 +186,7 @@ func writeTokenAtomic(storeDir, name, value string) error {
 		return fmt.Errorf("create store dir %q: %w", storeDir, err)
 	}
 	final := filepath.Join(storeDir, name)
-	tmp, err := os.CreateTemp(storeDir, name+".tmp-*")
+	tmp, err := os.CreateTemp(storeDir, name+tempInfix+"*")
 	if err != nil {
 		return err
 	}
