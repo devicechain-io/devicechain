@@ -2366,6 +2366,9 @@ functionalAreas:
     # Tenants that may set up board reports (Preview). Empty leaves them off.
     boardReports:
       tenants: []
+    # SMS Preview. Each tenant needs an HTTPS origin and a positive dailyLimit.
+    smsPreview:
+      tenants: {}
   event-processing:
     config: {}
     # ADR-051: the DETECT engine must run as ONE active instance per deployment (no two

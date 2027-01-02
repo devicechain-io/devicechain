@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
@@ -29,8 +30,8 @@ type SMSTenant struct {
 	DailyLimit int64
 }
 
-// tenant answers what is allowed, or nothing for a tenant that is not listed or listed wrongly.
-func (p *SMSPolicy) tenant(id string) (SMSTenant, bool) {
+// Tenant answers what is allowed, or nothing for a tenant that is not listed or listed wrongly.
+func (p *SMSPolicy) Tenant(id string) (SMSTenant, bool) {
 	if p == nil {
 		return SMSTenant{}, false
 	}
@@ -38,6 +39,29 @@ func (p *SMSPolicy) tenant(id string) (SMSTenant, bool) {
 	origin, err := ParseSMSOrigin(t.Origin)
 	t.Origin = origin
 	return t, ok && err == nil && t.DailyLimit > 0
+}
+
+// SMSAllowance returns the operator's current settings for the requesting tenant.
+func (api *Api) SMSAllowance(ctx context.Context) (SMSTenant, bool) {
+	id, ok := core.TenantFromContext(ctx)
+	if !ok || id == "" {
+		return SMSTenant{}, false
+	}
+	return api.SMS.Tenant(id)
+}
+
+// SMSUsage reads the same UTC day and effective ceiling that ClaimSMS charges.
+func (api *Api) SMSUsage(ctx context.Context, limit int64) (int64, int64, error) {
+	db := api.RDB.DB(ctx)
+	now, err := rdb.WallNow(db, time.Now)
+	if err != nil {
+		return 0, 0, err
+	}
+	var rows []SMSDaily
+	if err := db.Where("day = ?", smsDay(now)).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return limit, 0, err
+	}
+	return min(limit, rows[0].Ceiling), rows[0].Used, nil
 }
 
 // SMSStep identifies one text: one step of one cycle of one alarm. It is built from facts every
@@ -208,7 +232,7 @@ func (api *Api) smsAllowed(ctx context.Context, tx *gorm.DB, channel *Notificati
 	if err != nil {
 		return 0, "", err
 	}
-	allowed, ok := api.SMS.tenant(ref.Tenant)
+	allowed, ok := api.SMS.Tenant(ref.Tenant)
 	if !ok {
 		return refuse("text messages are not enabled for this tenant")
 	}

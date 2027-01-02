@@ -95,6 +95,40 @@ func TestBoardReportTenantsAreATunableValue(t *testing.T) {
 	require.Contains(t, strings.Join(tunableValues, "\n"), "functionalAreas.notification-management.boardReports.tenants")
 }
 
+func TestSMSPreviewChart(t *testing.T) {
+	const setting = "DC_SMS_PREVIEW_TENANTS"
+	require.Contains(t, tunableValues, "functionalAreas.notification-management.smsPreview.tenants")
+	st := withComposeBasics(mintState(t))
+	st.Profile = "default"
+	vals := helmValues(st)
+	for _, doc := range renderChartDocs(t, shippedChart(t), vals) {
+		raw, err := json.Marshal(doc)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), setting)
+	}
+	tenant := map[string]any{"origin": "https://sms.example.com", "dailyLimit": 4}
+	areaValues(vals, "notification-management")["smsPreview"] = map[string]any{"tenants": map[string]any{"acme": tenant}}
+	seen := 0
+	for _, doc := range renderChartDocs(t, shippedChart(t), vals) {
+		raw, err := json.Marshal(doc)
+		require.NoError(t, err)
+		var d appsv1.Deployment
+		if doc["kind"] == "Deployment" {
+			require.NoError(t, json.Unmarshal(raw, &d))
+		}
+		if d.Name == "notification-management" {
+			seen++
+			require.Equal(t, []string{`{"acme":{"dailyLimit":4,"origin":"https://sms.example.com"}}`}, envValues(d, setting))
+		} else {
+			require.NotContains(t, string(raw), setting)
+		}
+	}
+	require.Equal(t, 1, seen)
+	tenant["extra"] = true
+	_, err := renderChartClientSide(t.Context(), shippedChart(t), vals)
+	require.ErrorContains(t, err, "smsPreview")
+}
+
 func areaValues(vals map[string]interface{}, area string) map[string]interface{} {
 	areas, _ := vals["functionalAreas"].(map[string]interface{})
 	if areas == nil {

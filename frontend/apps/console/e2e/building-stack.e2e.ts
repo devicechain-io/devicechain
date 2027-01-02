@@ -102,7 +102,8 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
     await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
     await settled(page);
     await page.getByRole('application').scrollIntoViewIfNeeded();
-    const names = (await page.locator('[data-room-name]:visible').evaluateAll((all) => all.map((element) => { const { x, y, right, bottom } = element.getBoundingClientRect(); return { x, y: y + 2, right, bottom: bottom - 2 }; })));
+    // Which names show and where they are come from one look: between two, a frame can hide one and clear its place.
+    const names = (await page.locator('[data-room-name]').evaluateAll((all) => all.filter((element) => getComputedStyle(element).visibility === 'visible').map((element) => { const { x, y, right, bottom } = element.getBoundingClientRect(); return { x, y: y + 2, right, bottom: bottom - 2 }; })));
     expect(names.length).toBeGreaterThan(1);
     expect(names.filter((a, i) => names.some((b, j) => j > i && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom))).toEqual([]);
     await expectPainted(page, theme);
