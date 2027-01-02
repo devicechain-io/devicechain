@@ -162,6 +162,7 @@ describe('the shipped registries carry every namespace', () => {
     deviceSilence: () => import('@/i18n/lazy/deviceSilence'),
     devices: () => import('@/i18n/lazy/devices'),
     entities: () => import('@/i18n/lazy/entities'),
+    alarmOwners: () => import('@/i18n/lazy/alarmOwners'),
     alarmMaintenance: () => import('@/i18n/lazy/alarmMaintenance'),
   };
 
@@ -189,7 +190,7 @@ describe('the shipped registries carry every namespace', () => {
   });
 
   it('a deferred namespace has a loader for every other locale, each for its own file', async () => {
-    expect(Object.keys(DEFERRED)).toEqual(['buildings']);
+    expect(Object.keys(DEFERRED)).toEqual(['alarmOwners', 'buildings']);
     for (const [ns, loaders] of Object.entries(DEFERRED)) {
       expect(sorted(Object.keys(loaders))).toEqual(sorted([...SUPPORTED_LOCALES.map(({ code }) => code).filter((code) => code !== DEFAULT_LOCALE), 'zh']));
       for (const [code, load] of Object.entries(loaders)) expect((await load())!.default, `${code}/${ns}`).toEqual(bundle(code === 'zh' ? 'zh-CN' : code, ns));

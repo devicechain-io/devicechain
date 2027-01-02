@@ -31,6 +31,7 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { AlarmSeverityBadge, AlarmStatusBadge } from '@/routes/alarms/badges';
+import { useAlarmOwners, DeviceOwner } from '@/routes/alarms/AlarmOwners';
 import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
 import { alarmDisplayName, formatAlarmValue } from '@/routes/alarms/alarmDisplay';
 
@@ -48,7 +49,7 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
   const [version, reload] = useReload();
   const [acting, setActing] = useState<string | null>(null);
 
-  const { data, loading, error, refetch } = useQuery(
+  const list = useQuery(
     () => listAlarms({ pageNumber, pageSize, originatorType: 'device', originatorToken: deviceToken }),
     [deviceToken, pageNumber, version],
     [deviceToken],
@@ -59,8 +60,10 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
   }, [reload]);
   useEffect(() => setPageNumber(1), [deviceToken]);
 
+  const { data, loading, error, refetch } = list;
   const results = data?.results ?? [];
   const { suppressions, historyMarks } = useSuppressions(results.map(a => a.token), data);
+  const owners = useAlarmOwners(results, list);
   const namesOf = useAlarmNames(results.map((a) => a.token), data);
   const unitOf = useMetricUnits(results.length > 0 ? [deviceToken] : []);
 
@@ -113,6 +116,7 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
                   </DataTableCell>
                   <DataTableCell>
                     <AlarmStatusBadge state={a.state} acknowledged={a.acknowledged} />
+                    <DeviceOwner owners={owners} token={a.token} />
                     <MaintenanceChip suppression={suppressions.get(a.token)} />
                     <MaintenanceHistoryMark stamp={historyMarks.get(a.token)} />
                   </DataTableCell>

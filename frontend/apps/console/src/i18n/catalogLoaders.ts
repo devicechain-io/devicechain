@@ -30,6 +30,12 @@ export const LOADERS: Record<string, () => Promise<CatalogModule | undefined>> =
  * these namespaces at the start (config.ts); their pages ask for them (lazyEnglish.ts, withTexts).
  */
 export const DEFERRED: Record<string, Record<string, () => Promise<{ default: Record<string, string> } | undefined>>> = {
+  alarmOwners: {
+    es: () => import('./locales/es/alarmOwners.json'),
+    'zh-CN': () => import('./locales/zh-CN/alarmOwners.json'),
+    zh: () => import('./locales/zh-CN/alarmOwners.json'),
+    de: () => import('./locales/de/alarmOwners.json'),
+  },
   buildings: {
     es: () => import('./locales/es/buildings.json'),
     'zh-CN': () => import('./locales/zh-CN/buildings.json'),
