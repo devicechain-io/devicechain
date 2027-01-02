@@ -285,7 +285,7 @@ func (m *escrowModel) screen(t bsTheme) bsScreen {
 			}
 			note := "default for this instance, on this machine, outside what 'dcctl destroy' removes"
 			if m.custom {
-				note = "passed as --escrow-file; an existing file is refused, never overwritten"
+				note = "passed as --escrow-file; an existing file is never overwritten"
 			}
 			body = append(body, t.para(roleDim, strings.Repeat(" ", 12), note, w)...)
 			if m.err != "" {

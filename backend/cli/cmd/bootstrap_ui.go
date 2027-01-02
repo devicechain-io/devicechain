@@ -6,7 +6,6 @@ package cmd
 import (
 	"context"
 	"encoding/csv"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -208,24 +207,14 @@ func defaultEscrowPathFor(instance string) string {
 	return p
 }
 
-// escrowPathRule is the escrow screen's check of a path: the bootstrap's own rule
-// (bootstrap.CheckEscrowPath), so a path the screen accepts is one the run's escrow
-// stage accepts too. refuseExisting also refuses a file already there, which only a new
-// instance's run would refuse (it writes with O_EXCL); a re-run on an existing instance
-// checks the artifact there against its key instead.
-func escrowPathRule(refuseExisting bool) func(instance, path string) error {
-	return func(instance, path string) error {
-		abs, err := bootstrap.CheckEscrowPath(instance, path)
-		if err != nil {
-			return err
-		}
-		if refuseExisting {
-			if _, err := os.Stat(abs); err == nil {
-				return fmt.Errorf("%s already exists; an escrow file is never overwritten", path)
-			}
-		}
-		return nil
-	}
+// escrowPathRule is the escrow screen's check of a path, for setup and bootstrap alike:
+// the bootstrap's own rule (bootstrap.CheckEscrowPath), so a path the screen accepts is
+// one the run's escrow stage accepts too. A file already there is not refused here: the
+// run asks for its passphrase, reuses it only for the instance it was written for, and
+// never overwrites it.
+func escrowPathRule(instance, path string) error {
+	_, err := bootstrap.CheckEscrowPath(instance, path)
+	return err
 }
 
 // validateInstanceAreas is the instance screen's check of the extra areas.
@@ -303,7 +292,7 @@ func bootstrapScreensFor(cmd *cobra.Command, args []string, facts *instanceFacts
 	esc := installtui.EscrowSeed{
 		Mode: installtui.EscrowWrite, Path: bootstrapEscrowFile, PathFromFlag: fs.Changed("escrow-file"),
 		Passphrase: escrowPassphraseSource(), DefaultPath: defaultEscrowPathFor,
-		ValidatePath: escrowPathRule(false),
+		ValidatePath: escrowPathRule,
 	}
 	switch {
 	case bootstrapRestoreRootKey != "":
