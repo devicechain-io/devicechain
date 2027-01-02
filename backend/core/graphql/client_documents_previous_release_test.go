@@ -85,6 +85,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "readOwners",
 		Why:    "Only a positive assignment probe enables filtering. A later refusal fails the list or export without dropping the owner.",
 	},
+	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#AlarmOwnerHistory": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
+		Symbol: "readOwners",
+		Why:    "The assignment probe enables history. A refusal on another pod stays in the drawer with Retry.",
+	},
+	"frontend/apps/console/src/gql/alarm-directory/graphql.ts#AlarmOwnerMembers": {
+		Probe:  "frontend/apps/console/src/lib/api/alarm-directory.ts",
+		Symbol: "ownerNames",
+		Why:    "A directory refusal leaves history entries visible with anonymous labels.",
+	},
 	"frontend/apps/console/src/gql/alarm-owners/graphql.ts#SetAlarmOwner": {
 		Probe:  "frontend/apps/console/src/lib/api/alarm-owners.ts",
 		Symbol: "readOwners",

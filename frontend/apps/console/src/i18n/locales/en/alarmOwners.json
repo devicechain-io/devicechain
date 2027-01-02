@@ -24,5 +24,13 @@
   "member": "Choose a member…",
   "activeOnly": "The owner filter applies to active alarms.",
   "pick": "Choose a member to filter by.",
-  "filterFailed": "Couldn’t filter by owner. Try again or select All."
+  "filterFailed": "Couldn’t filter by owner. Try again or select All.",
+  "history": "Owner history",
+  "historyFailed": "Couldn’t load owner history.",
+  "noChanges": "No owner changes recorded.",
+  "handoff": "Owner changed from {{from}} to {{to}}.",
+  "by": "Changed by {{actor}} · {{time}}",
+  "anonymous": "a member",
+  "someone": "Someone",
+  "more": "Load more"
 }

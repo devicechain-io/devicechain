@@ -31,6 +31,7 @@ import { Combobox } from '@/components/ui/combobox';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useMetricUnits } from '@/lib/hooks/use-metric-units';
 import { listOwnedAlarms } from '@/lib/api/alarm-owners';
+import { OwnerHistory, type HistoryAlarm } from './OwnerHistory';
 import { useAlarmOwners, OwnerCell, OwnerFilter, type OwnerChoice } from '@/routes/alarms/AlarmOwners';
 import { useAlarmNames } from '@/lib/hooks/use-alarm-names';
 import { OriginatorLink, alarmDisplayName, formatAlarmValue, originatorLabel } from './alarmDisplay';
@@ -135,6 +136,7 @@ export default function AlarmsPage() {
     );
   // Keep directory names and membership references out of shared URLs.
   const [owner, setOwner] = useState<OwnerChoice>();
+  const [drawer, setDrawer] = useState<HistoryAlarm>();
   function clearFilters() {
     changeOwnerFilter();
     setParams((prev) => {
@@ -432,6 +434,9 @@ export default function AlarmsPage() {
           />
       }
     >
+      {drawer && <OwnerHistory key={drawer.token} alarm={drawer}
+        members={owners.members && owners.page?.access?.canReadMembers !== false}
+        close={() => setDrawer(undefined)} />}
       {!showTable && loading ? (
         <LoadingState description={t('loading')} />
       ) : !showTable && error ? (
@@ -505,6 +510,9 @@ export default function AlarmsPage() {
                   </DataTableCell>
                   {supported && <DataTableCell>
                     <OwnerCell owners={owners} token={a.token} />
+                    <Button variant="link" size="sm" className="px-0 sm:h-7" onClick={() => setDrawer({
+                      token: a.token, label: alarmDisplayName({ alarmKey: a.alarmKey, alarmName: namesOf(a.token)?.alarmName }),
+                    })}>{t('alarmOwners:history')}</Button>
                   </DataTableCell>}
                   <DataTableCell className="text-right tabular-nums text-foreground">
                     {/* The dashboard formatter, so an alarm reads like the metric does on a card:
