@@ -81,3 +81,15 @@ func TestConfigurationRejectsRateUnderflowAfterConversion(t *testing.T) {
 	require.NoError(t, core.LoadConfiguration([]byte(`{}`), &omitted))
 	require.Equal(t, float64(DefaultInferenceRequestsPerMinute), omitted.InferenceRequestsPerMinute)
 }
+
+func TestAssistantAllowedDestinations(t *testing.T) {
+	var cfg AiInferenceConfiguration
+	require.NoError(t, core.LoadConfiguration([]byte(`{}`), &cfg))
+	require.Empty(t, cfg.AssistantAllowedDestinations)
+	require.NoError(t, core.LoadConfiguration([]byte(`{"assistantAllowedDestinations":["10.1.2.3/32","fd00::1/128"]}`), &cfg))
+	require.Equal(t, []string{"10.1.2.3/32", "fd00::1/128"}, cfg.AssistantAllowedDestinations)
+	for _, bad := range []string{"invalid", "10.1.2.3/24"} {
+		raw := `{"assistantAllowedDestinations":["10.1.2.3/32","` + bad + `"]}`
+		require.ErrorContains(t, core.LoadConfiguration([]byte(raw), &cfg), "assistantAllowedDestinations")
+	}
+}
