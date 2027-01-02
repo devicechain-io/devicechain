@@ -23,6 +23,7 @@ var switchReleases = []switchRelease{
 	{liveAveragesValue, "v2.2.0"},
 	// Every ai-inference pod must know the assistant before one of them answers.
 	{"consoleAssistantPreview.enabled", "v2.3.0"},
+	{"alarmOwnersPreview.enabled", "v2.3.0"}, // both device-management and user-management
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.
