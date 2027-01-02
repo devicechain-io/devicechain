@@ -127,6 +127,7 @@ backend/core/userclient/refusal_codes_test.go
 backend/core/webhooksig/keys.go
 backend/edge/dc-edge-agent/agent/dashboard_test.go
 backend/edge/dc-edge-agent/agent/gateway_test.go
+backend/edge/dc-edge-agent/industrial/uasession_test.go
 backend/fleet/internal/tofutest/tofutest.go
 backend/fleet/provider/adoption_fleetpg_test.go
 backend/fleet/provider/observe_only_test.go
@@ -150,6 +151,8 @@ backend/k8s/executor/foundation_execution_test.go
 backend/k8s/executor/foundation_test.go
 backend/k8s/functionalarea/release_contract_test.go
 backend/k8s/functionalarea/release_images_contract_test.go
+backend/services/ai-inference/assistantplan/plan_test.go
+backend/services/ai-inference/consoleread/rules_test.go
 backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/boundary_test.go
 backend/services/automation/graphql/limits_test.go

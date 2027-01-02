@@ -16,7 +16,9 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestCommandUsageSweepAcrossMidnightPostgres(t *testing.T) {
+// integrationTx is rolled back, and its connection closed, when the test ends.
+func integrationTx(t *testing.T) *gorm.DB {
+	t.Helper()
 	env := func(key, fallback string) string {
 		if v := os.Getenv(key); v != "" {
 			return v
@@ -34,10 +36,15 @@ func TestCommandUsageSweepAcrossMidnightPostgres(t *testing.T) {
 	require.NoError(t, err)
 	pool, err := db.DB()
 	require.NoError(t, err)
-	defer pool.Close()
-	tx := db.WithContext(t.Context()).Begin()
+	t.Cleanup(func() { _ = pool.Close() })
+	tx := db.Begin()
 	require.NoError(t, tx.Error)
-	defer tx.Rollback()
+	t.Cleanup(func() { tx.Rollback() })
+	return tx
+}
+
+func TestCommandUsageSweepAcrossMidnightPostgres(t *testing.T) {
+	tx := integrationTx(t)
 	exec := func(sql string) {
 		t.Helper()
 		require.NoError(t, tx.Exec(sql).Error)

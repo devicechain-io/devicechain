@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test, type Page } from '@playwright/test';
+import { openPage } from './page-checks';
 import { navigateReview, prepareReview, publicRoutes, reviewPath, reviewRoutes } from './review-fixtures';
 
 async function openPhoneRoute(page: Page, baseURL: string, route: string, search = '') {
   await page.setViewportSize({ width: 390, height: 640 });
   await prepareReview(page, route, 'populated', 'en', 'light', baseURL);
-  await navigateReview(page, reviewPath(route, 'populated') + search, false);
+  await openPage(page, reviewPath(route, 'populated') + search);
 }
 
 for (const { name, route, selector } of [
@@ -94,7 +95,17 @@ test('every console route fits the page at 390 px', async ({ browser, baseURL })
         await test.step(route, async () => {
           session.begin(route);
           const requested = reviewPath(route, 'populated');
-          await navigateReview(page, requested, index > 0);
+          if (index > 0) {
+            await navigateReview(page, requested, true);
+          } else if (route === '/login/sso/complete') {
+            // The SSO result has no heading. Both success and refusal offer a way back.
+            await openPage(page, requested, page.getByRole('button'));
+          } else if (route === '/security' || route === '/invitation') {
+            // These standalone pages put their heading outside the console's main landmark.
+            await openPage(page, requested, page.locator('h1'));
+          } else {
+            await openPage(page, requested);
+          }
           const expected = route === '/admin' ? '/admin/tenants' : route === '/unknown-review-route' ? '/' : requested;
           await expect(page).toHaveURL((url) => url.pathname === new URL(expected, baseURL).pathname);
           await expect.poll(session.quiet).toBe(true);

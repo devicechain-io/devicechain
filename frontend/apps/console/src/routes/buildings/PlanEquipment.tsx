@@ -12,7 +12,7 @@ import { SymbolArt } from '../../../../../packages/widgets/src/scada-symbols';
 import { DeviceMark } from './DeviceMark';
 import { EquipmentMark } from './EquipmentRows';
 import { deviceState } from './live';
-import { lookOf, type LivePiece } from './live-equipment';
+import { lookOf, type LivePiece, type SymbolState } from './live-equipment';
 import { ART, TINY, piecesOn, type DrawnEquipment, type DrawnPipe, type Sign, type Spot } from './plan-symbols';
 import type { Point } from './transform';
 
@@ -24,8 +24,13 @@ const OUTLINE: Record<ScadaState, string> = {
 };
 const RUNS = 'hsl(var(--primary))';
 const FAULT = 'hsl(var(--destructive-fill))';
-/** A pipe has a flow. These have none, and nothing turns. */
-const STILL = { flow: 'none', motion: false } as const;
+/** The same still drawing on the plan and while trying a binding in the editor. */
+export function BindingArt({ piece }: { piece: LivePiece | SymbolState }) {
+  const state = lookOf(piece);
+  const fill = piece.kind === 'tank' ? piece.fill : undefined;
+  const flow = piece.kind === 'pipe' ? piece.flow : 'none';
+  return <SymbolArt symbol={piece.kind} label="" paint={{ state, accent: state === 'fault' ? FAULT : RUNS, motion: false, flow, fill }} />;
+}
 
 const pointsOf = (ring: readonly Point[]) => ring.map((corner) => corner.join(',')).join(' ');
 
@@ -89,7 +94,7 @@ export function EquipmentSymbol({ body, spot, middle: [x, y], chosen, label, onC
     >
       {spot && (body.kind === 'pipe' || size < ART ? <EquipmentMark of={body} turn={spot.turn} className={cn(size === TINY && 'size-4 border text-[9px]')} /> : (
         <span aria-hidden className={cn('relative block size-full rounded-[3px] bg-card/85', look === 'unknown' && 'text-muted-foreground')}>
-          <SymbolArt symbol={body.kind} label="" paint={{ state: look, accent: look === 'fault' ? FAULT : RUNS, ...STILL, fill: body.fill }} />
+          <BindingArt piece={body} />
           <EquipmentMark of={body} className="absolute -bottom-1 -right-1 size-4 border text-[9px]" />
         </span>
       ))}

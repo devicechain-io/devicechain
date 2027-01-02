@@ -234,7 +234,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
   { name: 'edit-picture-refused', go: async (page) => {
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
   }, says: /not a PNG or JPEG/ },
   { name: 'edit-rooms', go: (page) => edit(page, 'Rooms'), says: /4 corners/ },
   { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
@@ -317,7 +317,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture-full', go: async (page) => {
     await page.route('**/buildings/*/pictures/*', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 507 }) : route.fallback()));
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   }, says: /no space left for floor pictures/ },
   { name: 'edit-devices-moved', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
     await edit(page, 'Devices');
@@ -355,7 +355,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /In Store/ },
   { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
   { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
-  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); }, says: /Out of date after/ },
+  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); await page.getByLabel(/^Sample value/).fill('10'); await expect(page.getByRole('group', { name: 'Sample state' })).toContainText('Critical'); }, says: /Out of date after/ },
   { name: 'equipment-metric', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); await page.getByRole('button', { name: 'Metric Choose a metric' }).click(); }, says: /Last reading 1,450 rpm/ },
   { name: 'equipment-device-gone', over: { BuildingDraft: linked, ...motors, DevicesByTokenRows: () => ({ devicesByToken: [] }) }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); }, says: /The linked device tank-1 was deleted/ },
   { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
@@ -408,6 +408,16 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 }
 
 // The other languages where they are longest.
+for (const width of [1440, 390]) test(`a sample value in de, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'dark', width, 'de', { BuildingDraft: linked, ...motors });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: 'Anlagen' }).click();
+  await page.getByRole('button', { name: /^Buffer tank/ }).click();
+  await page.getByLabel(/^Testwert/).fill('10');
+  await expect(page.getByRole('group', { name: 'Zustand beim Testwert' }).locator('[data-symbol=tank]')).toHaveAttribute('data-state', 'fault');
+  await fullPageShot(page, shots, `equipment-sample-de-${width}-dark`);
+  expect(await faults(page)).toEqual([]);
+});
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`withheld in ${language}, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', width, language, { PublishedBuilding: () => tower(true) });
   await openPage(page, PLAN);
@@ -778,7 +788,7 @@ test('a photo is turned upright, drawn afresh as PNG and stored by its content',
   });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: 'Picture and scale' }).click();
-  await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+  await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   await expect(page.getByText('You have changes that are not saved.')).toBeVisible();
   const png = body!;
   expect(createHash('sha256').update(png).digest('hex')).toBe(address.split('/').pop());

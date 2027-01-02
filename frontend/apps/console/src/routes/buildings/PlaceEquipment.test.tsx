@@ -3,7 +3,7 @@
 
 // Equipment in the editor, over a faked service that keeps one draft.
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setAuthTokenGetter } from '@devicechain/client';
@@ -35,6 +35,7 @@ const forbidden = { errors: [{ message: 'forbidden', extensions: { code: 'FORBID
 let server: { document: PlanDocument; stamp: number };
 let equipmentWrites: boolean;
 let saves: PlanDocument[];
+let measuredAt: string;
 /** The devices there are: their numbers, and what they last sent. */
 let devices: Record<string, { id: string; sent: Record<string, number | string> }>;
 let answerSave: (() => object | null) | undefined;
@@ -44,6 +45,7 @@ const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${se
 beforeEach(() => {
   server = { document: equipped(), stamp: 0 };
   h.authorities = ['*'];
+  measuredAt = new Date().toISOString();
   devices = { motor: { id: '42', sent: { 'rpm.avg': 1450 } }, spare: { id: '43', sent: { flow: 3, mode: 'eco', amps: 7 } } };
   equipmentWrites = true; saves = []; answerSave = slow = undefined;
   setAuthTokenGetter(async () => 'ann');
@@ -60,7 +62,7 @@ beforeEach(() => {
     if (query.includes('devicesByToken(')) return Response.json({ data: { devicesByToken: Object.entries(devices).filter(([token]) => variables.tokens.includes(token)).map(row) } });
     if (query.includes('devices(')) await slow?.(variables.criteria?.nameContains ?? '');
     if (query.includes('devices(')) return Response.json({ data: { devices: { results: Object.entries(devices).map(row), pagination: { totalRecords: 2 } } } });
-    if (query.includes('latestMeasurements(')) return Response.json({ data: { latestMeasurements: Object.entries(devices[variables.deviceToken]?.sent ?? {}).map(([name, value]) => ({ name, value: typeof value === 'number' ? value : null, textValue: typeof value === 'string' ? value : null, occurredTime: '2026-12-20T10:00:00Z' })) } });
+    if (query.includes('latestMeasurements(')) return Response.json({ data: { latestMeasurements: Object.entries(devices[variables.deviceToken]?.sent ?? {}).map(([name, value]) => ({ name, value: typeof value === 'number' ? value : null, textValue: typeof value === 'string' ? value : null, occurredTime: measuredAt })) } });
     if (query.includes('deviceMetricVocabulary(')) return Response.json({ data: { deviceMetricVocabulary: { metrics: [['amps', 'DOUBLE', 'A'], ['mode', 'STRING', null], ['volts', 'DOUBLE', 'V']].map(([metricKey, dataType, unit]) => ({ metricKey, dataType, unit, calculated: false })) } } });
     if (query.includes('buildingDraft(') && server.document.equipment && !h.authorities.some((right) => right === '*' || right.startsWith('location:'))) return Response.json(forbidden);
     return Response.json({ data: query.includes('buildingDraft(')
@@ -451,6 +453,143 @@ const choose = async (field: RegExp, option: RegExp) => {
   fireEvent.click(await list.findByRole('button', { name: option }));
 };
 const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+
+/** Assert the actual SVG paint, independently of the words beside it. */
+const preview = (name: RegExp) => screen.getByRole('group', { name });
+const last = /^Last reading/;
+const sample = /^Sample state/;
+const symbol = (name: RegExp, kind = 'pump') => preview(name).querySelector(`svg[data-symbol="${kind}"]`);
+const state = (name: RegExp) => symbol(name)?.getAttribute('data-state');
+
+it('the preview follows the selected metric even when another number comes first', async () => {
+  devices.motor.sent = { amps: 0, 'rpm.avg': 2 };
+  await open();
+  click(/^Feed pump/);
+  await waitFor(() => expect(state(last)).toBe('running'));
+  type('Sample value', '9');
+  await choose(/^Metric/, /^amps/);
+  expect(preview(last).textContent).toContain('Last reading 0 A');
+  expect(field('Sample value · A').value).toBe('');
+  expect(state(last)).toBe('stopped');
+  await choose(/^Metric/, /^volts/);
+  expect(preview(last).textContent).toContain('No numeric reading');
+  expect(state(last)).toBe('unknown');
+});
+
+it('the preview changes colour as the limit moves across the reading', async () => {
+  devices.motor.sent = { 'rpm.avg': 5 };
+  server.document.equipment![0].binding = { ...bound, thresholds: [{ value: 5, level: 'major' }] };
+  await open();
+  click(/^Feed pump/);
+  await screen.findByRole('group', { name: 'Last reading 5' });
+  expect(state(last)).toBe('fault');
+  type('Limit 1, from', '6');
+  expect(state(last)).toBe('running');
+  type('On from', '6');
+  expect(state(last)).toBe('stopped');
+  type('Limit 1, from', '5');
+  expect(state(last)).toBe('fault');
+});
+
+it('the sample shows each severity at its boundary, including limits entered out of order', async () => {
+  const thresholds: Binding['thresholds'] = [
+    { value: 5, level: 'critical' }, { value: 2, level: 'warning' }, { value: 3, level: 'minor' }, { value: 4, level: 'major' }, { value: 1, level: 'normal' },
+  ];
+  server.document.equipment![0].binding = { ...bound, thresholds };
+  await open();
+  click(/^Feed pump/);
+  click('Add limit');
+  type('Limit 6, from', '-1');
+  for (const [value, level, colour] of [
+    ['0', 'Warning', 'stopped'], ['1', 'Normal', 'running'], ['2', 'Warning', 'running'],
+    ['3', 'Minor', 'running'], ['4', 'Major', 'fault'], ['5', 'Critical', 'fault'],
+  ]) {
+    type('Sample value', value);
+    expect(state(sample)).toBe(colour);
+    expect(preview(sample).textContent).toContain(level);
+  }
+  type('Limit 6, from', '5');
+  expect(screen.queryByRole('group', { name: sample })).toBeNull();
+  type('Limit 6, from', '');
+  expect(screen.queryByRole('group', { name: sample })).toBeNull();
+});
+
+it('an old reading loses its colour and changing the age setting rechecks the same reading', async () => {
+  measuredAt = new Date(Date.now() - 90_000).toISOString();
+  devices.motor.sent = { 'rpm.avg': 2 };
+  await open();
+  click(/^Feed pump/);
+  await screen.findByRole('group', { name: 'Last reading 2' });
+  expect(preview(last).textContent).toContain('Out of date');
+  expect(state(last)).toBe('unknown');
+  type('Out of date after (s)', '120');
+  expect(state(last)).toBe('running');
+  type('Out of date after (s)', '60');
+  expect(state(last)).toBe('unknown');
+});
+
+it('the last reading expires while the editor stays open and the sample keeps its own state', async () => {
+  await open();
+  click(/^Feed pump/);
+  await screen.findByText(/^Last reading [1-9]/);
+  vi.useFakeTimers({ now: Date.parse(measuredAt) });
+  try {
+    type('Out of date after (s)', '120');
+    type('Sample value', '0');
+    expect(state(last)).toBe('running');
+    act(() => { vi.advanceTimersByTime(120_001); });
+    expect(state(last)).toBe('unknown');
+    expect(preview(last).textContent).toContain('Out of date');
+    expect(state(sample)).toBe('stopped');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('a person without state access can try samples without requesting measurements', async () => {
+  h.authorities = ['device:read', 'device:write', 'location:read'];
+  await open();
+  click(/^Feed pump/);
+  expect(await screen.findByText('Reading withheld')).toBeTruthy();
+  type('Sample value', '2');
+  expect(state(sample)).toBe('running');
+  expect(vi.mocked(fetch).mock.calls.some(([, init]) => String(init?.body).includes('latestMeasurements('))).toBe(false);
+});
+
+it('a sample works without a reading and never enters the saved draft', async () => {
+  devices.motor.sent = { amps: 77 };
+  await open();
+  click(/^Feed pump/);
+  await screen.findByText('No numeric reading');
+  expect(state(last)).toBe('unknown');
+  type('Sample value', '0');
+  expect(state(sample)).toBe('stopped');
+  expect(state(last)).toBe('unknown');
+  expect(saveButton().disabled).toBe(true);
+  type('Sample value', '');
+  expect(screen.queryByRole('group', { name: sample })).toBeNull();
+  type('On from', '2');
+  type('Sample value', '123.456');
+  expect(state(sample)).toBe('running');
+  const expected = equipped();
+  expected.equipment![0].binding = { ...bound, onAt: 2 };
+  expect(await save()).toEqual(expected);
+});
+
+it('the sample follows the scale of a tank and the direction of a pipe', async () => {
+  await open();
+  click(/^Buffer tank/);
+  type('Sample value', '2.5');
+  expect(preview(sample).textContent).toContain('50% full');
+  expect(symbol(sample, 'tank')?.querySelector('[data-liquid]')).toBeTruthy();
+  type('Full at', '10');
+  expect(preview(sample).textContent).toContain('25% full');
+  pipeNamed(/^Supply pipe/);
+  expect(field('Sample value').value).toBe('');
+  type('Sample value', '-2');
+  expect(symbol(sample, 'pipe')?.getAttribute('data-flow')).toBe('reverse');
+  expect(preview(sample).textContent).toContain('Flowing in reverse');
+});
 
 it('a linked device has no metric until someone chooses one, and the page says that it is missing', async () => {
   server.document.equipment![0].binding = newEquipment('pump', '', draft().floors[0]).binding;

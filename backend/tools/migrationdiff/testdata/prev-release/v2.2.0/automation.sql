@@ -40,6 +40,14 @@ ALTER TABLE ONLY automation.intent_versions ALTER COLUMN id SET DEFAULT nextval(
 ALTER TABLE ONLY automation.intents
  ADD CONSTRAINT intents_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intents ALTER COLUMN id SET DEFAULT nextval('automation.intents_id_seq'::regclass);
+ALTER TABLE ONLY automation.outcome_approvals
+ ADD CONSTRAINT outcome_approvals_pkey PRIMARY KEY (tenant_id, digest);
+ALTER TABLE ONLY automation.outcome_decisions
+ ADD CONSTRAINT outcome_decisions_pkey PRIMARY KEY (tenant_id, digest);
+ALTER TABLE ONLY automation.outcome_runtime
+ ADD CONSTRAINT outcome_runtime_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY automation.outcome_versions
+ ADD CONSTRAINT outcome_versions_pkey PRIMARY KEY (tenant_id, token, version);
 ALTER TABLE ONLY automation.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 CREATE FUNCTION automation.invalidate_intent_draft_authors() RETURNS trigger
@@ -90,6 +98,8 @@ CREATE INDEX idx_intent_runtime_queue ON automation.intent_runtime USING btree (
 CREATE INDEX idx_intent_versions_subject ON automation.intent_versions USING btree (tenant_id, point_key, class);
 CREATE INDEX idx_intents_deleted_at ON automation.intents USING btree (deleted_at);
 CREATE INDEX idx_legacy_status_time ON automation.intent_events USING btree (tenant_id, intent_id, epoch, at, id) WHERE ((kind)::text = 'STATUS'::text);
+CREATE INDEX idx_outcome_pins ON automation.outcome_approvals USING btree (tenant_id, decision_digest) WHERE (revoked_at IS NULL);
+CREATE INDEX idx_outcome_retention ON automation.outcome_decisions USING btree (tenant_id, evaluated_at, digest);
 CREATE INDEX idx_plan_report_time ON automation.intent_plans USING btree (tenant_id, intent_id, evaluated_at, id);
 CREATE INDEX idx_prune_due ON automation.intent_prune_queue USING btree (due_at, intent_id) WHERE (due_at IS NOT NULL);
 CREATE SCHEMA automation;
@@ -351,6 +361,43 @@ CREATE TABLE automation.intents (
  state_changed_at timestamp with time zone,
  epoch_due_at timestamp with time zone,
  CONSTRAINT chk_intents_lifecycle CHECK (((lifecycle)::text = ANY ((ARRAY['DRAFT'::character varying, 'SHADOW'::character varying, 'ACTIVE'::character varying, 'SUSPENDED'::character varying, 'RETIRED'::character varying])::text[])))
+);
+CREATE TABLE automation.outcome_approvals (
+ tenant_id character varying(128) NOT NULL,
+ digest character varying(71) NOT NULL,
+ decision_digest character varying(71) NOT NULL,
+ evidence text NOT NULL,
+ reviews text NOT NULL,
+ revoked_at timestamp with time zone,
+ revoked_by character varying(320)
+);
+CREATE TABLE automation.outcome_decisions (
+ tenant_id character varying(128) NOT NULL,
+ digest character varying(71) NOT NULL,
+ token character varying(128) NOT NULL,
+ version integer NOT NULL,
+ evaluated_at timestamp with time zone NOT NULL,
+ evidence text NOT NULL,
+ action character varying(16) NOT NULL,
+ next bigint,
+ reason character varying(64) NOT NULL
+);
+CREATE TABLE automation.outcome_runtime (
+ tenant_id character varying(128) NOT NULL,
+ claim_gen bigint NOT NULL,
+ claim_until timestamp with time zone NOT NULL,
+ due_at timestamp with time zone NOT NULL,
+ state text NOT NULL
+);
+CREATE TABLE automation.outcome_versions (
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ version integer NOT NULL,
+ spec text NOT NULL,
+ spec_digest character varying(71) NOT NULL,
+ compiler_build character varying(64) NOT NULL,
+ published_by character varying(320) NOT NULL,
+ published_at timestamp with time zone NOT NULL
 );
 CREATE TABLE automation.purged_tenants (
  token character varying(128) NOT NULL,

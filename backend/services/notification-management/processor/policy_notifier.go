@@ -204,6 +204,8 @@ const (
 	// refusalReasonNoAdapter: the channel's type has no delivery adapter in this build, so the
 	// channel was skipped from the plan and nobody was paged through it.
 	refusalReasonNoAdapter = "no_adapter"
+	// refusalReasonDailyLimit: the tenant's text messages for the day are used up.
+	refusalReasonDailyLimit = "daily_limit"
 )
 
 // countRefusal records one terminal refusal, tolerating a notifier built without metrics.
@@ -491,6 +493,23 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 			Msg("Holding the notification for quiet hours or an alarm suppression window; it is sent when the hold ends")
 	}
 
+	// An uncertain text armed the throttle on the first pass. Let the
+	// failed siblings of that same event through on broker redelivery.
+	if n.api.SMS != nil && state != nil && state.LastNotifiedAt.Valid &&
+		event.OccurredTime.UTC().Truncate(time.Microsecond).Equal(state.LastNotifiedAt.Time) {
+		for _, policy := range sendNow {
+			if n.throttled(event, policy, state) {
+				retry, err := n.api.UnconfirmedSMS(dctx, smsStepOf(event))
+				if err != nil {
+					return err
+				}
+				if retry {
+					state = nil
+				}
+				break
+			}
+		}
+	}
 	deliveries := n.plan(event, sendNow, state)
 	if len(deliveries) == 0 {
 		return nil
@@ -513,7 +532,7 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	// credential is refused. A mix still redelivers, because the failed ones deserve
 	// the retry the refused ones do not — and so does a channel the budget never let us
 	// try, which is why unattempted counts against the ack too.
-	if tally.delivered == 0 {
+	if tally.delivered == 0 && len(tally.unknown) == 0 {
 		if tally.retryable() == 0 && tally.refused > 0 {
 			log.Error().Str("tenant", tenant).Str("alarm", event.AlarmToken).Int("channels", tally.refused).
 				Msg("Every channel for this alarm was refused or is no longer available. Acking the event.")
@@ -558,14 +577,18 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 	// still lands inside AckWait; a held re-run is kept alive by the hold's beats.
 	// The escalation window starts when the page went out, so the time is taken once here: a
 	// write held through a store outage must not move the window to when the write landed.
-	pagedAt := n.clock()
+	at, pagedAt := event.OccurredTime, n.clock()
+	record := n.api.RecordPagedFrom
+	if original := tally.replayedSMS(false); !original.IsZero() {
+		record, at, pagedAt = n.api.RecoverSMSPage, original, original
+	}
 	var recorded *model.NotificationState
 	if err := storehold.Settle(ctx, func(c context.Context) error {
 		rctx, rcancel := context.WithTimeout(c, recordTimeout)
 		defer rcancel()
 		var err error
-		recorded, err = n.api.RecordPagedFrom(rctx, event.AlarmToken, event.AlarmKey, event.Severity,
-			event.RaisedTime, event.OccurredTime, pagedTargets(tally.targets), eventSource(event), event.OccurredTime, pagedAt)
+		recorded, err = record(rctx, event.AlarmToken, event.AlarmKey, event.Severity,
+			event.RaisedTime, at, pagedTargets(tally.targets), eventSource(event), event.OccurredTime, pagedAt)
 		return err
 	}); err != nil {
 		log.Error().Err(err).Str("tenant", tenant).Str("alarm", event.AlarmToken).
@@ -594,6 +617,12 @@ func (n *PolicyNotifier) dispatch(ctx context.Context, event *dmcontract.AlarmSt
 		n.countSuppression(quietSuperseded, suppressed)
 	}
 	n.announceLateClear(ctx, event, recorded)
+	if tally.delivered == 0 {
+		if tally.storeErr != nil {
+			return tally.storeErr
+		}
+		return fmt.Errorf("retrying %d siblings of an unconfirmed text for alarm %q", tally.retryable(), event.AlarmToken)
+	}
 	return n.unfinishedDestinations(ctx, unfinished)
 }
 
@@ -654,6 +683,8 @@ type dispatchTally struct {
 	unattempted int
 	// targets are the deliveries that went out, for the state row's paged set.
 	targets []delivery
+	// unknown are text messages that may have gone out; see countUnknown.
+	unknown []delivery
 }
 
 // retryable is the count of outcomes a redelivery could still turn into a page. A refusal
@@ -674,15 +705,16 @@ func (n *PolicyNotifier) deliverImmediate(ctx context.Context, deliveries []deli
 			pending[i].messageID = newMessageID()
 		}
 	}
-	var accepted, refused []delivery
+	var accepted, refused, unknown []delivery
 	for {
 		tally = n.deliverRound(ctx, pending, rendered, alarm, model.AttemptTriggerAlarm, round)
 		accepted = append(accepted, tally.targets...)
+		unknown = append(unknown, tally.unknown...)
 		pending = slices.DeleteFunc(pending, func(d delivery) bool {
 			if d.result == deliveryRefused {
 				refused = append(refused, d)
 			}
-			return d.result == deliveryOK || d.result == deliveryRefused
+			return d.result == deliveryOK || d.result == deliveryRefused || d.result == deliveryUnknown
 		})
 		if round == 0 || round == n.attempts || tally.retryable() == 0 {
 			break
@@ -693,6 +725,8 @@ func (n *PolicyNotifier) deliverImmediate(ctx context.Context, deliveries []deli
 		round++
 	}
 	tally.targets, tally.delivered, tally.refused = accepted, len(accepted), len(refused)
+	tally.unknown = unknown
+	tally.countUnknown()
 	return tally, append(pending, refused...)
 }
 
@@ -712,14 +746,14 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 		deliveries[i].result = deliveryUnattempted
 		if pass := passFromContext(ctx); pass != nil && pass.timedOut[d.channel.ID] {
 			tally.unattempted++
-			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
+			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attemptsFor(d),
 				time.Now(), 0, false, errChannelTimedOutThisPass))
 			continue
 		}
 		if ctx.Err() != nil {
 			tally.unattempted += len(deliveries) - i
 			for _, skipped := range deliveries[i:] {
-				n.Ledger.record(ctx, ac.row(skipped, model.AttemptStatusNotAttempted, 0, n.attempts,
+				n.Ledger.record(ctx, ac.row(skipped, model.AttemptStatusNotAttempted, 0, n.attemptsFor(skipped),
 					time.Now(), 0, false, nil))
 			}
 			log.Error().Str("tenant", tenant).Str("alarm", alarm).
@@ -753,7 +787,7 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 			if tally.storeErr == nil {
 				tally.storeErr = err
 			}
-			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
+			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attemptsFor(d),
 				time.Now(), 0, false, err))
 			continue
 		}
@@ -763,7 +797,7 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 		} else if targetCtx.Err() != nil {
 			tally.unattempted++
 			deliveries[i].result = deliveryUnattempted
-			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
+			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attemptsFor(d),
 				time.Now(), 0, false, nil))
 			cancel()
 			continue
@@ -772,7 +806,14 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 			d.secret = secret
 			d.attempt = ac
 			d.round = round
-			deliveries[i].result = n.deliverWithRetry(targetCtx, d, rendered)
+			if current.ChannelType == model.ChannelTypeSMS {
+				var storeErr error
+				if deliveries[i].result, storeErr = n.deliverSMS(targetCtx, &d, rendered); tally.storeErr == nil {
+					tally.storeErr = storeErr
+				}
+			} else {
+				deliveries[i].result = n.deliverWithRetry(targetCtx, d, rendered)
+			}
 		}
 		cancel()
 		switch deliveries[i].result {
@@ -781,9 +822,11 @@ func (n *PolicyNotifier) deliverRound(ctx context.Context, deliveries []delivery
 			tally.targets = append(tally.targets, d)
 		case deliveryRefused:
 			tally.refused++
+		case deliveryUnknown:
+			tally.unknown = append(tally.unknown, d)
 		case deliveryUnattempted:
 			tally.unattempted++
-			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attempts,
+			n.Ledger.record(ctx, ac.row(d, model.AttemptStatusNotAttempted, 0, n.attemptsFor(d),
 				time.Now(), 0, false, nil))
 		default:
 			tally.failed++
@@ -812,6 +855,12 @@ type delivery struct {
 	// A held page can share this result across multiple policies.
 	result     deliveryResult
 	escalation *escalationDispatch
+	heldSMS    *RenderedNotification
+	covered    []model.SMSStep
+	replayAt   time.Time
+	clearClaim time.Time
+	clearAlarm string
+	clearCycle time.Time
 }
 
 // plan resolves the enabled policies to the deduplicated set of channel deliveries for
@@ -998,6 +1047,7 @@ func (n *PolicyNotifier) Escalate(ctx context.Context, state *model.Notification
 	}
 	tally := n.deliverAll(ectx, deliveries, renderEscalation(state, claim.Tier), state.AlarmToken,
 		model.AttemptTriggerEscalation)
+	tally.countUnknown()
 	var settleErr error
 	// An ownership read failure leaves the unattempted sibling for recovery. So does a stale
 	// snapshot that stopped the dispatch before any destination accepted the page.
@@ -1129,6 +1179,12 @@ func (n *PolicyNotifier) appendRuleDeliveries(policyToken, severity string,
 			continue
 		}
 		recipients := parseRecipients(rule.Recipients)
+		if rule.Channel.ChannelType == model.ChannelTypeSMS && len(recipients) > 0 {
+			log.Error().Str("policy", policyToken).Str("channel", rule.Channel.Token).
+				Msg("An sms channel sends to its own recipient, but the rule names others; skipping")
+			n.countRefusal(refusalReasonCredential)
+			continue
+		}
 		key := rule.Channel.Token + "|" + strings.Join(recipients, ",")
 		index, exists := seen[key]
 		if !exists {
@@ -1217,6 +1273,8 @@ const (
 	// channel's credential configuration is refused (a declared credential is missing, or
 	// a secret is stored that the channel never presents). Terminal by construction.
 	deliveryRefused
+	// deliveryUnknown — a text message the provider may or may not have taken. It is final.
+	deliveryUnknown
 )
 
 // deliverWithRetry sends one delivery, retrying up to n.attempts with a short linear

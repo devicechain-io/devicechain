@@ -180,7 +180,9 @@ CREATE TABLE "device-state".latest_locations (
  accuracy numeric(12,4),
  speed numeric(12,4),
  heading numeric(7,4),
- occurred_time timestamp with time zone NOT NULL
+ occurred_time timestamp with time zone NOT NULL,
+ vertical_accuracy numeric(12,4),
+ vertical_accuracy_at timestamp with time zone
 )
 WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000');
 CREATE TABLE "device-state".latest_measurement_texts (

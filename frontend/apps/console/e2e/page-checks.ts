@@ -1,13 +1,13 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { join } from 'node:path';
 
 /** Give lazy routes time to mount before the first assertion starts its five-second clock. */
-export async function openPage(page: Page, url: string) {
+export async function openPage(page: Page, url: string, ready: Locator = page.locator('main h1')) {
   await page.goto(url);
-  await page.locator('main h1').waitFor({ state: 'visible', timeout: 30_000 });
+  await ready.waitFor({ state: 'visible', timeout: 30_000 });
 }
 
 /** What a person would call broken: sideways scrolling, cut-off text, a control the browser draws itself. */

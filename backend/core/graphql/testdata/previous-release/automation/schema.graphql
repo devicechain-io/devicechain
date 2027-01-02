@@ -626,6 +626,16 @@ type IntentApprovalsWaiting {
   reviews: [IntentReviewWaiting!]!
   """True when the tenant holds more stored reviews than one read looks at, so more may wait."""
   limited: Boolean!
+  """(Preview: may change in a minor release.) Outcome reviews awaiting your vote. Empty while Preview or tenant opt-in is off. Null on read failure."""
+  outcomes: OutcomeApprovalsWaiting
+}
+
+"""(Preview: may change in a minor release.) Outcome reviews for the same tenant-wide reviewer."""
+type OutcomeApprovalsWaiting {
+  """(Preview: may change in a minor release.) Open requests for your independent vote, soonest deadline first."""
+  reviews: [IntentReviewWaiting!]!
+  """(Preview: may change in a minor release.) True when more requests exist than this read examined."""
+  limited: Boolean!
 }
 
 """Preview. One open review. Read previewIntentActivation with the approval's version and digest for its evidence."""
@@ -638,6 +648,8 @@ type IntentReviewWaiting {
   requiredApprovals: Int!
   """The review receipt, with the version, digest and round to vote with."""
   approval: IntentApproval!
+  """(Preview: may change in a minor release.) The frozen trial for an outcome approval. Null for fixed intents."""
+  reviewedEvidence: OutcomeTrial
 }
 
 """(Preview: may change in a minor release.) The kind of action an agent proposal asks for."""
@@ -713,7 +725,7 @@ type AgentProposal {
     digest: String!
     """(Preview: may change in a minor release.) How much the action changes: always NORMAL here."""
     impact: String!
-    """(Preview: may change in a minor release.) How many devices the group held when it was proposed."""
+    """(Preview: may change in a minor release.) How many devices the group held when it was proposed. 0 when the request was refused at once."""
     targetCount: Int!
     """(Preview: may change in a minor release.) The person, or agent service account, the agent acted for."""
     proposerPrincipal: String!
@@ -800,7 +812,7 @@ type AgentIntentProposalOutcome {
     digest: String!
     """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
     expiresAt: String
-    """(Preview: may change in a minor release.) How many devices the group holds."""
+    """(Preview: may change in a minor release.) How many devices the group holds. 0 for a refusal, which carries no count."""
     targetCount: Int!
     """(Preview: may change in a minor release.) What the platform found when it checked the document, as previewIntent answers it. Null for a repeated request and for a refusal by policy, which is asked before the document is checked. A refused document carries the refusal alone, and names another intent only to a token holding intent:read."""
     preview: IntentPreview
@@ -826,7 +838,74 @@ type AgentProposalSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""(Preview: may change in a minor release.) The outcome rule and target checked for a trial."""
+type OutcomeIntentCheck {
+  """(Preview: may change in a minor release.) The normalized rule document.""" canonicalSpec: String!
+  """(Preview: may change in a minor release.) Digest of the normalized rule.""" specDigest: String!
+  """(Preview: may change in a minor release.) Version to confirm when publishing.""" nextVersion: Int!
+  """(Preview: may change in a minor release.) Digest of the rule and verified target. Empty when the trial is refused.""" targetDigest: String!
+  """(Preview: may change in a minor release.) Verified active profile version, or empty when verification failed.""" profileVersion: String!
+  """(Preview: may change in a minor release.) Whether the target qualifies for a trial. Publication also checks quota and evidence availability.""" trialAllowed: Boolean!
+  """(Preview: may change in a minor release.) Whether equipment approval and device execution policy allow acting. Separate review and start are required.""" actingAvailable: Boolean!
+  """(Preview: may change in a minor release.) Codes explaining any restrictions.""" reasons: [String!]!
+}
+
+"""(Preview: may change in a minor release.) A page of outcome publications, ordered by token and version descending."""
+type OutcomeIntentPage {
+  """(Preview: may change in a minor release.) Publications in this page.""" rows: [OutcomeIntent!]!
+  """(Preview: may change in a minor release.) Continuation for the same filters, null at the end.""" nextCursor: String
+}
+
+"""(Preview: may change in a minor release.) A published outcome version and its review history."""
+type OutcomeIntent {
+  """(Preview: may change in a minor release.) Outcome identifier.""" token: String!
+  """(Preview: may change in a minor release.) Published version.""" version: Int!
+  """(Preview: may change in a minor release.) Canonical outcome rule.""" spec: String!
+  """(Preview: may change in a minor release.) Digest of the canonical rule.""" specDigest: String!
+  """(Preview: may change in a minor release.) Person who published this version.""" publisher: String!
+  """(Preview: may change in a minor release.) Publication time in UTC.""" publishedAt: String!
+  """(Preview: may change in a minor release.) True after retirement or replacement.""" retired: Boolean!
+  """(Preview: may change in a minor release.) Live 24-hour report computed on the database clock. Null for retired versions.""" trial: OutcomeTrial
+  """(Preview: may change in a minor release.) Latest review receipt, or the exact review selected by reviewDigest.""" approval: IntentApproval
+  """(Preview: may change in a minor release.) Frozen report at the time of that request. Later decisions and restarts never change it.""" reviewedEvidence: OutcomeTrial
+  """(Preview: may change in a minor release.) Tagged digest for requesting review of the live trial, null until eligible.""" evidenceDigest: String
+}
+
+"""(Preview: may change in a minor release.) Trial evidence as of the live read or frozen request."""
+type OutcomeTrial {
+  """(Preview: may change in a minor release.) Start of this trial after any restart.""" since: String!
+  """(Preview: may change in a minor release.) Earliest decision in the window, if any.""" firstAt: String
+  """(Preview: may change in a minor release.) Closing decision in the window, if any.""" lastAt: String
+  """(Preview: may change in a minor release.) Minutes with complete evidence out of 1,440.""" coveredMinutes: Int!
+  """(Preview: may change in a minor release.) Longest run of minutes without complete evidence.""" longestGapMinutes: Int!
+  """(Preview: may change in a minor release.) Whether the window meets the trial requirements.""" counts: Boolean!
+  """(Preview: may change in a minor release.) Whether closing evidence was fresh at evaluation of this report.""" fresh: Boolean!
+  """(Preview: may change in a minor release.) Owner standing at the closing tick, null if unknown.""" ownerQualified: Boolean
+  """(Preview: may change in a minor release.) Decisions grouped by action.""" actions: [IntentShadowCodeCount!]!
+  """(Preview: may change in a minor release.) Decisions grouped by nonempty reason.""" reasons: [IntentShadowCodeCount!]!
+  """(Preview: may change in a minor release.) Pending reset or recorded baseline restart. Null if unavailable, including frozen reviews.""" resetReason: String
+  """(Preview: may change in a minor release.) Why this trial ended for good, kept after the refusing decision leaves the window. Null while it runs and for frozen reviews.""" refusal: String
+  """(Preview: may change in a minor release.) Digest of the ordered decision digests.""" decisionsDigest: String!
+  """(Preview: may change in a minor release.) Starting setting as an exact decimal integer.""" baseline: String!
+  """(Preview: may change in a minor release.) Independent votes needed for approval.""" requiredApprovals: Int!
+}
+
 type Query {
+  """(Preview: may change in a minor release.) Read outcome publications even when Preview is off. Requires a personal tenant-wide session with intent:read and device:read."""
+  outcomeIntents(
+    """(Preview: may change in a minor release.) Only this outcome token.""" token: String
+    """(Preview: may change in a minor release.) Only this version.""" version: Int
+    """(Preview: may change in a minor release.) Only this historical review, by raw or outcome-prefixed digest.""" reviewDigest: String
+    """(Preview: may change in a minor release.) Cursor from the previous page.""" after: String
+    """(Preview: may change in a minor release.) Page size, capped at 100.""" first: Int! = 25
+  ): OutcomeIntentPage!
+
+  """(Preview: may change in a minor release.) Check a proposed outcome. Requires a personal tenant-wide session with intent:write and device:read."""
+  checkOutcomeIntent(
+    """(Preview: may change in a minor release.) Outcome token.""" token: String!
+    """(Preview: may change in a minor release.) Proposed outcome rule as JSON.""" spec: String!
+  ): OutcomeIntentCheck!
+
   """
   Preview. Lists the intent reviews that wait for the caller's own vote. Leaves out reviews the caller may not vote in:
   as requester, owner, publisher or draft author, or after voting in the current round. Empty while the tenant's opt-in is off.
@@ -1126,9 +1205,21 @@ Changes to intents. Every mutation is refused to a member limited to part of the
 and to an agent or a service token (AGENT_NOT_PERMITTED): an intent is changed by a person acting
 under their own token. Requires intent:write, except where a mutation says otherwise. While the
 automation area cannot show that the message broker refuses an anonymous client, every mutation
-except suspendIntent and retireIntent is refused BOUNDARY_NOT_HELD.
+except suspendIntent, retireIntent and retireOutcomeIntent is refused BOUNDARY_NOT_HELD.
 """
 type Mutation {
+    """(Preview: may change in a minor release.) Publish a trial with a personal tenant-wide session holding intent:write and device:read."""
+    publishOutcomeIntent(
+        """(Preview: may change in a minor release.) Outcome token.""" token: String!
+        """(Preview: may change in a minor release.) Checked outcome rule as JSON.""" spec: String!
+        """(Preview: may change in a minor release.) Next version returned by checkOutcomeIntent.""" expectedVersion: Int!
+        """(Preview: may change in a minor release.) Digest returned by checkOutcomeIntent.""" targetDigest: String!
+    ): IntentVersion!
+    """(Preview: may change in a minor release.) Retire the current trial even with Preview off. Requires a personal tenant-wide session with intent:write."""
+    retireOutcomeIntent(
+        """(Preview: may change in a minor release.) Outcome token.""" token: String!
+        """(Preview: may change in a minor release.) Current published version.""" version: Int!
+    ): Boolean!
     """
     (Preview: may change in a minor release.) An AI agent asks for a new intent. Only an agent's token
     holding intent:propose and device:read may call it; a person's own session is refused with
@@ -1205,6 +1296,20 @@ type Mutation {
         round: Int!
     ): IntentApproval!
     """
+    (Preview: may change in a minor release.) Refuse a pending outcome review. Requires an independent
+    person with tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP.
+    """
+    declineOutcomeReview(
+        """The outcome intent's token."""
+        token: String!
+        """The reviewed publication version."""
+        version: Int!
+        """The exact tagged digest of the outcome review."""
+        approvalDigest: String!
+        """The pending review round."""
+        round: Int!
+    ): IntentApproval!
+    """
     Preview. Hands the terms of an approved review to device-management. It lets nothing act: a tenant
     administrator then reads intentExecution there and starts exactly those terms with startIntentExecution.
     The approval must be current and every reviewer still qualified. Refused by device-management while
@@ -1219,7 +1324,9 @@ type Mutation {
         """The digest of the approved review."""
         approvalDigest: String!
     ): IntentExecutionTerms!
-    """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write."""
+    """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write.
+    When it is not confirmed that what acts under the review of an outcome intent has stopped, the review is withdrawn
+    and the call is refused WITHDRAWAL_UNCONFIRMED: repeat it."""
     revokeIntentApproval(
         """The intent's token."""
         token: String!
