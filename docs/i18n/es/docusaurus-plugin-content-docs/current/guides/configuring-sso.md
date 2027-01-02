@@ -140,6 +140,7 @@ En la consola de administración elige **Nueva conexión SAML** y recorre las pe
 
 Qué debes saber al usar una:
 
+- **Los grupos que envía el proveedor en su respuesta no se leen.** Si quieres que los roles sigan los grupos del proveedor, añade un [directorio SCIM](#scim-preview) a la conexión. Si no, asigna el rol a mano a la persona que vinculaste.
 - **Rotar el certificado del proveedor no cierra la sesión de nadie.** Importa los metadatos nuevos, confirma el certificado nuevo y retira el antiguo cuando el proveedor haya dejado de usarlo. Retirar una clave sí termina todos los inicios de sesión que avaló, en el siguiente intercambio de cada sesión, así que hazlo de inmediato si una clave quedó expuesta.
 - **Importar metadatos, o cualquier otro cambio en lo que la conexión acepta o en lo que confía, cancela los inicios de sesión en curso.** Esas personas empiezan de nuevo.
 - **Aceptar menos formas de autenticación no termina las sesiones ya abiertas.** Se comprueba en el siguiente inicio de sesión. Para terminarlas, deshabilita la conexión o cierra la sesión de la persona en todas partes.

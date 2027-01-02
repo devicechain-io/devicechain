@@ -140,6 +140,7 @@ In the Admin console choose **New SAML connection**, then go through the tabs of
 
 What to know when you run one:
 
+- **Groups in the provider's answer are not read.** For roles that follow the provider's groups, give the connection a [SCIM directory](#scim-preview). Otherwise give the role by hand to the person you linked.
 - **Rotating the provider's certificate signs nobody out.** Import the new metadata, confirm the new certificate, and retire the old one when the provider has stopped using it. Retiring a key does end every sign-in it vouched for, at that session's next exchange, so do it at once if a key was exposed.
 - **Importing metadata, or any other change to what the connection trusts or accepts, cancels sign-ins that are under way.** Those people start again.
 - **Accepting fewer ways of authenticating does not end sessions that are already open.** It is asked at the next sign-in. To end them, disable the connection or sign the person out everywhere.
