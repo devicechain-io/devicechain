@@ -16,18 +16,8 @@ type refusal string
 
 func (r refusal) Error() string { return string(r) }
 
-type Assessment struct {
-	contract.EdgePair
-	Reason string
-}
-
-// Selection preserves request order and multiplicity. Definitions are available
-// only for a complete, accepted selection. Reason covers the selection as a whole.
-type Selection struct {
-	Pairs       []Assessment
-	Reason      string
-	Definitions []Definition
-}
+type Assessment = contract.EdgeAssessment
+type Selection = contract.EdgeSelection
 
 // Explain checks the original request against the active profiles keyed by child.
 // An empty request cannot authorize deployment. Disable is a separate operation.
@@ -50,7 +40,7 @@ func Explain(tenant string, pairs []contract.EdgePair, profiles map[string]contr
 		if counts[pair] == 1 {
 			defs[i], reason = assess(tenant, pair, profiles[pair.Child], lateness)
 		}
-		result.Pairs[i] = Assessment{pair, reason}
+		result.Pairs[i] = Assessment{EdgePair: pair, Reason: reason}
 		if reason != "" {
 			result.Reason = "ineligible_pairs"
 		}

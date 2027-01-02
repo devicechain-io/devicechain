@@ -581,6 +581,8 @@ const alarmOwnersOff = "the probe runs with the alarm owners Preview off, so use
 // are different facts, and collapsing them into silence is how a hole becomes invisible.
 // A reader scanning the sweep's output sees each one printed, with its sentence.
 var sweepExemptions = map[string]string{
+	"event-processing.explainEdgeRules": "Only the device-management service may compile a frozen selection. The compiler reads no rows.",
+
 	"device-management.exportAutomationPackage": packagesPreviewOff,
 	"device-management.planAutomationPackage":   packagesPreviewOff,
 	"dashboard-management.dashboardShareLinks": "it lists a dashboard's public share links and is refused " +

@@ -24,11 +24,6 @@ import (
 // It captures the tenant header the call carried.
 func newValidator(t *testing.T) (*Validator, *string) {
 	t.Helper()
-	mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "svc-token", ExpiresAt: 1 << 40})
-	}))
-	t.Cleanup(mint.Close)
-
 	var gotTenant string
 	ep := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotTenant = r.Header.Get(auth.ServiceTenantHeader)
@@ -53,10 +48,19 @@ func newValidator(t *testing.T) (*Validator, *string) {
 	}))
 	t.Cleanup(ep.Close)
 
+	return NewValidator(testPeer(t), ep.URL), &gotTenant
+}
+
+func testPeer(t *testing.T) *svcclient.Client {
+	t.Helper()
+	mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "svc-token", ExpiresAt: 1 << 40})
+	}))
+	t.Cleanup(mint.Close)
+
 	host, portStr, _ := net.SplitHostPort(mint.Listener.Addr().String())
 	port, _ := strconv.Atoi(portStr)
-	client := svcclient.New(config.UserManagementConfiguration{Hostname: host, Port: uint32(port), InternalPort: uint32(port)}, "shh", "device-management", []string{string(auth.DeviceRead)})
-	return NewValidator(client, ep.URL), &gotTenant
+	return svcclient.New(config.UserManagementConfiguration{Hostname: host, Port: uint32(port), InternalPort: uint32(port)}, "fixture", "device-management", []string{string(auth.DeviceRead)})
 }
 
 func rule(token string) model.RuleToValidate {

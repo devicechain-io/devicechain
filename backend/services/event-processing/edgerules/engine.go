@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
@@ -23,20 +24,12 @@ import (
 )
 
 // SemanticsV1 identifies the structured, literal threshold evaluator.
-const SemanticsV1 = 1
+const SemanticsV1 = contract.EdgeSemanticsV1
 
 // Definition pins one child and one published rule. RuleJSON is the structured
 // definition from the published profile. The caller selects eligible pairs and
 // supplies the same lateness budget as the cloud.
-type Definition struct {
-	Semantics           int
-	Tenant              string
-	Device              string
-	ProfileVersionToken string
-	RuleToken           string
-	RuleJSON            string
-	Lateness            time.Duration
-}
+type Definition = contract.EdgeDefinition
 
 // Message is one ordered capture. Each sample carries its own bounded time.
 // Received and Stored are the original receipt and append times and are required.

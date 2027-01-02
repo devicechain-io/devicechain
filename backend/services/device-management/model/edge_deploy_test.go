@@ -32,7 +32,8 @@ func edgeFixture(t *testing.T, api *Api, ctx context.Context) context.Context {
 		require.NoError(t, db.AutoMigrate(&EdgeAgent{}, &EdgeRuleReport{}))
 	}
 	api.EdgeAlarmsWriter = &previewWriter{}
-	api.CompileEdgeRules = func(tenant string, pairs []contract.EdgePair, profiles map[string]contract.EdgeProfile) ([]json.RawMessage, error) {
+	api.CompileEdgeRules = func(ctx context.Context, pairs []contract.EdgePair, profiles map[string]contract.EdgeProfile) ([]json.RawMessage, error) {
+		tenant, _ := core.TenantFromContext(ctx)
 		rule, ok := profiles[pairs[0].Child].Rules[pairs[0].Rule]
 		if !ok || profiles[pairs[0].Child].Tenant != tenant {
 			return nil, errEdgeChanged
@@ -123,9 +124,15 @@ func TestEdgeAuthorityAndSwitch(t *testing.T) {
 	_, err := api.CreateDevice(other, &DeviceCreateRequest{Token: "foreign", DeviceTypeToken: "sensor"})
 	require.NoError(t, err)
 	require.ErrorIs(t, api.DeployEdgeRules(ctx, "dev", []contract.EdgePair{{Child: "foreign", Rule: "r1"}}), errEdgeChanged)
+	called := false
+	api.CompileEdgeRules = func(context.Context, []contract.EdgePair, map[string]contract.EdgeProfile) ([]json.RawMessage, error) {
+		called = true
+		return nil, errEdgeChanged
+	}
 	api.EdgeAlarmsWriter = nil
 	require.ErrorIs(t, api.DeployEdgeRules(ctx, "dev", edgeProbe), errEdgeSupport)
 	require.ErrorIs(t, api.DisableEdgeRules(ctx, "dev"), errEdgeSupport)
+	require.False(t, called)
 }
 
 func TestEdgeReservedWriters(t *testing.T) {
@@ -177,6 +184,53 @@ func TestEdgeRenewalRechecksPins(t *testing.T) {
 			}
 			require.Error(t, api.CheckEdgeRenewal(ctx, "dev", p.Generation, p.Digest))
 			require.EqualValues(t, 1, countRevisions(t, api, ctx))
+		})
+	}
+}
+
+func TestEdgeCompilerErrorRefusesBoth(t *testing.T) {
+	api, ctx := edgeSite(t)
+	require.NoError(t, api.DeployEdgeRules(ctx, "dev", edgeProbe))
+	p := deployedPlan(t, api, ctx)
+	compile := api.CompileEdgeRules
+	api.CompileEdgeRules = func(ctx context.Context, pairs []contract.EdgePair, profiles map[string]contract.EdgeProfile) ([]json.RawMessage, error) {
+		defs, _ := compile(ctx, pairs, profiles)
+		return defs, context.DeadlineExceeded
+	}
+	require.ErrorIs(t, api.DeployEdgeRules(ctx, "dev", edgeProbe), context.DeadlineExceeded)
+	require.ErrorIs(t, api.CheckEdgeRenewal(ctx, "dev", p.Generation, p.Digest), context.DeadlineExceeded)
+	require.EqualValues(t, 1, desiredOf(t, api, ctx, "dev").Revision)
+}
+
+func TestEdgeProfileChangesAfterCompilation(t *testing.T) {
+	for _, change := range []string{"publish", "same pin"} {
+		t.Run(change, func(t *testing.T) {
+			api, ctx := edgeSite(t)
+			require.NoError(t, api.DeployEdgeRules(ctx, "dev", edgeProbe))
+			p := deployedPlan(t, api, ctx)
+			compile := api.CompileEdgeRules
+			api.CompileEdgeRules = func(ctx context.Context, pairs []contract.EdgePair, profiles map[string]contract.EdgeProfile) ([]json.RawMessage, error) {
+				defs, err := compile(ctx, pairs, profiles)
+				// Simulate a writer committing after the reply, before the lock.
+				if change == "publish" {
+					_, err := api.PublishDeviceProfile(ctx, "prof", nil, nil, "tester")
+					require.NoError(t, err)
+				} else {
+					db := api.RDB.DB(ctx)
+					var v DeviceProfileVersion
+					require.NoError(t, db.Where("version = ?", 1).First(&v).Error)
+					snap, err := parseProfileSnapshot(v.Snapshot)
+					require.NoError(t, err)
+					snap.Rules[0].Enabled = !snap.Rules[0].Enabled
+					raw, err := json.Marshal(snap)
+					require.NoError(t, err)
+					require.NoError(t, db.Model(&v).Update("snapshot", raw).Error)
+				}
+				return defs, err
+			}
+			require.ErrorIs(t, api.DeployEdgeRules(ctx, "dev", edgeProbe), errEdgeChanged)
+			require.ErrorIs(t, api.CheckEdgeRenewal(ctx, "dev", p.Generation, p.Digest), errEdgeChanged)
+			require.EqualValues(t, 1, desiredOf(t, api, ctx, "dev").Revision)
 		})
 	}
 }

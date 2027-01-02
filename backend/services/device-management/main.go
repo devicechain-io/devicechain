@@ -1394,6 +1394,11 @@ func wireDetectionRuleValidator(api *model.Api, peers *svcclient.Peers, target m
 	if v := detectionRuleValidator(peers, target, gates); v != nil {
 		api.DetectionRuleValidator = v
 		api.PackageClient = v.Packages()
+		// The broker installs the writer later, at Start, and validates
+		// this same switch before serving requests.
+		if enabled, _ := model.EdgeAlarmsPreviewEnabled(os.Getenv); enabled {
+			api.CompileEdgeRules = v.CompileEdgeRules
+		}
 	}
 }
 

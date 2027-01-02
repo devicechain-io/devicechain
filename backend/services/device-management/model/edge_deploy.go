@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -33,7 +34,7 @@ var (
 // EdgeCompiler is the trusted adapter to edgerules.Explain. Return the serialized
 // definitions in request order only on complete acceptance. Event processing
 // imports our contract. Keep its compiler out of the model's module dependencies.
-type EdgeCompiler func(string, []contract.EdgePair, map[string]contract.EdgeProfile) ([]json.RawMessage, error)
+type EdgeCompiler func(context.Context, []contract.EdgePair, map[string]contract.EdgeProfile) ([]json.RawMessage, error)
 
 type edgeUnit struct {
 	ID, Replacement, ProfileID uint
@@ -44,6 +45,8 @@ type edgeDeployment struct {
 	Tenant, Gateway string
 	Units           map[string]edgeUnit
 	Pairs           []contract.EdgePair
+	profiles        map[string]contract.EdgeProfile
+	definitions     []json.RawMessage
 }
 
 type edgePlan struct {
@@ -89,11 +92,43 @@ func (api *Api) writeEdgeRules(ctx context.Context, gateway string, pairs []cont
 	if err != nil {
 		return err
 	}
+	if err := api.compileEdgeSelection(ctx, &want); err != nil {
+		return err
+	}
 	_, err = api.setEntityAttribute(ctx, &EntityAttributeSetRequest{
 		EntityType: string(entity.TypeDevice), Entity: gateway, Scope: string(AttributeScopeShared),
 		AttrKey: edgeRulesKey, ValueType: string(AttributeValueJson),
 	}, &want)
 	return err
+}
+
+// Finish the read snapshot before contacting the compiler. A slow peer must
+// never hold device locks or a pool connection. Keep these inputs across retries
+// and compare the entire frozen selection under lock, even on renewal. A profile
+// version label alone cannot prove that the compiler saw the same contents.
+func (api *Api) compileEdgeSelection(ctx context.Context, want *edgeDeployment) error {
+	if len(want.Pairs) == 0 {
+		return nil
+	}
+	if api.CompileEdgeRules == nil {
+		return errEdgeSupport
+	}
+	profiles, err := api.EdgeProfiles(ctx, want.Pairs)
+	if err != nil {
+		return err
+	}
+	if _, found := profiles[want.Gateway]; found {
+		return errEdgeChanged
+	}
+	defs, err := api.CompileEdgeRules(ctx, want.Pairs, profiles)
+	if err != nil {
+		return err
+	}
+	if len(defs) != len(want.Pairs) {
+		return errEdgeChanged
+	}
+	want.profiles, want.definitions = profiles, defs
+	return nil
 }
 
 func edgeUnits(tx *gorm.DB, devices []*Device) (map[string]edgeUnit, error) {
@@ -167,16 +202,10 @@ func (api *Api) lockedEdgePlan(tx *gorm.DB, id uint, want *edgeDeployment) (*edg
 				return nil, errEdgeChanged
 			}
 		}
-		if api.CompileEdgeRules == nil {
-			return nil, errEdgeSupport
-		}
-		plan.Definitions, err = api.CompileEdgeRules(want.Tenant, want.Pairs, profiles)
-		if err != nil {
-			return nil, err
-		}
-		if len(plan.Definitions) != len(want.Pairs) {
+		if !reflect.DeepEqual(profiles, want.profiles) {
 			return nil, errEdgeChanged
 		}
+		plan.Definitions = want.definitions
 	}
 	report, err := api.FreshEdgeRules(tx, id, 1, time.Now)
 	if err != nil {
@@ -275,6 +304,9 @@ func (api *Api) CheckEdgeRenewal(ctx context.Context, gateway string, generation
 	if json.Unmarshal(doc[edgeRulesKey], &saved) != nil || saved.Tenant != tenant || saved.Gateway != gateway ||
 		saved.Generation != generation || saved.Digest != digest || len(saved.Pairs) == 0 || len(saved.Pairs) > contract.MaxEdgePairs {
 		return errEdgeChanged
+	}
+	if err := api.compileEdgeSelection(ctx, &saved.edgeDeployment); err != nil {
+		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		current, err := api.lockedEdgePlan(tx, id, &saved.edgeDeployment)

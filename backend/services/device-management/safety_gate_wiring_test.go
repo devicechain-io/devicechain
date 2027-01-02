@@ -196,12 +196,17 @@ func TestWireDetectionRuleValidatorLeavesAnInterfaceNilWhenOff(t *testing.T) {
 	gates, _ := gateReading(t, "device-management")
 	infra := fullInfra()
 	infra.ServiceAuth.Secret = ""
+	t.Setenv("DC_EDGE_ALARMS_PREVIEW", "false")
 	api := &model.Api{}
 	wireDetectionRuleValidator(api, svcclient.NewPeers(infra, "device-management"), infra.EventProcessing.Endpoint(), gates)
 	assert.True(t, api.DetectionRuleValidator == nil, "an OFF gate must not store a typed-nil validator")
 
 	wireDetectionRuleValidator(api, svcclient.NewPeers(fullInfra(), "device-management"), fullInfra().EventProcessing.Endpoint(), gates)
 	assert.NotNil(t, api.DetectionRuleValidator)
+	assert.Nil(t, api.CompileEdgeRules, "Preview off must leave the compiler disconnected")
+	t.Setenv("DC_EDGE_ALARMS_PREVIEW", "true")
+	wireDetectionRuleValidator(api, svcclient.NewPeers(fullInfra(), "device-management"), fullInfra().EventProcessing.Endpoint(), gates)
+	assert.NotNil(t, api.CompileEdgeRules)
 }
 
 // Exercise the production validator wiring: the service subject and least-privilege

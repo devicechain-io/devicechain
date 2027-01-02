@@ -124,6 +124,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 		"outbound-connectors-admin": {"Query.tenantConnectorUsage", "TenantConnectorUsageDay"},
 	}
 	preview := map[string][]string{
+		"event-processing": {"Query.explainEdgeRules", "Query.explainEdgeRules(requestJson:)"},
 		"automation": {
 			"IntentLifecycle.ACTIVE",
 			"Query.outcomeIntents", "OutcomeIntentPage", "OutcomeIntent", "OutcomeTrial",

@@ -110,6 +110,7 @@ var frozenPackageEdges = []string{
 	"proto -> contract",
 	"provisioning -> model",
 	"revocationupload -> model",
+	"ruleverify -> contract",
 	"ruleverify -> model",
 	"ruleverify -> packageclient",
 	"schema -> internal/roomindex",

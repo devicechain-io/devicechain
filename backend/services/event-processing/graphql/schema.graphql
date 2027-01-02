@@ -217,6 +217,12 @@ type Query {
         input: CompareRuleVersionsInput!
     ): CompareRuleVersionsResult
 
+    """(Preview: may change in a minor release.) Only the device-management service may check local alarm rules. Returns ordered definitions or refusal reasons as JSON."""
+    explainEdgeRules(
+        """(Preview: may change in a minor release.) Up to 16 child and rule pairs with frozen profiles as JSON."""
+        requestJson: String!
+    ): String!
+
     """(Preview: may change in a minor release.) Only device-management may request export verdicts and a portable package as JSON."""
     exportPackageSnapshot(
         """(Preview: may change in a minor release.) Published rules and measurements as JSON."""
