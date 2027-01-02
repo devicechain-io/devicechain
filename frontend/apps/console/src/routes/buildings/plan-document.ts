@@ -9,6 +9,8 @@
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblems, type TracedRoom, type Under } from './RoomTracer';
+import type { Taken } from './ifc/compare';
+import type { FileAnswer } from './ifc/read-file';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
 import { settledBody, settledPipe, type Equipment, type Pipe } from './equipment';
@@ -46,6 +48,8 @@ export const NEW_HEIGHT = 3;
 
 export const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
 export const hasPicture = ({ backdrop }: Floor) => backdrop.pictureToken !== NO_PICTURE_YET;
+/** Rooms can be drawn: over a picture, or on the empty paper that rooms from a building file brought along. */
+export const hasPaper = (floor: Floor) => hasPicture(floor) || floor.backdrop.widthPx > 1;
 
 /** What a new building starts with: one floor in the frame someone chose, without rooms. */
 export function newPlan({ id, token, revision, latitude, longitude, elevationMeters, yawDegrees }: LocalFrame, floor: string): PlanDocument {
@@ -109,7 +113,7 @@ export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['pl
 export const withFloor = (plan: PlanDocument, key: string, change: Partial<Floor>): PlanDocument =>
   ({ ...plan, floors: plan.floors.map((floor) => (floor.key === key ? { ...floor, ...change } : floor)) });
 
-const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: plan.schemaVersion === 3 ? 3 : floors.length === 1 ? 1 : 2, floors });
+export const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: plan.schemaVersion === 3 ? 3 : floors.length === 1 ? 1 : 2, floors });
 
 export const MAX_FLOORS = 60;
 
@@ -197,7 +201,34 @@ export interface Begun {
   outline?: Point[];
   /** What was marked and typed for the scale of the picture. It becomes the scale only when someone says so. */
   scale?: ScaleWork;
+  /** A building file that is being looked at. Its rooms join the plan only when someone says so. */
+  file?: FileWork;
 }
+
+export interface FileWork {
+  name: string;
+  answer: FileAnswer;
+  /** The storey that is the ground floor. */
+  storey: number | null;
+  /** The storeys that are taken, by their place in the answer, the ground floor among them. */
+  parts: Readonly<Record<number, StoreyWork>>;
+  /** The one that is looked at. The ground floor unless said. */
+  at?: number;
+}
+
+export interface StoreyWork {
+  /**
+   * What was marked and typed. Without it the ground floor takes the file's own zero point and directions
+   * where that is possible, and every other storey lies as the ground floor does.
+   */
+  marks?: readonly [OpenLandmark, OpenLandmark];
+  /** The landmark the next click sets. */
+  turn: 0 | 1;
+  /** What was accepted for the rooms that are in the plan already. */
+  taken?: Taken;
+}
+
+export type OpenLandmark = { file: OpenPlace; plan: OpenPlace };
 
 export interface ScaleWork {
   points: readonly [OpenPlace, OpenPlace];
