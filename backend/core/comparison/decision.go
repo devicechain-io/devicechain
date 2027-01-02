@@ -15,13 +15,15 @@ const (
 
 type Observation struct {
 	Reading
-	Silent bool // confirmed absence throughout the window, distinct from missing evidence
+	Silent     bool // confirmed absence throughout the window, distinct from missing evidence
+	Incomplete bool // reports present, insufficient interval coverage
 }
 
 type Result struct {
 	Verdict
 	Rule
 	Worse                          int
+	WorseTokens                    []string // treated devices in draw order, including silence
 	MissingTreated, MissingControl int
 	Reasons                        []Exclusion
 	Interval95                     *Interval // only for a complete, comparable sample
@@ -29,6 +31,11 @@ type Result struct {
 
 func (r *Result) hold(token, reason string) {
 	r.Reasons = append(r.Reasons, Exclusion{token, reason})
+}
+
+func (r *Result) worse(token string) {
+	r.Worse++
+	r.WorseTokens = append(r.WorseTokens, token)
 }
 
 func (r *Result) check(d Device, after map[string]Observation, treated bool, window Window) (Observation, bool) {
@@ -44,8 +51,10 @@ func (r *Result) check(d Device, after map[string]Observation, treated bool, win
 	case a.Silent:
 		r.hold(d.Token, "silent device")
 		if treated {
-			r.Worse++
+			r.worse(d.Token)
 		}
+	case a.Incomplete:
+		r.hold(d.Token, "incomplete interval coverage")
 	case a.Unit != b.Unit || a.LoadUnit != b.LoadUnit:
 		r.hold(d.Token, "mixed units")
 	case a.Product != b.Product || a.Shift != b.Shift:
@@ -55,7 +64,7 @@ func (r *Result) check(d Device, after map[string]Observation, treated bool, win
 	default:
 		return a, true
 	}
-	if !found || a.Silent {
+	if !found || a.Silent || a.Incomplete {
 		if treated {
 			r.MissingTreated++
 		} else {
@@ -96,7 +105,7 @@ func (p Plan) Decide(exposure Exposure, after map[string]Observation) Result {
 			harm.Neg(harm)
 		}
 		if harm.Cmp(big.NewInt(p.metric.Tolerance)) > 0 {
-			r.Worse++
+			r.worse(pair.Treated.Token)
 		}
 	}
 	if len(r.Reasons) != 0 {

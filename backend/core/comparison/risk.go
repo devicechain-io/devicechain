@@ -11,14 +11,12 @@ type Rule struct {
 	FalseStop, FalsePass *big.Rat
 }
 
-// Table chooses the largest passing count with at most 5% false passes.
+// Table fixes the review limits before allocation. The 60-pair design
+// requires a stop at 11 even though 11 would still clear a 5% false-pass cap.
 func Table() []Rule {
 	var rules []Rule
-	for _, n := range []int{20, 40, 60} {
-		k := 0
-		for cdf(n, k+1, big.NewRat(3, 10)).Cmp(big.NewRat(1, 20)) <= 0 {
-			k++
-		}
+	for _, row := range []struct{ pairs, maxWorse int }{{20, 2}, {40, 6}, {60, 10}} {
+		n, k := row.pairs, row.maxWorse
 		stop := new(big.Rat).Sub(big.NewRat(1, 1), cdf(n, k, big.NewRat(1, 10)))
 		rules = append(rules, Rule{n, k, stop, cdf(n, k, big.NewRat(3, 10))})
 	}

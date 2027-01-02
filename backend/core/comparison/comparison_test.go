@@ -60,7 +60,7 @@ func TestGoldenRisks(t *testing.T) {
 	}{
 		{20, 2, "0.32307319481053396429", "0.03548313229846868371"},
 		{40, 6, "0.0995164239655510953957503002544012017777", "0.0237609464125402047972177952635248022223"},
-		{60, 11, "0.014584685197437079737923073498266908151716606885113866204995", "0.029475243571418707865567371960216166372440354052239479545005"},
+		{60, 10, "0.034209123078733038723169185502628904794756353258871111396695", "0.013877850182322554226846563945933080195443740777844161351305"},
 	}
 	got := Table()
 	if len(got) != len(want) {
@@ -69,28 +69,42 @@ func TestGoldenRisks(t *testing.T) {
 	for i, w := range want {
 		r := got[i]
 		if r.Pairs != w.n || r.MaxWorse != w.k || r.FalseStop.FloatString(w.n) != w.stop ||
-			r.FalsePass.FloatString(w.n) != w.pass || cdf(w.n, w.k+1, big.NewRat(3, 10)).Cmp(big.NewRat(1, 20)) <= 0 {
+			r.FalsePass.FloatString(w.n) != w.pass || r.FalsePass.Cmp(big.NewRat(1, 20)) > 0 {
 			t.Errorf("wrong calibration %+v", r)
 		}
 	}
 }
 
 func TestPassingBoundary(t *testing.T) {
-	for _, rule := range Table() {
-		plan, e, after := trial(t, rule.Pairs, metric)
-		for i, pair := range plan.Pairs() {
-			token := pair.Treated.Token
-			a := after[token]
-			a.Value += metric.Tolerance + 1
-			after[token] = a
-			if i+1 == rule.MaxWorse && plan.Decide(e, after).Verdict != MayBeReviewed {
-				t.Errorf("%d pairs must allow %d", rule.Pairs, i+1)
+	// Independent binomial tail inversions rounded to twelve decimal places.
+	for _, tc := range []struct {
+		n, limit int
+		bounds   [3]Interval
+	}{
+		{20, 2, [3]Interval{{0.001265089498, 0.248732762772}, {0.012348527170, 0.316982714019}, {0.032070937185, 0.378926826545}}},
+		{40, 6, [3]Interval{{0.041859626139, 0.268032917362}, {0.057102258155, 0.298352666840}, {0.073382729352, 0.327790133362}}},
+		{60, 10, [3]Interval{{0.070956195257, 0.265740447757}, {0.082928810159, 0.285219254829}, {0.095235822917, 0.304396054741}}},
+	} {
+		plan, e, after := trial(t, tc.n, metric)
+		for i, bounds := range tc.bounds {
+			k := tc.limit - 1 + i
+			var tokens []string
+			for _, pair := range plan.Pairs()[:k] {
+				token := pair.Treated.Token
+				a := after[token]
+				a.Value = pair.Treated.Before.Value + metric.Tolerance + 1
+				after[token] = a
+				tokens = append(tokens, token)
 			}
-			if i == rule.MaxWorse {
-				if r := plan.Decide(e, after); r.Verdict != Stop || r.Worse != i+1 {
-					t.Errorf("%d pairs must stop at %d, got %+v", rule.Pairs, i+1, r)
-				}
-				break
+			want := MayBeReviewed
+			if k > tc.limit {
+				want = Stop
+			}
+			r := plan.Decide(e, after)
+			if r.Verdict != want || r.Worse != k || r.Pairs != tc.n || r.MaxWorse != tc.limit ||
+				!slices.Equal(r.WorseTokens, tokens) || len(r.Reasons) != 0 || r.Interval95 == nil ||
+				math.Abs(r.Interval95.Low-bounds.Low) > 1e-12 || math.Abs(r.Interval95.High-bounds.High) > 1e-12 {
+				t.Errorf("%d worse of %d: want %s, got %+v", k, tc.n, want, r)
 			}
 		}
 	}

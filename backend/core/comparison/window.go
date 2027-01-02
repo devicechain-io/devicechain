@@ -12,9 +12,12 @@ import (
 // The owner seals the evidence after allowing for late ingestion.
 type Window struct{ Start time.Time }
 
-const IntervalLength = 5 * time.Minute
+const (
+	IntervalLength = 5 * time.Minute
+	intervals      = 96
+)
 
-func (w Window) End() time.Time       { return w.Start.Add(8 * time.Hour) }
+func (w Window) End() time.Time       { return w.Start.Add(intervals * IntervalLength) }
 func (w Window) SealAfter() time.Time { return w.End().Add(15 * time.Minute) }
 
 func (w Window) valid() bool {
