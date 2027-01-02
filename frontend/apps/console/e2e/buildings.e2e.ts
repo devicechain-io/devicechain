@@ -234,7 +234,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
   { name: 'edit-picture-refused', go: async (page) => {
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
   }, says: /not a PNG or JPEG/ },
   { name: 'edit-rooms', go: (page) => edit(page, 'Rooms'), says: /4 corners/ },
   { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
@@ -317,7 +317,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture-full', go: async (page) => {
     await page.route('**/buildings/*/pictures/*', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 507 }) : route.fallback()));
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   }, says: /no space left for floor pictures/ },
   { name: 'edit-devices-moved', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
     await edit(page, 'Devices');
@@ -778,7 +778,7 @@ test('a photo is turned upright, drawn afresh as PNG and stored by its content',
   });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: 'Picture and scale' }).click();
-  await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+  await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   await expect(page.getByText('You have changes that are not saved.')).toBeVisible();
   const png = body!;
   expect(createHash('sha256').update(png).digest('hex')).toBe(address.split('/').pop());
