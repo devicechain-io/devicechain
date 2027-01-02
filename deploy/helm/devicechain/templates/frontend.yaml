@@ -15,6 +15,20 @@ without their shared securityContext (nginx is not a FROM-scratch static binary)
 */}}
 {{- if .Values.frontend.enabled }}
 {{- $fe := .Values.frontend }}
+{{- $ws := (.Values.mqttWebSocket | default dict).enabled }}
+{{- if $ws }}
+# Public, instance-wide settings only. The Console reads this file on the device page.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-public
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+  labels:
+    {{- include "devicechain.areaLabels" (dict "root" . "area" "frontend") | nindent 4 }}
+data:
+  settings.json: {{ dict "mqttWebSocketUrl" (printf "wss://%s/mqtt" .Values.ingress.host) | toJson | quote }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -87,7 +101,17 @@ spec:
             # emptyDir there keeps the rest of the rootfs read-only.
             - name: tmp
               mountPath: /tmp
+            {{- if $ws }}
+            - name: public-settings
+              mountPath: /usr/share/nginx/html/console-settings
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if $ws }}
+        - name: public-settings
+          configMap:
+            name: frontend-public
+        {{- end }}
         - name: tmp
           emptyDir: {}
 ---
