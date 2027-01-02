@@ -69,7 +69,7 @@ type Service struct {
 	// An enrolment that is configured but not ready refuses the creation instead.
 	restrictCreation bool
 
-	delegatedAlarmAck bool
+	previews RolePreviews
 
 	// DiagnosticsPreview is the pod opt-in for future diagnostic role grants.
 	DiagnosticsPreview config.DiagnosticsPreview

@@ -14,6 +14,17 @@ import (
 	"gorm.io/gorm"
 )
 
+// SetDiagnostics gates console issuance, invitation acceptance and live standing.
+func (m *Manager) SetDiagnostics(enabled bool) { m.previews.Diagnostics = enabled }
+
+// explicitTenantGrant requires a literal grant on a role owned by this tenant.
+func explicitTenantGrant(mem *iam.Membership, grant string) bool {
+	return slices.ContainsFunc(mem.TenantRoles, func(role iam.Role) bool {
+		return role.Scope == iam.ScopeTenant && role.TenantID != nil && *role.TenantID == mem.TenantId &&
+			slices.Contains(role.Authorities, grant)
+	})
+}
+
 // PrincipalStanding is a person's current membership and authority standing in a tenant.
 type PrincipalStanding struct {
 	Principal string
@@ -56,11 +67,18 @@ func membershipQualifies(id *iam.Identity, tenant string, authorities []auth.Aut
 	if mem == nil || !mem.Enabled || mem.IsScoped() {
 		return false
 	}
-	held := mem.TenantAuthorities()
-	if slices.Contains(held, string(auth.AuthorityAll)) {
-		return true
-	}
+	// Email and incarnation alone cannot establish a live diagnostic session.
+	return !slices.ContainsFunc(authorities, func(a auth.Authority) bool {
+		return auth.IsDiagnosticAuthority(string(a))
+	}) && grantsQualify(mem.TenantAuthorities(), authorities)
+}
+
+func grantsQualify(held []string, authorities []auth.Authority) bool {
+	all := slices.Contains(held, string(auth.AuthorityAll))
 	for _, authority := range authorities {
+		if all && !auth.IsStagedAuthority(string(authority)) {
+			continue
+		}
 		if !slices.Contains(held, string(authority)) {
 			return false
 		}
@@ -166,13 +184,14 @@ func (m *Manager) sessionQualifies(ctx context.Context, tenant string, s Princip
 	// factor it lacks is refused; a deleted or disabled tenant admits no member. su is false
 	// (as for a proposer's and an approver's standing), so a superuser is held to a member's
 	// rules and never reaches the audited break-glass paths: this read writes nothing.
-	if _, _, _, _, err := m.resolveTenantGrantRecord(ctx, rec, id, tenant, mem, false); err != nil {
+	_, held, _, _, err := m.resolveTenantGrantRecord(ctx, rec, id, tenant, mem, false)
+	if err != nil {
 		if errors.Is(err, errTenantAccessDenied) || errors.Is(err, errSessionEnded) {
 			return "", nil
 		}
 		return "", err
 	}
-	if !membershipQualifies(id, tenant, authorities) {
+	if mem.IsScoped() || !grantsQualify(held, authorities) {
 		return "", nil
 	}
 	return identityIncarnation(id.SessionEpoch), nil

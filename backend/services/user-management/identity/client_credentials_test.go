@@ -120,10 +120,9 @@ type tokenBody struct {
 	Error        string `json:"error"`
 }
 
-func TestClientCredentialsOmitDelegatedAlarmAckGrants(t *testing.T) {
+func TestClientCredentialsOmitStagedGrants(t *testing.T) {
 	e := newCCEnv(t)
-	id, secret := e.account(t, "acme", "ci", nil, string(auth.DeviceRead),
-		string(auth.AlarmDelegatedAckPropose), string(auth.AlarmDelegatedAckReview))
+	id, secret := e.account(t, "acme", "ci", nil, append(auth.StagedAuthorities(), string(auth.DeviceRead))...)
 	rec := e.grant(t, id, secret)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	claims, err := e.validator.Validate(decode(t, rec).AccessToken)

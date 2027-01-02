@@ -396,7 +396,7 @@ func (m *Manager) serviceAccountAuthorities(ctx context.Context, acct *iam.Servi
 			return auth.IntersectAuthorities(roleAuthorities, allow), nil
 		}
 		// An uncapped machine grant still carries only machine-eligible authorities.
-		return slices.DeleteFunc(roleAuthorities, auth.IsDelegatedAlarmAckAuthority), nil
+		return slices.DeleteFunc(roleAuthorities, auth.IsStagedAuthority), nil
 	}
 	if allow == nil {
 		var err error

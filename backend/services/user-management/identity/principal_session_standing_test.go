@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	nats "github.com/nats-io/nats.go"
@@ -317,4 +318,60 @@ func TestPrincipalSessionStandingAdmissionStoreErrorAborts(t *testing.T) {
 		[]PrincipalSession{{"pat@example.com", sid}}, standingAuthorities)
 	require.Error(t, err)
 	require.Nil(t, got)
+}
+
+func TestDiagnosticStandingAfterRoleEdit(t *testing.T) {
+	const email = "person@example.invalid"
+	ctx := t.Context()
+	e, boss := inviteEnv(t)
+	e.admin.SetDiagnostics(true)
+	e.createMember(t, email, "sample")
+	role, err := e.admin.CreateTenantRole(boss, admin.TenantRoleInput{
+		Token: "support", Authorities: []string{"*", "diagnostic:read"},
+	})
+	require.NoError(t, err)
+	_, err = e.admin.SetMemberRoles(boss, email, []string{role.Token})
+	require.NoError(t, err)
+	login := func() *auth.Claims {
+		_, pair := e.login(t, email, "sample")
+		c, err := e.validator.Validate(pair.AccessToken)
+		require.NoError(t, err)
+		return c
+	}
+	require.NotContains(t, login().Authorities, "diagnostic:read")
+	e.m.SetDiagnostics(true)
+	claims := login()
+	require.True(t, claims.HasAuthority(auth.DiagnosticRead))
+	require.False(t, claims.HasAuthority(auth.DiagnosticRequest))
+	session := PrincipalSession{email, string(claims.SessionID)}
+	check := func(want bool, grant auth.Authority) {
+		t.Helper()
+		rows, err := e.m.PrincipalSessionStanding(ctx, "acme", []PrincipalSession{session}, []auth.Authority{auth.DeviceRead, grant})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, want, rows[0].Qualifies, grant)
+	}
+	check(true, auth.DiagnosticRead)
+	check(false, auth.DiagnosticRequest)
+	e.m.SetDiagnostics(false)
+	check(false, auth.DiagnosticRead)
+	e.m.SetDiagnostics(true)
+	_, err = e.admin.SetMemberScope(boss, email, []admin.ScopeAnchorInput{{Kind: auth.AnchorKindCustomer, Token: "sample"}})
+	require.NoError(t, err)
+	check(false, auth.DiagnosticRead)
+	_, err = e.admin.SetMemberScope(boss, email, nil)
+	require.NoError(t, err)
+	check(true, auth.DiagnosticRead)
+
+	// A signed token survives a role edit. Its live check must lose the removed
+	// literal even when the same role retains full ordinary authority.
+	_, err = e.admin.UpdateTenantRole(boss, role.Token, &admin.RoleUpdateRequest{
+		Authorities: dcgraphql.OptionalStringListOf([]string{"*", "diagnostic:request"}),
+	})
+	require.NoError(t, err)
+	require.True(t, claims.HasAuthority(auth.DiagnosticRead))
+	check(false, auth.DiagnosticRead)
+	check(true, auth.DiagnosticRequest)
+	session.Sid = ""
+	check(false, auth.DiagnosticRequest)
 }

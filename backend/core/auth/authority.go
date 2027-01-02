@@ -271,6 +271,10 @@ const (
 	AlarmDelegatedAckPropose Authority = "alarm:propose-delegated-ack"
 	AlarmDelegatedAckReview  Authority = "alarm:review-delegated-ack"
 
+	// Reading device files and requesting collection are independent grants.
+	DiagnosticRead    Authority = "diagnostic:read"
+	DiagnosticRequest Authority = "diagnostic:request"
+
 	// Command delivery (command-delivery).
 	CommandRead  Authority = "command:read"
 	CommandWrite Authority = "command:write"
@@ -679,12 +683,12 @@ func ReservedServiceAuthorities() []string {
 // ValidServiceAuthority includes capabilities reserved to inter-service tokens.
 // The mint ceiling separately limits which caller may name each capability.
 func ValidServiceAuthority(s string) bool {
-	return slices.Contains(reservedServiceAuthorities, Authority(s)) || (ValidAuthority(s) && !IsDelegatedAlarmAckAuthority(s))
+	return slices.Contains(reservedServiceAuthorities, Authority(s)) || (ValidAuthority(s) && !IsStagedAuthority(s))
 }
 
 // Staged grants stay out of the ordinary catalogue and service-token vocabulary.
 // User-management admits them separately on the enabled tenant plane.
-var stagedAuthorities = []Authority{AlarmDelegatedAckPropose, AlarmDelegatedAckReview}
+var stagedAuthorities = []Authority{AlarmDelegatedAckPropose, AlarmDelegatedAckReview, DiagnosticRead, DiagnosticRequest}
 
 // StagedAuthorities returns the authorities behind a separate rollout switch.
 func StagedAuthorities() []string {
@@ -693,6 +697,16 @@ func StagedAuthorities() []string {
 		out[i] = string(a)
 	}
 	return out
+}
+
+// IsStagedAuthority identifies explicit console grants behind rollout switches.
+func IsStagedAuthority(s string) bool {
+	return slices.Contains(stagedAuthorities, Authority(s))
+}
+
+// IsDiagnosticAuthority identifies the personal device diagnostics grants.
+func IsDiagnosticAuthority(s string) bool {
+	return s == string(DiagnosticRead) || s == string(DiagnosticRequest)
 }
 
 // IsDelegatedAlarmAckAuthority identifies the console-only delegated ACK grants.
@@ -706,10 +720,10 @@ func IsDelegatedAlarmAckAuthority(s string) bool {
 // untiered authority means rather than receiving a plausible default. Callers that
 // gate on the answer must fail closed when ok is false.
 //
-// Derived proposal authorities and opt-in delegated ACK grants are tenant-tier
+// Derived proposal authorities and staged grants are tenant-tier
 // even though neither belongs to the ordinary role catalogue.
 func TiersOf(a Authority) (Tiers, bool) {
-	if _, ok := proposalSources[a]; ok || IsDelegatedAlarmAckAuthority(string(a)) {
+	if _, ok := proposalSources[a]; ok || IsStagedAuthority(string(a)) {
 		return tenant, true
 	}
 	t, ok := vocabulary[a]

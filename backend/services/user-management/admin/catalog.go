@@ -105,10 +105,12 @@ type RoleUpdateRequest struct {
 // catalogue continues to use the ordinary vocabulary at both scopes.
 func (s *Service) TenantRoleAuthorities() []string {
 	out := auth.AuthoritiesForScope(auth.TierTenant)
-	if s.delegatedAlarmAck {
-		out = append(out, string(auth.AlarmDelegatedAckPropose), string(auth.AlarmDelegatedAckReview))
-		slices.Sort(out)
+	for _, grant := range auth.StagedAuthorities() {
+		if s.previews.enabled(grant) {
+			out = append(out, grant)
+		}
 	}
+	slices.Sort(out)
 	return out
 }
 

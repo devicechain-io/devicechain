@@ -17,13 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestServiceMintRefusesDelegatedAlarmAckGrantsInObserveMode(t *testing.T) {
+func TestServiceMintRefusesStagedGrantsInObserveMode(t *testing.T) {
 	const secret = "shared-service-secret"
 	h := ServiceTokenHandler(func() string { return secret }, func(string, []string) (auth.IssuedToken, error) {
 		t.Error("the service mint signed a console-only grant")
 		return auth.IssuedToken{}, nil
 	}, nil, ServiceTokenCeilingObserve)
-	for _, grant := range []auth.Authority{auth.AlarmDelegatedAckPropose, auth.AlarmDelegatedAckReview} {
+	for _, grant := range auth.StagedAuthorities() {
 		body, err := json.Marshal(auth.ServiceTokenRequest{Subject: "device-management", Authorities: []string{string(grant)}})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, auth.ServiceTokenPath, bytes.NewReader(body))

@@ -276,7 +276,7 @@ func (s *Service) AddScopedMembership(ctx context.Context, email, tenant string,
 		if err := recheckAdminMembership(ctx, tx, id.Email, tenant, nil, granted); err != nil {
 			return err
 		}
-		if err := CheckDelegatedAlarmRoles(tenant, granted, s.delegatedAlarmAck); err != nil {
+		if err := s.previews.CheckRoles(tenant, granted); err != nil {
 			return err
 		}
 		_, err = tx.AddScopedMembership(ctx, id.ID, tenant, granted, scope, true)
@@ -306,7 +306,7 @@ func (s *Service) SetMembershipScope(ctx context.Context, email, tenant string, 
 	}
 	return s.changeMembership(ctx, email, tenant, func(tx *iam.Store, mem *iam.Membership) error {
 		if !scopeWithin(scope, mem.Scope) {
-			if err := CheckDelegatedAlarmRoles(tenant, mem.TenantRoles, s.delegatedAlarmAck); err != nil {
+			if err := s.previews.CheckRoles(tenant, mem.TenantRoles); err != nil {
 				return err
 			}
 		}
@@ -329,7 +329,7 @@ func (s *Service) SetMembershipRoles(ctx context.Context, email, tenant string, 
 			return err
 		}
 		if !sameRoleSet(mem.TenantRoles, roles) {
-			if err := CheckDelegatedAlarmRoles(tenant, roles, s.delegatedAlarmAck); err != nil {
+			if err := s.previews.CheckRoles(tenant, roles); err != nil {
 				return err
 			}
 		}
@@ -357,7 +357,7 @@ func (s *Service) SetMembershipEnabled(ctx context.Context, email, tenant string
 			return ErrMembershipOrphaned
 		}
 		if enabled && !mem.Enabled {
-			if err := CheckDelegatedAlarmRoles(tenant, mem.TenantRoles, s.delegatedAlarmAck); err != nil {
+			if err := s.previews.CheckRoles(tenant, mem.TenantRoles); err != nil {
 				return err
 			}
 		}

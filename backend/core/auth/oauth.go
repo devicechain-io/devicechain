@@ -362,6 +362,9 @@ func IntersectAuthorities(held, allowed []string) []string {
 		if a == string(AuthorityAll) {
 			continue // a scope allowance must never grant the super-authority
 		}
+		if IsStagedAuthority(a) {
+			continue // explicit console grants never enter delegated tokens
+		}
 		if looksLikeProposal(a) {
 			continue // a proposal authority is derived (DeriveProposalAuthorities), never intersected
 		}

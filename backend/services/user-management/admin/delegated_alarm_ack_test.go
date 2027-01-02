@@ -325,3 +325,64 @@ func TestDelegatedAlarmAckCeilingSparesReductionsAndRetries(t *testing.T) {
 	_, err = e.s.SetMemberEnabled(caller, target, true) // disabled to enabled restores reach
 	require.Equal(t, CodeEscalation, refusalCode(err))
 }
+
+func TestDiagnosticRoleRollout(t *testing.T) {
+	const target = "member@example.invalid"
+	for _, grant := range []string{"diagnostic:read", "diagnostic:request"} {
+		t.Run(grant, func(t *testing.T) {
+			e, _ := saEnv(t)
+			e.member(t, target, "acme", nil)
+			ctx := t.Context()
+			input := TenantRoleInput{Token: "support", Authorities: []string{grant}}
+			edit := &RoleUpdateRequest{Authorities: dcgraphql.OptionalStringListOf(input.Authorities)}
+			off := NewService(e.s.iam, 0, 0, nil)
+			e.s.SetDelegatedAlarmAck(true)
+			require.NotContains(t, e.s.TenantRoleAuthorities(), grant)
+			_, err := e.s.CreateTenantRole(boss(), input)
+			require.Error(t, err)
+			_, err = e.s.CreateTenantRole(boss(), TenantRoleInput{Token: "operations", Authorities: []string{"*"}})
+			require.NoError(t, err)
+			_, err = off.UpdateTenantRole(boss(), "operations", edit)
+			require.Error(t, err)
+
+			e.s.SetDiagnostics(true)
+			require.Contains(t, e.s.TenantRoleAuthorities(), grant)
+			_, err = e.s.CreateRole(ctx, RoleInput{Scope: "tenant", Token: "catalogue", Authorities: input.Authorities})
+			require.Error(t, err)
+			role, err := e.s.CreateTenantRole(boss(), input)
+			require.NoError(t, err)
+			roles := []string{role.Token}
+			_, err = off.SetMemberRoles(boss(), target, roles)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMembershipRoles(ctx, target, "acme", roles)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = e.s.SetMemberRoles(boss(), target, roles)
+			require.NoError(t, err)
+			_, err = off.SetMemberScope(boss(), target, customers("sample"))
+			require.NoError(t, err)
+			_, err = off.SetMemberScope(boss(), target, nil)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, err = off.SetMemberEnabled(boss(), target, false)
+			require.NoError(t, err)
+			_, err = off.SetMemberEnabled(boss(), target, true)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+
+			_, _, err = e.s.CreateServiceAccount(boss(), ServiceAccountInput{Token: "bot", RoleTokens: roles})
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			_, _, err = e.s.CreateServiceAccount(boss(), ServiceAccountInput{Token: "bot", RoleTokens: []string{"operations"}})
+			require.NoError(t, err)
+			_, err = e.s.UpdateTenantRole(boss(), "operations", edit)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+
+			stored, err := off.UpdateTenantRole(boss(), role.Token, edit)
+			require.NoError(t, err)
+			require.Equal(t, input.Authorities, stored.Authorities)
+			_, err = off.UpdateTenantRole(boss(), role.Token, &RoleUpdateRequest{
+				Authorities: dcgraphql.OptionalStringListOf([]string{}),
+			})
+			require.NoError(t, err)
+			_, err = off.UpdateTenantRole(boss(), role.Token, edit)
+			require.Error(t, err)
+		})
+	}
+}

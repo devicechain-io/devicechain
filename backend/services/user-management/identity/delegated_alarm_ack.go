@@ -31,7 +31,7 @@ const (
 const DelegatedAlarmAckEnableEnv = "DC_DELEGATED_ALARM_ACK_ENABLED"
 
 // SetDelegatedAlarmAck is called at startup, before serving requests.
-func (m *Manager) SetDelegatedAlarmAck(enabled bool) { m.delegatedAlarmAck = enabled }
+func (m *Manager) SetDelegatedAlarmAck(enabled bool) { m.previews.DelegatedAlarmAck = enabled }
 
 // DelegatedAlarmAckBinding is the immutable proposer binding the area records at
 // submission. A request carrying it also needs user-management's signed proof.
@@ -65,7 +65,7 @@ func (d delegatedAlarmAckDecision) allows() bool { return d.Protocol == delegate
 // DelegatedAlarmAckProposalAuthority checks the original caller's verified
 // console access token and live IAM standing for the selected customer.
 func (m *Manager) DelegatedAlarmAckProposalAuthority(ctx context.Context, customer string) (*DelegatedAlarmAckProposal, error) {
-	if !m.delegatedAlarmAck {
+	if !m.previews.DelegatedAlarmAck {
 		return nil, nil
 	}
 	claims, anchor, err := delegatedAckCaller(ctx, customer, auth.AlarmDelegatedAckPropose)
@@ -106,7 +106,7 @@ func (m *Manager) DelegatedAlarmAckProposalAuthority(ctx context.Context, custom
 // DelegatedAlarmAckReviewAuthority requires a live reviewer bearer and signed
 // evidence that the original caller qualified against the recorded binding.
 func (m *Manager) DelegatedAlarmAckReviewAuthority(ctx context.Context, binding DelegatedAlarmAckBinding, proof string) (*string, error) {
-	if !m.delegatedAlarmAck {
+	if !m.previews.DelegatedAlarmAck {
 		return nil, nil
 	}
 	reviewer, anchor, err := delegatedAckCaller(ctx, binding.Customer, auth.AlarmDelegatedAckReview)
@@ -220,9 +220,7 @@ func (m *Manager) delegatedAckMember(ctx context.Context, session *sessionRecord
 	if !slices.Contains(scope.Anchors(), anchor) {
 		return nil, nil, nil
 	}
-	if !slices.ContainsFunc(mem.TenantRoles, func(role iam.Role) bool {
-		return role.Scope == iam.ScopeTenant && role.TenantID != nil && *role.TenantID == tenant && slices.Contains(role.Authorities, string(grant))
-	}) {
+	if !explicitTenantGrant(mem, string(grant)) {
 		return nil, nil, nil
 	}
 	return mem, proof, nil

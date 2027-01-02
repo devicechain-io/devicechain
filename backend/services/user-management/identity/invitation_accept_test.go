@@ -61,6 +61,24 @@ func TestDelegatedAlarmAckInvitationRequiresEnabledWriter(t *testing.T) {
 	require.NoError(t, err, "the disabled writer must leave the invitation intact")
 }
 
+func TestDiagnosticInvitationRequiresEnabledWriter(t *testing.T) {
+	e, boss := inviteEnv(t)
+	e.admin.SetDiagnostics(true)
+	role, err := e.admin.CreateTenantRole(boss, admin.TenantRoleInput{
+		Token: "review", Authorities: []string{string(auth.DiagnosticRead)},
+	})
+	require.NoError(t, err)
+	_, code, err := e.admin.InviteMember(boss, admin.InviteInput{
+		Email: "person@example.invalid", RoleTokens: []string{role.Token},
+	})
+	require.NoError(t, err)
+	_, err = e.m.AcceptInvitation(t.Context(), code, ptr("sample"), nil)
+	require.True(t, isInvalidInvitation(err))
+	e.m.SetDiagnostics(true)
+	_, err = e.m.AcceptInvitation(t.Context(), code, ptr("sample"), nil)
+	require.NoError(t, err, "the disabled writer must leave the invitation intact")
+}
+
 func TestANewPersonAcceptsWithAPasswordAndCanSignIn(t *testing.T) {
 	e, boss := inviteEnv(t)
 	e.nameTenant(t, "acme", "Acme")

@@ -67,7 +67,7 @@ type Claims struct {
 	Roles []string `json:"roles,omitempty"`
 	// Authorities are the subject's effective capabilities — the union of their
 	// roles' granted authorities, expanded at token-issue time. Resolvers gate on
-	// these (see Authorize); a holder of AuthorityAll ("*") passes every check.
+	// these (see Authorize); a holder of AuthorityAll ("*") passes ordinary checks.
 	// A token minted through the OAuth 2.1 authorization-code flow (ADR-047) carries
 	// the *intersection* of the subject's authorities with what the granted Scope
 	// permits — never a superset — so an OAuth session cannot exceed its scope even
@@ -182,6 +182,9 @@ type SessionID string
 // subject holds "*" is a human acting directly, not an agent asking, and must not pass a gate that
 // exists for agents. Any ":propose"-shaped string is treated this way, defined or not.
 func (c *Claims) HasAuthority(required Authority) bool {
+	if IsDiagnosticAuthority(string(required)) {
+		return c.IsPersonalSession() && !scopeOf(c).IsScoped() && slices.Contains(c.Authorities, string(required))
+	}
 	if IsDelegatedAlarmAckAuthority(string(required)) {
 		// These tenant role grants are explicit and usable only on a person's own console token.
 		return c.TokenType == TokenTypeAccess && !c.ActingAsSuperuser && !IsAgentOrigin(c) &&
@@ -199,7 +202,11 @@ func (c *Claims) HasAuthority(required Authority) bool {
 
 // IsAlarmOwnerSession checks the local claims required for alarm ownership.
 // User-management also verifies the live session and tenant membership.
-func IsAlarmOwnerSession(c *Claims) bool {
+func IsAlarmOwnerSession(c *Claims) bool { return c.IsPersonalSession() }
+
+// IsPersonalSession checks the local claims for a person's own console sign-in.
+// The caller still needs live session standing.
+func (c *Claims) IsPersonalSession() bool {
 	return c != nil && c.TokenType == TokenTypeAccess && !c.ActingAsSuperuser && !IsAgentOrigin(c) &&
 		c.Username != "" && c.SessionID != "" && !strings.HasPrefix(c.Username, ServiceAccountSubjectPrefix) &&
 		!strings.HasPrefix(c.Subject, ServiceAccountSubjectPrefix)

@@ -274,11 +274,16 @@ func (a authSet) missingFrom(list []string) string {
 // narrows reports whether moving from one authority set to another takes an authority
 // away: true when from grants anything to does not.
 func narrows(from, to authSet) bool {
-	if from.all {
-		return !to.all
+	if from.all && !to.all {
+		return true
 	}
 	for x := range from.set {
-		if !to.has(x) {
+		// An edit can remove an explicit grant while retaining "*".
+		if auth.IsDiagnosticAuthority(x) {
+			if _, held := to.set[x]; !held {
+				return true
+			}
+		} else if !to.has(x) {
 			return true
 		}
 	}
@@ -345,24 +350,41 @@ func (s *Service) requireAbove(a actor, target *iam.Membership) error {
 	return nil
 }
 
-// SetDelegatedAlarmAck is wired at startup from the same switch as live review.
-func (s *Service) SetDelegatedAlarmAck(enabled bool) { s.delegatedAlarmAck = enabled }
+// RolePreviews controls the staged grants a writer can assign. The zero value
+// also applies to machines, even when a human administrator can grant both.
+type RolePreviews struct {
+	DelegatedAlarmAck bool
+	Diagnostics       bool
+}
 
-// CheckDelegatedAlarmRoles checks the stored roles whenever a membership gains
-// reach, including redemption of an invitation issued before a switch-off.
-func CheckDelegatedAlarmRoles(tenant string, roles []iam.Role, enabled bool) error {
+// SetDelegatedAlarmAck is wired at startup from the same switch as live review.
+func (s *Service) SetDelegatedAlarmAck(enabled bool) { s.previews.DelegatedAlarmAck = enabled }
+
+// SetDiagnostics may be enabled only after every writer understands these grants.
+func (s *Service) SetDiagnostics(enabled bool) { s.previews.Diagnostics = enabled }
+
+func (p RolePreviews) enabled(grant string) bool {
+	return (p.DelegatedAlarmAck && auth.IsDelegatedAlarmAckAuthority(grant)) ||
+		(p.Diagnostics && auth.IsDiagnosticAuthority(grant))
+}
+
+// CheckRoles checks stored roles whenever a membership gains access, including
+// redemption of an invitation issued before a switch-off.
+func (p RolePreviews) CheckRoles(tenant string, roles []iam.Role) error {
 	for _, r := range roles {
-		if slices.ContainsFunc(r.Authorities, auth.IsDelegatedAlarmAckAuthority) &&
-			(!enabled || r.Scope != iam.ScopeTenant || r.TenantID == nil || *r.TenantID != tenant) {
-			return refuse(CodeEscalation, "role %q cannot grant delegated alarm acknowledgement here", r.Token)
+		for _, grant := range r.Authorities {
+			if auth.IsStagedAuthority(grant) && (!p.enabled(grant) ||
+				r.Scope != iam.ScopeTenant || r.TenantID == nil || *r.TenantID != tenant) {
+				return refuse(CodeEscalation, "role %q cannot grant %q here", r.Token, grant)
+			}
 		}
 	}
 	return nil
 }
 
 // requireAssignable refuses assigning a role carrying an authority the caller does not hold.
-func requireAssignable(a actor, roles []iam.Role, tenant string, delegatedAlarmAck bool) error {
-	if err := CheckDelegatedAlarmRoles(tenant, roles, delegatedAlarmAck); err != nil {
+func requireAssignable(a actor, roles []iam.Role, tenant string, previews RolePreviews) error {
+	if err := previews.CheckRoles(tenant, roles); err != nil {
 		return err
 	}
 	for _, r := range roles {
@@ -638,7 +660,7 @@ func (s *Service) memberChange(ctx context.Context, caller TenantCaller, email s
 			return err
 		}
 		if requireGrantCeiling != nil && requireGrantCeiling(mem) {
-			if err := requireAssignable(a, mem.TenantRoles, mem.TenantId, s.delegatedAlarmAck); err != nil {
+			if err := requireAssignable(a, mem.TenantRoles, mem.TenantId, s.previews); err != nil {
 				return err
 			}
 		}
@@ -688,11 +710,11 @@ func sameRoleSet(current, next []iam.Role) bool {
 func (s *Service) replaceMemberRoles(ctx context.Context, tx *iam.Store, a actor, mem *iam.Membership, roles []iam.Role, scope []string) error {
 	if sameRoleSet(mem.TenantRoles, roles) {
 		if !scopeWithin(scope, mem.Scope) {
-			return requireAssignable(a, roles, mem.TenantId, s.delegatedAlarmAck)
+			return requireAssignable(a, roles, mem.TenantId, s.previews)
 		}
 		return nil
 	}
-	if err := requireAssignable(a, roles, mem.TenantId, s.delegatedAlarmAck); err != nil {
+	if err := requireAssignable(a, roles, mem.TenantId, s.previews); err != nil {
 		return err
 	}
 	return tx.ReplaceMembershipRoles(ctx, mem, roles)
@@ -917,7 +939,7 @@ func (s *Service) InviteMember(ctx context.Context, in InviteInput) (*MemberView
 		if err != nil {
 			return err
 		}
-		if err := requireAssignable(a, roles, caller.Tenant, s.delegatedAlarmAck); err != nil {
+		if err := requireAssignable(a, roles, caller.Tenant, s.previews); err != nil {
 			return err
 		}
 		id, err := tx.IdentityByEmail(ctx, email)
@@ -1064,8 +1086,8 @@ func (s *Service) requireDefinable(a actor, authorities, stored []string) error 
 	for _, x := range authorities {
 		// With Preview off, a role may retain an explicit grant it already
 		// stores. A wildcard does not count, and creates have no stored grants.
-		delegated := auth.IsDelegatedAlarmAckAuthority(x) && (s.delegatedAlarmAck || slices.Contains(stored, x))
-		if !auth.ValidAuthority(x) && !delegated {
+		staged := auth.IsStagedAuthority(x) && (s.previews.enabled(x) || slices.Contains(stored, x))
+		if !auth.ValidAuthority(x) && !staged {
 			return integrity.NewRefusal(integrity.ClassInvalid, fmt.Sprintf("unknown authority %q", x))
 		}
 		if auth.Authority(x) == auth.AuthorityAll {
@@ -1183,13 +1205,13 @@ func (s *Service) UpdateTenantRole(ctx context.Context, token string, request *R
 		if err := s.requireDefinable(a, authorities, r.Authorities); err != nil {
 			return err
 		}
-		if slices.ContainsFunc(authorities, auth.IsDelegatedAlarmAckAuthority) {
+		if slices.ContainsFunc(authorities, auth.IsStagedAuthority) {
 			accounts, err := tx.ServiceAccountsHoldingRole(ctx, r.ID)
 			if err != nil {
 				return err
 			}
 			if accounts > 0 {
-				return refuse(CodeEscalation, "a role assigned to service accounts cannot grant delegated alarm acknowledgement")
+				return refuse(CodeEscalation, "a role assigned to service accounts cannot include console-only grants")
 			}
 		}
 		// A change to the authorities changes what every holder's membership grants, so the

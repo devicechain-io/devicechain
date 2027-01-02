@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
+	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/basemap"
 	"github.com/devicechain-io/dc-user-management/branding"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -215,8 +217,8 @@ type Manager struct {
 	ssoLimiter beginLimiter
 	// agentActuation is the instance flag for agent actions (SetAgentActuation). False, the
 	// default, refuses every act:* scope and every agent decision on this instance.
-	agentActuation    bool
-	delegatedAlarmAck bool
+	agentActuation bool
+	previews       admin.RolePreviews
 	// mfaKV holds the sign-ins waiting for their second factor (dc_mfa_challenges), apart from
 	// every other bucket. Nil means the instance cannot complete an enrolled person's sign-in,
 	// and it FAILS CLOSED: no token is minted without the factor.
@@ -1236,7 +1238,14 @@ func (m *Manager) resolveTenantGrantRecord(ctx context.Context, rec *sessionReco
 	if err != nil {
 		return nil, nil, auth.Scope{}, nil, err
 	}
-	return roleTokens(mem.TenantRoles), mem.TenantAuthorities(), scope, amr, nil
+	held := mem.TenantAuthorities()
+	// A switch-off preserves the stored roles. Apply the same policy on mint,
+	// refresh and session standing, including after a scope or role edit.
+	held = slices.DeleteFunc(held, func(grant string) bool {
+		return auth.IsDiagnosticAuthority(grant) && (!m.previews.Diagnostics || scope.IsScoped() ||
+			isSuperuser(id) || !explicitTenantGrant(mem, grant))
+	})
+	return roleTokens(mem.TenantRoles), held, scope, amr, nil
 }
 
 // memberTenantScope checks the membership and tenant state used by a grant and
