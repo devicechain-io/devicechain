@@ -24,7 +24,7 @@ func TestPostgresPurgeBetweenAttemptsAndTokenReuse(t *testing.T) {
 	if port == "" {
 		port = "5432"
 	}
-	u := url.URL{Scheme: "postgres", User: url.User("postgres"), Path: "/postgres",
+	u := url.URL{Scheme: "postgres", User: url.UserPassword("postgres", os.Getenv("DC_IT_PGPASSWORD")), Path: "/postgres",
 		Host: net.JoinHostPort(os.Getenv("DC_IT_PGHOST"), port), RawQuery: "sslmode=disable&search_path=pg_temp"}
 	db, err := gorm.Open(postgres.Open(u.String()))
 	require.NoError(t, err)
