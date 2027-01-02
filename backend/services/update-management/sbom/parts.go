@@ -6,7 +6,6 @@ package sbom
 import (
 	"errors"
 	"io"
-	"strings"
 )
 
 const (
@@ -100,7 +99,7 @@ func (p *inventory) component(spdx bool) error {
 				if err := p.optional(&e.Version); err != nil {
 					return err
 				}
-				if strings.TrimSpace(e.Version) == "" || spdx && e.Version == "NOASSERTION" {
+				if spdx && e.Version == "NOASSERTION" {
 					e.Version = ""
 				}
 				return nil

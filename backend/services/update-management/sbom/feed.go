@@ -15,6 +15,10 @@ import (
 const (
 	MaxFeedBytes = 20 << 20
 	maxFeedPairs = 50_000
+
+	// Both bound one advisory; storage keeps them on each of its pairs.
+	maxAliasBytes    = 2 << 10
+	maxSeverityBytes = 64 // the stored column
 )
 
 // Feed contains one source's complete snapshot in first occurrence order.
@@ -39,10 +43,12 @@ type Advisory struct {
 
 type feedParser struct {
 	*reader
-	pairs  int
-	owners map[string]string
-	byID   map[string]*Advisory
-	seen   map[Pair]bool
+	pairs int
+	// aliasBytes counts the aliases of the advisory being read.
+	aliasBytes int
+	owners     map[string]string
+	byID       map[string]*Advisory
+	seen       map[Pair]bool
 }
 
 // ParseFeed reads the projection in testdata/feed.json. Count includes every
@@ -101,6 +107,7 @@ func snapshot(d *reader) (*Feed, error) {
 
 func (p *feedParser) advisory(feed *Feed) error {
 	a := new(Advisory)
+	p.aliasBytes = 0
 	var affected []string
 	err := p.object(func(name string) error {
 		switch name {
@@ -136,6 +143,9 @@ func (p *feedParser) advisory(feed *Feed) error {
 	}
 	if a.ID == "" || a.Revision == "" || a.Published.IsZero() || a.Severity == "" || len(affected) == 0 {
 		return errors.New("missing advisory field")
+	}
+	if len(a.Severity) > maxSeverityBytes {
+		return errors.New("invalid severity")
 	}
 
 	// One primary owns each name, even across disjoint sets of packages.
@@ -181,6 +191,9 @@ func (p *feedParser) list(dst *[]string, packages bool) error {
 				return errors.New("invalid affected package")
 			}
 			value = key
+		} else if p.aliasBytes += len(value); p.aliasBytes > maxAliasBytes {
+			// Storage repeats an advisory's aliases on each of its pairs.
+			return errors.New("too many aliases")
 		}
 		*dst = append(*dst, value)
 		return nil

@@ -72,7 +72,7 @@ func TestFeedTruncation(t *testing.T) {
 
 func TestFeedContradictoryDuplicate(t *testing.T) {
 	doc := fixture(t)
-	for _, value := range []string{"draft-two", "high", "try the next build", "sky"} {
+	for _, value := range []string{"draft-two", "try the next build", "sky"} {
 		reject(t, strings.Replace(doc, value, value+"x", 1), "contradictory")
 	}
 	reject(t, strings.Replace(doc, "02T", "03T", 1), "contradictory")
@@ -167,7 +167,7 @@ func TestFeedByteLimit(t *testing.T) {
 
 func TestFeedStringBytes(t *testing.T) {
 	doc := fixture(t)
-	for _, field := range []string{"example workshop", "blue", "sky", "draft-two", "high", "try the next build", "pkg:example/madeup@1", "2026-01-02T03:04:05Z"} {
+	for _, field := range []string{"example workshop", "blue", "sky", "draft-two", "try the next build", "pkg:example/madeup@1", "2026-01-02T03:04:05Z"} {
 		value := strings.Repeat("\u00e9", 512)
 		if strings.HasPrefix(field, "pkg:") {
 			value = field + strings.Repeat("a", 1024-len(field))
@@ -182,5 +182,39 @@ func TestFeedStringBytes(t *testing.T) {
 			t.Fatalf("%s at 1024 bytes: %v", field, err)
 		}
 		reject(t, strings.ReplaceAll(doc, field, over), "")
+	}
+}
+
+func TestFeedBoundsWhatEveryPairStores(t *testing.T) {
+	doc := fixture(t)
+	aliases := func(n int) string {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf(`"%0128d"`, i)
+		}
+		return strings.Replace(strings.Replace(doc, `"sky", "lake"`, strings.Join(names, ","), 1),
+			`"lake", "sky"`, strings.Join(names, ","), 1)
+	}
+	if _, err := ParseFeed(strings.NewReader(aliases(maxAliasBytes / 128))); err != nil {
+		t.Fatalf("an alias list at the limit was refused: %v", err)
+	}
+	reject(t, aliases(maxAliasBytes/128+1), "too many aliases")
+
+	severity := func(n int) string {
+		return strings.ReplaceAll(doc, `"high"`, `"`+strings.Repeat("h", n)+`"`)
+	}
+	if _, err := ParseFeed(strings.NewReader(severity(maxSeverityBytes))); err != nil {
+		t.Fatalf("a severity at the limit was refused: %v", err)
+	}
+	reject(t, severity(maxSeverityBytes+1), "invalid severity")
+}
+
+func TestFeedDropsOuterSpaces(t *testing.T) {
+	got, err := ParseFeed(strings.NewReader(strings.NewReplacer(`"id": "blue"`, `"id": " blue "`, `"sky"`, `" sky"`).Replace(fixture(t))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Pairs[0].Advisory; a.ID != "blue" || strings.Join(a.Aliases, ",") != "lake,sky" {
+		t.Fatalf("kept outer spaces: %q %q", a.ID, a.Aliases)
 	}
 }

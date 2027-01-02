@@ -79,7 +79,8 @@ func (p *reader) text(dst *string) error {
 	return nil
 }
 
-// optional also takes a blank string, which generators write for "not stated".
+// optional also takes a blank string, which generators write for "not stated". Outer spaces
+// are dropped: they would make one identifier look like two.
 func (p *reader) optional(dst *string) error {
 	t, err := p.ReadToken()
 	if err != nil || t.Kind() != '"' {
@@ -88,7 +89,7 @@ func (p *reader) optional(dst *string) error {
 	if len(t.String()) > maxIdentifierBytes || strings.ContainsRune(t.String(), 0) {
 		return errors.New("invalid identifier")
 	}
-	*dst = t.String()
+	*dst = strings.TrimSpace(t.String())
 	return nil
 }
 
