@@ -49,9 +49,9 @@ for how the defaults combine.
 ## Map
 
 **Map** sets the map tiles that this tenant's geofence editor and dashboard map widgets draw on, and
-where a new geofence opens. The bar at the top of the page reads *Basemap*.
+where a new geofence opens.
 
-<GuideShot id="settings-basemap" alt="The Map page. Under Tile source, a Provider list set to Custom…, a Tile URL template field, an Attribution field, and a line reading Inheriting the instance default: https://tile.openstreetmap.org/{z}/{x}/{y}.png. A note warns that an API key in a tile URL is not a secret. Under Default view are empty Latitude, Longitude and Zoom fields, with a Save basemap button below." />
+<GuideShot id="settings-basemap" alt="The Map page. Under Tile source, a Provider list set to Custom…, a Tile URL template field, an Attribution field, and a line reading Inheriting the instance default: https://tile.openstreetmap.org/{z}/{x}/{y}.png. A note warns that an API key in a tile URL is not a secret. Under Default view are empty Latitude, Longitude and Zoom fields." />
 
 **Tile source.** Leave it empty to inherit the instance default; the page shows which one that is.
 To use your own provider:
@@ -81,9 +81,9 @@ See [Basemaps](/concepts/basemaps) for choosing a provider and the exact rules.
 ## Language
 
 **Language** sets the language the console opens in for members of this tenant who have not chosen
-one for themselves. The bar at the top of the page reads *Locale*.
+one for themselves.
 
-<GuideShot id="settings-locale" alt="The Language page. Default language offers Inherit (selected), English and Español. A note explains that this is a default, not an override, and a Save language button sits below." />
+<GuideShot id="settings-locale" alt="The Language page. Default language offers Inherit (selected), English, Español, Deutsch and Simplified Chinese. A note explains that this is a default, not an override, and a Save language button sits below." />
 
 Choose **Inherit** to follow the instance-wide default your operator has set, or pick a language,
 then choose **Save language**.

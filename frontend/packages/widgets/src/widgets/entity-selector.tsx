@@ -37,7 +37,9 @@ function tokenOf(b: SlotBinding): string {
 const control: CSSProperties = {
   width: '100%',
   fontSize: fontVar('md'),
-  padding: '8px 10px',
+  // 8px above and below the name, less in a row too low for that (one row on a phone): the padding
+  // gives way, so the control's lower edge is never cut. `cqh` is the frame's content column.
+  padding: 'clamp(1px, calc((100cqh - 1lh - 2px) / 2), 8px) 10px',
   borderRadius: 6,
   border: `1px solid ${css('border')}`,
   background: css('background'),

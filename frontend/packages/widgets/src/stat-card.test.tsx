@@ -117,6 +117,7 @@ describe('the stat card figure', () => {
   it('applies the unit and the precision to the figure', () => {
     const r = show({ stat: 'min', unit: 'C', precision: 1 }, data(ready()));
     expect(r.figure).toBe('12.3C');
+    expect(show({ stat: 'min', unit: 'Cel', precision: 1 }, data(ready())).figure).toBe('12.3Cel');
   });
 
   it('shows a count as a whole number with no unit, whatever the unit and precision say', () => {

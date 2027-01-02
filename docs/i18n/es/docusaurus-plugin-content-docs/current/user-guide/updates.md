@@ -27,11 +27,6 @@ Actualizar un grupo de dispositivos completo se hace en [Despliegues](#rollouts)
 asignación de una actualización a un dispositivo se hace en la página del propio dispositivo, en su
 [sección Actualizaciones](#assigning-an-update-to-a-device).
 
-Algunos textos de esta área aparecen en inglés en la consola, aunque uses el español: por ejemplo, el
-título **Updates** de la cabecera, los estados de una actualización como **QUEUED** o el de un firmante
-como **ACTIVE** en esa sección del dispositivo, y los nombres de los datos de procedencia de un
-artefacto. Esta guía los cita tal como aparecen.
-
 ## Artefactos
 
 Un artefacto es una imagen de actualización: un archivo más lo que es (su tipo, nombre, versión y
@@ -85,12 +80,12 @@ Abre un artefacto para ver su página. La cabecera muestra su nombre y versión,
 con su confianza, su estado y su tipo. **Retirar** deja el artefacto fuera de uso para nuevas
 asignaciones, tras confirmarlo. Retirarlo no se puede deshacer.
 
-<GuideShot id="updates-artifact-signed" alt="La página de Thermostat firmware 2.4.0, con las insignias Firmado, Disponible y FIRMWARE y un botón Retirar. El panel Detalles lista el componente, la versión, el tamaño, el tipo de medio, la huella, las fechas de declaración y último cambio, el perfil compatible bp-thermostat-profile y las entradas de procedencia notes, source y uploadedBy. Debajo, el panel Firmas y confianza muestra la insignia Firmado y una firma, de Acme release signing key." />
+<GuideShot id="updates-artifact-signed" alt="La página de Thermostat firmware 2.4.0, con las insignias Firmado, Disponible y Firmware y un botón Retirar. El panel Detalles lista el componente, la versión, el tamaño, el tipo de medio, la huella, las fechas de declaración y último cambio, el perfil compatible bp-thermostat-profile y las notas, el origen y quién la subió. Debajo, el panel Firmas y confianza muestra la insignia Firmado y una firma, de Acme release signing key." />
 
 El panel **Detalles** lista lo que se declaró, con la huella completa tras el botón de copiar. A
-continuación aparece la procedencia registrada con el artefacto, como sus notas y su origen. Esas
-entradas se muestran con las claves con las que se guardaron, sin traducir (por ejemplo
-**UPLOADEDBY**).
+continuación aparece la procedencia registrada con el artefacto, como sus notas y su origen. La
+consola nombra las entradas habituales, como **Notas**, **Origen** y **Subido por**; cualquier otra se
+muestra con la clave con la que se guardó.
 
 Un artefacto que sigue en estado **Subiendo** tiene un panel **Subir contenido**. Elige el archivo
 declarado para el artefacto; la consola comprueba su tamaño y su SHA-256 antes de enviar nada y
@@ -132,7 +127,7 @@ normalmente, un artefacto sin verificar **no se puede asignar** a un dispositivo
 Una instancia se puede configurar para permitirlo, pero eso está pensado solo para desarrollo. Si la
 consola no pudo leer ese ajuste, el aviso te dice que supongas que el artefacto no se puede asignar.
 
-<GuideShot id="updates-artifact-unverified" alt="La página de Thermostat firmware 2.5.0-rc.1, con las insignias Sin verificar, Disponible y FIRMWARE. Un aviso indica que este artefacto no está verificado y que esta instancia no permite asignar artefactos sin verificar, así que no se puede asignar a un dispositivo hasta que se firme. Enlaza a la guía de firma." />
+<GuideShot id="updates-artifact-unverified" alt="La página de Thermostat firmware 2.5.0-rc.1, con las insignias Sin verificar, Disponible y Firmware. Un aviso indica que este artefacto no está verificado y que esta instancia no permite asignar artefactos sin verificar, así que no se puede asignar a un dispositivo hasta que se firme. Enlaza a la guía de firma." />
 
 ## Firmantes
 
@@ -182,7 +177,7 @@ Las actualizaciones se asignan de dispositivo en dispositivo, desde la página d
 dispositivo y elige la sección **Actualizaciones** de la pestaña **Comandos**. Solo aparece si tu instancia ejecuta el
 servicio de actualizaciones y tienes permiso para leer actualizaciones.
 
-<GuideShot id="updates-device-tab" alt="La sección Actualizaciones del dispositivo Lobby thermostat. En Actualización actual, Thermostat firmware 2.4.0 está Firmado y QUEUED, con su componente, el ID del intento, el progreso No informado, la hora del último informe, quién la asignó, Requiere reinicio Sí y el firmante fijado Acme release signing key, ACTIVE. Le sigue el botón Cancelar actualización. Debajo, la sección Asignar una actualización tiene un selector de artefacto, una nota de que el dispositivo ya tiene una actualización en curso y el botón Asignar desactivado." />
+<GuideShot id="updates-device-tab" alt="La sección Actualizaciones del dispositivo Lobby thermostat. En Actualización actual, Thermostat firmware 2.4.0 está Firmado y En cola, con su componente, el ID del intento, el progreso No informado, la hora del último informe, quién la asignó, Requiere reinicio Sí y el firmante fijado Acme release signing key, activo. Le sigue el botón Cancelar actualización. Debajo, la sección Asignar una actualización tiene un selector de artefacto, una nota de que el dispositivo ya tiene una actualización en curso y el botón Asignar desactivado, y después empieza el historial de asignaciones." />
 
 Los enlaces de arriba llevan a la guía de firma y a cómo funcionan los firmantes. **Actualizar** vuelve
 a cargar la sección.
@@ -195,14 +190,14 @@ el progreso, cuándo informó el dispositivo por última vez, quién la asignó 
 **Firmante fijado** muestra la firma que se envió al dispositivo con la actualización. Si ese firmante
 se revoca después, la tarjeta lo indica: la actualización conserva la firma con la que se asignó.
 
-La insignia de estado sigue lo que informa el dispositivo, desde **QUEUED**, pasando por la descarga,
-la verificación, la instalación y el reinicio, hasta **UPDATED**. La actualización solo llega a
-**UPDATED** con pruebas: el dispositivo informa de que ejecuta la versión nueva. La lista completa de
+La insignia de estado sigue lo que informa el dispositivo, desde **En cola**, pasando por la descarga,
+la verificación, la instalación y el reinicio, hasta **Actualizada**. La actualización solo llega a
+**Actualizada** con pruebas: el dispositivo informa de que ejecuta la versión nueva. La lista completa de
 estados está en [cómo avanza un intento](../concepts/over-the-air-updates.md#states).
 
-**QUEUED** significa que la plataforma ha creado la actualización, pero el dispositivo todavía no ha
+**En cola** significa que la plataforma ha creado la actualización, pero el dispositivo todavía no ha
 informado nada sobre ella. El progreso indica **No informado** hasta que lo haga. En la captura, la
-actualización se queda en QUEUED porque el termostato simulado de este inquilino de demostración
+actualización se queda en **En cola** porque el termostato simulado de este inquilino de demostración
 nunca informa del progreso de una actualización. Un dispositivo real que recibe la asignación la
 confirma y la hace avanzar.
 
@@ -213,7 +208,7 @@ descarga, qué hacer al respecto.
 ### Cancelar o abandonar una actualización
 
 - **Cancelar actualización** se ofrece hasta que empieza la instalación. Una actualización en
-  **QUEUED** se cancela de inmediato, y después se puede asignar otra. Si el dispositivo ya ha recogido
+  **En cola** se cancela de inmediato, y después se puede asignar otra. Si el dispositivo ya ha recogido
   la actualización, cancelar le envía una petición para que se detenga: la cancelación solo se
   completa cuando el dispositivo la confirma, y hasta entonces la tarjeta muestra **Cancelación
   pendiente**. Una vez iniciada la instalación, la actualización ya no se puede cancelar.
@@ -282,6 +277,8 @@ recientes que fallaron, además o en lugar de un **Umbral de fallos** fijo.
 La página del despliegue muestra entonces **Etapas y barreras de seguridad**: cada etapa, por dónde va el
 despliegue y el botón para continuar. En la API, una etapa es una [cohorte](../concepts/over-the-air-updates.md#stages).
 
+<GuideShot id="updates-rollout-new" alt="El panel para crear un despliegue de Thermostat firmware 2.4.0 en el grupo de dispositivos Rooftop units, con 10 dispositivos actualizándose a la vez. En la sección de etapas está marcado el despliegue por etapas. La primera etapa alcanza el 10 por ciento de los dispositivos y espera una aprobación antes de la siguiente; la última son todos los dispositivos restantes. Debajo están los botones para añadir un grupo canario y un porcentaje y el botón que crea el despliegue." />
+
 ### Definir cuándo puede trabajar un despliegue {#rollout-schedule}
 
 - **No empezar antes de** es una fecha y hora en tu hora local. El despliegue la espera después de que elijas **Iniciar**.
@@ -290,13 +287,14 @@ despliegue y el botón para continuar. En la API, una etapa es una [cohorte](../
 - **Usar la zona horaria de cada dispositivo** lee las aperturas en la zona que indica el atributo `timezone` de cada
   dispositivo o de su área. La zona que elegiste se usa para un dispositivo que no tiene ninguno.
 
-Fuera de la ventana, ningún dispositivo recibe la orden de actualizar y ninguno empieza a instalar. Un dispositivo que está
-descargando cuando la ventana se cierra termina la descarga y espera a la siguiente apertura. La programación no se puede cambiar una vez creado el
+Fuera de la ventana, ningún dispositivo recibe la orden de actualizar. Esperar para instalar depende del dispositivo: uno que admite
+la ventana termina la descarga cuando esta se cierra y espera a la siguiente apertura, mientras que uno que la ignora instala en cuanto
+ha verificado la imagen, aunque la ventana ya se haya cerrado. La programación no se puede cambiar una vez creado el
 despliegue. Consulta [Una hora de inicio y una ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) para los
 detalles y para lo que un dispositivo debe admitir.
 
 La página del despliegue muestra la **Programación** y, mientras espera, **En espera hasta** junto a su estado. Con las zonas
-horarias de los dispositivos, esa espera se muestra para cada uno en la tabla **Dispositivos**. La [pestaña Actualizaciones](#assigning-an-update-to-a-device)
+horarias de los dispositivos, esa espera se muestra para cada uno en la tabla **Dispositivos**. La [sección Actualizaciones](#assigning-an-update-to-a-device)
 de un dispositivo dice cuándo se abre o se cierra su ventana.
 
 ### Controlar un despliegue {#controlling-a-rollout}
@@ -308,9 +306,9 @@ En la página del despliegue:
   siguen en el despliegue.
 - **Pausar** hace que ningún dispositivo más reciba la orden. Los que ya se están actualizando
   continúan, y **Reanudar** sigue desde donde se detuvo.
-- **Abortar** cancela los dispositivos que aún no recibieron la orden y termina el despliegue. Los que
-  ya se están actualizando terminan; puedes cancelar cualquiera de ellos desde su propia
-  [sección Actualizaciones](#assigning-an-update-to-a-device).
+- **Abortar** termina el despliegue y cancela las actualizaciones aún sin enviar. También cancela las que
+  esperan una ventana de mantenimiento sin respuesta del dispositivo, salvo que otro despliegue activo las necesite.
+  Las demás pueden terminar. Antes de que empiece la instalación, puedes solicitar la cancelación en la [sección Actualizaciones](#assigning-an-update-to-a-device) del dispositivo.
 
 El resumen muestra cuántos dispositivos están pendientes, en curso, correctos, fallidos,
 desconocidos, cancelados y omitidos, y la tabla **Dispositivos** muestra cada uno con su resultado,
@@ -321,8 +319,8 @@ su plaza dentro de **Dispositivos actualizándose a la vez**.
 
 Cuando los dispositivos fallidos y desconocidos alcanzan el **Umbral de fallos**, el despliegue se
 pausa solo. Para continuar, introduce un umbral más alto y elige **Reanudar con este umbral**:
-reanudar nunca pone el recuento a cero. Un despliegue también se pausa solo si su artefacto se retira
-mientras está en curso.
+reanudar nunca pone el recuento a cero. Si se retira el artefacto, el despliegue se pausa la próxima vez
+que haya un puesto libre y otro dispositivo pendiente de actualizar.
 
 Los despliegues necesitan `artifact:read` para verlos y `artifact:write` para crearlos y controlarlos.
 

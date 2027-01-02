@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/calcfield/windowuse"
 	"github.com/devicechain-io/dc-microservice/credbinding"
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
@@ -157,6 +158,8 @@ const (
 		`setDeviceProfileConfigurationDeclaration(token:$token,keys:$keys){token}}`
 	mSetDecoder     = `mutation ProductSetDecoder($profileToken:String!,$document:String!){setDeviceProfileDecoder(profileToken:$profileToken,document:$document){token}}`
 	mClearDecoder   = `mutation ProductClearDecoder($profileToken:String!){clearDeviceProfileDecoder(profileToken:$profileToken){token}}`
+	mSetOutcome     = `mutation ProductSetOutcome($token:String!,$doc:String!){setDeviceProfileOutcome(token:$token,declaration:$doc){token}}`
+	mClearOutcome   = `mutation ProductClearOutcome($token:String!){clearDeviceProfileOutcome(token:$token){token}}`
 	mPublishProfile = `mutation ProductPublishProfile($token:String!,$label:String){publishDeviceProfile(token:$token,label:$label){version}}`
 
 	mCreateMetric = `mutation ProductCreateMetric($request:MetricDefinitionCreateRequest!){createMetricDefinition(request:$request){token}}`
@@ -205,6 +208,8 @@ type planner struct {
 	// holds a key under (profile, kind, key), across the whole tenant.
 	inBundle map[string]bool
 	keyAt    map[[3]string]string
+	// liveAverages is Live.LiveAverages.
+	liveAverages bool
 }
 
 func (pl *planner) add(ch Change, desc string, run func(ctx context.Context) error) {
@@ -253,11 +258,16 @@ func (pl *planner) sendRule(ctx context.Context, doc string, vars map[string]any
 	return pl.send(ctx, pl.ep.DeviceManagement, doc, retry)
 }
 
+// windowAverages are the profile's calculated metrics that average over a time window.
+func windowAverages(p Profile) []CalculatedMetric {
+	return slices.DeleteFunc(slices.Clone(p.CalculatedMetrics), func(m CalculatedMetric) bool { return !windowuse.In(m.Expression) })
+}
+
 // BuildPlan compares a bundle with a live read and returns what applying it would do. It
 // writes nothing. Resources the bundle does not carry are never touched; the exception is the
 // definitions UNDER a profile the bundle does carry, which converge to the bundle's.
 func BuildPlan(b *Bundle, l *Live, c Client, ep Endpoints, o Options) *Plan {
-	pl := &planner{c: c, ep: ep, o: o, p: &Plan{}, liveProfiles: l.Profiles}
+	pl := &planner{c: c, ep: ep, o: o, p: &Plan{}, liveProfiles: l.Profiles, liveAverages: l.LiveAverages}
 	// Connectors first: a rule's publish action may name one.
 	for _, d := range b.Connectors {
 		pl.connector(d, l.Connectors[d.Token])
@@ -845,6 +855,29 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 		}
 	}
 
+	// Set only after the metrics and configuration keys it names are in place.
+	keepsOutcome := false
+	switch {
+	case clears(d.Outcome):
+		d.Outcome = nil
+	case d.Outcome == nil && live != nil:
+		// The bundle may predate the field, or come from a pod that does not serve it.
+		keepsOutcome, d.Outcome = true, have.Outcome
+		if have.Outcome != nil {
+			pl.p.Notes = append(pl.p.Notes, fmt.Sprintf("profile %q: the bundle has no outcome section; the stored outcome limits are kept (`outcome: null` removes them)", d.Token))
+		}
+	}
+	if !eqDoc(d.Outcome, have.Outcome) {
+		mutation, vars := mClearOutcome, map[string]any{"token": d.Token}
+		if len(d.Outcome) != 0 {
+			mutation, vars["doc"] = mSetOutcome, string(d.Outcome)
+		}
+		mark(Change{Kind: KindProfile, Token: d.Token, Action: ActionUpdate, Fields: []string{"outcome"}},
+			"update the outcome declaration of profile "+d.Token, func(ctx context.Context) error {
+				return pl.send(ctx, pl.ep.DeviceManagement, mutation, vars)
+			})
+	}
+
 	// Publish when this run changed the draft, the profile was never published, or the
 	// content devices actually see (metrics, commands, decoder, configuration) differs from
 	// the bundle. Rules and the position declaration are not readable from a published
@@ -852,12 +885,23 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 	if pl.o.NoPublish {
 		return nil
 	}
+	// Whether or not this run changed anything: the draft may already hold the formula from a
+	// run whose publish the server refused, and an empty plan would hide that.
+	if !pl.liveAverages {
+		for _, m := range windowAverages(d) {
+			pl.block("profile %q: calculated metric %q averages over a time window (Preview), and a profile with such a metric cannot be published until the operator turns liveAveragesPreview.enabled on; run apply with --no-publish to save the draft", d.Token, m.Token)
+		}
+	}
 	published := live != nil && live.Published != nil
 	stale := !published
+	view := publishedViewOf(d)
+	if published && keepsOutcome {
+		view.Outcome = live.Published.Outcome // the bundle asks for nothing here
+	}
 	note := "never published"
 	if published {
 		switch {
-		case !reflect.DeepEqual(publishedViewOf(d), live.Published):
+		case !reflect.DeepEqual(view, live.Published):
 			stale, note = true, "the published version differs from the bundle"
 		case movedFrom:
 			stale, note = true, "a definition moved out of it"

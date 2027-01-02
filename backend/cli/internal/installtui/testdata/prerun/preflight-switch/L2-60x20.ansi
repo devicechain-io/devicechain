@@ -3,7 +3,7 @@
 \x1b[1mPreflight\x1b[m - read-only checks - footprint Standard
 ... 7 lines above
 > \x1b[7mFAIL\x1b[m        engine memory: 6.0Gi
-              fix: give Docker >= 4 CPUs and >= 8Gi, or
+              fix: give Docker >= 7 CPUs and >= 8Gi, or
 ... 9 lines below
 \x1b[1mPreflight: 2 failures, 1 warning. Continue is unavailable\x1b[m
 \x1b[1mwhile any check fails. Fix each failure, then Recheck.\x1b[m

@@ -48,7 +48,7 @@ func init() {
 	simCmd.PersistentFlags().String("admin-password", "", "superuser password (default: $"+adminPasswordEnv+", else read from the instance's Secret on the cluster)")
 	simCmd.PersistentFlags().String("kube-context", "", "kube-context to read the superuser password from when none is given (default: the one the instance was bootstrapped on)")
 	simCmd.PersistentFlags().Bool("tls", false, "use https/wss for platform endpoints")
-	simCmd.PersistentFlags().String("control-addr", "http://localhost:8090", "the dc-simulator process's control API address")
+	simCmd.PersistentFlags().String("control-addr", "http://localhost:8090", "override the control API address for 'sim create' only. By default it reuses the saved address if possible or chooses a localhost port from 8090 to 8189. Other commands use the saved address")
 
 	rootCmd.AddCommand(simCmd)
 }

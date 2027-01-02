@@ -20,7 +20,7 @@ para encontrar las comprobaciones y el procedimiento de recuperación según el 
 | Una pregunta, o algo que te resultó confuso | [Discusiones](https://github.com/devicechain-io/devicechain/discussions) |
 | Una idea o solicitud de funcionalidad | [Discusiones → Ideas](https://github.com/devicechain-io/devicechain/discussions/categories/ideas) |
 | Algo no funciona | [Abre una incidencia](https://github.com/devicechain-io/devicechain/issues/new/choose) |
-| Una vulnerabilidad de seguridad | Escribe a **admin@devicechain.io** — por favor, no la publiques |
+| Una vulnerabilidad de seguridad | [Infórmala en privado en GitHub](https://github.com/devicechain-io/devicechain/security/advisories/new), o escribe a **admin@devicechain.io** si no puedes usar GitHub. Por favor, no la publiques |
 
 No necesitas estar seguro de que es un error para comentarlo. Si no pudiste saber si el
 comportamiento que viste era el previsto, esa ambigüedad ya merece reportarse.
@@ -46,7 +46,7 @@ parte que menos podemos reproducir, porque solo tenemos nuestras propias máquin
 `dcctl preflight` detecta por sí solo muchos problemas de entorno. Pega su salida incluso cuando no
 reporte fallos.
 
-:::caution Depura los datos antes de pegarlos
+:::caution Oculta los datos sensibles antes de pegarlos
 Los registros y la salida de los comandos pueden contener tokens, cadenas de conexión y nombres de
 host internos. Las incidencias y las discusiones son públicas.
 :::
@@ -59,12 +59,11 @@ suele ser más rápido que esperar una respuesta.
 - **El token del dispositivo no está registrado, o su credencial es rechazada.** Que el dispositivo
   esté sin asignar *no* es el problema: los eventos de un dispositivo sin asignar se almacenan y se
   proyectan, solo que no llevan ningún cliente, área o activo al que atribuirse. El problema es un
-  token que la plataforma no conoce, o una credencial que rechaza. El transporte ya ha respondido
-  cuando el evento se resuelve, así que el rechazo nunca llega al emisor. El evento se envía a la
-  cola de mensajes no entregados (dead letter) y se registra con nivel de advertencia en
-  device-management.
-- **La medición no está en el perfil, y su valor no es un número.** Las mediciones se almacenan
-  como números, así que:
+  token que la plataforma no conoce o una credencial que rechaza. MQTT puede rechazar la conexión.
+  HTTP puede devolver `401` de inmediato. Si la comprobación no es concluyente, HTTP puede devolver
+  `202` y device-management aún puede rechazar el evento después. Revisa sus registros y el
+  flujo `failed-events` tras los reintentos.
+- **La medición no está en el perfil, y su valor no es un número.** La plataforma trata las mediciones sin declarar como números:
   - Una medición sin declarar con valor numérico se almacena tal cual, sin ninguna advertencia.
     Las excepciones son `NaN`, `Inf` y cualquier valor de magnitud igual o superior a
     1.000.000.000.000, que el almacén no puede guardar: se descarta solo esa entrada, con una
@@ -75,21 +74,22 @@ suele ser más rápido que esperar una respuesta.
     solo a una métrica declarada con el tipo de dato booleano. Las demás lecturas del mismo mensaje se
     almacenan y el dispositivo recibe la confirmación habitual, de modo que quien envía no ve el
     descarte. Cada entrada descartada se cuenta en `devicechain_devicemanagement_resolve_measurement_dropped_total`, por motivo; la
-    advertencia indica el tenant, el dispositivo y la métrica, una vez por dispositivo y métrica.
+    advertencia indica el tenant, el dispositivo, la métrica y el motivo. Cada proceso avisa una vez por combinación mientras la tenga en caché.
 
     El mismo dato aparece en la página del dispositivo en la consola: cuando un dispositivo pierde
-    claves, un aviso sobre las pestañas indica cuántas, y la sección Conectividad lista cada clave con
-    el motivo, el último valor que envió el dispositivo, cuántas veces y cuándo lo hizo por última vez.
-    La misma lista es `droppedMeasurements` en el endpoint GraphQL de device-state. Conserva como máximo
-    32 claves por dispositivo y la ve cualquiera que pueda leer las últimas lecturas del dispositivo.
-  - Una medición *declarada* cuyo valor no coincide con su tipo declarado es peor: el evento
-    completo se envía a la cola de mensajes no entregados. Lo mismo ocurre con un valor `NaN`,
-    infinito o de magnitud igual o superior a 1.000.000.000.000.
+    claves, un aviso sobre las pestañas indica cuántas. En Conectividad puedes ver la clave,
+    el motivo, hasta 64 bytes del último valor descartado, el número de descartes y la hora del último.
+    También puedes consultar `droppedMeasurements` en el endpoint GraphQL de device-state.
+    La lista guarda hasta 32 pares de clave y motivo por dispositivo. Puedes verla si tienes acceso a las últimas lecturas del dispositivo.
+  - Si el valor no cumple el tipo declarado, el evento completo pasa a la cola de mensajes no entregados.
+    Para las métricas numéricas, esto incluye `NaN`, el infinito y los valores de magnitud igual o
+    superior a 1.000.000.000.000. Si una cadena `STRING` supera los 4096 bytes o contiene un byte NUL,
+    solo se descarta esa medición.
 
   Declarar la métrica en el perfil como `BOOLEAN` resuelve el booleano. Un texto como `"ok"` solo
   se almacena cuando la clave está declarada como métrica `STRING` en el perfil; el texto no declarado
-  se descarta. Declarar no sirve para un número que el almacén no puede guardar: se rechaza en cualquier caso, y declararla solo
-  hace que el evento completo se pierda con él.
+  se descarta. Si declaras la métrica como numérica, un valor fuera de rango hace que se rechace
+  todo el evento. Una métrica `STRING` puede guardar las mismas cifras como texto.
 - **Estás consultando un inquilino distinto** de aquel al que reporta el dispositivo.
 
 ## Qué esperar

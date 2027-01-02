@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
 	"github.com/plgd-dev/go-coap/v3/message/pool"
@@ -180,7 +181,7 @@ func readInfoResource(ctx context.Context, get func(context.Context, string, ...
 	if !isSuccess(resp.Code()) {
 		return "", describeInfoCode(resp.Code()), false
 	}
-	body, err := resp.ReadBody()
+	body, err := session.PreviewBodyLimit.ReadBody(resp)
 	if err != nil {
 		return "", "response body was unreadable", false
 	}

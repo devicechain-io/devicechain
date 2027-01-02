@@ -51,11 +51,11 @@ Un lector es un rol de inicio de sesión de PostgreSQL llamado **`analytics_<id 
 inquilino se toma del nombre del rol, por lo que `analytics_acme` lee el inquilino `acme` y nada más.
 
 :::danger El nombre del rol es el inquilino, y es el único sitio donde se escribe
-Si llamas a un lector `analytics_acmecorp` cuando el id de tu inquilino es `acme`, no leerá
-absolutamente nada: cada consulta devuelve cero filas, sin error. No hay un segundo sitio donde
-corregir el error, ni ningún mensaje que lo señale. Comprueba el id del inquilino en la consola antes
-de crear el rol. El id del inquilino debe tener 53 caracteres o menos; consulta [Límites del
-nombre](#name-limits).
+Comprueba el ID del inquilino en la consola antes de crear el rol. Si creas `analytics_acmecorp`
+en vez de `analytics_acme` y `acmecorp` es el ID de otro inquilino, **el lector ve los datos de ese otro inquilino**.
+Si ningún inquilino tiene ese ID, las consultas devuelven cero filas sin dar error.
+No recibes ningún aviso si te equivocas. El ID del inquilino debe tener 53 caracteres o menos.
+Consulta [Límites del nombre](#name-limits).
 :::
 
 ### Límites del nombre {#name-limits}
@@ -249,8 +249,8 @@ inició sesión la sesión —el `session_user` de PostgreSQL— y un lector no 
   superusuario.
 - No existe ningún ajuste de sesión que lo sobrescriba.
 
-Un rol cuyo nombre no lleva un inquilino reconocido no resuelve a nada y lee cero filas. El fallo es
-siempre «no ve nada», nunca «lo ve todo».
+Las vistas usan el sufijo exacto del rol. Si no coincide con ningún inquilino, obtienes cero filas sin error.
+Si coincide con el ID de otro inquilino, el lector accede a los datos de ese inquilino.
 
 ### Sin privilegios sobre tablas {#no-table-privileges}
 

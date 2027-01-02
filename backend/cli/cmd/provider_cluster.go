@@ -73,6 +73,11 @@ func init() {
 		{clusterShort, "Vista previa. Gestionar el acceso al inventario de clústeres", "预览。管理集群清单访问权限"},
 		{clusterAdd, "Vista previa. Añadir un clúster o renovar su credencial de solo lectura", "预览。添加集群或续订其只读凭据"},
 		{clusterDrop, "Vista previa. Desconectar un clúster y revocar el acceso de lectura", "预览。断开集群连接并撤销读取权限"},
+		{"Preview. Remote cluster context", "Vista previa. Contexto del clúster remoto", "预览。远程集群的上下文"},
+		{"Preview. Cluster ID in this project", "Vista previa. ID del clúster en este proyecto", "预览。集群在此项目中的 ID"},
+		{"Preview. Current registration generation", "Vista previa. Generación actual del registro", "预览。当前的注册代次"},
+		{"Preview. Claim a legacy registration", "Vista previa. Asumir un registro antiguo", "预览。接管旧注册"},
+		{"Preview. Replace the reader credential", "Vista previa. Sustituir la credencial de lectura", "预览。替换读取凭据"},
 		{clusterHelp, `Ejecuta primero dcctl executor enroll en el clúster remoto.
 Usa --claim para un registro antiguo. Fleet deja de usar el token a los
 90 días. El clúster lo acepta hasta que se elimine allí su cuenta.

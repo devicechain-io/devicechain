@@ -51,7 +51,7 @@ type when you create a channel.
 # ships (a channel may still be configured against a defined type, but nothing is
 # delivered through it until its adapter lands).
 type NotificationChannelType {
-    """The identifier to pass as channelType when creating a channel: smtp, webhook, slack, teams or pagerduty."""
+    """Preview: may change in a minor release. The identifier to pass as channelType when creating a channel: smtp, webhook, slack, teams, pagerduty or sms."""
     id: String!
     """Short human-readable name for the type, for pickers."""
     label: String!
@@ -85,7 +85,7 @@ type NotificationChannel {
     name: String
     """Free-text description of what the channel is for."""
     description: String
-    """The channel type: smtp, webhook, slack, teams or pagerduty, as listed by notificationChannelTypes."""
+    """Preview: may change in a minor release. The channel type: smtp, webhook, slack, teams, pagerduty or sms, as listed by notificationChannelTypes."""
     channelType: String!
     """
     The channel's non-secret connection settings as a JSON object serialized to a string,
@@ -153,10 +153,11 @@ input NotificationChannelCreateRequest {
     name: String
     """Free-text description of what the channel is for."""
     description: String
-    """The channel type: smtp, webhook, slack, teams or pagerduty, as listed by notificationChannelTypes."""
+    """Preview: may change in a minor release. The channel type: smtp, webhook, slack, teams, pagerduty or sms, as listed by notificationChannelTypes."""
     channelType: String!
     """
-    The non-secret connection settings as a JSON object serialized to a string. For smtp:
+    Preview: may change in a minor release. SMS accepts only locale (en, es, de or zh-CN).
+    The non-secret connection settings are a JSON object serialized to a string. For smtp:
     host, port, from, username (optional; requires a secret) and security (starttls, the
     default; tls; or none for cleartext). For webhook: url (http or https, required),
     method (POST only), headers (an object of extra request headers) and auth (required:
@@ -170,7 +171,9 @@ input NotificationChannelCreateRequest {
     """
     config: String
     """
-    The delivery credential: the SMTP password, the webhook bearer or header value, the
+    Preview: may change in a minor release. For sms, supply a JSON string with accountId,
+    authToken, from, to and consent set to true. Use international numbers starting with +.
+    The delivery credential for other channels is the SMTP password, the webhook bearer or header value, the
     Slack or Teams webhook URL (https), or the PagerDuty Events API v2 routing key. A slack,
     teams or pagerduty channel requires one.
     Write-only; stored encrypted and never returned. Omit it, or send an empty string, for
@@ -209,7 +212,7 @@ input NotificationChannelUpdateRequest {
     name: String
     """New description, or null to clear it."""
     description: String
-    """New channel type (smtp, webhook, slack, teams or pagerduty). Omit it to keep the stored type; an explicit null is refused.
+    """Preview: may change in a minor release. New channel type (smtp, webhook, slack, teams, pagerduty or sms). Omit it to keep the stored type; an explicit null is refused.
     Changing the type or credential destination while a credential is stored requires secret
     in the same request: supply it again or clear it with null (SECRET_RESUPPLY_REQUIRED).
     """
@@ -224,7 +227,9 @@ input NotificationChannelUpdateRequest {
     """
     config: String
     """
-    The write-only delivery credential. Omit it to keep the stored secret, send a value to
+    Preview: may change in a minor release. Clearing an sms credential disables the channel
+    and ends consent. A new recipient requires a new channel.
+    Omit the write-only credential to keep the stored secret, send a value to
     replace it, or send null or an empty string to delete it. A webhook channel whose auth
     is bearer or header cannot be left without a secret, and one whose auth is none cannot
     have one.
@@ -246,7 +251,7 @@ input NotificationChannelSearchCriteria {
     pageNumber: Int!
     """Channels per page. A value below 1 is treated as 100; a value above 1000 is capped at 1000."""
     pageSize: Int!
-    """Return only channels of this type (smtp, webhook, slack, teams or pagerduty). Omit it to return every type."""
+    """Preview: may change in a minor release. Return only channels of this type (smtp, webhook, slack, teams, pagerduty or sms). Omit it to return every type."""
     channelType: String
     """Return only enabled (true) or only disabled (false) channels. Omit it to return both."""
     enabled: Boolean
@@ -397,8 +402,9 @@ input NotificationRuleCreateRequest {
     """Token of the channel to send through."""
     channelToken: String!
     """
-    The recipients as a JSON array of strings serialized to a string. For an smtp channel
-    these are email addresses; a webhook rule needs none.
+    Preview: may change in a minor release. Omit recipients for sms. For an smtp channel
+    supply email addresses as a JSON array of strings serialized to a string. A webhook
+    rule needs none.
     """
     recipients: String
 }
@@ -606,13 +612,24 @@ type NotificationStateSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""Preview: may change in a minor release. This tenant's SMS allowance for the current UTC day."""
+type SMSPreview {
+    """Preview: may change in a minor release. True while another text fits under the limit."""
+    available: Boolean!
+    """Preview: may change in a minor release. Maximum texts this tenant may reserve today."""
+    dailyLimit: Int!
+    """Preview: may change in a minor release. Texts reserved today, including unconfirmed sends."""
+    usedToday: Int!
+}
+
 type Query {
+    """Preview: may change in a minor release. This tenant's SMS allowance, or null when off. Requires notification:read."""
+    smsPreview: SMSPreview
+
     """
-    Lists the channel types the service can deliver through. The list is fixed: smtp and
-    webhook. Requires no specific authority.
+    Preview: may change in a minor release. Lists the supported channel types. SMS appears for tenants with Preview enabled
+    when the caller has notification:read.
     """
-    # The channel-adapter types the notification subsystem defines (a static
-    # capability list — a channel picks its type from these; see `available`).
     notificationChannelTypes: [NotificationChannelType!]!
 
     # Delivery channels.
@@ -985,7 +1002,9 @@ type NotificationAttempt {
     """
     subjectHash: String
     """
-    The outcome: SENT (the channel accepted it), FAILED (a failure a retry might fix),
+    Preview: may change in a minor release. UNKNOWN means the provider may have accepted
+    the text. It will not be sent again. Other outcomes are SENT (the channel accepted it),
+    FAILED (a failure a retry might fix),
     REFUSED (refused terminally, so no retry followed: a destination outbound traffic may
     not reach, or a refused credential configuration) or NOT_ATTEMPTED (planned but never
     tried: the channel's delivery secret could not be read, or the time allowed for the
@@ -1000,11 +1019,13 @@ type NotificationAttempt {
     """How long the channel took to accept or fail the attempt, in milliseconds; null if no call was made."""
     latencyMillis: Int
     """
-    Why the attempt did not succeed; null when it did: EGRESS_BLOCKED, CREDENTIAL_REFUSED,
+    Preview: may change in a minor release. DAILY_LIMIT means the tenant exhausted today's
+    allowance. UNCONFIRMED means the provider may have accepted the text. Other errors include
+    EGRESS_BLOCKED, CREDENTIAL_REFUSED,
     TIMEOUT (the channel did not answer within its own per-attempt time), DELIVERY_ERROR,
     SECRET_UNAVAILABLE or BUDGET_SPENT (the time allowed for all of the alarm's deliveries
     ran out; on a FAILED record, while this attempt was in flight). BUDGET_SPENT does not
-    count against the channel's deliveryHealth. New values may be added.
+    count against the channel's deliveryHealth. Success returns null. New values may be added.
     """
     errorCode: String
     """
@@ -1075,6 +1096,8 @@ type BoardReport {
     timeZone: String!
     """How many days of readings the report covers: 1, 7 or 31."""
     windowDays: Int!
+    """Preview: may change in a minor release. Whether the owner opted in to CSV attachments on the latest save."""
+    attachCsv: Boolean!
     """
     When the report is sent next, as an RFC 3339 timestamp. Null while it is paused, if the operator
     switched board reports off for the tenant, or if the schedule does not fire within about a year.
@@ -1203,6 +1226,11 @@ input BoardReportSaveRequest {
     timeZone: String!
     """How many days of readings the report covers: 1, 7 or 31."""
     windowDays: Int!
+    """
+    Preview: may change in a minor release. Attach numeric intervals as CSV files for all recipients.
+    Set true on every save to renew consent. Omission, null or false clears it.
+    """
+    attachCsv: Boolean
 }
 
 """(Preview: may change in a minor release.) Filters and paging for board reports."""

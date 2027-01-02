@@ -164,6 +164,7 @@ func TestCommandEvidenceWaiterTakesAFreedSlot(t *testing.T) {
 		ran := false
 		require.NoError(t, p.withSlotWithin(context.Background(), func() error { ran = true; return nil }))
 		require.True(t, ran)
+		synctest.Wait() // the read can end before free has given back the second slot
 		allFree(t, &p)
 	})
 }

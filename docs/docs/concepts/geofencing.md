@@ -2,12 +2,14 @@
 title: Geofencing
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Geofencing
 
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), [boxes in a local frame](#boxes) (`BOX_3D`) and [gate crossings](#gate-crossings), which an operator turns on. Planned: `VOXEL_3D` and `PRISM_3D`, reserved names that are rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), [boxes in a local frame](#boxes) (`BOX_3D`), [prisms and corridors](#zones) (`PRISM_3D`, `CORRIDOR_3D`) and [gate crossings](#gate-crossings), which an operator turns on. Planned: `VOXEL_3D`, a reserved name that is rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -56,16 +58,16 @@ The limits are checked when a fence is saved, because a rule's authoring cost ga
 
 ### Saving when you are over a limit {#saving-when-you-are-over-a-limit}
 
-:::note Changing a fence is only refused when it makes things worse
-If your tenant is already over a limit, you keep every fence you have. Saving is refused only when the change would make the number **larger** than it already is.
+:::note Editing a fence when you are over a limit
+If your tenant is already over a limit, you keep every fence you have. You can edit an existing fence if the change does not increase a count that is already over its limit. Creating a fence always requires a free slot.
 :::
 
 Your tenant can be over a limit because a plan changed, or because the fences predate the limit. In that state:
 
-- Editing a fence's name or description always works.
-- **Deleting** a fence always works.
+- The limits allow name and description edits. Edit room fences through the building that manages them.
+- Before **deleting** a fence used as an area boundary, unlink it from the area. Delete room fences through their building.
 - Making a fence *smaller* almost always works. The exception: because the whole-set total counts distinct shapes, making one of several identically-drawn fences different separates it from the others and can raise your total even though that fence got smaller. The refusal says so when it happens.
-- Deleting lowers the stored total, so an over-limit tenant that deletes a fence cannot recreate it. To move a fence to a new token, **create the new one first, then delete the old**.
+- Deleting the last copy of a shape lowers the position count. If you are over the limit, you may be unable to recreate it. To change a token, **create the new fence first** if you have a free slot. At or above the fence limit, check both limits before deleting a fence to free a slot.
 
 ### Rings must bound an area {#rings-must-bound-an-area}
 
@@ -98,9 +100,9 @@ A fence can carry a lowest and a highest height, so a rule can tell a drone insi
 
 ### Turning it on {#height-range-turn-on}
 
-Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then, in an upgrade of its own, pass this [values overlay](../deployment/tuning-an-instance.md) with `--values`:
+Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then add this setting to the instance's [values overlay](../deployment/tuning-an-instance.md) and pass the whole overlay with `--values`, in an upgrade of its own. The file you pass replaces the recorded one, so a setting you leave out of it is lost:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
@@ -115,11 +117,17 @@ Some places are easier to describe in metres than in degrees: a gate on a race c
 
 A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z is the height in metres above the frame's origin. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
 
-Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. Deleting a frame deletes its revisions too, and is not refused because a box was drawn in it. A later release may refuse it while something else uses the frame. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. Deleting a frame deletes its revisions too, and is not refused because a box was drawn in it. You cannot delete a frame while a building uses it. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
+
+<GuideShot id="local-frame-revisions" alt="The Revisions tab of the local frame Loading dock. A table lists two placements, newest first, each with when it was saved, its latitude, longitude, height above the ellipsoid and the heading of the y axis. Revision 2 changed the heading from 0 to 12 degrees." />
 
 ### Drawing a box {#box-fence}
 
-On a new geofence, choose **Box in a local frame**, pick the frame, and enter the centre, the heading and the size. The outline appears on the map as you type. Over GraphQL, the kind is `BOX_3D`:
+On a new geofence, choose **Box in a local frame**, pick the frame, and enter the centre, the heading and the size. The outline appears on the map as you type.
+
+<GuideShot id="geofences-new-box" alt="The New geofence drawer with Box in a local frame selected. The local frame is Loading dock. Fields hold the centre x, y and z in metres, the heading, and the depth, width and height of the box. A map below shows the outline of the box on the ground." />
+
+Over GraphQL, the kind is `BOX_3D`:
 
 ```json
 {
@@ -135,10 +143,39 @@ On a new geofence, choose **Box in a local frame**, pick the frame, and enter th
 
 - **Depth** is measured along the box's heading, **width** across it, and **height** upwards. The heading turns clockwise from the frame's y axis.
 - The centre is the middle of the box, so the gate above reaches from the height of the frame's origin to 6 m above it.
-- Each side is between 0.1 m and 10,000 m, and the centre is within 10,000 m of the origin.
+- Each side is between 0.1 m and 10,000 m. The centre can be up to 10,000 m from the origin horizontally and up to 10,000 m above or below it.
 - The platform adds the frame's placement and the outline to the stored document. Anything you send for those is replaced.
 
 Rules use the same `geo.inFence("token")`. A box needs a height for every position near its outline, exactly as a [height range](#height-range) does, and the [same setting](#height-range-turn-on) allows saving one.
+
+### Prisms and corridors {#zones}
+
+A **prism** is an outline of 3 to 64 corners between two heights. A **corridor** is everything within a radius of a line through 2 to 64 waypoints, and each waypoint has its own height. Both are placed in metres of a local frame and keep the revision they were saved with, as a box does.
+
+**They are for alarms only.** A detection rule can use one to raise an alarm, and for nothing else. A rule that also sends a command, or acts in any other way, cannot name one.
+
+On a new geofence, choose **Prism in a local frame** or **Corridor in a local frame**. Draw the points on the plan or type them, then select **Review and confirm**. The console shows the zone as the server would store it. A person has to confirm every save, a new name included, with a second factor used in the last five minutes. An agent or a service account cannot.
+
+Over GraphQL, the kinds are `PRISM_3D` and `CORRIDOR_3D`:
+
+```json
+{
+  "kind": "CORRIDOR_3D",
+  "zone": {
+    "frame": { "token": "loading-dock", "revision": 4 },
+    "points": [[-30, -12, 2], [-8, -10, 6.5], [14, 4, 11]],
+    "radius": 2.5
+  }
+}
+```
+
+A prism has `points` of two numbers, with `minZ` and `maxZ` in place of the radius. Ask `reviewZone` first: it returns the document as it would be stored and the values that the write expects in `zoneConfirmation`. If the zone, its frame or the set of fences changes in between, the write is refused and you review again.
+
+Saving one is off until an operator sets `zones3dPreview.enabled: true` in the instance's [values overlay](../deployment/tuning-an-instance.md), in an upgrade of its own after every pod runs the new release. Pass the whole overlay with `dcctl upgrade --values`: the file you pass replaces the recorded one, so a setting you leave out of it is lost. Turned off again, stored zones stay in force and can be deleted, but not edited.
+
+While the 3D zones preview is on, you can open **Heat map (Preview)** on a geofence if you have tenant-wide `location:read` access. It shows how long up to eight devices spent in each square of the frame.
+
+<GuideShot id="geofences-heat-map" alt="The Heat map (Preview) tab of the geofence Loading yard. A form holds the local frame, three forklifts, the time from and to, the area, the heights and the square side. Below, a grid colored by the time spent in each square, the time counted and left out, a legend, and a table of the squares with the longest time first." />
 
 ## Spherical containment {#the-maths-is-spherical}
 
@@ -199,7 +236,7 @@ Express it as two rules instead — one on the fence, one on the measurement. Or
 
 ### Unknown or missing fences {#unknown-fence}
 
-`geo.inFence("typo")` compiles and publishes: nothing checks at publish time that the token names a real fence. At evaluation the call cannot answer, and the platform will not invent an answer. The sample is **skipped and counted as an evaluation error**, never answered "outside". Answering "outside" would be worse than useless: for a rule holding a condition over time, it would look like the device leaving the fence.
+`geo.inFence("typo")` can compile and publish with an unknown token. Publication rejects enabled rules that name a retired room fence. Rules that reference prisms or corridors can only raise alarms. When the token is missing at evaluation, the call cannot answer, and the platform will not invent an answer. The sample is **skipped and counted as an evaluation error**, never answered "outside". Answering "outside" would be worse than useless: for a rule holding a condition over time, it would look like the device leaving the fence.
 
 Four situations produce this, and only the first is a mistake:
 

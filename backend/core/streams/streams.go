@@ -111,6 +111,9 @@ const (
 	// subjects carry no tenant, which is why a tenant purge skips a stream of this
 	// shape. See MaxDeliveries, its one user.
 	ShapeAdvisory
+	// ShapeGatewayDesired addresses a child under a gateway. The suffix names
+	// the stream only. Both device tokens are required at the send.
+	ShapeGatewayDesired
 )
 
 // Retention is how a stream lets go of a message.
@@ -226,6 +229,8 @@ func (s Shape) String() string {
 		return "device-events"
 	case ShapeAdvisory:
 		return "advisory"
+	case ShapeGatewayDesired:
+		return "gateway-desired"
 	default:
 		return "tenant"
 	}
@@ -248,7 +253,7 @@ type Stream struct {
 	// ShapeTenant and ShapeTenantDevice it also appears in the subject; for
 	// ShapeDeviceEvents it does not (see Shape).
 	Suffix          string
-	DeviceReconnect DeviceReconnect // required for ShapeTenantDevice
+	DeviceReconnect DeviceReconnect // required for ShapeTenantDevice and ShapeGatewayDesired
 	// Writers are the areas that PUBLISH into this stream's subjects. An area absent
 	// from the list has no writer on the stream, and a manager built for a platform
 	// service refuses to open one (core/messaging, NewWriter and the writers built on it).
@@ -378,6 +383,12 @@ type Stream struct {
 	// flag in the same change; TestDormantStreamsArePinned names the set so that cannot
 	// be forgotten.
 	Dormant bool
+	// Switch names the Helm value that turns on the feature this stream serves. Set, it makes the
+	// stream optional: the broker administrator creates it only while that value is true, so an
+	// instance that never turned the feature on keeps the broker volume it had. Turned off again,
+	// an existing stream is never deleted, and dcctl keeps counting its reservation.
+	// The chart maps each switch to its stream (devicechain.optionalStreams).
+	Switch string
 	// PlatformAuthored declares that every message on this stream is written by the
 	// platform itself, never by a device. Only such a stream's dead letters keep their
 	// payload verbatim; a stream that does not declare it - including one added later and
@@ -516,9 +527,12 @@ const (
 	DeviceAttribute   = "device-attribute"
 	DeviceCommands    = "device-commands"
 	DeviceDesired     = "device-desired"
+	GatewayDesired    = "gateway-desired"
 	DeviceReports     = "device-reports"
 	CommandResponses  = "command-responses"
 	ConnectorDispatch = "connector-dispatch"
+
+	CalculatedAverages = "calculated-averages"
 
 	// LpwanDownlinkEvents carries a network server's report about a downlink (a ChirpStack ack or
 	// txack) from the inbound integration route, which authenticated it, to the outbound-connectors
@@ -921,6 +935,28 @@ var All = []Stream{
 	{Suffix: DerivedEvents, BackupClass: durability.BackupCheckpoint, Durability: durability.Transient, DurabilityWhy: "events derived by detection and not yet consumed; an in-flight buffer", PlatformAuthored: true, Writers: []string{"event-processing"}, Readers: []Reader{{"event-processing", ReadDurable}, {"event-processing", ReadLive}}, Tier: Hot, DuplicateWindowSeconds: RestartDuplicateWindowSeconds,
 		DeadLetterKind: kindDetectionAction, Why: "DETECT output — scales with rule firings against device traffic"},
 
+	// One message per parent event with calculated averages, all derived entries together.
+	// DETECT stamps the parent event ID as Nats-Msg-Id and can replay it after a restart.
+	// At 1,200/s a restart window would cost about 250 MiB per server in IDs alone.
+	// Collapse short retries. Readers must tolerate later repeats by parent ID.
+	// Hot, because it follows the readings. 1 GiB holds about 25 minutes at that rate and an
+	// estimated 600 bytes each, so a restart of a reader leaves no hole in a chart. A reader
+	// further behind can lose averages to eviction independently of the parent event.
+	{Suffix: CalculatedAverages,
+		BackupClass:             durability.BackupCheckpoint,
+		Durability:              durability.Transient,
+		DurabilityWhy:           "in-flight averages awaiting persistence alongside the stored parent event",
+		Writers:                 []string{"event-processing"},
+		Readers:                 []Reader{{"device-state", ReadDurable}, {"event-management", ReadDurable}, {"event-management", ReadLive}},
+		Tier:                    Hot,
+		MaxBytesCap:             1 << 30,
+		Switch:                  "liveAveragesPreview.enabled",
+		DuplicateWindowSeconds:  BrokerDefaultDuplicateWindowSeconds,
+		PlatformAuthored:        true,
+		DeadLetterKind:          kindEvent,
+		MaxDeliveriesUncaptured: "keep the shared advisory subjects compatible with v2.1 while the new stream is idle",
+		Why:                     "optional window output, bounded separately from the per-event ingest path"},
+
 	// Emitted post-commit when a numeric platform-set attribute (ADR-012 scope
 	// SHARED/SERVER, DOUBLE/LONG) is upserted or deleted, so a DYNAMIC detection
 	// threshold can read the device's own attribute instead of a compile-time
@@ -954,6 +990,17 @@ var All = []Stream{
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
 	{Suffix: DeviceDesired, DeviceReconnect: RefuseOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the current desired state is held in the database and sent to a device again on its next sync", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management", "update-management"}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
 		Why: "desired-state downlink per device - one message per state change"},
+
+	// Preserve the exact direct filter older pods verify and isolate its proof history.
+	{Suffix: GatewayDesired, Shape: ShapeGatewayDesired, DeviceReconnect: RefuseOnReconnect,
+		Switch:  "gatewayConfigPreview.enabled",
+		Writers: []string{"device-management"}, PlatformAuthored: true, DeadLetterKind: kindControlFact,
+		BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable,
+		DurabilityWhy:           "device-management holds the current revision and can resend it on a child's next sync",
+		DuplicateWindowSeconds:  BrokerDefaultDuplicateWindowSeconds,
+		MaxDeliveriesUncaptured: "delivery proof is read by subject and sequence without a consumer",
+		Tier:                    Cold,
+		Why:                     "child configuration changes and sync replies through gateways"},
 
 	// PER-DEVICE, DEVICE -> PLATFORM: progress and status reports. The device token in the
 	// subject is the one AUTHENTICATED statement of who reported, for the reason given on
@@ -1473,6 +1520,10 @@ func IsDeclared(suffix string) bool {
 	_, found := bySuffix[suffix]
 	return found
 }
+
+// SwitchFor returns the Helm value that turns an optional stream on, or "" for a stream every
+// instance has (see Stream.Switch).
+func SwitchFor(suffix string) string { return bySuffix[suffix].Switch }
 
 // Suffixes returns every declared suffix. This is what the disk-budget test sums
 // over, which is the reason the declaration is centralized at all.

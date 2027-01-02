@@ -745,7 +745,7 @@ func (api *Api) reconcileAttributePatchOnTx(ctx context.Context, tx *gorm.DB, en
 	var minted *DeviceConfigurationRevision
 	var err error
 	if declared != nil {
-		minted, err = reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true, admit)
+		minted, err = api.reconcileDeclaredConfiguration(ctx, tx, entityId, declared, keys, true, admit)
 	} else {
 		minted, err = api.reconcileDeviceConfigurationOnTx(ctx, tx, entityType, entityId, scope, keys[0], true, admit)
 	}

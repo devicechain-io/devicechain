@@ -102,11 +102,11 @@ const (
 	qProfiles = `query ProductProfiles($criteria:DeviceProfileSearchCriteria!){` +
 		`deviceProfiles(criteria:$criteria){results{token name description category metadata activeVersion ` +
 		`location{expectedAccuracyMeters expectedUpdateIntervalSeconds} ` +
-		`configurationDeclaration{key valueType description} decoder{document} ` +
+		`configurationDeclaration{key valueType description} decoder{document} outcome ` +
 		`metricDefinitions{token metricKey name description dataType unit minValue maxValue enum descriptor metadata expression calculated} ` +
 		`commandDefinitions{token commandKey name description parameterSchema impact metadata} ` +
 		`detectionRules{token name description definition authoringGraph enabled metadata entityGroupToken entityGroupVersion} ` +
-		`activeProfileVersion{version configurationDeclaration{key valueType description} decoder{document} ` +
+		`activeProfileVersion{version configurationDeclaration{key valueType description} decoder{document} outcome ` +
 		`metrics{metricKey dataType unit minValue maxValue allowedValues calculated} ` +
 		`commands{commandKey name description parameterSchema impact}}} ` +
 		`pagination{totalRecords}}}`
@@ -129,6 +129,52 @@ const (
 		`publishedDashboard(token:$token){version definition}}`
 )
 
+// qProfilesBeforeOutcome is qProfiles for an instance that does not serve outcome limits yet.
+var qProfilesBeforeOutcome = strings.ReplaceAll(qProfiles, " outcome ", " ")
+
+// outcomeUnserved reports that the instance refused a profile read only because it does not
+// know the outcome field.
+func outcomeUnserved(err error) bool {
+	return fieldUnserved(err, `Cannot query field "outcome" on type "DeviceProfile`)
+}
+
+// fieldUnserved reports that every refusal in err starts with prefix.
+func fieldUnserved(err error, prefix string) bool {
+	var messages []string
+	var unsupported *userclient.UnsupportedFeatureError
+	var refused *userclient.GraphQLError
+	switch {
+	case errors.As(err, &unsupported):
+		messages = unsupported.Messages
+	case errors.As(err, &refused):
+		messages = refused.Messages
+	}
+	for _, m := range messages {
+		if !strings.HasPrefix(m, prefix) {
+			return false
+		}
+	}
+	return len(messages) > 0
+}
+
+const qLiveAverages = `query ProductLiveAverages{liveAveragesEnabled}`
+
+// liveAverages reports whether the instance publishes averages over a time window. An instance
+// that does not know the question, or answers null, does not.
+func liveAverages(ctx context.Context, c Client, ep Endpoints) (bool, error) {
+	var out struct {
+		Enabled *bool `json:"liveAveragesEnabled"`
+	}
+	err := c.Query(ctx, ep.DeviceManagement, qLiveAverages, nil, &out)
+	if fieldUnserved(err, `Cannot query field "liveAveragesEnabled" on type "Query"`) {
+		return false, nil
+	}
+	if err != nil {
+		return false, areaErr("profiles", err)
+	}
+	return out.Enabled != nil && *out.Enabled, nil
+}
+
 // ---- the live snapshot -------------------------------------------------------------------
 
 // PublishedView is the part of a profile the active published version freezes and the API
@@ -138,6 +184,7 @@ const (
 type PublishedView struct {
 	Config   []ConfigKey
 	Decoder  Doc
+	Outcome  Doc
 	Metrics  []pubMetric
 	Commands []pubCommand
 }
@@ -195,6 +242,11 @@ type Live struct {
 	Dashboards   map[string]*LiveDashboard
 	// DashboardTokens is every dashboard in the tenant, whether or not its definition was read.
 	DashboardTokens []string
+	// OutcomeUnserved is set when the instance serves no outcome limits on its profiles.
+	OutcomeUnserved bool
+	// LiveAverages is whether a profile with an average over a time window can be published. It is
+	// read only for a plan that would publish one.
+	LiveAverages bool
 	// Skipped lists kinds left out because the instance does not serve their area.
 	Skipped []string
 }
@@ -318,6 +370,7 @@ type apiProfile struct {
 	Location      *Location      `json:"location"`
 	ConfigDecl    []apiConfigKey `json:"configurationDeclaration"`
 	Decoder       *apiDecoder    `json:"decoder"`
+	Outcome       *string        `json:"outcome"`
 	MetricDefs    []struct {
 		Token       string   `json:"token"`
 		MetricKey   string   `json:"metricKey"`
@@ -357,6 +410,7 @@ type apiProfile struct {
 		Version    int            `json:"version"`
 		ConfigDecl []apiConfigKey `json:"configurationDeclaration"`
 		Decoder    *apiDecoder    `json:"decoder"`
+		Outcome    *string        `json:"outcome"`
 		Metrics    []struct {
 			MetricKey     string   `json:"metricKey"`
 			DataType      string   `json:"dataType"`
@@ -377,6 +431,7 @@ type apiProfile struct {
 }
 
 func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
+	document := qProfiles
 	return paged(func(page int) (int, *int, error) {
 		var out struct {
 			R struct {
@@ -385,7 +440,12 @@ func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
 			} `json:"deviceProfiles"`
 		}
 		vars := map[string]any{"criteria": map[string]any{"pageNumber": page, "pageSize": pageSize}}
-		if err := c.Query(ctx, ep.DeviceManagement, qProfiles, vars, &out); err != nil {
+		err := c.Query(ctx, ep.DeviceManagement, document, vars, &out)
+		if !l.OutcomeUnserved && outcomeUnserved(err) {
+			l.OutcomeUnserved, document = true, qProfilesBeforeOutcome
+			err = c.Query(ctx, ep.DeviceManagement, document, vars, &out)
+		}
+		if err != nil {
 			return 0, nil, areaErr("profiles", err)
 		}
 		for _, a := range out.R.Results {

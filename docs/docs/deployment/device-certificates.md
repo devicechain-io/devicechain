@@ -26,11 +26,11 @@ The server checks, by handshaking with its own MQTT port at start, after every r
 | `dc_broker_mqtt_tls` | `1` while the MQTT listener is serving TLS |
 | `dc_broker_info{library_version,build}` | which binary is running |
 
-`BrokerMqttClientAuthLost` fires when a TLS listener has stopped requesting certificates, or when a broker pod does not export `dc_broker_info`, which is what the upstream image looks like. It is in the [alert runbook](./observability.md). Devices that authenticate with a certificate are refused while it fires (`no_cert`); token and password devices are not.
+`BrokerMqttClientAuthLost` fires after 10 minutes if the MQTT listener serves TLS but stops requesting certificates, or if a broker pod exports `nats_varz_connections` without `dc_broker_info`. See the [alert runbook](./observability.md). Check the listener. Missing metrics alone do not prove that it stopped requesting certificates. If it did, devices that use certificates are refused (`no_cert`). Token and password devices can still connect.
 
 ### Rolling back to the upstream broker {#rollback}
 
-Set the infrastructure variables `server_image_repository = "nats"` and `server_image_tag = "2.15.3-alpine"`. Every certificate device is then refused, because the upstream broker never asks for a certificate, and `BrokerMqttClientAuthLost` says why. Nothing else is affected.
+In the instance OpenTofu configuration, set `nats_server_image_repository = "nats"`, `nats_server_image_tag = "2.15.3-alpine"` and `nats_server_image_digest = ""` to clear any pinned digest. The upstream broker never requests a certificate, so certificate authentication fails.
 
 ## Settings {#settings}
 
@@ -53,12 +53,12 @@ functionalAreas:
 | --- | --- |
 | `callout.jitMaxInFlight` | How many registrations on first connect one replica works on at once. The next is refused (`jit_busy`) and the device backs off and retries. These places come out of the callout's own bound, so a wave of first connects never takes the places that reconnecting devices need, and a pinned certificate, a token or a password never waits on them. |
 | `callout.jitSourceTrusted` | Adds a limit per client address, sized by `provisioning.sourceBurst` and `provisioning.sourceEvery`. Turn it on **only** when the MQTT Service preserves client addresses (`externalTrafficPolicy: Local`, or a kind NodePort). Behind source NAT every device shares one address and one allowance, and one device's retries would refuse a fleet. With it off, sustained refusals are alerted on rather than throttled by address. |
-| `callout.issuerPinDisabled` | Turns the [issuer pin](#issuer-pin) off. On by default. |
+| `callout.issuerPinDisabled` | Defaults to `false`, so the [issuer pin](#issuer-pin) is on. Set it to `true` to turn the pin off. |
 | `callout.issuerPinRefresh` | How often device-management re-learns the broker's live servers. A list not refreshed for three times this is not believed. |
-| `callout.issuerPinMinRefresh` | The least time between two server pings, however many requests name a server the pin does not know. Also the longest a device can be refused by a broker server that joined since the last refresh. |
-| `callout.issuerPinGatherWindow` | How long one ping waits for the servers to answer. It ends early once every server has. |
+| `callout.issuerPinMinRefresh` | Minimum time between pings triggered by requests. A new server can stay unknown longer if a ping fails or misses it. |
+| `callout.issuerPinGatherWindow` | How long one ping waits for replies. It ends early only if the replies agree on a cluster size greater than one and at least that many servers have answered. |
 
-The per-tenant limit is not a setting here: it is the tenant's provisioning ceiling, the same one [self-registration](../guides/device-self-registration.md) charges, managed with the tenant's other governance limits. Registrations against one profile take turns on that profile, roughly 100 to 200 a second per profile across all replicas, so a first-connect wave of 10,000 devices registers over a minute or two of device retries. The tenant allowance is charged for every attempt whose chain verified, including one refused afterwards, so a device retrying with a rotated certificate spends it.
+The per-tenant limit is not a setting here: it is the tenant's provisioning ceiling, the same one [self-registration](../guides/device-self-registration.md) charges, managed with the tenant's other governance limits. Registrations against one profile take turns on that profile, roughly 100 to 200 a second per profile across all replicas, so a first-connect wave of 10,000 devices registers over a minute or two of device retries. After chain verification, the source and concurrency limits apply first. A refusal at either step costs the tenant nothing. An attempt that passes the tenant check counts even if registration later fails.
 
 An unknown key under `callout`, or a value outside its range, stops the service at start.
 

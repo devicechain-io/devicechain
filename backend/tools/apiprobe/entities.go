@@ -237,8 +237,8 @@ func (e entity) arg() string {
 // Fields rather than written out, which is what keeps the two selections
 // identical; see the note on Fields.
 func (e entity) createDoc() string {
-	if e.Publish {
-		// Uniform across all four publishes, so it is rendered rather than spelled
+	if e.Publish && len(e.Params) == 0 {
+		// Standard publishes use a label, so it is rendered rather than spelled
 		// out per op — see publishes.go. `description` is deliberately not sent: it
 		// defaults to the parent's, and sending one would make the comparison assert
 		// this tool's own literal rather than what publishing preserved.
@@ -306,6 +306,10 @@ func (e entity) readDoc() string {
 type state struct {
 	tenant string
 	tokens map[string]string
+
+	// The plan pins the server-assigned frame ID. Each save yields the
+	// edit timestamp and placement revision consumed by publishBuilding.
+	frameJSON, draftRevision, placementEpoch string
 }
 
 func newState(tenant string) *state {
@@ -510,6 +514,21 @@ var entities = []entity{
 				"token": s.tok("local-frame"), "name": "apiprobe hall",
 				"description": "A hall turned 37.5 degrees from north.",
 				"latitude":    47.25, "longitude": 8.5, "elevationMeters": 412.5, "yawDegrees": 37.5,
+			}}
+		},
+	},
+	{
+		Name:     "building",
+		Area:     "device-management",
+		Mutation: "createBuilding",
+		Input:    "BuildingCreateRequest!",
+		Requires: []string{"BuildingCreateRequest.document", "Query.buildingVersion"},
+		Read:     "buildingsByToken",
+		Fields:   "token name",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"token": s.tok("building"), "name": "apiprobe hall",
+				"document": buildingDocument(s.frameJSON, "pending", "Initial", false),
 			}}
 		},
 	},
@@ -1974,7 +1993,7 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 41
+const tenantCreateMutations = 42
 
 // unprobedCreates names the create mutations the table deliberately has NO row for, and why.
 // The count above still includes them, so the coverage message keeps saying "N of 41" and the
@@ -1992,7 +2011,7 @@ var unprobedCreates = map[string]string{
 // TestThePublishDenominatorMatchesTheSchemas. Separate from the count above because
 // they are separate claims: a table can cover every create and no publish, which is
 // exactly the state this constant was added to end.
-const tenantPublishMutations = 7
+const tenantPublishMutations = 9
 
 // printCoverage prints the tool's coverage CLAIM. Given a baseline it also
 // prints what a seed against that release would SKIP — so the drill's real

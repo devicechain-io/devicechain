@@ -1321,11 +1321,54 @@ claimReadinessCensus:
 fleetSnapshotScalePreview:
   enabled: false
 
+# Preview. Let prism and corridor zones be saved in a local frame. Independent of areas3dPreview.
+# Turn it on in an upgrade of its own, after every device-management and event-processing pod, and
+# the recovery tools, run a release that has it. Turning it off again refuses new ones and edits;
+# stored zones stay in force and can be deleted.
+zones3dPreview:
+  enabled: false
+
 # Preview. Accept geofences with a height range and boxes in a local frame, and gate crossing rules. Turn it on in an upgrade of its own, after every
 # service runs v2.1 or later: an earlier event-processing pod cannot evaluate such a fence and
 # skips the check. Turning it off again refuses new ones; stored fences keep working, and gate
 # crossing rules stop.
 areas3dPreview:
+  enabled: false
+
+# Preview. Building models: a building's floor plan, its published versions, the devices placed on
+# it and its floor pictures. This enables the pod census for building writes independently of
+# snapshot bulk changes. Floor pictures need the instance object store:
+# device-management then mounts the same volume as user-management, or uses the same bucket. On a
+# ReadWriteOnce volume the chart refuses unless every pod that mounts it runs on one node. Turn it
+# on in an upgrade of its own, after every device-management pod runs this release. Before you turn
+# it off, delete the drafts you do not want, which also removes their pictures; to clean up later,
+# turn it on again.
+buildingsPreview:
+  enabled: false
+  # Enable separately after every reader and recovery tool supports stacked floors.
+  v2Writes: false
+  # Plans with equipment. Enable separately, after v2Writes and after every reader and recovery tool
+  # supports equipment.
+  v3Writes: false
+  # Rooms in alarm rules: a room of a published plan gets a geofence that rules can raise alarms
+  # with. Needs v3Writes and zones3dPreview.enabled. Enable separately, after every
+  # device-management and event-processing pod, and every recovery tool, runs a release that has
+  # it. Off again, rooms already in use keep their geofence and can still be given up.
+  roomFences: false
+
+# Preview. Deliver a device's configuration through the gateway it is assigned to. Turn it on in an
+# upgrade of its own, and only then set childConfiguration on the edge agents. Keep it off until
+# every device-management pod and every participating edge agent runs a release that has it, and
+# the broker grants are current. Turned off, devices behind a gateway get no configuration
+# through it.
+gatewayConfigPreview:
+  enabled: false
+
+# Preview. Publish profiles whose calculated metrics average over a time window, as
+# window.avg(temp, "15m") does. Turn it on in an upgrade of its own, after every pod
+# runs v2.2 or later; dcctl checks that, and that the broker has room for the stream it adds.
+# Turning it off refuses the next publish; averages that are already published keep running.
+liveAveragesPreview:
   enabled: false
 
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
@@ -1345,6 +1388,16 @@ fleetMembershipPreview:
 # decision. Turn it on in an upgrade of its own, after every user-management and
 # device-management pod runs v2.0 or later.
 delegatedAlarmAckPreview:
+  enabled: false
+
+# Requires intentExecutionPreview.enabled. Enable only after both services upgrade.
+outcomeIntentsPreview:
+  enabled: false
+
+# Preview. Export alarm rules of a published profile as a file, and plan and apply such a file to
+# another profile. A person applies one rule at a time, to a draft that still needs approval. Turn it
+# on after every device-management and event-processing pod runs a release that has it.
+automationPackagesPreview:
   enabled: false
 
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
@@ -1553,6 +1606,11 @@ mqttExposure:
     annotations: {}
     # CIDRs allowed to reach the balancer; empty allows any source.
     sourceRanges: []
+
+# MQTT over WebSocket. Preview: may change in a minor release.
+# Enable only after every broker serves the private listener for this HTTPS origin.
+mqttWebSocket:
+  enabled: false
 
 # Per-functional-area settings. `config` defaults to {} → the service applies its
 # own typed defaults at load (ADR-022 decision 1). Override `image`, `replicas`,
@@ -2303,6 +2361,9 @@ functionalAreas:
     # Tenants that may set up board reports (Preview). Empty leaves them off.
     boardReports:
       tenants: []
+    # SMS Preview. Each tenant needs an HTTPS origin and a positive dailyLimit.
+    smsPreview:
+      tenants: {}
   event-processing:
     config: {}
     # ADR-051: the DETECT engine must run as ONE active instance per deployment (no two
@@ -2650,7 +2711,7 @@ functionalAreas:
       #                                  # so values above ~50000 cannot be reached from the console: the draft reports
       #                                  # the slow tail as timed out before this deadline would.
       # maxPromptBytes: 131072           # cap on an inbound prompt (+ its schema context); 128 KiB default
-      # maxOutputTokens: 2048            # cap on the provider's generated output for one call (a rule candidate is small)
+      # maxOutputTokens: 8192            # cap on the provider's generated output for one call, its thinking included
       # inferenceRequestsPerMinute: 30   # PLATFORM per-tenant rate ceiling. Declared per minute: drafting is a
       #                                  # human-paced authoring action. One draft costs up to 3 provider calls
       #                                  # (the bounded repair loop), so 30/min is ~10 drafts a minute sustained.

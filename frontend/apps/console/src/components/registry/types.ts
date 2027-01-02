@@ -9,7 +9,7 @@
 
 import type { ReactNode } from 'react';
 import type { TypeAppearance } from '@/components/TypeCapsule';
-import type { Area } from '@devicechain/client';
+import type { Area, DecodedClaims } from '@devicechain/client';
 
 // Matches the Pagination component's prop shape and every *SearchResults
 // pagination block, so a resource's `list` can return the API result directly.
@@ -46,6 +46,8 @@ export interface DetailTab<T> {
    * than rendered to fail. Omit for a tab the detail page's own read already covers.
    */
   requires?: string;
+  /** For a tab only some instances or members have: it appears once this answers true. */
+  offered?: (claims: DecodedClaims | null) => Promise<boolean>;
   render: (item: T, reload: () => void) => ReactNode;
 }
 
@@ -87,6 +89,8 @@ export interface RegistryResource<T> {
   list: (page: { pageNumber: number; pageSize: number }) => Promise<RegistryListResult<T>>;
   load: (token: string) => Promise<T | null>;
   remove: (token: string) => Promise<unknown>;
+  /** False for a record the server refuses to delete here: its page then offers no Delete. */
+  removable?: (item: T) => boolean;
 
   idOf: (item: T) => string;
   tokenOf: (item: T) => string;

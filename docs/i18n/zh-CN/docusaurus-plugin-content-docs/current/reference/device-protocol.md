@@ -22,6 +22,8 @@ LwM2M 和 Sparkplug B 设备不使用这些消息。它们的协议网关会将�
 | [`new-relationship-payload.schema.json`](pathname:///schema/device/new-relationship-payload.schema.json) | [`NewRelationship`](#new-relationship-payload) 事件的载荷 |
 | [`command-delivery.schema.json`](pathname:///schema/device/command-delivery.schema.json) | 平台下发给设备的[命令](#command-delivery) |
 | [`command-response.schema.json`](pathname:///schema/device/command-response.schema.json) | 设备回送的[响应](#command-response) |
+| [`command-pull.schema.json`](pathname:///schema/device/command-pull.schema.json) | 设备通过 [HTTP 命令拉取](../concepts/commands.md#http-command-pull)接收的命令 |
+| [`command-pull-response.schema.json`](pathname:///schema/device/command-pull-response.schema.json) | 设备通过 [HTTP 命令拉取通道](../concepts/commands.md#http-command-pull)发送的响应 |
 
 同一份列表（使用绝对 URL）位于 [`/schema/index.json`](pathname:///schema/index.json) 的 `deviceProtocol` 下。信封 Schema 通过相对 URL 引用各载荷 Schema，因此按 URL 加载它的校验器会自行解析这些引用。
 
@@ -33,7 +35,7 @@ Schema 表达不了的内容：
 - **"必填"描述的是设备必须发送的内容，而不是平台在入口处会拒绝的全部情形。** 大多数必填字段都会被强制执行，见[拒绝表](#rejections)。以下几项不会：
   - 当凭据认证了事件时，`device` 可以缺失；事件归属于该凭据所属的设备。
   - 缺少 `payload`，或缺少 `relationshipType`、`targetType` 或 `target` 的 `NewRelationship` 事件会被接受（HTTP `202`）：每个缺失的值都按空字符串读取，随后事件在解析时失败，并以原因 `ApiCallFailed` 进入死信。
-  - 在命令响应中，缺少 `success` 按 `false` 处理，命令结束为 `FAILED`；缺少 `commandToken` 则不对应任何命令，重试后以原因 `exhausted` 进入死信。
+  - 如果你省略 `success`，平台会按 `false` 处理。如果你省略 `commandToken`，响应就无法匹配任何命令。见[命令响应](#rejections-command-responses)。
 
 ## 版本 {#versioning}
 
@@ -69,22 +71,25 @@ Schema 表达不了的内容：
 | 网关后设备的[事件](#device-event) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
 | 发往网关后设备的[命令](#command-delivery) | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/agent-commands` |
 | 该设备的[命令应答](#command-response) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
+| 发往该设备的[配置](../guides/connecting-a-device.md#reserved-device-topics)，封装在网关信封中（预览） | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/desired` |
+| 该设备的配置上报，封装在网关信封中（预览） | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/reports` |
 | 事件被拒绝的通知 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | 平台已持有事件的接受确认 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |
 
 - 网关命名空间中的命令就是普通的[命令交付](#command-delivery)，另有供网关使用的可选字段：`expiresAt` 表示命令何时结束；`storeId` 是命令所属的网关自身存储，存储不同的网关不得交付它；`deviceIncarnation` 是十进制字符串，当令牌转给另一台设备时会增大；`repeated` 在重发的命令上为 `true`。相同的 `dispatchNonce` 出现两次即为同一条命令：网关不得再次把它交给设备。只有当网关的 `edge.status` 报告声明了 `commandsEnabled` 并给出其 `storeId` 之后，才会向它发送命令。（预览）
-- 网关只被授权在**自己的**令牌下发布（`devices/` 之后可以是任意子设备令牌），并且只订阅自己的通知和接受确认。它不能在其他网关或其他租户的命名空间中发布，也不能在子设备自己的主题上发布。无论网关代表多少台设备，授权的大小都相同，并且每台设备都持有该授权，因此给网关分配第一台设备不需要重连。
+- 网关只被授权在**自己的**令牌下发布（`devices/` 之后可以是任意子设备令牌），并且只订阅自己的通知和接受确认，以及自己令牌下的 `agent-commands` 和 `desired` 主题。它不能在其他网关或其他租户的命名空间中发布，也不能在子设备自己的主题上发布。无论网关代表多少台设备，授权的大小都相同，并且每台设备都持有该授权，因此给网关分配第一台设备不需要重连。
 - 只有当主题中指明的设备存在、**已分配给该网关**，并且网关已启用时，平台才接受事件。否则平台以原因 `NotGatewayChild`（见[下文](#rejections-after-acceptance)）拒绝事件，并向网关发送通知。无论哪种情况，消息代理都会确认该发布，因为 MQTT 3.1.1 无法拒绝发布。
 - 身份由主题加分配决定，正文不携带身份：此命名空间上携带 `credentialType`、`credentialId` 或 `credentialSecret` 的事件会被拒绝，正文 `device` 指向其他设备的事件也会被拒绝。事件归属于子设备，已解析的事件还会携带网关的令牌。
 - 通知为 `{"altId", "device", "reason"}`。除 `not_gateway_child` 外，原因 `over_ceiling` 表示平台收到了事件，但因租户超过摄取上限而丢弃；该事件未被存储，可以放心重发。接受确认为 `{"altIds": [...]}`：已持久保存在平台流上的事件的幂等键，批量发送。两者都是尽力而为，不带载荷。网关删除已缓冲的事件时，应依据接受确认，而不是消息代理的确认；从未收到接受确认的网关会以同一 `altId` 重发该事件，平台只会存储一次。
 - 通知是一个 JSON 对象：`{"altId": "...", "device": "...", "reason": "not_gateway_child"}`。它不带载荷，也不存储，因此发送时离线的网关收不到。拒绝的记录是 `failed-events` 流。
-- 授权还覆盖该命名空间下的 `responses` 和 `reports`，以及订阅 `commands` 和 `desired`，但目前没有任何组件读取或发送它们。请只发布**事件**。
+- `desired` 和 `reports` 上的载荷不是设备自己的消息，而是网关信封：一个包含 `v`、`sessionId`、`assignmentId`、`attemptId` 和 `message`（base64 编码的设备消息）的 JSON 对象。[边缘代理](../deployment/edge-services.md#gateway-identity)负责处理它；其后面的设备使用普通的设备主题。
+- 授权还覆盖订阅该命名空间下的 `commands`，但不会向那里发送任何内容。
 
 ## eSIM 清单 {#esim-inventory}
 
 请等所有副本升级完成后再重新连接设备，直接通过 MQTT 发布快照。v1.18 消费者会确认消息，但不会记录清单。请重新发送滚动升级期间发出的报告。
 
-设备向 `{instanceId}/{tenant}/device-reports/{deviceToken}` 发布报告。此版本的 `replaceDevice` 会拒绝新的硬件更换请求。以下规则适用于此前已完成的更换。只要旧设备仍可能有未结束的会话，发往常规主题的报告就会被拒绝，原因为 `replaced_unit`。
+设备向 `{instanceId}/{tenant}/device-reports/{deviceToken}` 发布报告。实例和租户通过就绪检查后，你就可以使用 `replaceDevice` 更换硬件。只要旧设备仍可能有未结束的会话，发往常规主题的报告就会被拒绝，原因为 `replaced_unit`
 
 - **发布到带更换 ID 的主题。** 使用已完成更换的十进制 `replacement.id`，将 eSIM 报告发布到 `{instanceId}/{tenant}/device-reports/{deviceToken}~{replacementId}`，例如 `dc/acme/device-reports/modem~42`。代理仅向更换后设备的会话授予该主题的权限，因此即使各方时钟不同步，首份报告也会立即记录。轮换凭据时仍使用最近一次更换的 ID。该主题也接受配置报告和更新报告。
 - **或继续使用常规主题，更换 13 小时后它会重新生效。** 此后发布的报告，只要代理能证明其发布时间，就会被记录。QoS 2 的发布无法证明这一点，因为之后使用相同客户端 ID 的会话可以释放它，所以更换后常规主题上的 QoS 2 报告一律被拒绝：请以 QoS 0 或 1 发布，或使用带 ID 的主题。仅在清单变化时才报告的固件，可能已在这 13 小时内发出了唯一一份报告：请让它之后再报告一次，或使用带 ID 的主题。
@@ -108,7 +113,7 @@ Schema 表达不了的内容：
 
 - 至少提供一个字符串形式的标识符。EID 为 32 位十进制数字，最后两位为校验位（整个数字除以 97 余 1）。ICCID 为 18 至 20 位十进制数字，包含 Luhn 校验位。较短的 ICCID 可在右侧用 `F` 或 `f` 补齐至 20 个字符。平台会去掉填充字符。
 - 两个标签均为可选字符串，长度为 1 至 128 个字符，首尾不得有空白字符，不能包含 NUL，且任何文字的数字字符总数须少于 18 个（阿拉伯-印度数字也计入，不仅限于 0–9）。请省略未知字段，避免发送空字符串或 `null`。
-- 快照按消息写入代理的时间排序。只有严格更新的快照才能替换上一份快照，省略的字段会被清空；与已存快照时间戳相同（精确到微秒）的快照不会生效，即保留先到达的一份。时间戳比平台时钟提前超过五分钟的快照会被拒绝并转入死信，因此请让代理与平台使用同一时间源。同一租户中其他设备已占用的标识符会被拒绝。上报清单不会切换当前配置文件。
+- 设备首次向带更换 ID 的主题上报时，即使报告时间更早，也会覆盖运维人员录入的快照。如果时间戳比平台时钟提前超过五分钟，平台会改用数据库时间。其他快照按消息写入代理的时间排序。只有严格更新的快照才能替换上一份快照，省略的字段会被清空；与已存快照时间戳相同（精确到微秒）的快照不会生效，即保留先到达的一份。时间戳比平台时钟提前超过五分钟的快照会被拒绝并转入死信，因此请让代理与平台使用同一时间源。同一租户中其他设备已占用的标识符会被拒绝。上报清单不会切换当前配置文件。
 
 ## 设备事件 {#device-event}
 
@@ -126,11 +131,11 @@ Schema 表达不了的内容：
 | `credentialId` | string | HTTP：见下文。MQTT：不要带 | 对 `ACCESS_TOKEN` 而言就是令牌本身。对 `MQTT_BASIC` 而言是用户名，不带 MQTT 连接所用的 `{tenant}:` 前缀。 | `"5f98…98b2"` |
 | `credentialSecret` | string | HTTP，仅 `MQTT_BASIC`。MQTT：不要带 | `MQTT_BASIC` 的密码。 | |
 
-¹ 每个事件都应发送 `device`。严格来说，当凭据认证了该事件时，平台容忍其缺失，并将事件归属于该凭据所属的设备。
+¹ 直接通过 MQTT 发送事件或使用客户端证书 HTTPS 端点时，你必须填写 `device`。在常规 HTTP 端点上，如果正文中的凭据能识别设备，你可以省略此字段。
 
-**通过 MQTT 时的凭据。** 不要发送。在平台的 MQTT 消息代理上，设备在连接时完成认证，主题已经指明设备，因此 `credentialType`、`credentialId` 和 `credentialSecret` 必须缺省：携带其中任何一个的事件会被拒绝（参见[拒绝表](#rejections-at-the-door)）。请把这样做过的设备的凭据视为已暴露并轮换。由您自己运维、作为外部 MQTT 源接入的消息代理不会为平台认证设备，因此来自它的事件仍像 HTTP 一样携带凭据。
+**通过 MQTT 时的凭据。** 不要发送。在平台的 MQTT 消息代理上，设备在连接时完成认证，主题已经指明设备，因此 `credentialType`、`credentialId` 和 `credentialSecret` 必须缺省：携带其中任何一个的事件会被拒绝（参见[拒绝表](#rejections-at-the-door)）。请把这样做过的设备的凭据视为已暴露并轮换。由你自己运维、作为外部 MQTT 源接入的消息代理不会为平台认证设备，因此来自它的事件仍像 HTTP 一样携带凭据。
 
-**通过 HTTP 时的凭据。** 默认的设备认证模式是 `required`：没有凭据的事件会被拒绝（见[拒绝表](#rejections)）。只有在配置为 `optional` 或 `disabled` 的实例上才可以省略凭据。只有当 `credentialType` 和非空的 `credentialId` 同时存在时，平台才会读取凭据。见[设备凭据](../guides/device-credentials.md)。
+**通过 HTTP 时的凭据。** 使用客户端证书 HTTPS 端点时，你必须填写 `device`，并省略正文中的所有凭据字段。常规端点默认的设备认证模式是 `required`：没有凭据的事件会被拒绝（见[拒绝表](#rejections)）。只有在配置为 `optional` 或 `disabled` 的实例上才可以省略凭据。在常规端点上，只有当 `credentialType` 和非空的 `credentialId` 同时存在时，平台才会读取凭据。见[设备凭据](../guides/device-credentials.md)。
 
 **时间戳。** 每个 `occurredTime`，无论在信封上还是在条目上，都是 RFC 3339 格式。平台会拒绝不符合该格式的值、等于 `0001-01-01T00:00:00Z` 的值（保留用于表示"未报告时间"），以及早于平台收到消息时刻超过 **366 天**的值。远远超前于平台时钟的时间会被按上限存储，而不是被拒绝；见[超前的时钟](../guides/connecting-a-device.md#clocks-that-run-ahead)。
 
@@ -158,7 +163,7 @@ Schema 表达不了的内容：
 
 #### Location {#location-payload}
 
-每个位置字段都是 JSON **字符串**，包括数值字段。每个值都必须能解析为其范围内的有限数值。
+每个位置字段都是 JSON **字符串**，包括数值字段。除 `verticalAccuracy` 外，每个值都必须能解析为其范围内的有限数值；`verticalAccuracy` 不满足时会被忽略。
 
 | 字段 | 类型 | 必填 | 含义 | 范围 |
 | --- | --- | --- | --- | --- |
@@ -167,11 +172,12 @@ Schema 表达不了的内容：
 | `entries[].longitude` | string | 是 | WGS84 十进制度 | −180 到 180 |
 | `entries[].elevation` | string | 否 | 高于 WGS84 **椭球面**的米数，而非高于平均海平面 | 绝对值 ≤ 99999999 |
 | `entries[].accuracy` | string | 否 | 水平精度，米 | 0 到 99999999 |
+| `entries[].verticalAccuracy` | string | 否 | `elevation` 的误差，米。只随最后已知位置保存，不进入位置历史 | 0 到 99999999；其他任何值视为未上报，定位点仍会保留 |
 | `entries[].speed` | string | 否 | 米每秒 | 0 到 99999999 |
 | `entries[].heading` | string | 否 | 自真北起顺时针的度数 | 0 到 360（不含 360）；359.99995 及以上会被拒绝 |
 | `entries[].occurredTime` | string，RFC 3339 | 否 | 该定位点的时刻 | |
 
-位置条目中的名称 `local` 已保留，用于表示[局部坐标系](../concepts/geofencing.md#local-frames)中的位置。目前它与任何未知成员一样会被忽略；请勿用它存放您自己的数据。
+位置条目中的名称 `local` 已保留，用于表示[局部坐标系](../concepts/geofencing.md#local-frames)中的位置。目前它与任何未知成员一样会被忽略；请勿用它存放你自己的数据。
 
 #### Alert {#alert-payload}
 
@@ -204,7 +210,7 @@ Schema 表达不了的内容：
 
 ## 设备自身的载荷 {#raw-payload}
 
-设备如果无法发送[事件 JSON](#device-event)，因为它发布的是紧凑的二进制帧，或是自成一格的 JSON，就可以原样发布该载荷，由其设备类型配置文件上的[解码器](../guides/payload-decoders.md)把它转换为事件。解码器就是在控制台 **Decoder** 选项卡中编写的那个；同一个解码器既服务于[入站集成](../guides/inbound-integrations.md)，也服务于设备自己的连接。
+设备如果无法发送[事件 JSON](#device-event)，因为它发布的是紧凑的二进制帧，或是自成一格的 JSON，就可以原样发布该载荷，由其设备类型配置文件上的[解码器](../guides/payload-decoders.md)把它转换为事件。解码器就是在控制台 **解码器** 选项卡中编写的那个；同一个解码器既服务于[入站集成](../guides/inbound-integrations.md)，也服务于设备自己的连接。
 
 把字节直接发布（不加信封）到设备自己的原始载荷主题：
 
@@ -229,7 +235,7 @@ MQTT 无法回应设备，因此平台无法处理的载荷会记录下来供运
 | 载荷超出解码器输入所允许的限制 | 路由到 `failed-decode` | `total_msg_failed_decode`；`device_uplink_messages_total` 的 `result="too_large"` |
 | 租户超出摄取上限（按消息或按读数） | 已确认，随后被**丢弃** | `total_msg_rate_limited`、`total_msg_reading_limited` |
 | 无法询问 device-management，或流水线正在施加背压 | 不拒绝：它留在捕获流中等待再次投递 | `result="plan_unavailable"` 或 `"backpressure"` |
-| 解码器运行后失败（输出被拒绝、`missing_input`） | 以 `DECODE_FAILED` 记录到 `failed-events`，解码器自身的健康状况和样本显示在控制台 | 控制台中解码器的健康状况 |
+| 解码器运行后失败（输出被拒绝、`missing_input`） | 平台会把失败以 `DECODE_FAILED` 记录到 `failed-events`。达到设备类型的记录上限后，平台只统计被抑制的失败，直到有可用额度。 | 控制台中解码器的健康状况 |
 | 解码成功 | 存储解码器产生的事件 | `result="accepted"` |
 
 :::caution 在升级之后开启，而不是升级期间
@@ -265,7 +271,7 @@ MQTT 无法回应设备，因此平台无法处理的载荷会记录下来供运
 | --- | --- | --- | --- | --- |
 | `commandToken` | string | 是 | 所响应的那次下发中的 `token`：命令的令牌，而不是设备的令牌。 | `"6f1c0f8e-…"` |
 | `dispatchNonce` | string | 是 | 所响应的那次下发中的 `dispatchNonce`。 | `"0f6f4a2c-…"` |
-| `success` | boolean | 是 | `true` 将命令结束为 `SUCCESSFUL`，`false` 结束为 `FAILED`。省略时按 `false` 处理。 | `true` |
+| `success` | boolean | 是 | 值为 `true` 时，结果为 `SUCCESSFUL`。值为 `false` 或你省略 `success` 时，请查看下方的 `reach` 来判断结果是 `FAILED` 还是 `TIMEOUT`。 | `true` |
 | `payload` | 任意 JSON 值 | 否 | 命令的结果数据，随命令存储并由 API 返回。字符串按其文本存储；对象、数组、数字或布尔值则按发送时的原样作为该 JSON 值存储，因此设备可以直接返回结构化数据。省略或为 `null` 时，命令没有响应载荷。 | `"rebooting in 5s"` 或 `{"level":3}` |
 | `error` | string | 否 | 命令失败的原因。仅在 `success` 为 `false` 时存储；为 `true` 时被忽略。 | `"actuator jammed"` |
 | `reach` | string | 否 | 供代表设备应答的网关或协议适配器使用；设备自己报告结果时省略。仅在 `success` 为 `false` 时读取。`"UNANSWERED"`：命令已发到链路上但没有任何回应，因此落为 `TIMEOUT`。`"UNSENT"`：适配器在命令到达设备之前就拒绝了它，因此落为 `FAILED` 并记为从未送达。省略时，失败即设备自己的回答。无法识别的值按 `"UNANSWERED"` 处理。 | `"UNANSWERED"` |
@@ -276,15 +282,15 @@ MQTT 无法回应设备，因此平台无法处理的载荷会记录下来供运
 
 ## 自注册 {#self-registration}
 
-尚无凭据的设备可以通过 HTTPS 自行注册，使用来自[自动注册配置（provisioning profile）](../guides/device-self-registration.md)的整个设备群共用的**预配密钥与密文**。设备自己生成凭据并只发送一次，平台返回设备令牌和 MQTT 客户端 ID。平台只保存凭据的摘要，任何响应都不包含密文。
+尚无凭据的设备可以通过 HTTPS 自行注册，使用来自[自动注册配置（provisioning profile）](../guides/device-self-registration.md)的整个设备群共用的**预配密钥与机密**。设备自己生成凭据并只发送一次，平台返回设备令牌和 MQTT 客户端 ID。平台只保存凭据的摘要，任何响应都不包含机密。
 
 ```text
 POST /api/device-management/provisioning/{tenant}/register
 ```
 
-- **仅限 HTTPS。**请求正文中携带预配密文。不存在使用密文的 MQTT 注册。持有客户端证书的设备可以在首次通过 MQTT 连接时，由[证书配置](../guides/device-x509.md#registration)为其注册；证书配置没有注册密文，也不使用此端点。
+- **仅限 HTTPS。**请求正文中携带预配机密。不存在使用机密的 MQTT 注册。持有客户端证书的设备可以在首次通过 MQTT 连接时，由[证书配置](../guides/device-x509.md#registration)为其注册；证书配置没有注册机密，也不使用此端点。
 - **需要实例的 API Ingress**，它把 `/api/<area>` 路由到各服务并去掉前缀。`ingress.enabled: false` 时该路由没有公开路径。[`dcctl device register`](./dcctl.md#dcctl-device-register) 与其他命令使用相同的 `--server` 主机。
-- **没有 `Authorization` 请求头。**正文中的预配密钥和密文就是认证。
+- **没有 `Authorization` 请求头。**正文中的预配密钥和机密就是认证。
 
 ### 请求 {#self-registration-request}
 
@@ -303,7 +309,7 @@ POST /api/device-management/provisioning/{tenant}/register
 
 | 字段 | 必填 | 规则 |
 | --- | :---: | --- |
-| `provisionKey`、`provisionSecret` | 是 | 各 1 到 256 字节。密文是服务器为该配置生成的那一个。 |
+| `provisionKey`、`provisionSecret` | 是 | 各 1 到 256 字节。机密是服务器为该配置生成的那一个。 |
 | `externalId` | 是 | 设备的序列号或其他 ID，1 到 256 个字符。平台依靠它找到设备。 |
 | `credentialSecret` | 是 | 设备自己的凭据内容，会成为它的访问令牌。**base64url**（字母、数字、`-` 和 `_`，无填充），**22 到 256 个字符**。生成 32 个随机字节并编码（43 个字符）。 |
 | `name` | 否 | 最多 128 个字符。仅在本次请求创建设备时使用。 |
@@ -313,7 +319,7 @@ POST /api/device-management/provisioning/{tenant}/register
 
 ### 响应 {#self-registration-response}
 
-请求创建了设备时返回 `201`，采用已有设备或识别为重放时返回 `200`。三种情况的正文相同，且不含任何密文：
+请求创建了设备时返回 `201`，采用已有设备或识别为重放时返回 `200`。三种情况的正文相同，且不含任何机密：
 
 ```json
 {
@@ -353,12 +359,12 @@ POST /api/device-management/provisioning/{tenant}/register
 
 ### 错误 {#self-registration-errors}
 
-错误响应为 `{ "code": "...", "message": "..." }`。错误码集合是封闭的。`429`，以及因容量不足的 `503`，还会携带以秒为单位的 `Retry-After`。消息从不包含密文，也从不说明认证的哪一部分失败。
+错误响应为 `{ "code": "...", "message": "..." }`。错误码集合是封闭的。`429`，以及因容量不足的 `503`，还会携带以秒为单位的 `Retry-After`。消息从不包含机密，也从不说明认证的哪一部分失败。
 
 | 状态 | `code` | 何时 |
 | :---: | --- | --- |
 | `400` | `INVALID_VALUE` | 路径中的租户不是有效令牌；正文不是单个 JSON 对象，或带有未定义的字段；字段超出范围（消息会指出字段，但绝不给出其值）。 |
-| `401` | `PROVISIONING_FAILED` | 预配密钥或密文无效。**所有原因都是同一个答案**：未知租户、未知密钥、错误的密文、已禁用或已过期的配置、其密文从未由服务器生成的配置（见[轮换它](../guides/device-self-registration.md#rotate-required)），以及正在删除的租户。 |
+| `401` | `PROVISIONING_FAILED` | 预配密钥或机密无效。**所有原因都是同一个答案**：未知租户、未知密钥、错误的机密、已禁用或已过期的配置、其机密从未由服务器生成的配置（见[轮换它](../guides/device-self-registration.md#rotate-required)），以及正在删除的租户。 |
 | `403` | `DEVICE_DISABLED` | 上述步骤 1。 |
 | `404` | `DEVICE_NOT_REGISTERED` | `CHECK_PRE_PROVISIONED` 下的未知设备。 |
 | `408` | `INVALID_VALUE` | 正文未在读取期限内到达（默认 10 秒）。连接会被关闭。 |
@@ -370,7 +376,7 @@ POST /api/device-management/provisioning/{tenant}/register
 | `500` | `PROVISIONING_MISCONFIGURED` | 该配置无法注册任何设备：其设备类型已删除，或其策略不是平台已知的策略。需要运维人员修复配置。 |
 | `500` | `PROVISIONING_UNAVAILABLE` | 内部故障。注册未完成；请稍后重试。 |
 | `501` | `CREDENTIAL_TYPE_UNSUPPORTED` | 配置要签发的凭据类型，此构建无法签发。终态；绝不会回退到另一种类型。 |
-| `503` | `PROVISIONING_UNAVAILABLE` | 副本繁忙（带 `Retry-After`），或实例没有用于校验预配密文的密钥（不带）。 |
+| `503` | `PROVISIONING_UNAVAILABLE` | 副本繁忙（带 `Retry-After`），或实例没有用于校验预配机密的密钥（不带）。 |
 
 ### 限制 {#self-registration-limits}
 
@@ -380,10 +386,10 @@ POST /api/device-management/provisioning/{tenant}/register
 2. **大小上限与解析。**8 KiB，并且正文先被读取和校验，之后请求才计入下面的任何限制。
 3. **并发请求上限**：每个副本 64 个（`provisioning.maxInFlight`），超出则返回带 `Retry-After` 的 `503`。
 4. **按来源的配额**：每个客户端地址、每个副本，突发 60 个请求，之后每秒一个（`provisioning.sourceBurst`、`provisioning.sourceEvery`）。IPv6 客户端按 /64 计数。成功过的来源不享有豁免。只有在告知服务应信任哪些代理时，该地址才是真实客户端的地址：见[客户端地址与受信任代理](../deployment/bootstrap.md#trusted-proxies)。
-5. **每租户上限**，仅在预配密钥和密文被接受之后才计入：默认突发 500，每秒 20 次注册，与其他[治理](../concepts/governance.md)上限一样，通过租户的[层级与覆盖](../concepts/tenant-tiers.md)解析。缺失或无法获取的设置意味着平台默认值，绝不是无限制。
+5. **每租户上限**，仅在预配密钥和机密被接受之后才计入：默认突发 500，每秒 20 次注册，与其他[治理](../concepts/governance.md)上限一样，通过租户的[层级与覆盖](../concepts/tenant-tiers.md)解析。缺失或无法获取的设置意味着平台默认值，绝不是无限制。
 6. **每个配置的上限**：由运维人员设置的 `maxDevices`。未设置时，配置没有上限。
 
-对预配密文没有猜测次数限制，因为它无法被猜出：它是 256 位随机数，以常数时间比较，未知密钥与错误密文花费相同的工作量。持续大量的 `401` 会触发[告警](../deployment/observability.md#self-registration-alerts)。
+对预配机密没有猜测次数限制，因为它无法被猜出：它是 256 位随机数，以常数时间比较，未知密钥与错误机密花费相同的工作量。持续大量的 `401` 会触发[告警](../deployment/observability.md#self-registration-alerts)。
 
 ### 重试约定 {#self-registration-retry}
 
@@ -404,17 +410,17 @@ POST /api/device-management/provisioning/{tenant}/register
 
 ### 入口处 {#rejections-at-the-door}
 
-由 `event-sources` 在接收和解码消息时检查。
+由 `event-sources` 在接收和解码消息时检查。常规 HTTP 端点确认租户不存在或拒绝凭据时会返回 `401`。如果检查暂时不可用或受到限流，你可能会收到 `202`，但事件之后仍可能被拒绝。
 
 | 情形 | HTTP | MQTT | 运维人员在哪里看到 |
 | --- | --- | --- | --- |
 | 路径或主题中的实例 id 不是本实例的 | `404` | broker 拒绝该发布：设备未被授权使用该主题 | — |
 | 路径中的租户不是有效令牌 | `400` | broker 拒绝该发布 | — |
-| 路径中的租户不存在 | `401`，与凭据错误的响应相同 | broker 拒绝该连接 | `total_http_ingest_refused`，`reason="unknown_tenant"` |
-| 正文中的凭据无法通过认证：未知、已过期、密钥错误、属于另一台设备，或在实例要求凭据时缺失 | `401`，始终是 `{"error":"unauthorized"}` | 设备连接时由 broker 判定 | `total_http_ingest_refused`，`reason="bad_credential"` |
+| 路径中的租户不存在 | 确认后返回 `401`，与凭据错误的响应相同 | broker 拒绝该连接 | `total_http_ingest_refused`，`reason="unknown_tenant"` |
+| 正文中的凭据无法通过认证：未知、已过期、密钥错误、属于另一台设备，或在实例要求凭据时缺失 | 确认拒绝时返回 `401` 和 `{"error":"unauthorized"}` | 设备连接时由 broker 判定 | `total_http_ingest_refused`，`reason="bad_credential"` |
 | 租户超出其接入上限（按消息数或按读数） | `429`，带 `Retry-After: 1` | 先确认，然后**丢弃** | `total_msg_rate_limited`、`total_msg_reading_limited` |
 | 正文无法读取，或超过 1 MiB | `400` | — | — |
-| 正文无法解码：不是 JSON、未知或仅限平台的 `eventType`（`StateChange`、`CommandInvocation`、`CommandResponse`）、值的 JSON 类型错误、没有条目、空条目、位置字段缺失或超出范围、告警缺少 `type` 或 `level` 大于 2147483647 | 正文不是 JSON 时为 `400`；否则为 `400`，给出原因以及指向正文中该值的 [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) | 先确认，然后转入 `failed-decode` 流 | `total_msg_failed_decode` |
+| 正文无法解码：不是 JSON、未知或仅限平台的 `eventType`（`StateChange`、`CommandInvocation`、`CommandResponse`）、值的 JSON 类型错误、没有条目、空条目、位置字段缺失或超出范围、告警缺少 `type` 或 `level` 大于 2147483647 | 正文不是有效 JSON 时返回纯文本 `400`；否则为 `400`，给出原因以及指向正文中该值的 [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) | 先确认，然后转入 `failed-decode` 流 | `total_msg_failed_decode` |
 | 时间戳不是 RFC 3339、等于 `0001-01-01T00:00:00Z`，或早于 366 天以上 | `400`，并指出字段 | 转入 `failed-decode` | `total_msg_failed_decode`、`total_msg_invalid_event_time` |
 | 超过 256 个读数 | `400`，给出数量和上限 | 转入 `failed-decode` | `total_msg_failed_decode`、`total_msg_too_many_readings` |
 | 正文中的 `device` 不是主题中的设备 | — | 转入 `failed-decode` | `total_msg_failed_decode` |
@@ -428,7 +434,7 @@ POST /api/device-management/provisioning/{tenant}/register
 
 ### 接受之后 {#rejections-after-acceptance}
 
-被接受的事件（`202`，或已被 broker 捕获）随后由 `device-management` 解析，它会认证设备并把事件关联到该设备。这些拒绝在两种传输方式上相同，且不会通知任何设备。事件会被重试，然后以下列原因之一记录到 `failed-events` 流：
+被接受的事件（`202`，或已被 broker 捕获）随后由 `device-management` 解析，它会认证设备并把事件关联到该设备。这些拒绝在两种传输方式上相同，且不会通知任何设备。平台将拒绝原因写入 `failed-events` 时，你会看到以下原因之一。
 
 | 原因 | 起因 |
 | --- | --- |
@@ -438,20 +444,20 @@ POST /api/device-management/provisioning/{tenant}/register
 | `ApiCallFailed` | 解析所需的某次查询或写入失败，包括平台无法创建的 [`NewRelationship`](#new-relationship-payload)。 |
 | `NotGatewayChild` | 网关为未分配给它的设备或不存在的设备发布了事件，或网关已停用。不会重试：在第一次投递时即记录。 |
 
-被拒绝的事件会一直重试到第五次投递，因此如果设备在此期间完成注册，或数据库已恢复，事件仍会被存储。过旧而无法存储的事件、网关拒绝以及设备发起的所有权或包含关系会在第一次投递时即记录，不会重试。
+如果故障是暂时的，平台最多投递五次。如果你及时注册设备或恢复数据库，事件仍有机会保存。事件过旧、网关请求被拒、设备自行创建跟踪或包含关系、集成别名不匹配、事件来自更换前的设备或解码失败时，平台会在首次投递时将事件写入 `failed-events`，不会重试。对于已禁用设备的遥测数据和超过记录上限的解码失败，平台只计数并丢弃，不写入 `failed-events`。
 
 ### 命令响应 {#rejections-command-responses}
 
-无论使用哪种传输方式，命令响应都不会得到回复。它的去向如下：
+通过 MQTT 提交命令响应时，你不会收到应用层回复。通过 HTTP 拉取命令时，平台记录响应后会返回 `204`，拒绝时会返回错误状态码。下表适用于 MQTT。
 
 | 响应 | 结果 |
 | --- | --- |
-| 对应该设备拥有的命令，且带有其当前派发的 `dispatchNonce` | 命令结束为 `SUCCESSFUL` 或 `FAILED`。 |
+| 对应该设备拥有的命令，且带有其当前派发的 `dispatchNonce` | 成功时为 `SUCCESSFUL`。如果失败响应中的 `reach` 为 `"UNANSWERED"` 或未知值，结果为 `TIMEOUT`。其他失败的结果为 `FAILED`。 |
 | 响应一条已经结束的命令 | 被忽略；命令保持原有结果。 |
 | 无法解码：不是 JSON，或字段类型错误，例如 `success` 带引号 | 不会被结算；以原因 `unprocessable` 记录在 `dead-letters` 流上，并注明响应的设备。命令保持 `SENT` 直至超时，除非设备再次正确响应。 |
 | 没有 `dispatchNonce` | 不结束命令；以原因 `unprocessable` 记录到 `dead-letters` 流。 |
 | 带有命令已经弃用的那次派发的 `dispatchNonce` | 不结束命令；以原因 `unprocessable` 进入死信。 |
-| `commandToken` 不对应任何命令（最常见的是误发了设备自己的令牌） | 重试到第五次投递，然后以原因 `exhausted` 进入死信。 |
+| `commandToken` 不对应任何命令（最常见的是误发了设备自己的令牌） | 第五次投递后，响应进入 `dead-letters`。如果 `dispatchNonce` 长度为 1–16,384 字节，原因为 `exhausted`。如果它缺失、为空或过长，原因为 `unprocessable`。 |
 | 命令属于另一台设备 | 被拒绝：记录日志并计数，不记入该命令，也不进入死信。 |
 
-无人响应的命令会一直保持 `SENT`，直到过期将其变为 `TIMEOUT`。见[为何需要 nonce](../guides/connecting-a-device.md#why-the-nonce-is-required)。
+MQTT 命令到期时如果仍为 `SENT`，就会变为 `TIMEOUT`。通过 HTTP 拉取命令时，你一确认收到 `ONEWAY` 命令，命令就会变为 `SUCCESSFUL`。见[为何需要 nonce](../guides/connecting-a-device.md#why-the-nonce-is-required)。

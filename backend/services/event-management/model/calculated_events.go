@@ -119,9 +119,10 @@ type CalculatedSkipCount struct {
 // Computed samples produced a value, and Skipped counts the rest by reason (non-zero reasons
 // only, in calcfield.SkipReasons order), so a gap in the series is never mistaken for data.
 type CalculatedEventsResult struct {
-	Samples  []CalculatedSample
-	Computed int
-	Skipped  []CalculatedSkipCount
+	Samples        []CalculatedSample
+	Computed       int
+	Skipped        []CalculatedSkipCount
+	WindowEstimate *string `json:",omitempty"`
 }
 
 // compileDraftFormula builds the environment of the request's inputs and compiles its formula,
@@ -246,10 +247,20 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 	if err != nil {
 		return nil, err
 	}
+	// The lead-in shares the span and streaming caps with the requested range.
+	readFrom := req.From
+	avg, windowed := formula.Window()
+	if windowed {
+		readFrom = req.From.Add(-min(avg.Length, MaxCalculatedSpan-req.To.Sub(req.From)))
+	}
 	query := api.RDB.DB(ctx).Model(&MeasurementEvent{}).
 		Select("event_id, occurred_time, name, value").
 		Where("device_token = ? AND name IN ? AND occurred_time >= ? AND occurred_time <= ?",
-			req.DeviceToken, keys, req.From, req.To)
+			req.DeviceToken, keys, readFrom, req.To)
+	if windowed {
+		// Before the range only the average reads anything.
+		query = query.Where("(occurred_time >= ? OR name = ?)", req.From, avg.Metric)
+	}
 	rows, err := api.payloadRows(ctx, incarnation, "measurement_events", query).
 		Order("occurred_time ASC, event_id ASC, name ASC, payload_id ASC").
 		Rows()
@@ -264,6 +275,10 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 	}
 	ev := newSampleEvaluator(formula, env, types, constants)
 	defer ev.release()
+	if windowed {
+		ev.coveredFrom = readFrom.Add(avg.Length) // never before req.From, so the lead-in stays hidden
+	}
+	samples := 0
 	var cur *storedInputRow
 	for rows.Next() {
 		var row storedInputRow
@@ -274,7 +289,8 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 			if cur != nil {
 				ev.finish()
 			}
-			if len(ev.result.Samples) >= calculatedSampleCap {
+			samples++
+			if samples > calculatedSampleCap {
 				return nil, limit.Exceeded("samples", calculatedSampleCap+1, calculatedSampleCap)
 			}
 			ev.begin(row.EventId, row.OccurredTime)
@@ -300,11 +316,13 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 // (the formula runs as a one-step plan); this keeps what is the preview's own: the sample list,
 // each sample's recorded inputs, the tally and the response caps.
 type sampleEvaluator struct {
-	eval    *PlanEvaluator
-	skipped map[calcfield.SkipReason]int
-	result  CalculatedEventsResult
-	open    *CalculatedSample
-	values  int // input values recorded across every sample
+	eval        *PlanEvaluator
+	skipped     map[calcfield.SkipReason]int
+	result      CalculatedEventsResult
+	open        *CalculatedSample
+	values      int // input values recorded across every sample
+	window      *calcfield.AverageWindow
+	coveredFrom time.Time
 }
 
 func newSampleEvaluator(f *calcfield.Formula, env *calcfield.Env, types map[string]calcfield.Type,
@@ -314,8 +332,15 @@ func newSampleEvaluator(f *calcfield.Formula, env *calcfield.Env, types map[stri
 	if err != nil {
 		panic(err) // a one-step plan always has its step
 	}
-	return &sampleEvaluator{eval: pe,
+	ev := &sampleEvaluator{eval: pe,
 		skipped: map[calcfield.SkipReason]int{}, result: CalculatedEventsResult{Samples: []CalculatedSample{}}}
+	if avg, ok := f.Window(); ok {
+		ev.window = calcfield.NewAverageWindow(avg.Length)
+		note := "This is an estimate. Stored readings are ordered by event time, with ties ordered by event ID, " +
+			"and may include repaired readings. Points without a full window of history in the read, and points without a valid value of the averaged metric, are left out and not counted as skipped."
+		ev.result.WindowEstimate = &note
+	}
+	return ev
 }
 
 // formulaConstants is the request's constants the formula reads, parsed once as DOUBLEs: text
@@ -355,7 +380,21 @@ func (e *sampleEvaluator) add(name string, v sql.NullFloat64) {
 }
 
 func (e *sampleEvaluator) finish() {
-	out := e.eval.Eval()[0] // a one-step plan is applicable to every sample (SingleFormulaPlan)
+	var out StepOutcome
+	if e.window != nil {
+		// Feed the grouped sample even during warm-up. A missing input,
+		// late sample or capacity loss cannot supply a window point.
+		at := e.open.OccurredTime
+		f := e.eval.plan.Step(0).Formula
+		r, emit := f.EvalWindow(e.eval.sample, at, e.window)
+		if !emit || at.Before(e.coveredFrom) {
+			e.open = nil
+			return
+		}
+		out = StepOutcome{OK: r.OK(), Value: r.Value, Skip: r.Skip}
+	} else {
+		out = e.eval.Eval()[0] // SingleFormulaPlan applies to every sample
+	}
 	if out.OK {
 		v := out.Value
 		e.open.Value = &v
@@ -370,6 +409,12 @@ func (e *sampleEvaluator) finish() {
 }
 
 func (e *sampleEvaluator) done() *CalculatedEventsResult {
+	// Without this, a device that reports too often for the window would look silent.
+	if e.window != nil && e.window.Snapshot().OverLimit > 0 {
+		note := *e.result.WindowEstimate + fmt.Sprintf(" This device reports more than %d readings per window, "+
+			"so the points whose window lost readings are left out: use a shorter window.", calcfield.MaxWindowSamples)
+		e.result.WindowEstimate = &note
+	}
 	e.result.Skipped = []CalculatedSkipCount{}
 	for _, r := range calcfield.SkipReasons {
 		if n := e.skipped[r]; n > 0 {

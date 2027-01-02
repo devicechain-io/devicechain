@@ -51,7 +51,7 @@ Un inicio de sesión con un código de recuperación queda registrado como tal. 
 
 ## Exigirla en un inquilino {#require}
 
-Un administrador del inquilino puede exigir un segundo factor a todos los que inician sesión en el inquilino con contraseña. Abre **Acceso → Seguridad de inicio de sesión** y elige **Exigir**. Hace falta el permiso para gestionar miembros, para todo el inquilino: un miembro limitado a algunos clientes no puede cambiarlo. Un operador puede cambiar el mismo ajuste desde **Admin → Tenants**, en la pestaña **Seguridad** de la página del inquilino.
+Un administrador del inquilino puede exigir un segundo factor a todos los que inician sesión en el inquilino con contraseña. Abre **Acceso → Seguridad de inicio de sesión** y elige **Exigir**. Hace falta el permiso para gestionar miembros, para todo el inquilino: un miembro limitado a algunos clientes no puede cambiarlo. Un operador puede cambiar el mismo ajuste desde **Admin → Inquilinos**, en la pestaña **Seguridad** de la página del inquilino.
 
 Qué hace exigirla:
 
@@ -64,11 +64,11 @@ Qué hace exigirla:
 
 ### El mínimo por nivel {#tier-floor}
 
-Un operador puede convertir la autenticación en dos pasos en un mínimo para todos los inquilinos de un nivel: abre el nivel (**Tenants → Tiers**) y, en su pestaña **Settings**, marca **Exigir autenticación en dos pasos**. Un inquilino de ese nivel debe usarla, sea cual sea su propio ajuste, y su administrador no puede desactivarla: la página **Seguridad** del inquilino indica que el nivel la exige. Deja la clave desactivada para que cada inquilino decida.
+Un operador puede convertir la autenticación en dos pasos en un mínimo para todos los inquilinos de un nivel: abre el nivel (**Inquilinos → Niveles**) y, en su pestaña **Ajustes**, marca **Exigir autenticación en dos pasos**. Un inquilino de ese nivel debe usarla, sea cual sea su propio ajuste, y su administrador no puede desactivarla: la página **Seguridad** del inquilino indica que el nivel la exige. Deja la clave desactivada para que cada inquilino decida.
 
 ### Inicio de sesión único y dos pasos {#sso}
 
-La exigencia del inquilino obliga solo a los inicios de sesión **con contraseña**. Una persona que inicia sesión mediante el inicio de sesión único se rige por los requisitos de su propia conexión: para una garantía mayor, exige un método de autenticación en la conexión (`requiredAmr`, por ejemplo `["mfa"]`), de modo que el proveedor tenga que haber aplicado su propio segundo factor. Consulta [Configurar el inicio de sesión único](./configuring-sso.md). Un inquilino que activa **Require SSO** ya no tiene inicios de sesión de miembros con contraseña a los que aplicar la exigencia (el inicio de sesión con contraseña de un superusuario sigue admitiéndose y se registra como `sso_enforcement_bypassed`).
+La exigencia del inquilino obliga solo a los inicios de sesión **con contraseña**. Una persona que inicia sesión mediante el inicio de sesión único se rige por los requisitos de su propia conexión: para una garantía mayor, exige un método de autenticación en la conexión (`requiredAmr`, por ejemplo `["mfa"]`), de modo que el proveedor tenga que haber aplicado su propio segundo factor. Consulta [Configurar el inicio de sesión único](./configuring-sso.md). Un inquilino que activa **Exigir SSO** ya no tiene inicios de sesión de miembros con contraseña a los que aplicar la exigencia (el inicio de sesión con contraseña de un superusuario sigue admitiéndose y se registra como `sso_enforcement_bypassed`).
 
 ## Línea de comandos y clientes de la API {#clients}
 
@@ -109,7 +109,7 @@ catch (MfaRequiredException mfa)
 
 ### Restablecer un segundo factor perdido {#reset}
 
-Abre **Admin → Identities**, abre a la persona y, en la sección **Autenticación en dos pasos**, elige **Restablecer dos pasos**. Se eliminan el autenticador, los códigos de recuperación y el secreto guardado, y terminan todas las sesiones de la persona. Su siguiente inicio de sesión pide solo la contraseña, y puede volver a configurar la autenticación en dos pasos. La lista tiene una columna **Dos pasos** para ver quién la tiene.
+Abre **Admin → Identidades**, abre a la persona y, en la sección **Autenticación en dos pasos**, elige **Restablecer dos pasos**. Se eliminan el autenticador, los códigos de recuperación y el secreto guardado, y terminan todas las sesiones de la persona. Su siguiente inicio de sesión pide solo la contraseña, y puede volver a configurar la autenticación en dos pasos. La lista tiene una columna **Dos pasos** para ver quién la tiene.
 
 - Hace falta el permiso para gestionar usuarios. Restablecer una identidad que tiene un **rol de sistema** exige un superusuario.
 - **Si la cuenta ha tenido códigos incorrectos desde el último correcto, el restablecimiento pide una contraseña nueva y la establece en el mismo paso.** Los códigos incorrectos significan que alguien que conoce la contraseña ha estado adivinando el código, así que quitar solo el segundo factor le entregaría la cuenta. La consola muestra el campo adicional cuando el servidor lo exige; la API responde `MFA_RESET_NEEDS_PASSWORD` y no cambia nada hasta que envías `newPassword`.
@@ -141,7 +141,7 @@ Cada intento de adivinar un código lo hace alguien que ya tiene la contraseña,
 - **Un intento bloqueado recibe exactamente la misma respuesta que un código incorrecto** ("invalid code"), así que la respuesta no dice nada a quien adivina, y no se evalúa ningún código mientras dura el bloqueo.
 - **Los códigos de recuperación siguen funcionando durante un bloqueo.** Llevan 80 bits aleatorios y no se pueden adivinar, así que están exentos del bloqueo del autenticador. Eso evita que una persona con sus códigos de recuperación quede fuera.
 - **Quien conoce la contraseña puede renovar un bloqueo indefinidamente**, con un código incorrecto cada vez que caduca. No hay bloqueo permanente, por diseño: uno permanente permitiría a cualquiera que conozca una dirección dejar fuera a su dueño para siempre. Es el mismo compromiso que [la espera entre intentos de inicio de sesión](../reference/graphql-api.md#sign-in-backoff).
-- **El remedio es restablecer la contraseña** (`setPassword` en la API de administración, o **Set password** en la página de la identidad), **no el segundo factor.** Restablecer la contraseña rota la época de sesión de la cuenta, lo que también invalida todos los desafíos de inicio de sesión pendientes. Restablecer solo el factor mientras se conoce la contraseña entregaría la cuenta a quien está adivinando. Por esa razón el restablecimiento se niega a ejecutarse sin una contraseña nueva.
+- **El remedio es restablecer la contraseña** (`setPassword` en la API de administración, o **Establecer contraseña** en la página de la identidad), **no el segundo factor.** Restablecer la contraseña rota la época de sesión de la cuenta, lo que también invalida todos los desafíos de inicio de sesión pendientes. Restablecer solo el factor mientras se conoce la contraseña entregaría la cuenta a quien está adivinando. Por esa razón el restablecimiento se niega a ejecutarse sin una contraseña nueva.
 - Las direcciones de origen están en los registros del ingress. Un emisor que controle la cabecera de dirección reenviada puede obtener una asignación nueva por dirección, así que el límite global de 20 por cuenta es el límite real.
 
 El riesgo residual se indica en [el modelo de seguridad](../concepts/security-model.md#two-factor): para quien ya conoce la contraseña y sigue adivinando al ritmo máximo, alrededor del 10 % al año.
@@ -172,7 +172,7 @@ El servicio de inicio de sesión registra `mfa_challenged` cuando una contraseñ
 | Se rechazan códigos correctos para todos | Los relojes de los nodos de servicio se han desviado más de unos 30 segundos. Corrige la sincronización horaria. |
 | Se rechaza el código de una persona, los demás funcionan | El reloj del teléfono está desajustado (activa la hora automática), o el código ya se usó: un código sirve una sola vez, así que espera al siguiente. |
 | "invalid code" incluso con un código nuevo | La cuenta puede estar bloqueada tras repetidos códigos incorrectos. Un intento bloqueado se ve exactamente igual que uno incorrecto. Usa un código de recuperación, espera hasta 15 minutos y consulta a un operador si el bloqueo vuelve. |
-| "This sign-in timed out" | El desafío dura cinco minutos y cinco intentos. Inicia sesión de nuevo. Un cambio de contraseña también lo invalida. |
+| "Este inicio de sesión caducó" | El desafío dura cinco minutos y cinco intentos. Inicia sesión de nuevo. Un cambio de contraseña también lo invalida. |
 | A un miembro se le envía a **Seguridad de la cuenta** | Su inquilino exige la autenticación en dos pasos y no la ha configurado. |
 | Todas las sesiones terminaron tras configurarla | Es lo previsto: activarla termina las demás sesiones de la cuenta. |
 | **Seguridad de la cuenta** dice "Administrar la autenticación en dos pasos requiere un inicio de sesión reciente con contraseña. Inicia sesión de nuevo" | La página necesita un inicio de sesión con contraseña reciente, porque el token de identidad que usa dura 15 minutos. Cierra sesión, vuelve a iniciarla con tu contraseña y abre **Seguridad de la cuenta** de nuevo. |

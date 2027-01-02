@@ -58,6 +58,58 @@ class Collectors(unittest.TestCase):
                     raw = ssl.PEM_cert_to_DER_cert(Path("provider-pki/"+name+".crt").read_text())
                     self.assertEqual(result["leafSHA256"], rig.sha(raw))
 
+    def test_enrollment_port_ignores_foreign_listeners(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.chdir(temp):
+            Path("provider-pki").mkdir()
+            for name in ("fleet-identity-tls", "foreign"):
+                prefix = "provider-pki/"+name
+                subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
+                    "-days", "1", "-subj", "/CN="+rig.LOGIN, "-addext", "subjectAltName=DNS:"+rig.LOGIN,
+                    "-keyout", prefix+".key", "-out", prefix+".crt"], stderr=subprocess.PIPE, check=True)
+            Path(rig.CA).write_bytes(b"".join(Path("provider-pki/"+n+".crt").read_bytes()
+                                              for n in ("fleet-identity-tls", "foreign")))
+
+            def handshake(listener, context):
+                with contextlib.suppress(OSError):
+                    conn = listener.accept()[0]
+                    if context is None:  # not a TLS server at all
+                        conn.close()
+                    else:
+                        with context.wrap_socket(conn, server_side=True) as peer:
+                            peer.recv(1)
+
+            def pick(*names):
+                with rig.ThreadPoolExecutor(len(names)) as pool:
+                    sockets, ports = [], {}
+                    try:
+                        for name in names:
+                            listener = socket.socket()
+                            sockets.append(listener)
+                            listener.bind(("127.0.0.1", 0))
+                            listener.settimeout(5)
+                            listener.listen()
+                            context = None
+                            if name != "plain":
+                                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                                context.load_cert_chain(f"provider-pki/{name}.crt", f"provider-pki/{name}.key")
+                            ports[name] = listener.getsockname()[1]
+                            pool.submit(handshake, listener, context)
+                        with patch.object(rig, "listeners", return_value={1, *ports.values()}):
+                            return rig.enrollment_port({1}), ports
+                    finally:
+                        for listener in sockets:
+                            with contextlib.suppress(OSError):
+                                listener.shutdown(socket.SHUT_RDWR)
+                            listener.close()
+
+            port, ports = pick("plain", "fleet-identity-tls", "foreign")
+            self.assertEqual(port, ports["fleet-identity-tls"])
+            # dcctl opened nothing: foreign ports, or none at all, do not stand in for it.
+            with self.assertRaises(Exception):
+                pick("plain", "foreign")
+            with patch.object(rig, "listeners", return_value={1}), self.assertRaises(Exception):
+                rig.enrollment_port({1})
+
     def test_curl(self):
         response = subprocess.CompletedProcess([], 0, "404 0 text/plain; charset=utf-8")
         with patch.object(subprocess, "run", return_value=response), patch.object(Path, "write_bytes"), \

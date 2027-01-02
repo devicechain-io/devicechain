@@ -55,7 +55,8 @@ for. Then choose **New integration** and fill in:
 For a generic sender, a **Where the data is** section appears:
 
 - **Identifier scheme name**: the name the sender's identifiers are stored under on devices, as the
-  alias `custom.<name>`. Use lower-case letters, digits, hyphen and underscore.
+  alias `custom.<name>`. Use 1–63 characters. Start with a lowercase ASCII letter or digit.
+  After that, you can also use hyphens and underscores.
 - **Identifier comes from**: **Header**, **Body field** or **Query parameter**. A binary body has no
   fields, so for **Generic binary** it is a header or a query parameter.
 - **Identifier location**: the header name (such as `X-Device-Id`), a JSON pointer to the field (such
@@ -76,7 +77,7 @@ Select an integration to open its page. **Connect the sender** lists what to ent
 that sender type, with a copy button on each value: the endpoint URL, the header name and the header
 value. The bearer token itself is not shown again here.
 
-<GuideShot id="integration-detail" alt="The page of the integration ChirpStack EU868, token chirpstack-eu868, with Rotate token and Delete buttons at the top right. A Traffic panel shows 0 uplinks with nothing to read and the date the token was generated. Below it, a Connect the sender panel lists the Payload encoding JSON, the Event endpoint URL, the header name Authorization and the header value 'Bearer <bearer-token>', each with a copy button." />
+<GuideShot id="integration-detail" alt="The page of the integration ChirpStack EU868, ID chirpstack-eu868, with Rotate token and Delete buttons at the top right. A Traffic panel shows 0 uplinks with nothing to read and the date the token was generated. Below it, a Connect the sender panel lists the Payload encoding JSON, the Event endpoint URL, the header name Authorization and the header value 'Bearer <bearer-token>', each with a copy button." />
 
 ### ChirpStack v4 {#chirpstack}
 

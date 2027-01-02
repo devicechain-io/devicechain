@@ -2,9 +2,13 @@
 title: Consultar y cambiar intenciones
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Consultar y cambiar intenciones
 
-Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían. Una versión preliminar, desactivada de forma predeterminada, permite que un administrador del tenant autorice que [una intención aprobada actúe](#acting-intents). Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones de configuración se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Las intenciones de resultado (vista previa) tienen su propia página en la consola, **Operar > Intenciones**. La prueba de una intención de resultado solo cuenta las lecturas que el dispositivo envía en su propio nombre, conectado a la plataforma con su propio inicio de sesión, certificado o credencial; no cuentan las lecturas que llegan a través de un gateway, una integración, Sparkplug o LwM2M, y tras reemplazar la unidad física de un dispositivo tampoco cuentan las que envía con un inicio de sesión MQTT normal. Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían. Una vista previa, desactivada de forma predeterminada, permite que un administrador del tenant autorice que [una intención aprobada actúe](#acting-intents). Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+
+<GuideShot id="outcome-intent-trial" alt="La página de la intención de resultado ahu-201-supply-air, marcada como Prueba, no cambia nada. En qué punto está enumera lo que falta para poder pedir una revisión. Qué puede hacer indica el rango deseado de la temperatura del aire de suministro, el valor que cambiaría y sus límites. Prueba muestra cuántos minutos tienen lecturas utilizables, y qué decidió la plataforma y por qué." />
 
 ## Qué es una intención y qué no es {#what-an-intent-is}
 
@@ -14,7 +18,7 @@ Una intención:
 
 - se comprueba al publicarla, frente al grupo de destino y frente a cualquier otra intención activa sobre la misma clave y clase;
 - se evalúa en `SHADOW` tras publicarse: el área de automatización lee su destino y registra lo que la intención cambiaría, sin cambiarlo;
-- no escribe en los dispositivos salvo que un administrador del tenant la inicie con la versión preliminar de [intenciones que actúan](#acting-intents); `automationInfo` informa `activationServed: true`, que indica que esta entrega puede hacerlo, no que alguna intención esté autorizada;
+- no escribe en los dispositivos salvo que un administrador del tenant la inicie con la vista previa de [intenciones que actúan](#acting-intents); `automationInfo` informa `activationServed: true`, que indica que esta entrega puede hacerlo, no que alguna intención esté autorizada;
 - la lee y la cambia una persona, nunca un agente ni un token de servicio.
 
 Su destino es un recuento de dispositivos en el **registro deseado**: la configuración que DeviceChain conserva, no el estado que informa el dispositivo.
@@ -117,7 +121,7 @@ Un rechazo se imprime con el código y el mensaje del servidor, sin cambios, y n
 
 La consulta GraphQL `previewIntent` recibe un documento de intención y responde qué contiene su destino en este momento: cuántos dispositivos tiene, esos dispositivos según el tipo de valor que su perfil declara para la clave y cuántos tienen un valor. Los dispositivos cuyo perfil no declara la clave se cuentan en la fila cuyo `declaredValueType` es nulo. No almacena nada y requiere `intent:write` y `device:read` a la vez; se rechazan los agentes, los tokens de servicio y los miembros limitados a una parte del tenant.
 
-Su `eligibility` es `ELIGIBLE` o el código de rechazo que daría la publicación sobre el destino, las declaraciones o un solapamiento con otra intención. Elegible no significa que el documento se vaya a publicar: la respuesta es una instantánea, y la publicación comprueba además la cuota de dispositivos observados del tenant, que una previsualización no lee, así que aún puede rechazarse. Se ejecuta una previsualización por tenant a la vez; una segunda se rechaza con `CONFLICT` y puede reintentarse. Cada recuento de la respuesta procede del registro deseado.
+Su `eligibility` es `ELIGIBLE` o el código de rechazo que daría la publicación sobre el destino, las declaraciones o un solapamiento con otra intención. Elegible no significa que el documento se vaya a publicar: la respuesta es una instantánea, y la publicación comprueba además la cuota de dispositivos observados del tenant, que una vista previa no lee, así que aún puede rechazarse. Cada pod de `automation` ejecuta una vista previa por tenant a la vez. Si otra vista previa del mismo tenant llega al mismo pod, recibirás `CONFLICT`. Vuelve a intentarlo cuando termine la primera. Cada recuento de la respuesta procede del registro deseado.
 
 ```bash
 dcctl intent preview -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
@@ -272,7 +276,9 @@ Espera a que automatización y user-management terminen de actualizarse antes de
 
 ## Permitir que una intención aprobada actúe {#acting-intents}
 
-Las intenciones que actúan son una versión preliminar y están desactivadas de forma predeterminada. Una intención que actúa cambia su clave de configuración en los dispositivos que difieren de ella, mediante [cambios masivos](./bulk-changes.md) ordinarios, unos pocos dispositivos cada vez.
+Las intenciones que actúan están en vista previa y desactivadas de forma predeterminada. Una intención que actúa cambia su clave de configuración en los dispositivos que difieren de ella, mediante [cambios masivos](./bulk-changes.md) ordinarios, unos pocos dispositivos cada vez.
+
+Solo puede actuar una intención cuya `class` sea `OPTIMIZATION` y que establezca un valor de configuración, no una que lo borre. La revisión también acepta otras intenciones, pero después `prepareIntentExecution` las rechaza. Comprueba la clase antes de publicar: para cambiarla tienes que editar el borrador y publicar una versión nueva, y las 24 horas en `SHADOW` vuelven a empezar.
 
 **Límite: solo funciona en un tenant que no [aplica las retenciones de control y las reclamaciones](./enforcing-control-holds.md).** Mientras un tenant las aplica, su configuración deseada está cerrada a las intenciones. Iniciar una se rechaza con `DESIRED_CONFIGURATION_CLOSED`, una ya iniciada no crea más cambios masivos y las líneas pendientes de uno abierto se omiten con el mismo código.
 
@@ -287,7 +293,7 @@ Las intenciones que actúan son una versión preliminar y están desactivadas de
 
 ### Qué la limita {#acting-intents-limits}
 
-- Un cambio masivo a la vez por intención, con al menos 15 minutos entre ellos, para 50 dispositivos como máximo y a un dispositivo por segundo.
+- Un cambio masivo a la vez por intención, para 50 dispositivos como máximo y a un dispositivo por segundo. Entre ellos pasan al menos 15 minutos, o el `reconcile.minIntervalSeconds` de la especificación aprobada si es más largo.
 - Ningún dispositivo se cambia más veces que el límite diario de la propia intención. Todas las intenciones de un tenant usan juntas como máximo la mitad de sus cambios masivos diarios.
 - Se detiene sola cuando falla uno de cada diez dispositivos de un cambio masivo, o cuando uno de cada diez no informa en una hora. Uno solo basta en un cambio masivo de menos de 20 dispositivos.
 - Solo se cambian los dispositivos revisados. Un dispositivo nuevo en el grupo, una nueva versión publicada, una aprobación revocada o caducada, un propietario que perdió el acceso, o un revisor que perdió un permiso necesario o cuya identidad se restableció o eliminó la detienen y requieren una nueva revisión.
@@ -310,13 +316,14 @@ Detenerla conserva los valores ya enviados. Para restaurarlos, detén primero la
 
 | `waitingCode` o `stopCode` | Significado |
 | --- | --- |
-| `WAVE_OPEN`, `WAVE_INTERVAL` | El último cambio masivo aún recoge respuestas, o se hizo hace menos de 15 minutos. |
+| `WAVE_OPEN`, `WAVE_INTERVAL` | El último cambio masivo aún recoge respuestas, o aún no toca el siguiente: no han pasado 15 minutos, o el intervalo aprobado si es más largo. |
 | `NOTHING_ELIGIBLE` | Ningún dispositivo necesita el cambio y puede recibirlo ahora. |
 | `TENANT_WAVE_LIMIT` | Las intenciones del tenant usaron su mitad de los cambios masivos diarios. |
 | `DESIRED_CONFIGURATION_CLOSED` | El tenant aplica las retenciones de control y las reclamaciones. |
 | `AWAITING_CONFIRMATION` | Recién iniciada: la primera confirmación de la aprobación llegará en menos de un minuto. |
 | `WAVE_FAILED` | No se pudo crear o iniciar un cambio masivo, por ejemplo porque el tenant tiene demasiados en curso. Se vuelve a intentar. |
-| `UNREVIEWED_MEMBER` | Detenida: el grupo contiene un dispositivo que nadie revisó. |
+| `UNREVIEWED_MEMBER`, `TARGET_TOO_LARGE` | Detenida: el grupo contiene un dispositivo que nadie revisó, o más dispositivos que el límite aprobado. |
+| `AUTHORITY_REVOKED` | Detenida: la persona que inició la intención perdió un permiso necesario para iniciarla. |
 | `PLAN_CHANGED` | Detenida antes de su primer cambio masivo: el plan revisado ya no es el más reciente. |
 | `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Detenida: fallaron demasiados dispositivos, o no respondieron. |
 | `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `REVIEWER_LOST` | Detenida: la aprobación ya no cubre la intención, o un revisor ya no cumple los requisitos. |

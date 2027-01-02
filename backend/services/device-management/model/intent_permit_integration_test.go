@@ -421,3 +421,239 @@ func TestAWithdrawalStopsEveryNamedPermitOnPostgres(t *testing.T) {
 	require.NoError(t, e.api.WithdrawIntentPermits(e.ctx, ids))
 	require.Equal(t, IntentExecutionActive, e.row(t).State)
 }
+
+func TestOutcomeReservationRacesFixedStartOnPostgres(t *testing.T) {
+	e := actingPG(t, 1)
+	_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+	require.NoError(t, err)
+	row, err := e.api.OfferIntentExecution(e.ctx, e.offer)
+	require.NoError(t, err)
+	tx := e.api.RDB.DB(e.ctx).Begin()
+	defer tx.Rollback()
+	d := e.devs[0]
+	_, err = reserveOutcome(tx, d.ID, d.Token, "k")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+		done <- err
+	}()
+	requireStillWaiting(t, done)
+	require.NoError(t, tx.Commit().Error)
+	requireFleetCode(t, <-done, intentExecutionConflict)
+	require.Equal(t, IntentExecutionOffered, e.row(t).State)
+}
+
+func TestOutcomePostRacesOnPostgres(t *testing.T) {
+	for _, kind := range []string{"stop", "edit", "drivers", "session"} {
+		t.Run(kind, func(t *testing.T) { outcomeRace(t, actingPG(t, 1), kind) })
+	}
+}
+
+func TestOutcomeAbortWaitsForPostPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	s := outcomeStep{OutcomeOffer: e.offer}
+	done := make(chan error, 1)
+	var waited bool
+	var abortErr error
+	fleetPostHook = func(stage string, tx *gorm.DB) {
+		switch stage {
+		case "claim":
+			var pid int
+			require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+			go func() {
+				_, err := e.api.abortFleetOperation(e.ctx, s.stepToken(), "intent:trial", false)
+				done <- err
+			}()
+			waitForBlockedBackends(t, e.db, 1, pid)
+			waited = true
+		case "done":
+			if waited {
+				abortErr = <-done // give the abort its turn before finishDriven
+			}
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.NoError(t, e.pass())
+	require.True(t, waited)
+	require.NoError(t, abortErr)
+	e.posts(t, 1)
+	require.Equal(t, FleetDispatchDispatched, e.firstStep(t).Dispatch)
+	e.stopped(t, "")
+}
+
+func TestOutcomeStepTwoDriversPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	e.report(t, ConfigurationApplied)
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-31*time.Minute)).Error)
+	require.NoError(t, e.db.Model(&DeviceConfigurationReport{}).Where("source = ?", "REPORT").Update("created_at", e.now.Add(-2*time.Minute)).Error)
+	e.feedback(t, 0, 19, 23)
+	e.before = func() { require.NoError(t, e.pass()) }
+	require.NoError(t, e.pass())
+	require.Nil(t, e.before)
+	e.posts(t, 2)
+}
+
+func TestOutcomeAckDuringSweepPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-time.Hour)).Error)
+	e.feedback(t, 0, 19, 23)
+	rev, err := latestConfigurationRevision(e.db, e.devs[0].ID)
+	require.NoError(t, err)
+	tx := e.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, lockDeviceConfiguration(e.ctx, tx, e.devs[0].ID))
+	done := make(chan error, 2)
+	go func() { done <- e.api.sweepOutcomeResponses(e.ctx) }()
+	requireStillWaiting(t, done)
+	go func() {
+		done <- e.api.ApplyDeviceConfigurationReport(e.ctx, "dev", rev.Revision, rev.Digest, ConfigurationApplied, nil)
+	}()
+	requireStillWaiting(t, done)
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	e.stopped(t, "UNANSWERED")
+	e.posts(t, 1)
+}
+
+func TestOutcomeHistoryDeliveryPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	history := func(pending bool) {
+		t.Helper()
+		rows := readHistory(t, e)
+		require.Len(t, rows, 1)
+		require.Equal(t, IntentExecutionActive, rows[0].State)
+		require.Equal(t, e.firstStep(t).Token, *rows[0].LastBulkChange)
+		require.Equal(t, pending, rows[0].PendingDelivery)
+	}
+	history(true)
+
+	e.report(t, ConfigurationApplied)
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-10*time.Minute)).Error)
+	require.NoError(t, e.db.Model(&DeviceConfigurationReport{}).Where("source = ?", "REPORT").Update("created_at", e.now.Add(-2*time.Minute)).Error)
+	e.feedback(t, 0, 19, 23)
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.NotNil(t, post.AppliedAt)
+	history(false)
+}
+
+func TestOutcomeHandoffLocksPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	rev := desiredOf(t, e.api, e.ctx, "dev")
+	enableRouteExclusion(t, true)
+	send := func() error { return e.api.sendDesiredConfiguration(e.ctx, "dev", rev) }
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		t.Fatal("published while Stop owned the offer")
+		return DesiredNotSent
+	})
+	lock := e.db.Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec("SELECT 1 FROM outcome_offers WHERE review_digest = ? FOR UPDATE", e.offer.ReviewDigest).Error)
+	require.ErrorIs(t, send(), errControlDeferred)
+	require.NoError(t, lock.Rollback().Error)
+
+	// Losing the answer keeps this exact attempt pending even when a later
+	// attempt succeeds. An independent reader sees no handoff yet.
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		return DesiredPublishUnknown
+	})
+	require.NoError(t, send())
+	pending := func() []desiredPublishObligation {
+		rows, err := listPendingDesiredPublishObligations(e.db, e.offer.TenantId, "", 2)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows
+	}
+	lost := pending()
+	t.Cleanup(func() { _, _ = deleteProvenDesiredPublishObligation(e.db, lost[0]) })
+
+	// With publication inside the broker call, Stop must wait for commit.
+	stopped := make(chan error, 1)
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		var before OutcomePost
+		require.NoError(t, e.db.Take(&before).Error)
+		require.Nil(t, before.HandedAt)
+		go func() { stopped <- e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest) }()
+		requireStillWaiting(t, stopped)
+		return DesiredSentAndFlushed
+	})
+	require.NoError(t, send())
+	require.NoError(t, <-stopped)
+	require.Equal(t, lost, pending())
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.NotNil(t, post.HandedAt)
+}
+
+func TestOutcomeStopWinsSecondTransactionPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	rev := desiredOf(t, e.api, e.ctx, "dev")
+	enableRouteExclusion(t, true)
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		t.Error("Stop won before the configuration lock")
+		return DesiredNotSent
+	})
+	lock := e.db.Begin()
+	defer lock.Rollback()
+	require.NoError(t, lockDeviceConfiguration(e.ctx, lock, rev.DeviceId))
+	done := make(chan error, 1)
+	go func() { done <- e.api.sendDesiredConfiguration(e.ctx, "dev", rev) }()
+	waitBlockedBy(t, e.db, unitBackend(t, lock), "%pg_advisory_xact_lock%")
+	require.NoError(t, e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest))
+	require.NoError(t, lock.Commit().Error)
+	require.ErrorIs(t, <-done, errControlDeferred)
+}
+
+// A profile change that commits first is seen by the hand-off that waited for it.
+func TestOutcomeHandoffWaitsForProfileChangePG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	rev := desiredOf(t, e.api, e.ctx, "dev")
+	enableRouteExclusion(t, true)
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		t.Error("sent under limits that no longer apply")
+		return DesiredNotSent
+	})
+	change := e.db.Begin()
+	defer change.Rollback()
+	require.NoError(t, change.Exec("UPDATE device_profiles SET active_version = NULL WHERE token = 'prof'").Error)
+	done := make(chan error, 1)
+	go func() { done <- e.api.sendDesiredConfiguration(e.ctx, "dev", rev) }()
+	waitBlockedBy(t, e.db, unitBackend(t, change), "%device_profiles%")
+	require.NoError(t, change.Commit().Error)
+	require.ErrorIs(t, <-done, errControlDeferred)
+}
+
+// jsonb containment finds the later revision that still carries the post, and
+// not one whose key was written again by somebody else.
+func TestOutcomeDeliveryCarriedPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	require.Equal(t, new("UNKNOWN"), readHistory(t, e)[0].DeliveryStatus)
+	first := desiredOf(t, e.api, e.ctx, "dev")
+	require.Len(t, first.OutcomeSources, 1)
+	setShared(t, e.api, e.ctx, "dev", "k", AttributeValueLong, "22")
+	require.Empty(t, desiredOf(t, e.api, e.ctx, "dev").OutcomeSources)
+	e.report(t, ConfigurationApplied)
+	require.Equal(t, new("UNKNOWN"), readHistory(t, e)[0].DeliveryStatus, "an independent revision")
+
+	next := *desiredOf(t, e.api, e.ctx, "dev")
+	next.ID, next.Revision, next.OutcomeSources = 0, next.Revision+1, first.OutcomeSources
+	require.NoError(t, e.db.Create(&next).Error)
+	require.NoError(t, e.db.Create(&DeviceConfigurationReport{DeviceId: next.DeviceId, Revision: next.Revision,
+		Digest: next.Digest, Status: string(ConfigurationRejected), Source: "REPORT"}).Error)
+	require.Equal(t, new("REPORTED"), readHistory(t, e)[0].DeliveryStatus, "a carried revision")
+}

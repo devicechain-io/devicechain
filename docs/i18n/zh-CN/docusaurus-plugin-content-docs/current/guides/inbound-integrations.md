@@ -31,7 +31,7 @@ title: 入站集成
 3. 查找以该标识符作为[别名](#aliases)的设备。设备超出集成范围，或根本没有这样的设备，则消息不会被存储。
 4. 把解码出的值转换为读数，存储为该设备的测量。
 
-租户可以拥有多少个集成由[层级](../concepts/tenant-tiers.md)设置 **Integrations per tenant**（每租户集成数）决定。平台默认值为 5，层级最多可设为 100，0 表示不允许。超过上限的创建请求会被拒绝。
+租户可以拥有多少个集成由[层级](../concepts/tenant-tiers.md)设置 **Integrations per tenant**（每个租户的集成数）决定。平台默认值为 5，层级最多可设为 100，0 表示不允许。超过上限的创建请求会被拒绝。
 
 ## URL {#url}
 
@@ -81,7 +81,7 @@ mutation {
 }
 ```
 
-`rotateIntegrationToken(token)` 会替换令牌并只返回一次新令牌。旧令牌立即失效，没有重叠期，因此请随即更新发送方。`updateIntegration` 可更改除令牌和类型之外的所有设置。`deleteIntegration` 删除集成；设备上的别名会保留。
+`rotateIntegrationToken(token)` 会替换令牌并只返回一次新令牌。请立即更新发送方。使用旧令牌发送的事件即使收到 `202` 也可能丢失。`updateIntegration` 可更改除令牌和类型之外的所有设置。`deleteIntegration` 删除集成；设备上的别名会保留。
 
 ## 用别名识别设备 {#aliases}
 
@@ -162,7 +162,7 @@ The Things Stack 通过应用上的 **webhook** 发送上行。
 | `idFrom` | 必填。设备标识符在哪里：`pointer:/device/id`（指向每个条目的 [JSON 指针](https://datatracker.ietf.org/doc/html/rfc6901)）、`header:X-Device-Id`（请求头）或 `query:device`（查询参数）。请求头或查询参数中的标识符适用于该请求的所有条目。 |
 | `itemsPointer` | 可选。指向正文中某个数组的指针；每个元素是一条上行。不设置时，正文就是一条上行，或是由上行组成的裸数组。 |
 | `timePointer` | 可选。指向发送方记录的时间，可以是 RFC 3339 字符串，或以秒或毫秒为单位的纪元数字。不设置时使用接收时间。 |
-| `framePointer`、`frameEncoding` | 可选。已编码原始帧所在位置（`HEX` 或 `BASE64`）。它只会被采样，帮助你查看未解码的上行包含什么。 |
+| `framePointer`、`frameEncoding` | 可选。已编码原始帧所在位置（`HEX` 或 `BASE64`）。配置文件的解码器可以通过 `frame` 读取原始帧。你也可以从样本中查看未解码的上行包含什么。 |
 
 条目中除标识符和时间之外的每个键都是候选读数。例如，`idFrom` 为 `pointer:/serial`，`itemsPointer` 为 `/readings`，`timePointer` 为 `/ts`：
 
@@ -210,7 +210,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | 发送方 | 键 |
 | --- | --- |
 | ChirpStack v4 | `deduplicationId`。 |
-| The Things Stack v3 | 设备的 DevEUI（当集成按 `DEVICE_ID` 识别设备且消息不带 DevEUI 时，用设备 ID）、帧计数器和 `received_at`。 |
+| The Things Stack v3 | 设备的 DevEUI、帧计数器和 `received_at`。在 `DEVICE_ID` 模式下，DevEUI 缺失或无效时会使用设备 ID。 |
 | 通用，带 `timePointer` | 设备与条目的摘要，加上发送方时间。重试带有相同的条目和时间，因此只存储一次。 |
 | 通用，不带 `timePointer` | 设备与条目的摘要，加上接收时间。重试会得到新的键，因此会被**存储两次**。 |
 
@@ -218,7 +218,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 
 ## 未注册设备 {#unregistered}
 
-当消息中的标识符不属于集成范围内的任何设备时，平台不会存储它，而是把该标识符记录在集成上，让你看到有哪些尚未添加的设备在向你发送数据。在控制台打开集成，查看 **Unregistered devices seen**（已见的未注册设备）：每行显示方案、标识符、出现次数和时间。**Create a device with this alias**（用此别名创建设备）会打开设备表单，并已填好别名；只有当集成的范围恰好是一个设备类型时，才会同时填好类型。通过 GraphQL，该列表是 `unregisteredIntegrationDevices(criteria)`。
+当消息中的标识符不属于集成范围内的任何设备时，平台不会存储它，而是把该标识符记录在集成上，让你看到有哪些尚未添加的设备在向你发送数据。在控制台打开集成，查看 **Unregistered devices seen**（已发现的未注册设备）：每行显示方案、标识符、出现次数和时间。**Create a device with this alias**（使用此别名创建设备）会打开设备表单，并已填好别名；只有当集成的范围恰好是一个设备类型时，才会同时填好类型。通过 GraphQL，该列表是 `unregisteredIntegrationDevices(criteria)`。
 
 - 每个集成的列表最多保存 1,000 个标识符。超出后，新的标识符只计数，不再列出。
 - 每个标识符在每个 `event-sources` 副本上最多每分钟记录一次，因此计数反映的是活跃程度，而不是精确的消息数量。
@@ -242,7 +242,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | `429` | 该集成的登录失败次数过多，同一地址发出的、其令牌平台最近没有验证过的请求过多，或者在单个副本上，针对从未验证过的集成的请求过多。请在 `Retry-After` 指示的时间后重试。 |
 | `503` | 平台目前无法校验令牌或接收消息，或正在施加背压。请重试；带有 `Retry-After` 头表示平台正在施加背压：单条上行没有被存储，但在通用数组中，被拒绝之前的条目可能已被存储，因此请给通用发送方设置 `timePointer`，让重试是安全的。 |
 
-对集成的更改很快，但在端点处并非瞬时生效，端点会把它了解到的集成信息缓存最多一分钟（device-management 不可用期间最多 15 分钟）。轮换令牌或关闭集成之后，端点仍可能对继续使用旧令牌的发送方返回 `202`，最长一分钟，但这一分钟内发送的内容都不会被存储。重新开启集成之后，端点仍可能返回 `403`，最长一分钟。
+端点会将令牌验证成功的结果缓存最多一分钟（device-management 无法访问时最多 15 分钟）。轮换令牌或停用集成后，端点仍可能对使用旧令牌的请求返回 `202`。平台会在存储前重新检查每个事件，拒绝使用旧令牌或来自已停用集成的事件。你可以立即使用新令牌。重新启用集成后，端点仍可能返回 `403`，最长一分钟。
 
 ## 限制 {#limits}
 
@@ -261,7 +261,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 
 **超出额度时，应答是 `202`，而不是 `429`。**拒绝反正也会丢失消息，而且有些网络服务器会暂停被拒绝的 webhook，进而丢弃本来在额度之内的流量。其后果是发送方以为数据已送达，实际上并没有。出现这种情况时，`IntegrationShedAccepted` 告警会通知运营人员；请调高租户上限，或减少集成发送的数据量。
 
-**对未认证流量的限制。**知道集成 URL 的人无法借此耗尽租户的额度，或影响集成的正常流量：错误令牌按集成限制（突发 30 次，之后每秒 1 次），平台在最近一分钟内未验证过其令牌的请求按来源地址限制（突发 60 次，之后每秒 5 次），对从未验证过的集成名称则按副本限制（突发 100 次，之后每秒 20 次）。`ingress-nginx` 前端还将每个地址限制为每秒 200 个请求，超出时返回 `503`；只有在控制器被告知信任负载均衡器转发的地址时，它才按客户端限制，Gateway API 前端没有这项限制。网络服务器使用有效令牌发送的稳定流量，在平台自身的限制下，每分钟大约只占其地址一个请求。失败持续十分钟时，`IntegrationAuthFailuresSustained` 告警触发；仍在使用已轮换令牌的发送方就是这种表现。
+**对未认证流量的限制。**知道集成 URL 的人无法借此耗尽租户的额度，或影响集成的正常流量：错误令牌按集成限制（突发 30 次，之后每秒 1 次），平台在最近一分钟内未验证过其令牌的请求按来源地址限制（突发 60 次，之后每秒 5 次），对从未验证过的集成名称则按副本限制（突发 100 次，之后每秒 20 次）。Chart 的 Gateway API 路由没有额外设置按地址限流的规则。网络服务器使用有效令牌发送的稳定流量，在平台自身的限制下，每分钟大约只占其地址一个请求。失败持续十分钟时，`IntegrationAuthFailuresSustained` 告警触发；仍在使用已轮换令牌的发送方就是这种表现。
 
 ## 发给集成设备的命令 {#commands}
 
@@ -321,7 +321,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | 设备应答了该帧（`ack`，已应答） | `SUCCEEDED`。结果带有 `{"stage":"acknowledged",...}`。 |
 | 网络服务器不再等待应答（`ack`，未应答） | `TIMEOUT`，结果未知。设备可能已收到该帧而应答丢失，再次发送可能会动作两次。 |
 | 网关接受了该帧用于发射（`txack`） | 记录下来，命令继续等待。网关发出帧不等于设备收到。 |
-| 截止时间前没有任何报告 | `TIMEOUT`，结果未知。截止时间是命令自身的过期时间；没有过期时间时为 24 小时。 |
+| 截止时间前没有任何报告 | `TIMEOUT`，结果未知。默认等待 24 小时。如果命令提前过期，等待也随之结束。 |
 
 只有应用的 HTTP 集成被设置为发送 `ack` 事件时，ChirpStack 才会报告应答，而且它必须是你在 DeviceChain 中登记的那个集成（上文的 URL 和令牌）：报告通过集成自己的令牌读取，因此只能结束经该集成发出的、发往登记在它名下设备的命令。如果希望记录发射情况，也请启用 `txack` 事件；它是可选的。
 
@@ -385,7 +385,7 @@ curl -X POST https://dc.example.com/api/integrations/acme/vendor-cloud \
 | `authPrefix` | 默认 `"Bearer "`；显式 `""` 表示直接发送密钥。最多 32 个字符，不能包含控制字符。 |
 | 连接器密钥 | 必填的 API 凭据，加密存储且只能写入。头值 = `authPrefix + secret`。 |
 
-webhook 不接受 `applicationId`。原生服务器类型不接受 webhook 专用字段。`headers` 和 `authHeader` 均不能使用 `Proxy-Authorization` 或以 `X-DC-` 开头的名称（不区分大小写）。自定义头不能设置 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Authorization`、`Cookie`、`Set-Cookie` 或配置的 `authHeader`（不区分大小写）。`authHeader` 必须是 HTTP token，且不能为 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Cookie` 或 `Set-Cookie`。头值不能包含控制字符。使用 `contentType` 选择格式。
+webhook 不接受 `applicationId`。原生服务器类型不接受 webhook 专用字段。`headers` 和 `authHeader` 均不能使用 `Proxy-Authorization` 或以 `X-DC-` 开头的名称（不区分大小写）。自定义头不能设置 `Host`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Content-Type`、`Authorization`、`Cookie`、`Set-Cookie` 或配置的 `authHeader`（不区分大小写）。所有头名称都必须是有效的 HTTP token。`authHeader` 不能是用于消息分帧、指定内容类型、管理连接或传递 Cookie 的头。头值不能包含控制字符。使用 `contentType` 选择格式。
 
 | 占位符 | 值 |
 | --- | --- |
@@ -546,7 +546,7 @@ NaN、无穷大、超出范围、JSON 类型错误或缺少编码器参数，都
 | 发送方报告 `415` | ChirpStack 的载荷编码为 Protobuf。请改为 JSON。 |
 | 发送方报告 `400` | 查看应答正文，其中会指明字段。常见原因：DevEUI 不是 16 位十六进制数字、`deduplicationId` 不是 UUID，以及时间早于 366 天前。 |
 | 发送方报告 `202`，但没有存储任何内容 | 设备没有匹配的别名，或其类型超出集成范围：请查看 **Unregistered devices seen**。或者该上行没有可存储的内容：请查看未解码计数。或者租户超出了额度：参见 `IntegrationShedAccepted`。 |
-| **Uplinks with nothing to read**（无内容可读的上行）持续增加 | 网络服务器中的设备配置文件没有编解码器或载荷格式化器，或其输出只有字符串。 |
+| **Uplinks with nothing to read**（无可读内容的上行）持续增加 | 网络服务器中的设备配置文件没有编解码器或载荷格式化器，或其输出只有字符串。 |
 | 值存储后没有单位 | 设备配置文件中没有为该键声明[指标](../user-guide/device-types-and-profiles.md#metrics)。键是用点连接的路径（`battery.voltage`）。 |
 | 托管的网络服务器无法连接 | 实例使用的是自签名证书。请使用公共 CA 签发的证书。 |
 | 所有发送方共用同一个速率限制 | `event-sources` 前面的代理不受信任。参见[客户端地址与受信任代理](../deployment/bootstrap.md#trusted-proxies)。 |

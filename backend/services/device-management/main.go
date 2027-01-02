@@ -14,10 +14,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/alarmowners"
 	"github.com/devicechain-io/dc-device-management/automationreview"
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
 	"github.com/devicechain-io/dc-device-management/graphql"
+	"github.com/devicechain-io/dc-device-management/internal/outcomeobserve"
 	"github.com/devicechain-io/dc-device-management/internal/usageinventory"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
@@ -33,6 +35,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
@@ -67,8 +70,9 @@ var (
 	GraphQLManager *gqlcore.GraphQLManager
 	NatsManager    *messaging.NatsManager
 
-	Api       *model.Api
-	CachedApi *model.CachedApi
+	Api         *model.Api
+	CachedApi   *model.CachedApi
+	alarmOwners *alarmowners.Client
 
 	// DeviceSecretKey digests and verifies device credential secrets (MQTT passwords). It is
 	// derived from the instance root key in AfterRdb, before anything can store or compare
@@ -613,6 +617,18 @@ func newStoreHold(consumer string) *storehold.Holder {
 	return storehold.New(Microservice, consumer, storehold.RDBProbe(RdbManager))
 }
 
+func configureIntentPreviews(api *model.Api) error {
+	var err error
+	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
+		return err
+	}
+	if api.OutcomePreview, err = outcome.PreviewEnabled(); err != nil {
+		return err
+	}
+	api.LiveAverages, err = config.LiveAveragesPreviewEnabled(os.Getenv)
+	return err
+}
+
 // buildApis builds the service's two Apis over the relational store and the broker: the
 // plain Api every GraphQL resolver writes through, and the caching decorator the inbound
 // resolution path reads through.
@@ -646,11 +662,34 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if err := configureSnapshotScalePreview(api, os.Getenv); err != nil {
 		return nil, nil, err
 	}
-	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
+	if err := configureIntentPreviews(api); err != nil {
 		return nil, nil, err
 	}
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
+	}
+	ownersEnabled, err := mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingV2WritesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingV3WritesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingRoomFencesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if err := api.ConfigureZones3D(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if api.AutomationPackages, err = model.AutomationPackagesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	// Held until equipment qualification. No profile can start a permit.
+	api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
+		return outcomeobserve.Observe(ctx, api, nmgr, b)
 	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
@@ -688,6 +727,13 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 		if api.IntegrationChecker, err = processor.NewIntegrationChecker(enrollment); err != nil {
 			return nil, nil, err
 		}
+	}
+	if ownersEnabled {
+		um := nmgr.Microservice.InstanceConfiguration.Infrastructure.UserManagement
+		if um.Hostname == "" || um.Port == 0 {
+			return nil, nil, alarmowners.ErrUnknown
+		}
+		alarmOwners = alarmowners.New(um.Endpoint().GraphQLURL())
 	}
 	// The tenant's decisions on agent proposals are asked of user-management UNDER THE CALLER'S
 	// OWN TOKEN (never a service token). Without its address every proposal and approval is
@@ -788,7 +834,7 @@ func createPublishWriters(nmgr *messaging.NatsManager) error {
 
 	ResolvedRoundPublisher = nil
 	if resolvedEnvelopesOn() {
-		rounds, err := nmgr.NewRoundPublisher(streams.ResolvedEvents)
+		rounds, err := nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 		if err != nil {
 			return err
 		}
@@ -1012,8 +1058,19 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	DeviceDesiredWriter = desiredpub
-	Api.DeviceDesiredPublisher = processor.NewDesiredConfigurationWriter(desiredpub,
+	desired := processor.NewDesiredConfigurationWriter(desiredpub,
 		FactPublishFails.WithLabelValues(factDeviceDesired))
+	preview, err := model.GatewayDesiredPreviewEnabled(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if preview {
+		if desired.Gateway, err = nmgr.NewWriter(streams.GatewayDesired); err != nil {
+			return err
+		}
+		Api.GatewayDesiredInstance = nmgr.Microservice.InstanceId
+	}
+	Api.DeviceDesiredPublisher = desired
 
 	// Add the geofence-set writer and inject a publisher into the shared Api (ADR-078): a
 	// change to the fence SET — created, geometry edited, deleted — mints a new fence-set
@@ -1101,6 +1158,21 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 
+	if preview {
+		// One serial callback per subscription. The shared helper bounds each
+		// turn and confirms the queue subscription before startup returns.
+		nc := nmgr.Conn()
+		Api.GatewayReply = func(subject string, body []byte) error {
+			if !nc.IsConnected() {
+				return messaging.ErrDevicePublishUnavailable
+			}
+			return nc.Publish(subject, body)
+		}
+		return messaging.SubscribeGatewayReports(nc, Microservice.InstanceId, Microservice.FunctionalArea,
+			func(ctx context.Context, subject string, body []byte) {
+				_, _ = Api.HandleGatewayReport(ctx, Microservice.InstanceId, subject, body)
+			})
+	}
 	return nil
 }
 
@@ -1324,6 +1396,7 @@ func wireDetectionRuleValidator(api *model.Api, peers *svcclient.Peers, target m
 	// validation.
 	if v := detectionRuleValidator(peers, target, gates); v != nil {
 		api.DetectionRuleValidator = v
+		api.PackageClient = v.Packages()
 	}
 }
 
@@ -1502,6 +1575,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		GovernanceRefreshes: true,
 		Rdb: &service.RdbSpec{
 			AppendOnly: []any{&model.GeoFenceSetVersion{}, &model.GeoFenceGeometryBlob{},
+				&model.BuildingVersion{},
 				&model.DeviceProfileVersion{}, &model.DeviceProfileActivation{}, &model.EntityGroupVersion{}, &model.AssetTypeVersion{},
 				&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{},
 				&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationContract{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{},
@@ -1674,6 +1748,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireRevocation(Api, Configuration, Microservice, Microservice.InstanceConfiguration.Infrastructure); err != nil {
 				return err
 			}
+			wireBuildingPictures(ctx, Api, Microservice)
+			wireReportedPositions(Api, Microservice.InstanceConfiguration.Infrastructure.DeviceState.Endpoint())
 			Api.GeoFenceCapRefusals = processor.NewGeoFenceCapRefusalCounter(
 				Microservice.NewCounterVec(
 					"geofence_cap_refusals_total",
@@ -1682,8 +1758,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			return nil
 		},
 		GraphQL: &service.GraphQLSpec{
-			Schema:                graphql.SchemaContent,
-			Resolver:              func() interface{} { return &graphql.SchemaResolver{EvidenceExport: evidence} },
+			Schema: graphql.SchemaContent,
+			Resolver: func() interface{} {
+				return &graphql.SchemaResolver{EvidenceExport: evidence, AlarmOwners: alarmOwners}
+			},
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			// Evaluated after the broker manager is built, so the live alarm subscription
 			// resolver (SubscribeLive, ADR-037) gets one that is already connected, before

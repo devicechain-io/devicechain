@@ -46,6 +46,8 @@ import { PeriodDelta, type Comparison } from '../period-delta';
 // The room a timestamp line needs under the value. The frame's content column (what the
 // widget scale reports) is already net of the frame's padding.
 const TIMESTAMP_ROOM_PX = 18;
+// The unit is half the number's size, but not below this while the line has the width for it.
+const UNIT_MIN_FONT_PX = 10;
 // The least width a label beside the number may be left with before it stacks under it instead.
 const INLINE_LABEL_MIN_PX = 64;
 
@@ -119,6 +121,10 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
         const figure = reserved ? { ...size, height: Math.max(0, size.height - reserved) } : size;
         const valuePx = measured ? fitValueFont(figure, chars, { floor }) : undefined;
         const valueFont = valuePx ?? fitValueFontCss(chars, { floor });
+        const unitFloor = Math.round(UNIT_MIN_FONT_PX * scale);
+        const halfPx = valuePx === undefined ? undefined : Math.round(valuePx / 2);
+        const lineWidth = valuePx === undefined ? 0 : 0.65 * (display.length * valuePx + ((unit?.length ?? 0) + 1) * unitFloor);
+        const unitPx = halfPx !== undefined && halfPx < unitFloor && lineWidth <= size.width ? unitFloor : halfPx;
         // What is left under the number. The label takes it first, then the timestamp. A card with
         // no room for the label's line puts it beside the number if the number leaves it a
         // readable width; otherwise it stacks anyway and the card scrolls, because a label
@@ -151,7 +157,7 @@ export function LatestCard({ widget, data: base }: WidgetProps) {
             {sample?.value != null && unit ? (
               <span
                 style={{
-                  fontSize: valuePx !== undefined ? Math.round(valuePx / 2) : `calc(${valueFont} / 2)`,
+                  fontSize: unitPx ?? `calc(${valueFont} / 2)`,
                   color: css('muted-foreground'),
                   marginLeft: spaceVar(1),
                 }}

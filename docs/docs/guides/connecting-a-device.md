@@ -8,12 +8,12 @@ title: Connecting a Device
 Devices send events to DeviceChain over **MQTT** or **HTTP**. MQTT is served directly by NATS' built-in MQTT server on port 1883, with no separate broker. Both transports feed the same decode → resolve → persist pipeline, so the JSON event body is identical between them.
 
 :::note Status
-MQTT and HTTP ingestion are available. Constrained devices can instead connect over CoAP/UDP with DTLS via [LwM2M ingestion](../concepts/lwm2m.md), and brownfield fleets over [Sparkplug B](../concepts/sparkplug.md). [Device self-registration](./device-self-registration.md) is available, as is possession claiming through the `initiateDeviceClaim` and `claimDevice` mutations in the [device-management GraphQL API](../reference/graphql-api.md). A WebSocket transport is still planned.
+MQTT and HTTP ingestion are available. Constrained devices can instead connect over CoAP/UDP with DTLS via [LwM2M ingestion](../concepts/lwm2m.md), and brownfield fleets over [Sparkplug B](../concepts/sparkplug.md). [Device self-registration](./device-self-registration.md) is available, as is possession claiming through the `initiateDeviceClaim` and `claimDevice` mutations in the [device-management GraphQL API](../reference/graphql-api.md). See [MQTT over WebSocket](#mqtt-over-websocket) for browser clients.
 :::
 
 A device that reports through a LoRaWAN network server (ChirpStack, The Things Stack) or another system's webhook does not connect itself; see [Inbound Integrations](./inbound-integrations.md).
 
-Connections are secured at the broker. The MQTT/NATS listeners are TLS, and a NATS auth-callout authenticates each connection and binds it to that one device's subjects, so a device can only publish its own events and read its own commands. Over HTTP, the credential in each event is what authenticates the device. Over the platform's MQTT broker, the authenticated connection is the identity: the event body carries no credential, and an event that includes one is refused. The default device-auth mode is `required`, so a credential is expected on every HTTP event and every MQTT connection. See [Device credentials](./device-credentials.md). LwM2M and Sparkplug B authenticate at the transport handshake rather than per event.
+Connections are secured at the broker. The MQTT/NATS listeners are TLS, and a NATS auth-callout authenticates each connection and grants access to topics specific to that device. Over HTTP, the credential in each event is what authenticates the device. Over the platform's MQTT broker, the authenticated connection is the identity: the event body carries no credential, and an event that includes one is refused. The default device-auth mode is `required`, so a credential is expected on every HTTP event and every MQTT connection. See [Device credentials](./device-credentials.md). LwM2M and Sparkplug B authenticate at the transport handshake rather than per event.
 
 ## Three identifiers {#three-identifiers}
 
@@ -23,7 +23,7 @@ Connecting a device over MQTT means getting three different identifiers right. T
 | --- | --- | --- |
 | **Device ID** | The device's identity in the registry, e.g. `sensor-001`. You choose it. | The `device` field in the event body and the `{token}` segment of the topic. The two must agree: an event claiming to be from a different device than its topic is rejected. |
 | **Credential id** | What the device presents to prove it is itself. The console labels it **Access token** for an `ACCESS_TOKEN` credential and **Username** for `MQTT_BASIC`. | Over MQTT it authenticates the connection, and the event body carries none. Over HTTP it authenticates each event, from the body. The MQTT username is `{tenant}:{credentialId}`. An access token is shown once, when it is set, and cannot be read back. |
-| **MQTT client id** | `{instanceId}:{tenant}:{deviceToken}`. It is a session key, not a label. | The MQTT connection. It appears nowhere in the console. |
+| **MQTT client id** | `{instanceId}:{tenant}:{deviceToken}`. It is a session key, not a label. | The MQTT connection. **Send data** shows it in the MQTT command with a placeholder for the instance id. |
 
 :::warning The MQTT username is not the credential id on its own
 It is **`{tenant}:{credentialId}`**. Copying the console's "Username" value straight into your client is the single most common connection failure.
@@ -35,7 +35,7 @@ All three mistakes look identical from the device. A refused connection gets one
 
 If a device cannot connect, check in this order:
 
-1. The client id. It is the one value the console never shows you, so it is the one you had to construct.
+1. The client id. In **Send data**, replace `<instance-id>` in the MQTT `-i` argument with the instance id chosen at installation.
 2. The `{tenant}:` prefix on the username.
 3. The credential itself.
 
@@ -149,6 +149,7 @@ See the [metrics reference](../deployment/metrics-reference.md#device-management
       "longitude": "-84.38800000",
       "elevation": "320.5",
       "accuracy":  "4.2",
+      "verticalAccuracy": "1.5",
       "speed":     "0.0",
       "heading":   "271.5"
     }
@@ -163,14 +164,17 @@ See the [metrics reference](../deployment/metrics-reference.md#device-management
 | `latitude` / `longitude` | WGS84 (EPSG:4326) decimal degrees | ±90 / ±180 |
 | `elevation` | metres above the WGS84 **ellipsoid** — not above mean sea level | — |
 | `accuracy` | horizontal accuracy, metres | 0 or greater |
+| `verticalAccuracy` | error of `elevation`, metres | 0 or greater |
 | `speed` | metres per second | 0 or greater |
 | `heading` | degrees clockwise from true north | 0 up to but not including 360 |
+
+`verticalAccuracy` is kept with the device's last known position, not in its location history. A building plan needs it, together with `elevation` and `accuracy`, to show a device on a floor. An invalid value, such as the negative one some phones report when the altitude is unknown, counts as not reported and the position is kept.
 
 :::caution Elevation is above the ellipsoid, not sea level
 A receiver that reports height above mean sea level must convert before sending. The two differ by tens of metres in real terrain, enough to place a machine on the wrong side of a geofence. Both values look equally plausible, so getting it wrong produces a confidently wrong position rather than a visible error.
 :::
 
-A value outside its range is rejected as bad data on the first delivery rather than retried. The most common mistake is sending degrees scaled by 10⁷ (the convention some GPS and LwM2M stacks use), and `337490000` is not a latitude at any scale.
+Any other value outside its range is rejected as bad data on the first delivery rather than retried. The most common mistake is sending degrees scaled by 10⁷ (the convention some GPS and LwM2M stacks use), and `337490000` is not a latitude at any scale.
 
 ### Alert {#alert}
 
@@ -190,7 +194,7 @@ Device-reported alerts are **stored and queryable** through the event-management
 
 An MQTT topic maps directly to a NATS subject. A publish on `{instanceId}/{tenant}/devices/{token}/events` is consumed by `event-sources` as the subject `{instanceId}.{tenant}.devices.{token}.events`.
 
-- A device is authorized to publish on **its own** events topic and no other.
+- Publish events on the device's **own** events topic. Command responses and device reports use separate topics.
 - The `{token}` in the topic must match the `device` in the body. An event claiming to be from a different device is rejected.
 - The first segment is the **instance id** (the `instance.id` you deployed, e.g. `devicechain`). It namespaces the device plane so instances sharing a broker never cross over, and a device credential is authorized only for its own instance's subject tree.
 
@@ -209,6 +213,36 @@ If a device needs more than one connection, give each one a suffix: `{instanceId
 :::tip Diagnosing a rejected client id
 A bad client id, a missing `{tenant}:` prefix and a bad credential all produce the same CONNACK return code 5, so if a device that used to connect suddenly cannot, check its client id before its credential (see [Three identifiers](#three-identifiers)). A device looping on a wrong MQTT password is also slowed down: after 10 failures in a row its connects are refused, even with the right password, for up to 30 seconds at a time (see [Repeated failed connects are slowed down](./device-credentials.md#connect-backoff)). Once you have fixed its password, give it half a minute before you conclude the fix did not work.
 :::
+
+### MQTT over WebSocket (Preview) {#mqtt-over-websocket}
+
+Use `wss://HOST/mqtt` from a browser or a device that can reach the instance over HTTPS only. Use the exact path `/mqtt`. The broker accepts browser pages only from `https://HOST`, the instance’s own address. A device outside the browser can omit the `Origin` header. Use a device access token or MQTT username and password. TLS ends at the Gateway, so devices that authenticate with a client certificate must keep using [MQTT over TLS](./device-x509.md).
+
+This v2.3 Preview is off by default. The operator needs an HTTPS Gateway and a full DNS name for the instance. Run `dcctl upgrade <provider> <instance> --mqtt-websocket` to enable it. Every service must already run v2.3, so upgrade first and enable it in a second run. Use `--mqtt-websocket=false` to disable it. Omitting the flag keeps the recorded choice. Changing it restarts every broker pod, one at a time.
+
+On the device page, open **Send data → MQTT** and copy the WSS URL. In a browser app served from the instance, install [MQTT.js](https://github.com/mqttjs/MQTT.js) with `npm install mqtt`. Replace the address, instance id (`lab`), tenant (`acme`) and device token (`sensor-001`) with yours. Call `sendReading` with the device’s **access token**. This example sends one reading on the first connection and retries every five seconds if the connection drops. Anyone who can open the page can read the access token, so use one that belongs to this device only.
+
+```js
+import { connect } from 'mqtt';
+
+export function sendReading(accessToken) {
+  const client = connect('wss://devices.example.org/mqtt', {
+    protocolVersion: 4,
+    clientId: 'lab:acme:sensor-001:browser',
+    username: `acme:${accessToken}`,
+    reconnectPeriod: 5000,
+  });
+
+  client.once('connect', () => {
+    client.publish('lab/acme/devices/sensor-001/events', JSON.stringify({
+      device: 'sensor-001',
+      eventType: 'Measurement',
+      payload: { entries: [{ measurements: { temperature: '21.5' } }] },
+    }));
+  });
+  return client;
+}
+```
 
 ### Publishing an event {#publishing-an-event}
 
@@ -352,7 +386,7 @@ The sender is a network server run by someone else, so it must trust the instanc
 
 The ingest listener bounds how long a request may take. A device has **5 seconds** to send its request headers and **60 seconds** to send the whole request, headers and body. Both are configurable per instance, in the `event-sources` area's `httpIngest` settings.
 
-A request that exceeds either bound has its **connection closed**. The server closes it before the event exists, so there is no response, no event, and nothing in the pipeline to trace it to. The symptom looks like intermittent device-side flakiness affecting only the slowest devices. On a constrained link (NB-IoT, 2G, satellite), where several seconds to complete a request is ordinary, raise the bounds rather than leaving those devices to fail silently. The `total_http_connections_closed_before_request` metric counts connections that never delivered a request, which is what such a device leaves behind.
+If the headers time out, the server can close the connection without a response. The `total_http_connections_closed_before_request` metric counts connections that never delivered a request. A timeout while reading the body falls outside that count. The server tries to return `400` in that case. On a constrained link (NB-IoT, 2G, satellite), raise the limit the device is hitting.
 
 ## Receiving commands {#receiving-commands}
 
@@ -362,7 +396,7 @@ A device receives commands on **its own** topic:
 {instanceId}/{tenant}/device-commands/{deviceToken}
 ```
 
-A device is authorized to subscribe to that topic and no other. It cannot see commands addressed to any other device, and it does not need to filter them out. Subscribe with the same credential used to publish events:
+Your device receives its commands here. You can also subscribe to its desired state. Gateways have separate topics for the devices they serve. Subscribe with the same credential used to publish events:
 
 ```bash
 mosquitto_sub \

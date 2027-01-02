@@ -116,7 +116,8 @@ message:
 | Result | What became of the message |
 | --- | --- |
 | `ok` | It was handled. |
-| `invalid` | It was discarded on arrival: it could not be read, carried no tenant, or was refused for what it holds. |
+| `invalid` | The service may discard a message with no tenant or send an unreadable event for a known tenant to `failed-events`. |
+| `unwanted` | The service refused the message, for example because the device was disabled. |
 | `failed` | It was given up on and recorded, as a dead letter or on the `failed-events` stream. |
 | `dropped` | It was given up on after its last delivery and deliberately not recorded, because what it would have updated can be rebuilt. |
 | `retry` | Handling it failed for a reason that may clear, so it was left to be delivered again. |
@@ -132,7 +133,8 @@ by default; see [Profiling a service](#profiling).
 
 ## Logs {#logs}
 
-Every service writes structured JSON logs to stderr, one object per line. Each line
+By default, services write structured JSON logs to stderr, one object per line. Set
+`DC_LOG_CONSOLE` to any nonempty value for console output. Each log entry
 carries the `instance` and `area` it came from, and `tenant` when the pod serves a
 single tenant, so a log pipeline can filter on them without parsing messages.
 
@@ -299,8 +301,9 @@ dcctl install local \
 dcctl upgrade local my-instance --alert-webhook https://hooks.example.com/services/T000/B000/YYYY
 ```
 
-- **Every alert is sent**, `critical`, `warning` and `info`. A `critical` alert silences the
-  `warning` for the same alert and namespace.
+- **A `critical` alert silences both `warning` and `info`** for the same alert name and namespace.
+  The generated routes drop `InfoInhibitor` and route `Watchdog` separately.
+  Without its own webhook, `Watchdog` is dropped too.
 - **The URLs and the SMTP password are kept in a Secret** (`dc-alertmanager-config`, in the
   `monitoring` namespace), not in the infrastructure state on your machine. The instance only
   records which kinds of receiver exist.
@@ -343,9 +346,9 @@ so a notification links straight to what it means and what to do about it.
 
 ## Signing in to Grafana
 
-Grafana uses its own **admin login**. Grafana is not integrated with DeviceChain
-sign-in: neither a DeviceChain password nor a connected identity provider
-(see [Single sign-on](../concepts/single-sign-on.md)) signs you in to it.
+By default, use Grafana's own **admin login**. If your cluster has DeviceChain OAuth
+configured for Grafana (`monitoring_grafana_oauth_enabled`), you can also use DeviceChain
+[Single sign-on](../concepts/single-sign-on.md). Only accounts with the `sudo` claim can sign in this way.
 
 Metrics are instance-level and cross-tenant, so Grafana is an *operator* surface, not
 something tenant users can reach. Tenants see their own data through the console and
@@ -383,8 +386,9 @@ password it started with while the Secret names one it has never seen. To rotate
 purpose, do all three steps:
 
 ```bash
+# Use the original provider and flags. This example recreates the Secret on a default local cluster.
 kubectl -n monitoring delete secret dc-grafana-admin
-dcctl install <the flags the cluster was installed with>   # a missing Secret is minted afresh
+dcctl install local
 kubectl -n monitoring rollout restart deployment/kube-prometheus-stack-grafana
 ```
 
@@ -424,7 +428,7 @@ each durable consumer it reads, and these alerts watch the result:
 | `MqttCaptureGapSuspected` | warning | A covered fail-open MQTT capture election in the last 15 minutes had a positive conservative lower bound. | Check Ingest for the estimate and accounting coverage. Check capture leadership, quorum, and broker logs, CPU, and storage. With `infrastructure.nats.mqttFailClosed` enabled, QoS 1 ingest reads from the MQTT message store and avoids this capture gap. |
 | `MqttCaptureGapUnestimated` | warning | A fail-open MQTT capture incident recorded in the last 15 minutes ended without an estimate: the capture deficit never settled within 20 seconds (`recovery_timeout`, typically a broker overloaded during the change), there was no checkpoint before it (`no_checkpoint`), the sampler lost sight of leader changes for longer than it can estimate across while devices were publishing (`advisory_interrupted`, a broker disconnect or a sampler handover), after settlement, the latest read and at least two-thirds of reads in a trailing window spanning 10 seconds or more put the deficit above the incident's upper bound plus tolerance (`deficit_grew`), the reads after the change put the deficit further below the checkpoint before it than the capture lag had wandered, because capture was far behind at that checkpoint, so they cannot bound the loss (`recovery_unusable`), or a stream changed under it. How many acknowledged events capture missed is unknown and may be large. | Check Ingest for the observed deficit, which is neither a lower nor an upper bound. Check broker CPU, capture leadership and quorum, and reconcile devices against stored events for the incident window. With `infrastructure.nats.mqttFailClosed` enabled, QoS 1 ingest avoids this capture gap. |
 | `JetStreamReaderForeignDropped` | warning | The device capture reader dropped messages stored under a subject it does not read, within the last 15 minutes (`devicechain_*_jetstream_reader_foreign_dropped_total`). The broker hands that reader the whole capture stream, and the reader keeps only the subjects devices publish telemetry on. A device publish never lands there under another subject, so a dropped message was put into the stream some other way, most likely by a push consumer on another stream whose delivery subject is a device telemetry subject. Nothing was forwarded and no device event is missing. Find the push consumer (`nats consumer ls` on each stream) and the login that created it. event-sources logs the subject and sequence of the first message it drops. |
-| `FailedEventsSustained` | warning | Events have been refused or could not be stored at more than one a second for one reason, for 15 minutes. That can be a single device sending that fast or many devices failing together. | The `reason` label says why. Open **Ingest failures** in the console (or query `failedEvents`) for the devices and the platform's wording: `unauthenticated` is a wrong or missing credential across many devices, `device_not_found` is devices that were never registered or send the wrong token, `not_gateway_child` is a gateway publishing for devices it does not hold, `api_call_failed` is a failing platform service. Nothing is re-sent: fix the cause and the devices' next events are accepted. See [Why isn't my device's data showing up](../guides/why-isnt-my-data-showing-up.md). |
+| `FailedEventsSustained` | warning | Events have been refused or could not be stored at more than one a second for one reason, for 15 minutes. That can be a single device sending that fast or many devices failing together. | The `reason` label says why. Open **Ingest failures** in the console (or query `failedEvents`) for the devices and the platform's wording: `unauthenticated` is a wrong or missing credential across many devices, `device_not_found` is devices that were never registered or send the wrong token, `not_gateway_child` is a gateway publishing for devices it does not hold, `api_call_failed` is a failing platform service. Nothing is re-sent automatically: fix the cause so the devices' next events are accepted. If replay is enabled, you can replay eligible events here. See [Why isn't my device's data showing up](../guides/why-isnt-my-data-showing-up.md). |
 | `JetStreamStreamNearFull` | info | A stream that holds records for an operator, rather than messages a service processes, has been over 80% of its ceiling (bytes or messages) for 10 minutes. These are the records of messages that failed (`failed-decode`, `failed-events`, `connector-dispatch.dead`), `max-deliveries`, and `dead-letters` while `user-management`, which stores its letters, does not report reading it. Nothing processes what they hold, so once full they discard records nobody has looked at. Streams that services read are not covered: they keep a week of history that is normally near the ceiling, and the alerts in this table watch their consumers instead. | Find what is filling it: a decoder rejecting a device's payloads, events that fail to resolve or store, a connector whose destination refuses every send. On `dead-letters`, check that `user-management` is running. Raise the ceiling only if the records must be kept for longer. The default Alertmanager configuration of kube-prometheus-stack suppresses `info` alerts, so route this one explicitly if you want to receive it. `failed-events` is read by the failed-events index (event-management), so while that reader is reporting, this alert leaves it out and `JetStreamDurableUnreadNearFull` watches the reader's backlog instead. |
 | `JetStreamDurableLostUnread` | critical | A consumer moved past messages that were removed before it read them. They were never processed. | If a tenant was being deleted at the time, this is expected: the deletion removed messages the consumer had not reached yet. Otherwise the stream was full while this consumer was behind. Either the ceiling is too small for the traffic, or the consumer is slower than its producer. On an instance with [fail-closed MQTT](#mqtt-fail-closed) on, the capture stream's durable does not fire this alert, because the copies that stream discards are skippable; every other durable still does. |
 | `JetStreamDurableStalledBehindStream` | critical | A consumer has been handed no messages for at least two minutes, and the stream has already discarded messages ahead of it. A consumer that is reading, however slowly, does not fire this one; its losses fire `JetStreamDurableLostUnread`. | The service is running, since it reports this, but its consumer is not reading. Look for message handling stuck on a dependency such as the database, or pods waiting to become ready. If that cannot be fixed quickly, raise the stream's ceiling so it stops discarding. |
@@ -507,8 +511,8 @@ appears at the first sample. Every replica of a service reports the same
 consumer and counts the same loss, so combine them with `max`, not `sum`. A pod restart resets the
 counter, so read it with `increase()` or `rate()`. Each pod measures from its own first sample, so a
 loss the consumer moves past while every pod of the reading service is restarting at once can go
-uncounted. A service with no running pods reports none of these series, so none of the
-per-consumer alerts can fire for it; your pod-health alerts cover that case.
+uncounted. If all reader pods are down, the loss and stall alerts get no new samples.
+Check pod health. Backlog alerts can still fire if Prometheus scrapes the broker.
 
 ## A consumer that stays behind {#consumer-backlog}
 
@@ -524,10 +528,9 @@ messages are waiting for it, sampled every 30 seconds:
 Both appear at the first sample after the service starts, not before, and they disappear again
 while the consumer cannot be read. A missing series means "not measured", never "nothing waiting".
 Every replica reports the same consumer, so combine them with `max`. A backlog that grows and
-shrinks is normal during bursts. One that stays is what the alert watches. The alert's 15 minutes
-survive one pod restarting while another replica keeps reporting. With a single replica, a restart
-removes the series until the new pod's first sample and the 15 minutes start again, so a pod that
-keeps restarting under a backlog may never raise it: watch its restart count as well.
+shrinks is normal during bursts. `JetStreamDurableFallingBehind` uses the broker's pending count
+when the reader stops reporting. The 15-minute timer keeps running while the same stream and
+consumer stay above 10,000 pending messages, even across a restart. Watch pod restarts as well.
 
 | Alert | Severity | What it means | What to do |
 | --- | --- | --- | --- |
@@ -745,7 +748,7 @@ StatefulSet's volume claim cannot be changed in place, so growing it is a manual
 ```bash
 kubectl -n dci-my-instance delete statefulset dc-nats --cascade=orphan
 kubectl -n dci-my-instance get pvc          # then patch each broker claim's request to the new size
-kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests":{"storage":"36Gi"}}}}'
+kubectl -n dci-my-instance patch pvc dc-nats-js-dc-nats-0 -p '{"spec":{"resources":{"requests":{"storage":"36Gi"}}}}'
 ```
 
 Patch every one of the broker's claims (`dc-nats-js-dc-nats-0`, `-1`, and so on, one per server), then
@@ -980,7 +983,8 @@ was doing.
 After five unacknowledged deliveries the broker stops handing a message out. It publishes a
 notice the next time the consumer is pulled after the last delivery's acknowledgement window has
 passed, so for a service that is down the notice waits until the service runs again. A platform stream, `max-deliveries`, captures those notices, and each service turns
-its own into dead letters with reason `no-outcome` (read them with `dcctl dead-letters list`).
+its own into dead letters with reason `no-outcome`. Set `DC_EMAIL` and `DC_PASSWORD` to your operator credentials
+and run `dcctl dead-letters list --email "$DC_EMAIL" --password "$DC_PASSWORD" -o json` to see the reasons.
 The stream is a work queue: a recorded notice is deleted, so on a healthy instance it is empty.
 The counter `devicechain_<area>_max_delivery_records_total{stream,outcome}` says what was done
 with each notice.
@@ -1077,7 +1081,7 @@ HTTP ingest endpoint gives tenant names it cannot confirm a bounded set of allow
 | --- | --- | --- | --- |
 | `TenantsMeteredAtPlatformDefault` | warning | For 15 minutes, the service named by the `job` label has kept metering tenants at its platform default because user-management was unreachable or failing. A tenant whose ceiling is above the default is shed early, and one whose ceiling is below it is admitted past its ceiling. | Check that user-management is running and that the service can reach it. |
 | `RateLimiterOverflowInUse` | warning | For 10 minutes, HTTP ingest has been admitting requests for tenant names it could not confirm through the one allowance they all share. Many unconfirmed names are arriving, which usually means requests naming invented tenants. | Look at who is sending HTTP ingest requests. See [tenant names that cannot be confirmed](../concepts/governance.md#unconfirmed-tenants). |
-| `ReactShedLettersOverBudget` | warning | For 10 minutes, the detection engine has shed outbound actions faster than it records them one by one, so the excess is summarised in one dead letter per tenant per minute. A tenant is well over its outbound ceiling. | Find the tenant in `dcctl dead-letters` (reason `shed`) and check its rules, or raise its outbound ceiling if the traffic is legitimate. See [outbound governance](../concepts/outbound-connectors.md#governance). |
+| `ReactShedLettersOverBudget` | warning | For 10 minutes, the detection engine has shed outbound actions faster than it records them one by one, so the excess is summarised in one dead letter per tenant per minute. A tenant is well over its outbound ceiling. | Find the tenant in `dcctl dead-letters list --email "$DC_EMAIL" --password "$DC_PASSWORD" -o json` (reason `shed`) and check its rules, or raise its outbound ceiling if the traffic is legitimate. See [outbound governance](../concepts/outbound-connectors.md#governance). |
 | `RateMeteringClockFallback` | warning | For an hour, the service named by the `job` label has metered outbound actions on broker or arrival time because they carried no trigger time, so a catch-up after a restart can be shed as a flood again. A trigger time later than the broker time of the message carrying it is also metered on that broker time, but it is counted as source `capped` and does not fire this alert: it means the pod and broker clocks disagree, not that the time is missing. | Check that event-processing and outbound-connectors run the same release. |
 | `ConnectorDispatchRateLimited` | warning | For 15 minutes, outbound-connectors has shed dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other. A tenant over its ceiling does not fire this; it fires `ReactConnectorEgressShedding` in the detection engine. | Check that the platform default outbound rate (`outboundCallsPerSecond` and `outboundBurst`) is the same for event-processing and outbound-connectors, and whether `TenantsMeteredAtPlatformDefault` is firing for either. Sends that fail and are retried are also metered again at the connectors end, so look for a failing destination too. That also means a single tenant whose destination keeps failing while it sends near its quota can raise this alert on its own, which is why it is a warning and not critical. The shed dispatches are dead letters with reason `rate_limited`. |
 
@@ -1096,7 +1100,7 @@ The series behind these alerts:
 Only the `rate_limited` outcome of `devicechain_outboundconnectors_connector_dispatch_total` is
 alerted on. Its other failure outcomes are one tenant's own configuration, such as a webhook that
 fails or a destination the platform refuses to reach. Those dispatches are already dead-lettered
-and listed by `dcctl dead-letters`, and they do not page the operator.
+and listed by `dcctl dead-letters list --email "$DC_EMAIL" --password "$DC_PASSWORD"`, and they do not page the operator.
 
 ## Event resolution {#event-resolution}
 
@@ -1155,7 +1159,7 @@ using when it starts.
 | `capture.publishWindow` | `1024` | How many events a pod keeps waiting for the broker's acknowledgement at once, from 1 to 1024. A value outside that range, including 0, stops the service at startup; it is never adjusted. Ingest can go no faster than this number divided by how long an acknowledgement takes. On an idle replicated broker an acknowledgement takes about 8 to 11 ms, but on a loaded one it was measured at about 70 ms, where 512 held a pod near 7,100 events a second while MQTT devices published faster and the capture stream filled. Beyond 1024, add replicas. Raise it when `devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}` grows by close to a second per second. Each event in the window is held in memory, with the device message it came from, until it is acknowledged, so memory grows by the window times the size of one event and one source message: a few MiB at 1024 for ordinary payloads. If the pod dies those source messages are redelivered after the consumer's acknowledgement wait and published again under the same message id, which the stream recognises (see `jetstream_publish_duplicates_total`). A fixed setting, read at startup. |
 | `brokerPresence.publishWindow` | `128` | How many presence transitions a pod keeps waiting for the broker's acknowledgement at once, from 1 to 1024. A value outside that range, including 0, stops the service at startup; it is never adjusted. The broker-presence reader used to wait for each acknowledgement before taking the next connect or disconnect, so it handled about 88 transitions a second per subject (about 11 ms each on a replicated broker) and a reconnect of 10,000 devices took about two minutes on one replica; with 128 it handles roughly 11,000 a second. A reconnect of N devices takes about N times the acknowledgement time divided by this number, spread over the replicas: about a second for 10,000 devices at 128. Watch `devicechain_eventsources_jetstream_publish_window_full_seconds_total{suffix="inbound-events", writer="presence"}`: a rate near 1 means this window is what limits the tap. The broker does not acknowledge or redeliver connection advisories, so this is also a loss bound: if the pod dies, up to this many transitions it had accepted but not yet had acknowledged are lost, together with any advisories still waiting to be read, and reconciliation recovers them at its next pass (see below). A transition that cannot be written is never dropped silently: it is logged and counted in `devicechain_eventsources_presence_events_failed_total`, and a device whose connect failed does not wake its held commands. A fixed setting, read at startup. |
 
-A transition lost this way is repaired by the next reconciliation pass, which compares the broker's live connections with the stored state. The pass runs every `brokerPresence.reconcileSeconds` (300 by default) on every replica, and once at startup. So in the worst case, a device whose connect was lost reads **offline while it is connected** for up to one interval (five minutes by default) plus the time the pass takes, and a device whose disconnect was lost reads online for as long. A replacement pod's first pass runs as soon as it starts. 128 is the default rather than the ingest writers' 512 because presence arrives in bursts as large as the fleet, not as a steady stream: 128 already drains a 10,000-device reconnect in about a second, and a larger window would add to what a pod that dies mid-burst leaves for reconciliation without making a reconnect noticeably faster.
+A transition lost this way is repaired by the next reconciliation pass, which compares the broker's live connections with the stored state. The pass runs every `brokerPresence.reconcileSeconds` (300 by default) on every replica, and once at startup. So in the worst case, a device whose connect was lost reads **offline while it is connected** for up to one interval (five minutes by default) plus the time the pass takes, and a device whose disconnect was lost reads online for as long. A replacement pod's first pass runs as soon as it starts. The default window is 128 for presence, 1024 for `capture.publishWindow` and 512 for `resolution.publishWindow`. Presence arrives in bursts as large as the fleet. A window of 128 already drains a 10,000-device reconnect in about a second, and a larger window would add to what a pod that dies mid-burst leaves for reconciliation without making a reconnect noticeably faster.
 
 `BrokerPresenceLosingTransitions` (warning) fires when presence transitions have been failing to reach the event stream (`devicechain_eventsources_presence_events_failed_total` rising) for ten minutes. Each one is lost until the next reconciliation pass, so devices can read offline while connected in the meantime. Look at the platform's message broker, and at the event-sources log for `Failed to emit a broker presence transition`, which names each device. A transition that arrives while the tap is stopping is not counted, so a rolling restart does not raise it, and a single burst clears on its own.
 
@@ -1411,7 +1415,7 @@ it is merged again on its own.
 | --- | --- | --- |
 | `projection.writers` | `4` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
 | `projection.coalesceWindowMillis` | `0` | Maximum collection window to fold repeated events for the same tenant and device across batches on one replica. Accepts `0`–`500` ms. Set `150` for a short window or `0` for standard batching. |
-| `projection.deviceAffinity` | `off` | Startup setting. Keep it `off`: v1.13 still refuses to serve with `on`, because the per-device writers are not in this build. Omit the key during a rolling upgrade from v1.11. |
+| `projection.deviceAffinity` | `off` | Startup setting. Keep it `off`: this release still refuses to serve with `on`, because the per-device writers are not in this build. |
 | `projection.maxBatch` | `64` | Most deliveries collected in each input batch, from `1` to `64`. `1` collects one delivery at a time. Coalescing can fold members from several input batches. |
 | `projection.lingerMillis` | `10` | How long a writer waits for more events before merging a batch that is not full, up to `1000`. The writers take turns receiving a batch, so the wait fills one batch at the replica's whole rate. A writer that finds events waiting does not wait. `0` merges what is already waiting. |
 
@@ -1454,7 +1458,7 @@ Check the database, and the `device-state` log for `Giving up on`, which names t
 device.
 
 `ProjectionRelaySourceDataLoss` (critical) exists only on an instance with device-state affinity
-turned on (`projection.deviceAffinity`, off by default; it cannot serve in v1.13, so this alert is dormant in this build). It fires
+turned on (`projection.deviceAffinity`, off by default; it cannot serve in this release, so this alert is dormant). It fires
 when a resolved event the affinity relay had not yet checkpointed disappears from its source stream,
 through retention or a purge, and no recorded tenant erasure accounts for it. The relay stops that
 source instead of skipping work it never delivered. Check the source stream's retention and storage
@@ -1739,8 +1743,10 @@ the timeout allows: choose a faster model, or raise `inferenceTimeoutMs`, which 
 ## Maintenance passes {#maintenance-passes}
 
 Several services run a maintenance task on a timer: a sweep, a reconciler or a scheduler. Each
-exports three series under its own service's name, `devicechain_<area>_<task>_…`:
+exports four metrics under its own service's name, `devicechain_<area>_<task>_…`. Tasks with a
+separate interval between successes also export `<task>_expected_success_interval_seconds`.
 
+- **`<task>_pass_interval_seconds`**: the configured time between passes.
 - **`<task>_passes_total{outcome}`**: passes made, by outcome.
 - **`<task>_pass_duration_seconds`**: how long a pass took. A `skipped` pass is not timed.
 - **`<task>_last_success_timestamp_seconds`**: the Unix time of the last pass that did its work
@@ -1883,13 +1889,13 @@ Four alerts cover the states in which an update does not arrive and nobody is lo
 simply never reports, and the first person to notice is whoever asks why a fleet is still on the
 old version. They exist only on an instance that runs the update-management area. The counters
 behind them are in the [metrics reference](./metrics-reference.md#update-management). None carries a
-tenant label, so every alert is instance-wide; the Updates screens in the console show which
-tenant and which rollout. The thresholds are reasoned rather than measured, and each is checked in
+tenant label, so every alert is instance-wide. In each tenant, open **Updates → Rollouts** in the
+console to check rollout names and states. The thresholds are reasoned rather than measured, and each is checked in
 both directions by unit tests.
 
 | Alert | Severity | What it means | What to do |
 | --- | --- | --- | --- |
-| `UpdateDownloadsNotConfigured` | warning | For 15 minutes, devices have asked for a download and every request was refused because `updates.downloadBaseUrl` is not configured. No assigned update can be fetched, and nothing else shows it: assignments are created and then make no progress until their deadline. | For a chart-only instance, set `functionalAreas.update-management.config.updates.downloadBaseUrl` to the public URL devices use to reach update-management, or leave it unset so Helm derives it from the public ingress; it is empty only when it was set to an empty string or the instance has no ingress. For a `dcctl`-managed instance, check the instance's declared public host and ingress: `dcctl --values` rejects a direct download URL override. Pending assignments proceed at each device's next retry. If downloads are intentionally disabled, cancel the pending assignments. |
+| `UpdateDownloadsNotConfigured` | warning | For 15 minutes, each check has found a download refused in the preceding 15 minutes because `updates.downloadBaseUrl` was missing. While it is missing, no device can fetch an assigned update. Assignments are created but stall until their deadline. | For a chart-only instance, set `functionalAreas.update-management.config.updates.downloadBaseUrl` to the public URL devices use to reach update-management, or leave it unset so Helm derives it from the public ingress; it is empty only when it was set to an empty string or the instance has no ingress. For a `dcctl`-managed instance, check the instance's declared public host and ingress: `dcctl --values` rejects a direct download URL override. Pending assignments proceed at each device's next retry. If downloads are intentionally disabled, cancel the pending assignments. |
 | `UpdateReportsMostlyRefused` | warning | For 15 minutes, with at least 20 reports in the window, over a quarter of the update progress reports devices send were refused for a reason other than being duplicate, stale or late: a digest that is not the target's, the wrong component, a sequence going backwards, a conflicting report. Inventory reports are not counted, because a device that reconnects with nothing assigned is answered `UNKNOWN_ASSIGNMENT` or `UNCONFIRMED` by design. That is a device-side bug, usually one build misreporting across a fleet. | Read `update_reports_total` by `verdict` to see which refusal dominates, then the update-management log, which names the device and attempt. Pause the rollout feeding that fleet while you look. |
 | `UpdateRolloutStepsFailing` | warning | For 15 minutes, the rollout driver has been failing steps and leaving them for the next pass. Group rollouts read as running but are not dispatching to new devices, and the failure-threshold pause does not help because it counts device failures. | The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The `stage` label of `update_rollout_step_failures_total` tells a failed step (`step`) from a failed query for the running rollouts (`list`); the update-management log names the failing step. |
 | `UpdateAttemptsGoingUnknown` | warning | In the last 30 minutes, five or more attempts moved to `UNKNOWN` because the device stopped reporting during installation or reboot. The update may or may not have been applied. A few are routine; a burst means devices are failing together, often on a faulty image. The threshold of five is an absolute count, not a share of the fleet; edit the rule to suit your fleet's size. | Pause the rollout. Check whether the affected devices report again, since their inventory resolves the attempt; for any that never do, decide with `abandonUnknownUpdate`. |
@@ -1919,7 +1925,8 @@ Before upgrading to `v1.4`, fix clients identified by the older instance's `woul
 | `TokenAudienceWouldReject` | info | For at least an hour, a service has been receiving requests whose access token is bound to a resource other than the one it serves and is not a registered MCP resource. They are served only because the instance sets `observe` (v1.2/v1.3). `enforce`, the default, refuses them with `401`. | Find the client in the service's log: a rate-limited warning, `Token audience is not accepted by this plane`, carries `client_id`, `tenant`, `plane`, `audience`, `sub_kind` and the token's `aud`. Have the client request a token for the resource it calls, or none. Each pod writes at most one line per minute for each plane, audience and client, and `suppressed` counts the ones held back. A first-party token has an empty `client_id`. |
 | `OAuthResourceWouldReject` | info | For at least an hour, the authorization server has been receiving token or authorization requests that name a resource this instance does not serve. They are served only because the instance sets `observe` (v1.2/v1.3). `enforce`, the default, refuses them with `invalid_target`, or `invalid_grant` on a refresh. | Find the client in the `user-management` log: a rate-limited warning, `OAuth resource is not one this instance serves`, carries `client_id`, `tenant`, `grant`, `resource_class` and the `resource` that was asked for. `sender_authenticated=false` means the request came to the authorization endpoint before sign-in, so the `client_id` is only what the sender claimed. Have the client leave the resource out or use one the instance serves. If the resource is a service of your own, list it in `externalResources`. |
 
-The deprecated `client_credentials` request has its own warning in the `user-management` log, `A client_credentials request named a resource without a scope`, with the client and the tenant, and no alert. See [Service accounts](../user-guide/service-accounts.md#binding-a-token-to-a-resource).
+If an authenticated `client_credentials` request names a resource without a scope, the server returns `invalid_scope`.
+Track these refusals with `devicechain_usermanagement_oauth_unscoped_client_credentials_total{verdict="rejected"}`. There is no alert. See [Service accounts](../user-guide/service-accounts.md#binding-a-token-to-a-resource).
 
 ## Device self-registration {#self-registration-alerts}
 

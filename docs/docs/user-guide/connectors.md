@@ -40,7 +40,7 @@ Click **New connector**. The drawer starts with fields every connector has:
 
 The rest of the form depends on the type. Fields marked `*` are required.
 
-<GuideShot id="connectors-new" alt="The New connector drawer with ID, Name, Description and Type set to MQTT, followed by the MQTT fields: Broker URLs, Topic, QoS set to Default (1) and Client ID." />
+<GuideShot id="connectors-new" alt="The New connector drawer with Name, ID, Description and Type set to MQTT, followed by the MQTT fields: Broker URLs, Topic, QoS set to Default (1) and Client ID." />
 
 | Type | Settings |
 | --- | --- |
@@ -56,7 +56,7 @@ back before you save. **Clear** is not offered when the type requires a credenti
 and for Kafka when SASL is on. If you change the broker URLs or another credential destination,
 choose **Replace** and supply the credential again before saving.
 
-Known limitation: a credential re-supplied for a new destination is also used by the currently published version until the new draft is published, so publish promptly.
+Saving a draft with a different credential destination interrupts delivery through the published version. The platform retries failed deliveries. Publish promptly or restore the previous destination and its credential.
 
 The console checks required fields as you go, but the server checks the whole configuration again
 when you save and again when the connector sends. When a connector sends, the platform also refuses a destination
@@ -77,8 +77,8 @@ connector.
 <GuideShot id="connector-config" alt="The Configuration tab of the Facilities event broker connector: Name, Description, a read-only Type of MQTT, Broker URLs with one mqtts address on port 8883, Topic acme/building-ops/alarms, and QoS set to 2, exactly once." />
 
 Edit the fields, then click **Save draft**. While you have changes that are not saved, the console
-shows **Unsaved changes** next to the button. Saving changes only the draft. Rules keep publishing
-through the last published version until you publish again.
+shows **Unsaved changes** next to the button. Rules keep using the last published configuration.
+If the destination stays the same, replacing or clearing the credential takes effect as soon as you save.
 
 ## Versions
 

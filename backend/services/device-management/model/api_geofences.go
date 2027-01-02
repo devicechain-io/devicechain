@@ -153,22 +153,23 @@ func (api *Api) refuseGeoFenceCap(cap string, err error) error {
 // it was created, and a version minted without the fence would claim a snapshot the
 // fence is not in.
 func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateRequest) (*GeoFence, error) {
+	return api.createGeoFence(ctx, request, nil)
+}
+
+func (api *Api) createGeoFence(ctx context.Context, request *GeoFenceCreateRequest, room *roomTarget) (*GeoFence, error) {
 	if err := validateGeoFenceToken(request.Token); err != nil {
 		return nil, err
 	}
 	// The CANONICAL document is what gets stored, never request.Geometry. Storing the
 	// authored text would put a document in the column that the size bound was never
 	// applied to — see validateGeoFenceGeometry.
-	placed, err := api.placeGeoFenceBox(ctx, request.Geometry)
-	if err != nil {
-		return nil, err
-	}
-	canonicalGeometry, incoming, err := validateGeoFenceGeometry(placed)
-	if err != nil {
-		return nil, err
-	}
-	if err := api.admitGeoFenceKind(canonicalGeometry); err != nil {
-		return nil, err
+	var write fenceWrite
+	if room == nil {
+		var err error
+		write, err = api.prepareFence(ctx, request.Geometry)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Resolved BEFORE the transaction opens; see geoFenceCapsAttempt. A create is the one
@@ -184,13 +185,6 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	if err != nil {
 		return nil, err
 	}
-	if incoming > caps.PositionCeiling {
-		return nil, api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
-			fmt.Errorf("geofence has %d positions across its rings; this tenant's %s is %d (%s)",
-				incoming, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
-				governance.GeoFencePositionCeilingBecause))
-	}
-
 	metadataJSON, err := rdb.JSONInputOf("metadata", request.Metadata)
 	if err != nil {
 		return nil, err
@@ -202,10 +196,29 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 			Description: rdb.NullStrOf(request.Description),
 		},
 		MetadataEntity: rdb.MetadataEntity{Metadata: metadataJSON},
-		Geometry:       datatypes.JSON(canonicalGeometry),
 	}
 	var minted *GeoFenceSetVersion
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		owner := roomFence{Token: created.Token}
+		if room != nil {
+			var err error
+			if write, err = room.prism(tx, &owner); err != nil {
+				return err
+			}
+		} else if err := guardRoomFence(tx, request.Token, true); err != nil {
+			return err
+		}
+		if err := write.confirm(tx, api.Zones3D, request.Token, nil); err != nil {
+			return err
+		}
+		if write.positions > caps.PositionCeiling {
+			return api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
+				fmt.Errorf("geofence has %d positions across its rings; this tenant's %s is %d (%s)",
+					write.positions, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
+					governance.GeoFencePositionCeilingBecause))
+		}
+		created.Geometry = datatypes.JSON(write.geometry)
 		// The fence-count bound is checked inside the transaction so it reads the same
 		// state the insert lands in. It is a count-then-insert with no lock, and what that
 		// costs is smaller than it looks: two concurrent creates both mint a fence-set
@@ -237,15 +250,79 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 		if err := tx.Create(created).Error; err != nil {
 			return err
 		}
+		if room != nil {
+			owner.FenceId = &created.ID
+			if err := tx.Create(&owner).Error; err != nil {
+				return err
+			}
+		}
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt)
-		return err
-	})
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
+		return write.finish(tx, err)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
 	api.announceMintedGeoFenceSet(ctx, minted)
 	return created, nil
+}
+
+// Meter growth against the locked row. Whole-set growth is checked at mint.
+func (api *Api) applyFenceEdit(tx *gorm.DB, locked *GeoFence, request *GeoFenceUpdateRequest, write fenceWrite, capsAttempt geoFenceCapsAttempt) error {
+	token := locked.Token
+	incoming := write.positions
+	// A corrupt row earns no exemption. Replacing it within the ceiling
+	// still repairs it without deleting the fence and losing its token.
+	stored := 0
+	if n, err := geoFencePositionsIn([]byte(locked.Geometry)); err == nil {
+		stored = n
+	} else {
+		log.Warn().Err(err).Str("token", token).
+			Msg("Unable to count the positions in a stored geofence geometry; metering this edit as if the fence were new. An edit that does not increase the position count is still accepted, so replacing it with a smaller geometry will succeed.")
+	}
+	// Only replacements have an incoming count. Count a ceiling refusal
+	// before checking other fields so bad metadata cannot hide it.
+	if request.Geometry.Set && incoming > stored {
+		caps, err := capsAttempt.require("this geofence's position count")
+		if err != nil {
+			return err
+		}
+		if incoming > caps.PositionCeiling {
+			return api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
+				fmt.Errorf("geofence would have %d positions across its rings, up from %d; this tenant's "+
+					"%s is %d (%s). An edit that does not increase the position count is always allowed",
+					incoming, stored, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
+					governance.GeoFencePositionCeilingBecause))
+		}
+	}
+	assignments := map[string]any{}
+	if request.Name.Set {
+		assignments["name"] = request.Name.ApplyToNullString(locked.Name)
+	}
+	if request.Description.Set {
+		assignments["description"] = request.Description.ApplyToNullString(locked.Description)
+	}
+	if request.Metadata.Set {
+		metadataJSON, err := rdb.JSONInputOf("metadata", request.Metadata.ApplyTo(dcgraphql.MetadataStr(locked.Metadata)))
+		if err != nil {
+			return err
+		}
+		assignments["metadata"] = metadataJSON
+	}
+	if request.Geometry.Set {
+		assignments["geometry"] = datatypes.JSON(write.geometry)
+	}
+	// A map writes explicit clears and zeroes while leaving omitted columns alone.
+	// Advance even across equal clock readings so the next writer sees the edit.
+	res := rdb.AdvancingFrom(tx, locked.UpdatedAt).Model(locked).Omit(clause.Associations).
+		Where("id = ?", locked.ID).Updates(assignments)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // UpdateGeoFence replaces a geofence, and mints a new fence-set version only when the
@@ -292,28 +369,15 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		return nil, gorm.ErrRecordNotFound
 	}
 
-	// 🔴 `incoming` IS ONLY MEANINGFUL WHEN THE CALLER REPLACED THE GEOMETRY, and
-	// replaceGeometry is what says so rather than letting 0 stand in for "unchanged". 0
-	// is a real position count for a document this package refuses to write, and the
-	// ceiling check below reads `incoming > stored` — which would compare the right way
-	// for an unreplaced fence only by luck of the polarity, not because it meant
-	// anything.
 	replaceGeometry := request.Geometry.Set
 	geometry, err := request.Geometry.ApplyToRequired("geometry", string(matches[0].Geometry))
 	if err != nil {
 		return nil, err
 	}
-	canonicalGeometry := ""
-	incoming := 0
+	var write fenceWrite
 	if replaceGeometry {
-		if geometry, err = api.placeGeoFenceBox(ctx, geometry); err != nil {
-			return nil, err
-		}
-		canonicalGeometry, incoming, err = validateGeoFenceGeometry(geometry)
+		write, err = api.prepareFence(ctx, geometry)
 		if err != nil {
-			return nil, err
-		}
-		if err := api.admitGeoFenceKind(canonicalGeometry); err != nil {
 			return nil, err
 		}
 	}
@@ -350,7 +414,8 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 	}
 
 	var minted *GeoFenceSetVersion
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		// 🔴 THE GRANDFATHERING BASELINE IS RE-READ HERE, UNDER A ROW LOCK, AND READING IT
 		// OUTSIDE THE TRANSACTION WAS A REAL HOLE. The rule is "an edit may not INCREASE a
 		// fence's position count past the tenant's ceiling", which is a comparison against
@@ -399,70 +464,19 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		if len(locked) == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		// 🔴 AN UNCOUNTABLE STORED DOCUMENT IS TREATED AS ZERO, WHICH MAKES THIS EDIT LOOK
-		// LIKE GROWTH AND DEMANDS THE CAP. Unreachable — every write to this column is
-		// canonicalized by validateGeoFenceGeometry first — but the polarity is a choice, and
-		// it is the opposite of the one mintGeoFenceSetVersion makes for an undecodable
-		// SNAPSHOT. The difference is whether refusing leaves a route out. There, refusing
-		// would block every mutation the tenant can make, permanently, with no way to repair
-		// the row through the API. Here the route out is this same call: an edit that does not
-		// increase the count is always allowed, so REPLACING the corrupt document with a
-		// smaller one succeeds. Deleting is a route out too but a worse one to advertise — for
-		// a tenant over its budget, delete-then-recreate forfeits the headroom and the fence
-		// cannot be put back (see GeoFenceUpdateRequest).
-		stored := 0
-		if n, err := geoFencePositionsIn([]byte(locked[0].Geometry)); err == nil {
-			stored = n
-		} else {
-			log.Warn().Err(err).Str("token", token).
-				Msg("Unable to count the positions in a stored geofence geometry; metering this edit as if the fence were new. An edit that does not increase the position count is still accepted, so replacing it with a smaller geometry will succeed.")
+		if err := guardRoomFence(tx, token, false); err != nil {
+			return err
 		}
-		// replaceGeometry is stated rather than left to `incoming > stored`. An update that
-		// did not name a geometry has no incoming count at all, and reading its sentinel 0
-		// as a shrink gives the right answer for the wrong reason — the next edit to this
-		// comparison would silently start metering unchanged fences against the ceiling.
-		if replaceGeometry && incoming > stored {
-			caps, err := capsAttempt.require("this geofence's position count")
-			if err != nil {
-				return err
-			}
-			if incoming > caps.PositionCeiling {
-				return api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
-					fmt.Errorf("geofence would have %d positions across its rings, up from %d; this tenant's "+
-						"%s is %d (%s). An edit that does not increase the position count is always allowed",
-						incoming, stored, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
-						governance.GeoFencePositionCeilingBecause))
-			}
+		if err := write.confirm(tx, api.Zones3D, token, &locked[0]); err != nil {
+			return err
 		}
-		assignments := map[string]any{}
-		if request.Name.Set {
-			assignments["name"] = request.Name.ApplyToNullString(locked[0].Name)
-		}
-		if request.Description.Set {
-			assignments["description"] = request.Description.ApplyToNullString(locked[0].Description)
-		}
-		if request.Metadata.Set {
-			metadataJSON, err := rdb.JSONInputOf("metadata", request.Metadata.ApplyTo(dcgraphql.MetadataStr(locked[0].Metadata)))
-			if err != nil {
-				return err
-			}
-			assignments["metadata"] = metadataJSON
-		}
-		if replaceGeometry {
-			assignments["geometry"] = datatypes.JSON(canonicalGeometry)
-		}
-		res := rdb.AdvancingFrom(tx, locked[0].UpdatedAt).Model(&locked[0]).Omit(clause.Associations).
-			Where("id = ?", locked[0].ID).Updates(assignments)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
+		if err := api.applyFenceEdit(tx, &locked[0], request, write, capsAttempt); err != nil {
+			return err
 		}
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt)
-		return err
-	})
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
+		return write.finish(tx, err)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
@@ -483,12 +497,24 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 // Returns false with no error when the token names nothing — and mints nothing in that
 // case, since nothing changed.
 func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) {
+	return api.deleteGeoFence(ctx, token, nil)
+}
+
+func (api *Api) deleteGeoFence(ctx context.Context, token string, room *roomTarget) (bool, error) {
 	deleted := false
 	// No cap is resolved on this path, on purpose and not as an optimization — see
 	// geoFenceCapsNotNeeded.
 	capsAttempt := geoFenceCapsNotNeeded()
 	var minted *GeoFenceSetVersion
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var b *Building
+		if room != nil {
+			var err error
+			if b, err = room.lock(tx); err != nil {
+				return err
+			}
+		}
 		// 🔴 LOCK THE FENCE, THEN ASK WHETHER AN AREA NAMES IT. An area links a fence under the
 		// same row lock (lockGeoFenceOnTx), so either the link commits first and this sees it, or
 		// this delete commits first and the link finds no fence: a link can never be left naming a
@@ -501,7 +527,18 @@ func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) 
 			return found.Error
 		}
 		if found.RowsAffected == 0 {
+			if room != nil {
+				return ErrBuildingConflict
+			}
 			return nil
+		}
+		write := fenceWrite{retiring: room != nil}
+		if room == nil {
+			if err := guardRoomFence(tx, token, false); err != nil {
+				return err
+			}
+		} else if err := room.release(tx, b, &fence, &write); err != nil {
+			return err
 		}
 		var naming int64
 		if err := tx.Model(&Area{}).Where("boundary_fence_token = ?", token).Count(&naming).Error; err != nil {
@@ -519,9 +556,9 @@ func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) 
 		}
 		deleted = true
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt)
-		return err
-	})
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
+		return write.finish(tx, err)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return false, err
 	}
@@ -748,10 +785,14 @@ func (api *Api) GeoFences(ctx context.Context, criteria GeoFenceSearchCriteria) 
 // served from that lookup's per-type cache entry rather than from a cache of its own — see
 // CachedApi.EvictFenceSetVersion for how a fence change invalidates it.
 func (api *Api) CurrentFenceSetVersion(ctx context.Context) (int32, error) {
+	return currentFenceSetVersion(api.RDB.DB(ctx))
+}
+
+func currentFenceSetVersion(tx *gorm.DB) (int32, error) {
 	found := make([]GeoFenceSetVersion, 0, 1)
 	// Select only the version: the snapshot column is the large one and no caller of
 	// this function wants it.
-	err := api.RDB.DB(ctx).Model(&GeoFenceSetVersion{}).
+	err := tx.Model(&GeoFenceSetVersion{}).
 		Select("version").Order("version desc").Limit(1).Find(&found).Error
 	if err != nil {
 		return 0, err
@@ -1103,7 +1144,7 @@ func (api *Api) deviceTypeIdsForTenant(ctx context.Context) ([]uint, error) {
 // one at a time, so a scheme that burned numbers would leave holes it reads as truncated
 // history.
 func (api *Api) mintGeoFenceSetVersion(tx *gorm.DB, now time.Time,
-	capsAttempt geoFenceCapsAttempt) (*GeoFenceSetVersion, error) {
+	capsAttempt geoFenceCapsAttempt, approval *ZoneConfirmation) (*GeoFenceSetVersion, error) {
 	// The version number and the snapshot to compare against come out of ONE row read,
 	// inside tx. Reaching for fenceSetVersionRow instead would read through
 	// api.RDB.DB(ctx) — OUTSIDE this transaction — comparing against a row a concurrent
@@ -1116,6 +1157,10 @@ func (api *Api) mintGeoFenceSetVersion(tx *gorm.DB, now time.Time,
 	next := int32(1)
 	if len(latest) == 1 {
 		next = latest[0].Version + 1
+	}
+	// Compare at the mint itself. A competing mint of next loses the unique index race.
+	if approval != nil && approval.FenceSetVersion != next-1 {
+		return nil, errors.New("the confirmed fence-set version is stale")
 	}
 
 	fences := make([]GeoFence, 0)

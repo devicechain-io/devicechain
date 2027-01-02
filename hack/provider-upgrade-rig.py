@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
-"""Upgrade a provider console from the published v2.0.0 to a v2.1.0 built from this tree.
+"""Upgrade a provider console from the published v2.2.0 to a v2.3.0 built from this tree.
 
-  provider-upgrade-rig.py selftest | up | run | down
+  provider-upgrade-rig.py up | run | down | selftest
 
-`up` creates its own kind cluster and registry, installs a console with the published v2.0.0 dcctl
-and signs in. `run` upgrades it: first with a dcctl whose pair omits a migration (the planted
+`up` creates its own kind cluster and registry, installs a console with the published v2.2.0 dcctl
+and signs in. `run` upgrades it: first with a dcctl with the wrong fleet-provider index (the planted
 defect, which must turn the verdict red and change nothing), then with the real one, killed part
-way and run again. `selftest` feeds the verdict on images offline. `down` removes the cluster, the registry and the work directory.
+way and run again. `down` removes the cluster, the registry and the work directory.
+`selftest` needs no cluster: it checks the release pair, the migrations in ADDED, the planted digest and
+the verdict on images.
 
 Linux only. Needs docker, kind, kubectl, tofu, jq, openssl, go and ko. Set DC_PROVUP_WORK to a
 private directory that does not exist yet, and DC_PROVUP_SOURCE to the published linux/amd64
-v2.0.0 dcctl. The work directory holds credentials: never publish it.
+v2.2.0 dcctl. The work directory holds credentials: never publish it.
 """
 
 import contextlib
@@ -28,15 +30,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EDGE = os.environ.setdefault("DC_PROVIDER_EDGE", "127.0.0.20")
+sys.dont_write_bytecode = True  # a __pycache__ would make the checkout dirty
 sys.path.insert(0, str(ROOT/"hack/lib"))
 import provider_console as pc  # noqa: E402
 
 CLUSTER, REGISTRY_NAME, PORT = "dc-provup", "dc-provup-registry", 5077
-SOURCE, TARGET = "v2.0.0", "v2.1.0"
+SOURCE, TARGET = "v2.2.0", "v2.3.0"
 REGISTRY, PUBLISHED = f"localhost:{PORT}", "ghcr.io/devicechain-io"
-LAST = "20270701000002"  # the migration the planted pair omits
-ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151", "20270601000201"]),
-         "rig-provider-fleet": ("fleet_migrations", ["20270601000101", "20270601000102", "20270601000103", "20270601000111", "20270701000001", LAST])}
+RELEASE = ROOT/"backend/cli/bootstrap/provider_upgrade_release.go"
+SCHEMAS = ROOT/"backend/cli/bootstrap/provider_upgrade_database.go"
+FLEET_INDEX = "sha256:b7a40a927a866a09a84e5e9c34abbb748c1bd88069a821d0155703d36f8f0edc"
+LEDGERS = {"rig-provider-identity": "user_management_migrations", "rig-provider-fleet": "fleet_migrations"}
+# What the upgrade adds to each ledger, as providerSchemasFromV22 has it.
+ADDED = {"rig-provider-identity": [], "rig-provider-fleet": ["20270701000001", "20270701000002"]}
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
            "dc-nats-server": ("backend/broker/dc-nats-server", "./", dict(GOWORK="off", GOFLAGS="-buildvcs=false"))}
@@ -74,6 +80,50 @@ def free_disk():
     pc.require(shutil.disk_usage("/").free > 60 << 30)
 
 
+def agrees(source):
+    """Exactly our pair, with the recorded migrations and the published console index."""
+    block = re.search(r"^var qualifiedProviderPairs = providerPairs\{.*?^\}$", source, re.M | re.S)
+    return bool(block and re.findall(r'\{"([^"]+)", "([^"]+)"\}', block[0]) == [(SOURCE, TARGET)]
+                and f'Tag: "{SOURCE}"' in block[0] and 'schemas: providerSchemasFromV22,' in block[0]
+                and f'provider: "{FLEET_INDEX}"' in block[0])
+
+
+def added(source):
+    """The migrations providerSchemasFromV22 adds: identity's, then fleet's. None without that list."""
+    block = re.search(r"^var providerSchemasFromV22 = \[2\]providerUpgradeSchema\{\{added: \[\]string\{([^}]*)\}\}, \{\n"
+                      r"\tadded:  \[\]string\{([^}]*)\},\n\tgrants: provider\.RuntimeGrantsV22\(\),\n\}\}$", source, re.M)
+    return block and [re.findall(r'"(\d+)"', one) for one in block.groups()]
+
+
+def migrated(ledger):
+    """The ledgers after the migrations of this upgrade."""
+    return {db: sorted(ids+ADDED[db]) for db, ids in ledger.items()}
+
+
+def plant(source):
+    """A wrong source index disagrees with the installed Helm revision before the first write."""
+    return source.replace(FLEET_INDEX, "sha256:"+"0"*64)
+
+
+def selftest():
+    source = RELEASE.read_text(encoding="utf-8")
+    def need(ok, text):
+        if not ok:
+            raise SystemExit("FAIL selftest: "+text)
+    need(agrees(source), f"expected {SOURCE} to {TARGET}, the recorded migrations and the published fleet-provider index")
+    for version in (SOURCE, TARGET):
+        need(not agrees(source.replace(version, "v2.3.1")), f"a pair without {version} was accepted")
+    need(not agrees(source.replace("providerSchemasFromV22,", "other,")), "another schema list was accepted")
+    lists, mine = SCHEMAS.read_text(encoding="utf-8"), list(ADDED.values())
+    need(added(lists) == mine, f"dcctl expects {added(lists)}, this rig expects {mine}")
+    for one in sum(mine, []):
+        need(added(lists.replace(f'"{one}"', '"1"')) != mine, f"a list without {one} was accepted")
+    need(added(lists.replace("added: []string{", 'added: []string{"1", ')) != mine, "a list with one more migration was accepted")
+    need(added("") != mine, "a source without the list was accepted")
+    need(source.count(FLEET_INDEX) == 1 and not agrees(plant(source)), "the planted digest was accepted")
+    say(f"PASS selftest: {SOURCE} to {TARGET}, {len(sum(mine, []))} migrations as in dcctl; the planted fleet-provider index disagrees")
+
+
 def build():
     digests = {}
     for repo, (module, package, env) in MODULES.items():
@@ -93,9 +143,9 @@ def build():
         Path(f"refs/ref-{r}/ref.txt").write_text(f"{REGISTRY}/{'charts/devicechain' if r == 'chart' else r}@{d}\n")
     stamp = re.search("DC_RELEASE_MANIFEST=(.*)", sh("go", "run", "./releasemanifest/cmd/releasemanifest", "generate",
         "--release", TARGET, "--registry", REGISTRY, "--sign", json.dumps(sign), "--refs", str(work/"refs"), cwd=cli))[1]
-    source = cli/"bootstrap/provider_upgrade_database.go"
-    planted = source.read_text().replace(f', "{LAST}"', "")
-    pc.require(planted != source.read_text())
+    source = RELEASE
+    selftest()
+    planted = plant(source.read_text())
     Path("planted.go").write_text(planted)
     Path("overlay.json").write_text(json.dumps(dict(Replace={str(source): str(work/"planted.go")})))
     flags = f"-X {dcctl}/cmd.Version={TARGET[1:]} -X {dcctl}/bootstrap.DefaultImageVersion={TARGET} -X {dcctl}/bootstrap.DefaultReleaseManifest={stamp}"
@@ -207,7 +257,7 @@ def connect():
 
 def upgrade(binary):
     """One `provider upgrade` with the same request each time. Returns its exit status and output."""
-    p = sp.run([*pc.private, "./"+binary, *pc.provider, "upgrade", "--plan", "clean.json", "--request", "to-v21", "--escrow",
+    p = sp.run([*pc.private, "./"+binary, *pc.provider, "upgrade", "--plan", "clean.json", "--request", "to-v23", "--escrow",
                 "provider.escrow", "--passphrase-file", "passphrase", *TRUST], stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
     with open("upgrade.log", "a") as log:
         log.write(f"\n== {binary}: exit {p.returncode}\n{p.stdout}")
@@ -233,7 +283,7 @@ def state():
         images[name] = [c["image"] for k in ("containers", "initContainers") for c in spec["template"]["spec"].get(k, [])]
         ready.append(status.get("readyReplicas") == status.get("updatedReplicas", 1) == status.get("replicas") == 1)
     ledger = {db: pc.sql(f'SELECT id FROM "{"fleet" if "fleet" in db else "user-management"}".{table} ORDER BY id', db).split()
-              for db, (table, _) in ADDED.items()}
+              for db, table in LEDGERS.items()}
     return dict(version=receipt()["Version"], images=images, ready=all(ready), ledger=ledger,
                 public=[pc.probe(pc.CONSOLE, "/auth/session", EDGE)["status"], pc.probe(pc.LOGIN, pc.PATHS[0], EDGE)["status"]])
 
@@ -259,9 +309,8 @@ def judge(exit_status, s, before, target=None):
         want = before["images"][name] if name.endswith(pc.OBSERVER) else [expect(r) for r in repos]
         if sorted(s["images"][name]) != sorted(want):
             bad.append("image of "+name)
-    for db, (_, added) in ADDED.items():
-        if s["ledger"][db] != sorted(before["ledger"][db]+added):
-            bad.append("migrations of "+db)
+    if s["ledger"] != migrated(before["ledger"]):
+        bad.append("migration ledgers")
     if not s["ready"]:
         bad.append("workloads ready")
     if s["public"] != [204, 200]:
@@ -332,7 +381,7 @@ def overlapped(evidence):
 
 
 def sign_in():
-    """The account enrolled on v2.0.0 signs in with a browser and reads its project."""
+    """The account enrolled on v2.2.0 signs in with a browser and reads its project."""
     found = {}
     def flow(_, ask):
         time.sleep(31-time.time() % 30)
@@ -348,14 +397,15 @@ def run():
     before = state()
     pc.require(before["version"] == SOURCE and before["ready"] and before["public"] == [204, 200])
     first = sign_in()
-    check("P1 the v2.0.0 console works before the upgrade", first["markers"] == ["kept"])
+    check(f"P1 the {SOURCE} console works before the upgrade", first["markers"] == ["kept"])
 
+    original = receipt()
     code, said = upgrade("dcctl-planted")
     after = state()
     bad = judge(code, after, before)
-    check("N1 a pair that omits a migration turns the verdict red", bool(bad), bad)
-    check("N2 and it changed nothing", after == before, said.strip().splitlines()[-1:])
-    check("N4 the grants check is red before the upgrade", not usage_readable()[0])
+    check("N1 a wrong fleet-provider index turns the verdict red", code == 1 and "Helm revision" in said and bool(bad), bad)
+    check("N2 and it changed nothing", after == before and receipt() == original, said.strip().splitlines()[-1:])
+    check("P2 the source already has the usage grants", usage_readable()[0])
     idle = Overlap()
     time.sleep(5)
     check("N3 with no upgrade running, the overlap check is red", not overlapped(idle.finish()))
@@ -365,13 +415,14 @@ def run():
     killed = threading.Thread(target=lambda: results_of.append(upgrade("dcctl-target")))
     results_of = []
     killed.start()
-    def migrated():
+    def both_done():
         return not killed.is_alive() or ((receipt()["Operation"].get("Upgrade") or {}).get("Migrated") == 2
                                          and any(p["new"] for p in list(overlap.pods.values())))
-    pc.wait_for(migrated, 600)
+    pc.wait_for(both_done, 600)
     sp.run(["docker", "kill", "-s", "KILL", CLUSTER+"-dcctl"], stdout=sp.DEVNULL)
     killed.join()
     middle = state()
+    check("I0 both databases were recorded as migrated", receipt()["Operation"]["Upgrade"]["Migrated"] == 2)
     check("I1 it was killed part way", results_of[0][0] == 137 and middle["version"] == SOURCE, dict(exit=results_of[0][0], phase=receipt()["Operation"]["Phase"]))
     check("I2 the verdict is red until it is finished", judge(results_of[0][0], middle, before), judge(results_of[0][0], middle, before))
     check("I3 sign-in is closed meanwhile", 204 not in middle["public"] and 200 not in middle["public"], middle["public"])
@@ -379,8 +430,8 @@ def run():
     since = time.time()
     time.sleep(3)
     late = sum(at > since for u, p in list(overlap.pods.items()) if p["app"] == pc.PROVIDER and not p["new"] for at in overlap.answers[u])
-    check("I6 the old console answers on the migrated database, beside the new identity service", late > 0 and
-          middle["ledger"] == {db: sorted(before["ledger"][db]+added) for db, (_, added) in ADDED.items()} and
+    check("I6 the old console answers on the migrated databases, beside the new identity service", late > 0 and
+          middle["ledger"] == migrated(before["ledger"]) and
           middle["images"]["deployment/"+pc.IDENTITY] != before["images"]["deployment/"+pc.IDENTITY], late)
     old_console = middle["images"]["deployment/"+pc.PROVIDER] == before["images"]["deployment/"+pc.PROVIDER]
     readable, rows = usage_readable()
@@ -404,7 +455,7 @@ def run():
     sys.exit(bool(failed))
 
 
-def selftest():
+def verdicts():
     """The verdict on images, without a cluster: a correct rollout passes, and each wrong one names its workload."""
     console, observer = "deployment/"+pc.PROVIDER, "deployment/"+pc.OBSERVER
     target = {repo: "sha256:"+repo for repo in {*MODULES, "frontend"}}
@@ -419,7 +470,7 @@ def selftest():
     new = images(REGISTRY, TARGET)
     new[observer] = before["images"][observer]
     good = dict(version=TARGET, images=new, ready=True, public=[204, 200],
-                ledger={db: sorted(["1", *added]) for db, (_, added) in ADDED.items()})
+                ledger=migrated(before["ledger"]))
     check("S1 a correct rollout passes", judge(0, good, before, target) == [], judge(0, good, before, target))
     old, wrong = before["images"][console], new[console]
     for name, workload, planted in [
@@ -429,7 +480,7 @@ def selftest():
             ("S5 an observer that moved to the target", observer, images(REGISTRY, TARGET)[observer])]:
         got = judge(0, dict(good, images={**new, workload: planted}), before, target)
         check(name+" is refused", got == ["image of "+workload], got)
-    sys.exit(not all(ok for _, ok in results))
+    return not all(ok for _, ok in results)
 
 
 def down():
@@ -443,6 +494,7 @@ def down():
 if __name__ == "__main__":
     if sys.argv[1:] == ["selftest"]:
         selftest()
+        sys.exit(verdicts())
     pc.require(sys.platform == "linux" and work.is_absolute())
     os.umask(0o077)
     os.environ["KUBECONFIG"] = str(work/"kubeconfig")

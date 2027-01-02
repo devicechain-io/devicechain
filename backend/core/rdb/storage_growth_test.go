@@ -86,6 +86,7 @@ func collected(t *testing.T, c prometheus.Collector) map[string]float64 {
 // withMeasure builds a collector whose catalog read is the given function.
 func withMeasure(f func(ctx context.Context, db *gorm.DB, table string) (int64, int64, bool)) *StorageGrowthCollector {
 	c := NewStorageGrowthCollector(testMicroservice(), nil,
+		&BuildingVersion{},
 		&GeoFenceSetVersion{}, &GeoFenceGeometryBlob{},
 		&DeviceProfileVersion{}, &EntityGroupVersion{})
 	c.measure = f
@@ -98,6 +99,7 @@ func withMeasure(f func(ctx context.Context, db *gorm.DB, table string) (int64, 
 // named anything else would test the strategy against a string this platform never uses.
 // Naming them exactly as device-management's models is what makes the expectations below a
 // statement about the real tables.
+type BuildingVersion struct{ ID uint }
 type GeoFenceSetVersion struct{ ID uint }
 type GeoFenceGeometryBlob struct{ ID uint }
 type DeviceProfileVersion struct{ ID uint }
@@ -168,6 +170,7 @@ func TestGrowthCollectorWithholdsANeverAnalyzedEstimateButStillReportsSize(t *te
 // that, because nothing can enumerate the tables a service MEANT to declare.
 var wantAppendOnlyTables = []string{
 	"audit_events",
+	"building_versions",
 	"device_profile_versions",
 	"entity_group_versions",
 	"geo_fence_geometry_blobs",

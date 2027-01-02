@@ -122,10 +122,10 @@ operations (`agentPolicy`, `agentPolicyVersions`, `saveAgentPolicyDraft`, `publi
 `ServiceAccount.roles`; and the agent proposal operations (`proposeAlarmAction`, `approveAgentProposal`,
 `rejectAgentProposal`, `agentProposals`, `agentProposal`) and command-delivery's `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` and `agentProposal`
-(see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **targeted for v2.1, after approvals move to a common approval model**.
+(see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **in a later minor, after approvals move to a common approval model**.
 When enabled, MCP serves the Preview proposal tools `propose_alarm_action`, `propose_command`
 (which calls `proposeCommand`), `propose_bulk_change` (which calls `proposeBulkChange`) and `propose_intent` (which calls `proposeIntent`), plus `get_proposal` and `list_my_proposals` for reading proposals.
-Their promotion condition is **targeted for v2.1, after approvals move to a common approval model**. People approve in the
+They are promoted **in a later minor, after approvals move to a common approval model**. People approve in the
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.
 
@@ -145,13 +145,31 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` and `rejectAutomationReview`, and event-processing's `compareRuleVersions`
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
-promotion: **targeted for v2.1, after approvals move to a common approval model**.
+promotion: **in a later minor, after approvals move to a common approval model**.
 
 **Delegated alarm acknowledgement (Preview).** The user-management queries `delegatedAlarmAckProposalAuthority` and
 `delegatedAlarmAckReviewAuthority` return null unless enabled. In device-management, proposers use
 `previewDelegatedAlarmAck` and `submitDelegatedAlarmAck`, then read their submissions with
 `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. Reviewers use `delegatedAlarmAckForReview`,
-`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is **targeted for v2.1, after approvals move to a common approval model**.
+`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is promoted **in a later minor, after approvals move to a common approval model**.
+
+**Alarm owners (Preview).** The user-management queries `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` and `alarmOwnerTarget` are off by default. Their contract may change in a minor release. Device-management adds `assignment` on alarms and the `owner` filter under the same Preview.
+
+**Building plans (Preview).** In device-management: the queries `buildings`, `buildingsByToken`, `publishedBuilding`,
+`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` and `buildingDraft`; the mutations `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
+`publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` and `unplaceDevice`; the plan document they carry
+(`schemaVersion` 1 to 3); the addresses that store and read floor pictures; and the console's
+[Buildings](../user-guide/buildings.md) pages. Promotion: the default two-minor rule.
+
+The room fence Preview includes `roomFences` on `publishedBuilding`, `roomOwner` on `GeoFence`, `roomRules` on `buildingDraft`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` and the optional `roomConfirmations` argument of `publishBuilding`.
+
+The building widget for dashboards is in Preview too: the widget ID `building` with its options; in `@devicechain/dashboards`
+the types `BuildingRead`, `BuildingRoomView` and `BuildingView`, and the method `readBuilding` of `WidgetDataSource` and
+`DashboardHub`; and the settings control `building-token`. Promotion: the default two-minor rule.
+
+Two npm entry points are in Preview: `@devicechain/widgets/scada`, which turns a reading into the state of a process symbol,
+and `@devicechain/widget-sdk/thresholds`, which finds the severity band of a value without React. Promotion: the default
+two-minor rule. The other [entry points](../reference/npm-packages.md) of both packages stay covered.
 
 The GraphQL preview surfaces include their dedicated input and result types, fields, arguments and
 enum values, under the same promotion condition as their operations. The `ServiceAccount.agent`
@@ -175,7 +193,7 @@ and the original `dcctl bulk-change` commands, excluding `readiness`, `state` an
 Covered since **v1.12** under the default two-minor rule.
 Planning, creating, starting, resuming, reversing and resolving require
 `device:write` and `fleet:operate`; pausing and aborting require `device:write`; reads require
-`device:read`. Agent and service identities and scoped members are refused.
+`device:read`. Agent and service identities and scoped members are refused. Some types of [bulk changes](../guides/bulk-changes.md) need extra permissions, and some actions need a recent second-factor check.
 
 In **v1.11** the device-management intent observation queries join the preview tier: `configurationKeyStateDigest`, `configurationKeyState`, `groupTargetsIntersect`, `previewIntentBulkChange`, `bulkChangeGranteeStanding` and `intentBulkChangeReadiness`,
 with their dedicated input and result types and refusal codes. They are for internal use by the
@@ -221,9 +239,9 @@ screens and their exit statuses (see [the guided set-up](./install-terminal-ui.m
 Covered since **v1.12** under the default two-minor rule. `dcctl install` and `dcctl bootstrap`, which it
 runs, stay covered and are unchanged by it.
 
-The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Covered since **v1.13** under the default two-minor rule. See [reading intents](../guides/intents.md).
+The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). These commands require `intent:write`, though you can use `alarm:write` instead for `suspend`. `preview`, `publish` and `rollback` also require `device:read`. You also need `intent:read` for `edit` and for `publish` without `--draft-digest`. Scoped members, agents and service tokens are refused. Covered since **v1.13** under the default two-minor rule. See [reading intents](../guides/intents.md).
 
-In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Covered since **v1.13** under the default two-minor rule. See [control holds](../guides/control-holds.md).
+In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. When `enforced` is false, a hold records activity and blocks nothing. When it is true, the hold blocks the shared configuration writes and commands it covers, except when a person acts directly. Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Covered since **v1.13** under the default two-minor rule. See [control holds](../guides/control-holds.md).
 
 In **v1.14** signed bulk-change evidence joined the preview tier: device-management's
 `bulkChangeEvidenceExport` query with its dedicated type and codes, the evidence download route and
@@ -268,7 +286,7 @@ In **v1.17** the fleet manager joins the preview tier: the `FleetManager` kind
 `dcctl fleet-manager install` and `dcctl fleet-manager uninstall` commands with their flags and output.
 In this release the fleet manager is observation-only. Covered from **v2.0**, the first release after the default two minors. See [Fleet manager](./fleet-manager.md).
 
-**Still in Preview in v2.0.** The four approval surfaces above (agent actions with the MCP proposal tools, automation review, and delegated alarm acknowledgement) and opt-in `config.set` execution against a snapshot are targeted for v2.1: approvals when they use the common model, snapshot execution once it has passed qualification. Neither is covered before then. The remaining bulk-change kinds and tier limits in the table above, the fleet provider, intent activation, pending control holds and enforcement, and rollout-fence writes stay in Preview and are reviewed for promotion in v2.2. `dcctl usage export --include-admissions` also stays in Preview.
+**Still in Preview in v2.0.** The four approval surfaces above (agent actions with the MCP proposal tools, automation review, and delegated alarm acknowledgement) and opt-in `config.set` execution against a snapshot are targeted for a later minor: approvals when they use the common model, snapshot execution once it has passed qualification. Neither is covered before then. The remaining bulk-change kinds and tier limits in the table above, the fleet provider, intent activation, pending control holds and enforcement, and rollout-fence writes stay in Preview and are reviewed for promotion in v2.2. `dcctl usage export --include-admissions` also stays in Preview.
 
 In **v3.0** tenant placement joins the preview tier: the fleet provider's `/placements` routes with their request and response fields and refusal codes, the `placements:write` project grant, and the tenant pages of the provider console. It is part of the fleet provider, is promoted no earlier than the provider itself, and has no promotion date yet. See [Tenants across several clusters](./many-clusters.md).
 

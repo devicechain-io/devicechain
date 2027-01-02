@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -22,7 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/blob"
 )
 
-// sourceObjects is what every object-restore test backs up.
+// sourceObjects is the default fixture for object restores.
 var sourceObjects = map[string]string{
 	"sample/acme/ota/firmware-1": "firmware one",
 	"sample/acme/ota/firmware-2": "firmware two",
@@ -68,8 +70,13 @@ func readTree(t *testing.T, root string) map[string]string {
 // objectBackupSet backs up sourceObjects (and the seeded streams) into a set.
 func objectBackupSet(t *testing.T) string {
 	t.Helper()
+	return backupObjects(t, sourceObjects)
+}
+
+func backupObjects(t *testing.T, files map[string]string) string {
+	t.Helper()
 	src := t.TempDir()
-	writeTree(t, src, sourceObjects)
+	writeTree(t, src, files)
 	seed, _ := restoreServer(t)
 	seedRestoreStreams(t, seed)
 	dir := filepath.Join(t.TempDir(), "set")
@@ -119,6 +126,66 @@ func sameTree(t *testing.T, got, want map[string]string) {
 			t.Fatalf("target holds %v, want %v", got, want)
 		}
 	}
+}
+
+func buildingPlan(t *testing.T) (string, string) {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	picture := data.String()
+	return "sample/acme/building-plan/" + record(picture).SHA256 + "-picture.png", picture
+}
+
+func TestBuildingPlanBackupAndRestore(t *testing.T) {
+	key, picture := buildingPlan(t)
+	files := map[string]string{key: picture}
+	dir := backupObjects(t, files)
+	plan := prepared(t, dir, "sample", false)
+	want := record(picture)
+	got := plan.objects[key]
+	if got.Ref != "blob://filesystem/"+key || got.Size != want.Size || got.SHA256 != want.SHA256 {
+		t.Fatalf("backup of %s: got %+v, want %d bytes with SHA-256 %s", key, got, want.Size, want.SHA256)
+	}
+
+	root, target, current := filesystemTarget(t, nil)
+	if _, err := plan.ApplyObjects(t.Context(), current, target, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, readTree(t, root), files)
+}
+
+func TestRestoreRejectsSameSizeBuildingPlanDamage(t *testing.T) {
+	key, picture := buildingPlan(t)
+	dir := backupObjects(t, map[string]string{key: picture})
+	plan := prepared(t, dir, "sample", false)
+	entry, _ := plan.objectEntry()
+	snap := filepath.Join(dir, filepath.FromSlash(entry.Snapshot))
+	raw, err := os.ReadFile(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := bytes.Index(raw, []byte(picture))
+	if offset < 0 {
+		t.Fatal("building plan absent from snapshot")
+	}
+	raw[offset+len(picture)/2] ^= 1
+
+	// Check the embedded object index independently of the outer manifest.
+	if _, err := readObjects(bytes.NewReader(raw), "sample"); err == nil || !strings.Contains(err.Error(), "object index mismatch") {
+		t.Errorf("damaged plan passed index verification: %v", err)
+	}
+	// Damage after verification must also fail before the object becomes visible.
+	if err := os.WriteFile(snap, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, target, current := filesystemTarget(t, nil)
+	_, err = plan.ApplyObjects(t.Context(), current, target, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("damaged plan passed restore: %v", err)
+	}
+	sameTree(t, readTree(t, root), nil)
 }
 
 func TestApplyObjectsIntoEmptyTarget(t *testing.T) {

@@ -82,7 +82,7 @@ func TestFleetPGOTAReplacementSettlement(t *testing.T) {
 			require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
 			post := func(index int, want FleetPostOutcome) {
 				t.Helper()
-				lease := FleetLease{op.ExecutionEpoch, op.Grantee, time.Now().Add(FleetLeaseTTL)}
+				lease := FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: time.Now().Add(FleetLeaseTTL)}
 				result, err := api.PostFleetLine(ctx, op.ID, lines[index].ID, lease)
 				require.NoError(t, err)
 				require.Equal(t, want, result.Outcome)
@@ -480,7 +480,7 @@ func runningOTAHandoff(t *testing.T, canary ...bool) (*Api, context.Context, *Fl
 	cleanupFleetTestOperation(t, api, ctx, req.Token)
 	var lines []FleetOperationLine
 	require.NoError(t, db.Where("operation_id = ?", op.ID).Order("ordinal").Find(&lines).Error)
-	return api, ctx, op, lines, FleetLease{op.ExecutionEpoch, op.Grantee, time.Now().Add(FleetLeaseTTL)}, probe
+	return api, ctx, op, lines, FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: time.Now().Add(FleetLeaseTTL)}, probe
 }
 
 func TestFleetPGOTAHandoffLostReply(t *testing.T) {

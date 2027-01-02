@@ -113,6 +113,11 @@ func censusRender(t *testing.T, input string) ([]corev1.ConfigMap, map[string]co
 	if err != nil {
 		t.Fatal(err)
 	}
+	return censusManifests(t, files)
+}
+
+func censusManifests(t *testing.T, files map[string]string) ([]corev1.ConfigMap, map[string]corev1.PodSpec) {
+	t.Helper()
 	var maps []corev1.ConfigMap
 	for name, body := range files {
 		if strings.HasSuffix(name, "/NOTES.txt") {
@@ -222,12 +227,12 @@ func TestClaimReadinessReleaseCatalogueIsProjectedOnlyIntoTheCensus(t *testing.T
 }
 
 func TestOwnerEnrolmentProjections(t *testing.T) {
-	const base = "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\nclaimReadinessCensus:\n  enabled: true\n  release: catalogue\n"
-	for _, snapshot := range []bool{false, true} {
-		input := base
+	const enrol = "claimReadinessCensus:\n  enabled: true\n  release: catalogue\n"
+	for _, preview := range []string{"", "fleetSnapshotScalePreview", "buildingsPreview"} {
+		input := buildingChartFiles + enrol
 		dm := "dc-devicechain-owner-device-management"
-		if snapshot {
-			input += "fleetSnapshotScalePreview:\n  enabled: true\n"
+		if preview != "" {
+			input += preview + ":\n  enabled: true\n"
 			dm = "dc-devicechain-snapshot-scale"
 		}
 		_, pods := censusRender(t, input)

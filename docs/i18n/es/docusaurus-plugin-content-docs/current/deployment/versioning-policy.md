@@ -123,10 +123,10 @@ servicio de agentes (`ServiceAccountCreateRequest.agent`) y los permisos de sus 
 `ServiceAccount.roles`; y las operaciones de propuestas de agentes (`proposeAlarmAction`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals`, `agentProposal`) y `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` y `agentProposal` de command-delivery
-(consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+(consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Cuando están habilitadas, MCP ofrece las herramientas de propuesta en vista previa `propose_alarm_action`
 `propose_command` (que llama a `proposeCommand`), `propose_bulk_change` (que llama a `proposeBulkChange`) y `propose_intent` (que llama a `proposeIntent`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
-Su condición de promoción es **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+Se promoverán **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.
 
@@ -146,14 +146,34 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` y `rejectAutomationReview` de device-management, y `compareRuleVersions`
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
-promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+promoción: **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
-**Reconocimiento delegado de alarmas (Preview).** Las consultas `delegatedAlarmAckProposalAuthority` y
+**Reconocimiento delegado de alarmas (vista previa).** Las consultas `delegatedAlarmAckProposalAuthority` y
 `delegatedAlarmAckReviewAuthority` de user-management devuelven null a menos que estén habilitadas.
 En device-management, quien propone usa `previewDelegatedAlarmAck` y `submitDelegatedAlarmAck`, y
 consulta sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Quien revisa
 usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedAlarmAck`.
-Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+Todo el flujo se promoverá **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
+
+**Responsables de alarmas (vista previa).** Las consultas de user-management `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` y `alarmOwnerTarget` están desactivadas de forma predeterminada. Su contrato puede cambiar en una versión menor. La misma vista previa incluye el campo `assignment` y el filtro `owner` en device-management.
+
+**Planos de edificios (vista previa).** En device-management: las consultas `buildings`, `buildingsByToken`, `publishedBuilding`,
+`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` y `buildingDraft`; las mutaciones `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
+`publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` y `unplaceDevice`; el documento del plano que transportan
+(`schemaVersion` de 1 a 3); las direcciones que guardan y leen las imágenes de planta; y las páginas
+[Edificios](../user-guide/buildings.md) de la consola. Promoción: la regla predeterminada de dos versiones menores.
+
+La vista previa de geocercas de sala incluye `roomFences` en `publishedBuilding`, `roomOwner` en `GeoFence`, `roomRules` en `buildingDraft`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` y el argumento opcional `roomConfirmations` de `publishBuilding`.
+
+El widget de edificio para paneles también está en vista previa: el ID de widget `building` con sus opciones; en
+`@devicechain/dashboards`, los tipos `BuildingRead`, `BuildingRoomView` y `BuildingView`, y el método `readBuilding` de
+`WidgetDataSource` y `DashboardHub`; y el control de ajustes `building-token`. Promoción: la regla predeterminada de dos
+versiones menores.
+
+Dos puntos de entrada de npm están en vista previa: `@devicechain/widgets/scada`, que convierte una lectura en el estado de un
+símbolo de proceso, y `@devicechain/widget-sdk/thresholds`, que encuentra la banda de severidad de un valor sin React.
+Promoción: la regla predeterminada de dos versiones menores. Los demás
+[puntos de entrada](../reference/npm-packages.md) de ambos paquetes siguen cubiertos.
 
 Las superficies GraphQL en vista previa incluyen sus tipos de entrada y resultado exclusivos, campos,
 argumentos y valores de enumeración, con la misma condición de promoción que sus operaciones.
@@ -180,7 +200,7 @@ La cobertura se aplica desde **v1.12** según la regla predeterminada de dos ver
 Planificar, crear, iniciar, reanudar,
 revertir y resolver requieren `device:write` y `fleet:operate`; pausar y abortar requieren
 `device:write`; las lecturas requieren `device:read`. Se rechazan las identidades de agente y de
-servicio y los miembros con ámbito limitado.
+servicio y los miembros con ámbito limitado. Algunos tipos de [cambios masivos](../guides/bulk-changes.md) requieren permisos adicionales y algunas acciones requieren una verificación reciente del segundo factor.
 
 En **v1.11** las consultas de observación de intenciones de device-management entran en el nivel de
 vista previa: `configurationKeyStateDigest`, `configurationKeyState`, `groupTargetsIntersect`, `previewIntentBulkChange`, `bulkChangeGranteeStanding` y `intentBulkChangeReadiness`, con sus tipos de entrada y de resultado dedicados y sus códigos de rechazo. Son
@@ -228,9 +248,9 @@ En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos
 [la configuración guiada](./install-terminal-ui.md#setup-local)). La cobertura se aplica desde **v1.12** según la regla predeterminada de dos versiones menores. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
 cubiertos y no cambian.
 
-Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores. Consulta [cómo consultar intenciones](../guides/intents.md).
+Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel de vista previa con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Estos comandos requieren `intent:write`, aunque para `suspend` puedes usar `alarm:write` en su lugar. `preview`, `publish` y `rollback` también requieren `device:read`. Para `edit` y para `publish` sin `--draft-digest` también necesitas `intent:read`. Se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores. Consulta [cómo consultar intenciones](../guides/intents.md).
 
-En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores. Consulta [retenciones de control](../guides/control-holds.md).
+En **v1.11** las retenciones de control se incorporan al nivel de vista previa: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Si `enforced` es false, la retención solo registra la actividad y no bloquea nada. Si es true, bloquea las escrituras de configuración compartida y los comandos que abarca, salvo cuando una persona actúa directamente. Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. La cobertura se aplica desde **v1.13** según la regla predeterminada de dos versiones menores. Consulta [retenciones de control](../guides/control-holds.md).
 
 En **v1.14** la evidencia firmada de cambios masivos entró en vista previa: la consulta
 `bulkChangeEvidenceExport` de device-management con su tipo y códigos dedicados, la ruta de descarga
@@ -276,7 +296,7 @@ En **v1.17** el gestor de flota entra en vista previa: el tipo `FleetManager`
 `dcctl fleet-manager install` y `dcctl fleet-manager uninstall` con sus opciones y su salida.
 En esta versión el gestor de flota es solo de observación. La cobertura se aplica desde **v2.0**, la primera versión después de las dos versiones menores predeterminadas. Consulta [Gestor de flota](./fleet-manager.md).
 
-**Siguen en vista previa en v2.0.** Las cuatro superficies de aprobación anteriores (acciones de agentes con las herramientas de propuesta de MCP, revisión de automatización y confirmación delegada de alarmas) y la ejecución opcional de `config.set` contra una instantánea tienen como objetivo v2.1: las aprobaciones cuando usen el modelo común y la ejecución sobre instantáneas cuando supere su calificación. Hasta entonces ninguna está cubierta. Los demás tipos de cambios masivos y límites de nivel de la tabla anterior, el proveedor de flota, la activación de intenciones, las retenciones de control pendientes y su aplicación, y las escrituras del cerco de despliegue siguen en vista previa y se revisan para su promoción en v2.2. `dcctl usage export --include-admissions` también sigue en vista previa.
+**Siguen en vista previa en v2.0.** Las cuatro superficies de aprobación anteriores (acciones de agentes con las herramientas de propuesta de MCP, revisión de automatización y confirmación delegada de alarmas) y la ejecución opcional de `config.set` contra una instantánea tienen como objetivo una versión menor posterior: las aprobaciones cuando usen el modelo común y la ejecución sobre instantáneas cuando supere su calificación. Hasta entonces ninguna está cubierta. Los demás tipos de cambios masivos y límites de nivel de la tabla anterior, el proveedor de flota, la activación de intenciones, las retenciones de control pendientes y su aplicación, y las escrituras del cerco de despliegue siguen en vista previa y se revisan para su promoción en v2.2. `dcctl usage export --include-admissions` también sigue en vista previa.
 
 En **v3.0** la colocación de inquilinos entra en vista previa: las rutas `/placements` del proveedor de flota, con sus campos de solicitud y respuesta y sus códigos de rechazo, el permiso de proyecto `placements:write` y las páginas de inquilinos de la consola del proveedor. Forma parte del proveedor de flota, no se promueve antes que el propio proveedor y todavía no tiene fecha de promoción. Consulta [Inquilinos en varios clústeres](./many-clusters.md).
 

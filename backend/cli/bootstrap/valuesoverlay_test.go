@@ -162,6 +162,17 @@ func TestPodLocalTuningSurvivesUpgrade(t *testing.T) {
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tuning.yaml", `
 fleetSnapshotScalePreview:
   enabled: true
+buildingsPreview:
+  enabled: true
+  v2Writes: true
+  v3Writes: true
+  roomFences: true
+zones3dPreview:
+  enabled: true
+automationPackagesPreview:
+  enabled: true
+gatewayConfigPreview:
+  enabled: true
 usageReports:
   enabled: true
 functionalAreas:
@@ -202,6 +213,27 @@ functionalAreas:
 	dm := renderedDeployment(t, manifest, "device-management")
 	if optIn := envOf(*dm, "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("snapshot scale opt-in after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_BUILDINGS_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("buildings opt-in after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_BUILDINGS_V2_WRITES"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("building v2 writes after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_BUILDINGS_V3_WRITES"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("building v3 writes after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_BUILDINGS_ROOM_FENCES"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("building room fences after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_ZONES_3D_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_ZONES_3D_PREVIEW after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_AUTOMATION_PACKAGES_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_AUTOMATION_PACKAGES_PREVIEW after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_GATEWAY_DESIRED_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_GATEWAY_DESIRED_PREVIEW after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }
@@ -401,10 +433,11 @@ func TestARefusedKeyIsNamedAndRefusedBeforeAnyChange(t *testing.T) {
 	for key, body := range map[string]string{
 		"image.tag": "image:\n  tag: v9\n",
 		"instance.config.infrastructure.secrets.rootKey": "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: AAAA\n",
-		"profile":             "profile: full\n",
-		"extraSecrets":        "extraSecrets: []\n",
-		"ingress.host":        "ingress:\n  host: evil.example\n",
-		"ingress.tls.enabled": "ingress:\n  tls:\n    enabled: false\n",
+		"profile":               "profile: full\n",
+		"extraSecrets":          "extraSecrets: []\n",
+		"mqttWebSocket.enabled": "mqttWebSocket:\n  enabled: true\n",
+		"ingress.host":          "ingress:\n  host: evil.example\n",
+		"ingress.tls.enabled":   "ingress:\n  tls:\n    enabled: false\n",
 		"functionalAreas.device-management.extraEnv":              "functionalAreas:\n  device-management:\n    extraEnv:\n      - name: X\n        value: y\n",
 		"functionalAreas.dashboard-management.extraEnv":           "functionalAreas:\n  dashboard-management:\n    extraEnv:\n      - name: DC_DASHBOARD_SHARE_LINK_TENANTS\n        value: acme\n",
 		"functionalAreas.device-management.shareLinks.epoch":      "functionalAreas:\n  device-management:\n    shareLinks:\n      epoch: \"2\"\n",

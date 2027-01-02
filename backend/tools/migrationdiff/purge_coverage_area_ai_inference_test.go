@@ -5,6 +5,9 @@ package main
 
 var purgeCoverageAiInference = purgeCoverageArea{
 	seeds: []seededLocation{
+		{"ai-inference.ai_assistant_daily_turns", `"ai-inference".ai_assistant_daily_turns`, "tenant_id = ?", 1},
+		{"ai-inference.ai_assistant_opt_ins", `"ai-inference".ai_assistant_opt_ins`, "tenant_id = ?", 1},
+		{"ai-inference.ai_assistant_turn_records", `"ai-inference".ai_assistant_turn_records`, "tenant_id = ?", 1},
 		{"ai-inference.tenant_usage_ai_receipts", `"ai-inference".tenant_usage_ai_receipts`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{

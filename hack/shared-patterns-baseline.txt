@@ -6,7 +6,6 @@ backend/core/actiongate
 backend/core/aiwire
 backend/core/approval
 backend/core/attrprotocol
-backend/core/auth
 backend/core/auth/authtest
 backend/core/backupset
 backend/core/blob
@@ -14,14 +13,12 @@ backend/core/brokerprobe
 backend/core/bulkevidence
 backend/core/calcfield
 backend/core/changekind
-backend/core/config
 backend/core/conflict
 backend/core/control
 backend/core/credbinding
 backend/core/credential/credentialtest
 backend/core/deadletter
 backend/core/devicealias
-backend/core/egress
 backend/core/entityevent
 backend/core/eventenvelope
 backend/core/eventidentity

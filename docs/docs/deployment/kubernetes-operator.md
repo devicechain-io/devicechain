@@ -258,13 +258,15 @@ accepted still ends `NotExecutableInThisBuild`.
 
 ### Executor metrics {#executor-metrics}
 
-The executor exports three counters on the metrics endpoint of its own pod in `dc-executor-system`.
-They are not prefixed with `devicechain_` and are not labelled by instance or operation, and the
-chart's Prometheus does not scrape that namespace, so scrape it yourself if you want them.
+The executor has three counters. The deployment in `dc-executor-system` disables its metrics
+endpoint with `--metrics-bind-address=0`. To collect the counters, change that argument to
+`--metrics-bind-address=:8080` and configure Prometheus to scrape the executor pod.
+The chart's Prometheus skips that namespace by default. The counters have no `devicechain_`
+prefix and no instance or operation labels.
 
 | Metric | Means |
 | --- | --- |
-| `dc_executor_decisions_total{verdict,reason}` | Counts `Refused` verdicts written to an `InstanceOperation` in this release. The `reason` label identifies a failed check, such as a stale enrollment or target (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), a release that fails [approval checks](#executor-approved-releases) (`ReleaseNotAllowed`), or a failed [Bootstrap input check](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Requests that no connected runner can perform receive `NotExecutableInThisBuild`. |
+| `dc_executor_decisions_total{verdict,reason}` | Counts each verdict written to an `InstanceOperation`, including `Pending` with reason `Accepted` while waiting for a runner. For `Refused` verdicts, the `reason` label identifies a failed check, such as a stale enrollment or target (`StaleEnrollment`, `InstanceExists`, `InstanceNotFound`, `StaleTarget`), a release that fails [approval checks](#executor-approved-releases) (`ReleaseNotAllowed`), or a failed [Bootstrap input check](#executor-bootstrap-requests) (`BootstrapInputInvalid`, `BootstrapDigestMismatch`). Requests that no connected runner can perform receive `NotExecutableInThisBuild`. |
 | `dc_executor_operations_skipped_total{reason}` | Operations the executor left untouched because the request specifies a newer protocol (`protocol`) or an unknown action (`action`). |
 | `dc_executor_status_writes_total{kind,result}` | Attempts to write status on an `InstanceOperation` or `ExecutorEnrollment` (`kind`), by `result`: `success`, `conflict` (another writer got there first; the executor retries at once) or `error`. Occasional conflicts are normal. A sustained `error` rate means the executor cannot write status, so operations stay without a verdict; check the executor's log and its RBAC. |
 
@@ -492,7 +494,7 @@ The provider can collect the sealed daily usage of every enrolled instance and a
 
 The endpoint in that kubeconfig must always reach the same cluster. Do not put a load balancer or a DNS name in front of several clusters there. The provider notices when the endpoint moves to another cluster, but it cannot notice an endpoint that sends each request to a different one, and could then store the usage of a same-named instance on the wrong cluster.
 
-Reading usage needs the `usage:read` project grant. A new provider gives it to its first administrator. An upgrade gives it to nobody, not even to the administrators a provider already has. To grant it, run `dcctl fleet-manager provider resolve --subject <account>` to print the account's current incarnation. Then run [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) with `--permission usage:read`, the issuer, the account and that incarnation. For a user of an external identity provider, leave out `--incarnation`. Both commands also take the plan, request and escrow flags listed in the reference.
+Reading usage needs the `usage:read` project grant. A new provider gives it to its first administrator. An upgrade gives it to nobody, not even to the administrators a provider already has. To grant it to a built-in account, run `dcctl fleet-manager provider resolve --subject <email>`, which prints the account's current incarnation. Then run [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) with `--permission usage:read`, `--issuer`, `--subject` and that `--incarnation`. For a user of an external identity provider, run only `grant`, without `--incarnation`. Both commands also need `--kube-context`, `--plan`, `--escrow`, `--passphrase-file` and a `--request` ID, a new one for each command.
 
 In the [provider console](./fleet-manager.md#provider-console), open your project and choose **View usage**. The page shows the month's totals, a chart by day and a table of instances. Select an instance to see its tenants, and a tenant to see its days and corrections. A missing day is hatched in the chart, and a day that some instances have not sealed yet is drawn lighter. Two buttons download the month as CSV.
 
@@ -501,8 +503,8 @@ The console reads the same API that your own tools can use:
 | Request under `/provider/v1/projects/{project}` | Returns |
 |---|---|
 | `GET /usage?month=2027-05` | The month by instance and by day |
-| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | One instance's month by tenant |
-| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | One tenant's days, with corrections |
+| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | One instance's month by tenant, 50 tenants to a page (`limit` allows up to 100). While the answer has a `nextAfter`, send it as `after` to get the next page |
+| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | One tenant's days, with corrections. If the tenant's row in the list above has a non-empty `epoch`, add `&epoch=…`: its ID was used before by a tenant that was deleted, and without `epoch` you get that tenant's figures or HTTP 404 |
 | `GET /usage/export?month=2027-05&rows=month` | CSV, one line per tenant. With `rows=day`, one line per tenant and day |
 
 How to read the figures:
@@ -640,9 +642,9 @@ removing the local state, after the declaration is already gone. The declaration
 
 :::note Bootstrap and upgrade refuse a half-destroyed instance
 `dcctl bootstrap` and `dcctl upgrade` over such a declaration both refuse rather than
-building half a new instance on top of half an old one. The refusal tells you to finish the
-teardown with `dcctl destroy <id>`, which is resumable, or, if you are certain nothing of the
-instance remains, to drop the declaration with `dcctl instances release <id>`, which destroys
+building half a new instance on top of half an old one. To resume the teardown, run
+`dcctl destroy <provider> <id>`. If you are certain nothing of the instance remains,
+drop the declaration with `dcctl instances release <id>`, which destroys
 nothing.
 :::
 

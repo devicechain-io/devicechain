@@ -75,6 +75,11 @@ routes. `@devicechain/widgets/vite` exports only `viteMapRuntime`; the root stay
 bundler-independent. Import chart helpers from
 `@devicechain/widget-sdk/echarts`.
 
+`@devicechain/widgets/scada` (Preview: may change in a minor release) exports `readScadaSymbol`, the rule
+the SCADA symbol widget uses to turn a reading into a state (`unknown`, `stopped`, `running`, `fault`) and a
+pipe's flow direction, with the symbol kinds and `parseThresholds`. It imports no React component, chart or
+3D library.
+
 For offline preview, use `new SyntheticDataSource()` from `@devicechain/dashboards`
 and set `seedHistory={false}` on the renderer; dispose the source with `disposeAll()`.
 Use `validateDefinitionOptions(definition, { catalog })` to report invalid options
@@ -88,6 +93,7 @@ undeclared option keys. Supply your registry's catalog for extension widgets.
 | measurement | `timeseries-chart`, `latest-card`, `gauge`, `linear-gauge`, `level-gauge`, `battery`, `status-light`, `signal-bars`, `compass`, `progress-ring`, `table`, `bar-chart`, `pie-chart`, `fleet-table`, `fleet-count`, `device-status`, `online-doughnut`, `history-table`, `status-grid`, `state-timeline`, `scada-symbol` |
 | aggregate | `stat-card`, `fleet-total` |
 | none (static) | `label`, `image` |
+| none (reads for its viewer) | `building` (Preview: may change in a minor release) |
 | alarm | `alarm-table`, `alarm-count`, `alarm-severity` |
 | control | `command-button`, `command-slider`, `command-toggle` |
 | selection | `entity-selector` |

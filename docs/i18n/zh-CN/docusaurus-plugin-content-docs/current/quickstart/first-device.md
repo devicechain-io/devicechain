@@ -25,11 +25,11 @@ import YouTubeLite from '@site/src/components/YouTubeLite';
 `dcctl install` 和 `dcctl bootstrap` 都会先运行预检。如果这四个工具中有任何一个缺失，命令就会**停止**。这样你只会花十秒发现缺失，而不是等上十分钟。
 
 - **OpenTofu 1.10 或更高版本。** 预检会确认 `tofu`（或 `terraform`）存在，并拒绝早于 1.10 的版本，因此旧的二进制文件会在创建任何资源之前就让运行停止。`tofu version` 会打印你的版本。
-- **足够的集群资源。** 当 Docker 的 CPU 少于 4 个或内存少于 8 GiB 时，预检会发出警告；镜像和数据库卷需要 40 GiB 可用磁盘。在 Docker Desktop 中，可在 **Settings → Resources** 中设置。第 1 步使用 `--compact` 安装，它会降低每个 Pod 的资源请求，使实例能在笔记本电脑上运行。
+- **足够的集群资源。** 完整规格的安装需要 7 个 CPU。本页使用 `--compact` 安装，此时少于 2 个 CPU 预检才会警告。新建 kind 集群时，请给 Docker 分配 8 GiB 内存和 40 GiB 可用磁盘来存放镜像和数据库卷。少于 4 个 CPU 或内存低于 7.5 GiB 时，完整规格的安装会停止；CPU 数为 4–6 个时预检会警告。两种规格下，内存低于 8 GiB 都会警告。在 Docker Desktop 中，可在 **Settings → Resources** 中设置。第 1 步使用 `--compact` 安装，它会降低每个 Pod 的资源请求，使实例能在笔记本电脑上运行。
 - 不需要 `helm` 命令。`dcctl` 自带 Chart，并通过 Helm 的 Go 库安装，预检不会检查这个二进制文件。
 - 缺少 `ko` 和 `cloud-provider-kind` 只会产生警告。只有从源码构建镜像（`--build`）时才需要 `ko`。
 - 无需事先准备集群。`dcctl install local` 会查找名为 `devicechain` 的 kind 集群（或通过 `--cluster` 指定的名称）；如果不存在，就会询问是否创建。`--kube-context <name>` 可指向你已有的集群，该命令绝不会创建或删除这个集群。
-- 本机的 **80**、**443** 和 **1883** 端口必须空闲。kind 集群会将它们发布出来，分别用于控制台、HTTPS 和 MQTT；如果其他程序（通常是另一个本地 Kubernetes 集群）已占用其中任何一个，创建集群就会失败。`dcctl preflight local` 会在开始之前指出占用者。
+- 创建 kind 集群前，请确保本机的 **80**、**443**、**1883**、**1884** 和 **1885** 端口空闲。即使只有一个实例，集群也会发布这五个端口。`dcctl preflight local` 会报告端口占用情况。如果能找到对应的 Docker 容器，还会显示容器名。
 - **在 Linux 上，需要调高 inotify 限制。** 对于本地 kind 集群，`dcctl preflight local` 要求 `fs.inotify.max_user_instances` 至少为 256，而原装 Ubuntu 24.04 默认只有 128，因此它会在此处失败并打印要运行的命令。第一行调高该限制（第二行 `max_user_watches` 仅是警告），`/etc/sysctl.d` 使其在重启后依然有效：
 
   ```bash
@@ -220,7 +220,7 @@ curl -s -X POST http://localhost/api/device-management/graphql \
                          "enabled":true}}}'
 ```
 
-`credentialId` 可以是任意不可猜测的字符串；上面的命令已为你生成了一个，因此每位读者得到的密钥都不同。对于 `ACCESS_TOKEN` 凭据，`credentialId` **本身就是**设备提交的密钥，因此应像保护密码一样保护它，而不是把它当成名称。平台只保存它的单向摘要，所以请自己保留一份：这次请求的响应是它最后一次可被读取。
+新建 `ACCESS_TOKEN` 时，请使用长度为 22–256 字节、难以猜到的 `credentialId`。上面的命令已为你生成了一个。现在就保存 `$DC_CRED_ID`，像保护密码一样保护它。它就是设备提交的密钥。上面的变更只请求凭据记录的 `token`。以后查询 `credentialId` 时只能得到单向摘要。
 
 刷新控制台的**设备（Devices）**列表。`sensor-001` 已出现在列表中，但还没有数据。
 
@@ -255,7 +255,7 @@ curl -i -X POST http://localhost:8081/devicechain/sim-demo/events \
 `202 Accepted` 表示事件已入队。请求体中有两条规则，几乎每个人都会至少踩一次坑：
 
 - **所有载荷都要将读数放入 `entries`**，即使只有一条读数。
-- **所有数值都要写成 JSON 字符串：**使用 `"21.5"`，而不是 `21.5`。裸数字会被拒绝。
+- **测量值要写成 JSON 字符串。** 温度用 `"21.5"`。告警的 `level` 要用不带引号的整数。
 
 路径是 `/{instanceId}/{tenant}/events`。`devicechain` 是第 1 步的实例，`sim-demo` 是第 2 步的租户。这里的 `404` 表示**实例 ID**有误，因为路由只存在于当前实例自己的 ID 下。
 
@@ -306,7 +306,7 @@ curl -s -X POST http://localhost/api/event-management/graphql \
 | 接入 `POST` 返回 `400` | 使用了裸数字而非字符串、读数未放入 `entries`，或租户路径片段不是有效的令牌。 |
 | 接入 `POST` 返回 `401` | 权威查询确认租户不存在，或凭据被拒绝。请检查租户和第 4 步的凭据；两种情况返回相同的未授权响应体。 |
 | 返回 `202`，但没有数据显示 | 入队成功，处理是异步的。请检查处理诊断信息、租户和第 4 步的凭据。如果验证依赖无法确定结果，检查会放行。 |
-| 接入 `POST` 返回 `429` | 租户超过接入上限：你每秒发送的读数多于其层级允许的数量。事件未被接受。响应带有 `Retry-After` 标头，请退避后重试。 |
+| 接入 `POST` 返回 `429` | 租户的消息数或读数超过了接入限额。事件未被接受。响应带有 `Retry-After` 标头，请退避后重试。 |
 | 接入 `POST` 返回带 `Retry-After` 标头的 `503` | 平台正在拒绝所有租户的新事件（[背压](../deployment/observability.md#ingest-backpressure)）。事件**没有**被存储。等待 `Retry-After` 指定的秒数（10），再重新发送。`curl -i` 会输出响应标头。 |
 | 接入 `POST` 返回不带 `Retry-After` 标头的 `503` | 事件无法交给消息流，但仍**可能**已被存储。请重新发送，不过除非事件包含 `altId` 和 `occurredTime`，否则重发会存储第二份副本（参见[服务质量](../guides/connecting-a-device.md#quality-of-service)）。 |
 | API 调用返回未授权 | 访问令牌已过期，或你发送的是第 3 步第一次调用返回的 `identityToken`，而不是第二次返回的 `accessToken`。 |

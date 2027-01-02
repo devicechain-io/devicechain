@@ -111,6 +111,12 @@ reach it; rely on process liveness (the container exits on a fatal fault and is 
 or scrape metrics from a node-local collector. Do **not** point an `httpGet` liveness probe
 at the loopback endpoint.
 
+**A start can take minutes.** The agent opens its spool twice before it accepts devices or
+answers on `/healthz`. That takes about 20 seconds for a full 1 GiB spool on a fast disk, and longer on
+a slow or bigger one. It logs `still opening the local store` every 15 seconds, stops at once when
+asked to, and gives up on an opening only after 10 minutes. Give a startup check of your own (an `exec` probe, a
+monitor that restarts the box) at least 20 minutes.
+
 ### Option B — systemd (bare metal / VM, no container runtime)
 
 Download the binary for your platform from the
@@ -126,6 +132,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Keep "simple", without WatchdogSec: opening a full spool can take minutes (see option A).
 Type=simple
 ExecStart=/usr/local/bin/dc-edge-agent --config /etc/dc-edge-agent/config.json
 # Passwords come from a 0600 EnvironmentFile, never the unit or the config.
@@ -188,6 +195,8 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | Signal | What it tells you |
 | --- | --- |
 | `devicechain_edge_spool_oldest_age_seconds` | **Primary backlog signal** — how far behind the drain is. Rising = the uplink is down or slow. |
+| `devicechain_edge_store_unwritable` | 1 from a write failure in the local store until the broker reopens it. |
+| `devicechain_edge_capture_failed_total` | Events the capture stream could not save during write failures. Alert on any increase. Resets on process restart. |
 | `devicechain_edge_dropped_total` | Ring-buffer evictions (data loss because the spool hit `spoolMaxBytes` during a long outage). Durable across restarts; alert on any increase. |
 | `devicechain_edge_uplink_connected` | `1` when the cloud uplink is up, `0` otherwise. |
 | `devicechain_edge_spool_used_bytes` / `_limit_bytes` | Spool fill vs. the configured cap. |
@@ -202,9 +211,12 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | `…_commands_received_total` / `…_commands_delivered_total` / `…_commands_expired_total` | With `commands.enabled`: commands taken from the platform, handed to a device, and expired before delivery (the cloud was told `UNSENT`). |
 | `…_commands_refused_total{reason}` | **Alert on `inbox_full`.** The command inbox is full and new commands are being refused durably; clear the cause (a device that never takes commands) or raise `commands.inboxMaxBytes`. `another_store`: the platform sent a command that belongs to another box's store (a replaced box). |
 | `…_command_responses_refused_total{reason}` / `…_command_responses_dropped_total` | Answers the agent would not forward (not the device's command, wrong nonce, duplicate) / answers evicted from the bounded response stream. Alert on `dropped`. |
+| `…_industrial_active` | With `industrialReads.enabled`: `1` while a reading plan is being read. `0` when there is none, when the stop file exists, when the spool is nearly full, when the store cannot be written, or when the platform has been away for 24 hours; the log says which. |
+| `…_industrial_spool_paused` | With `industrialReads.enabled`: `1` while the spool is too full (80 %, until it is below 70 %) for readings of equipment. None are taken, so that events of local devices are not pushed out. It clears when the uplink drains the spool. |
+| `…_industrial_readings_total` / `…_industrial_faults_total` | Readings stored / reads, connections and writes that failed. Nothing is stored for a failure. **Alert on faults that keep rising**; the log names the endpoint. |
 | `…_command_inbox_depth` | Commands durable on the box and not yet delivered or expired. |
 
-`GET /healthz` → `200` when the agent is up and the last stream sample succeeded, `503`
+`GET /healthz` → `200` when the agent is up, the store is writable and stream reads are healthy, `503`
 otherwise. It **does not** gate on the uplink — surviving a down uplink is the whole point,
 so uplink state is a metric, never a health failure.
 
@@ -219,8 +231,18 @@ bounded (16 MiB, rotated once to `refused-events.jsonl.1`); copy it off the box 
 **Sizing `spoolMaxBytes`:** set it to the longest outage you must ride × your telemetry
 byte-rate. Ensure the disk has `spoolMaxBytes` + ~128 MiB free (the agent warns at startup
 if not). Beyond the cap the spool is a ring buffer that drops the **oldest** un-forwarded
-event to admit the newest (loss favours recent telemetry and is counted; it never fills the
-disk or crashes).
+event to admit the newest. Other files can still fill the disk.
+
+**If the disk fills or a store write fails**, the agent disconnects local MQTT clients,
+returns 503 on `/healthz` and keeps serving metrics. The broker acknowledges QoS 1 from
+a separate stream. Events already in flight may therefore have a PUBACK but no saved copy.
+Check the `store write failed` log and `capture_failed_total` separately from ring evictions.
+
+Free space outside `storeDir` or restore write access. Keep the entire store intact.
+The embedded broker rejects removals after a write error, so waiting for the uplink to
+drain the spool cannot free space. The agent retries with backoff and reopens the same
+store automatically. Devices must reconnect. Check that health returns to 200 and the
+backlog drains when the uplink is available.
 
 **The spool bounds bytes, never age.** The platform refuses a reading dated more than 366 days
 before it arrives (`eventtime.MaxAge`), so an event spooled for longer than that is lost on
@@ -259,5 +281,10 @@ the uplink.
   hand and restarting always wins over what the platform sent. The box needs a `storeDir` that
   allows programs to run (no `noexec`). Setup and outcomes: the edge services page of the docs,
   "Upgrade the agent from the platform".
+- **`industrialReads` and the installed program.** The installed program (or image) reads the
+  configuration file before it starts the version the platform sent, and an older one refuses the block:
+  `unknown field` in the log, and nothing runs. Replace the installed program before you add the block, and
+  remove the block before you go back to an older one. An agent that is down for this reason starts again
+  once either is done; the spool is kept.
 - **Version:** `dc-edge-agent version` reports the build (the container image tag is the
   authoritative version; a `go build`/image without release ldflags reports `dev`).

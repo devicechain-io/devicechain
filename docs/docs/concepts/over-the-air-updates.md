@@ -135,12 +135,14 @@ assignments; its record and content are kept.
 The device's profile must be on the artifact's compatible list, and the assignment is refused
 (`UNVERIFIED_ARTIFACT_REFUSED`) unless the artifact is [signed](#signers) by an active signer or
 `allowUnverifiedArtifacts` is on. A [disabled device](../guides/device-credentials.md#disabling-a-device)
-is refused with `DEVICE_DISABLED`; while a device is disabled, its update reports and download
-requests are discarded and a download link it was already given stops working, until it is enabled
-again, when it is re-offered its current assignment. An update already in progress is not cancelled by a disable: the [deadlines](#deadlines)
-keep running and may move it to `TIMED_OUT` or `UNKNOWN`; if the device is enabled again before
-the phase deadline passes, its next report continues the update, and a download link it was
-already given works again. A device works toward **one target per component**:
+is refused with `DEVICE_DISABLED`. The service checks the device's current status before issuing a
+download link and again on every download, even with an existing link. While a device is
+disabled, its update reports are discarded and downloads are refused. Update reports and sync
+requests can take up to five seconds to reflect a change in status. Disabling a device does not cancel an
+update in progress. The [deadlines](#deadlines) keep running and may move it to `TIMED_OUT` or `UNKNOWN`.
+If you re-enable the device before the phase deadline, it can resume its current assignment
+and reuse a link that is still valid.
+When you enable the device again, the platform offers it its current assignment again. A device works toward **one target per component**:
 
 - assigning while the component's previous update is still in progress is refused until that update
   is cancelled;
@@ -209,7 +211,7 @@ under `maxInFlight` and counts as a failure, because it may have installed the u
 | --- | --- | --- |
 | `pauseUpdateRollout` | No further device is told to update. | Devices already updating carry on. |
 | `resumeUpdateRollout` | Dispatching continues. | It does not reset the failure count: after a threshold pause it is refused (`ROLLOUT_FAILURE_THRESHOLD_REACHED`) unless you pass a higher `failureThreshold`. |
-| `abortUpdateRollout` | Devices not yet told are `CANCELLED`, and the rollout ends for good. An update that waits for a [window](#rollout-windows) and that its device has not answered is cancelled too. | Devices already updating are left to finish, and keep being reported. Cancel any of them with `cancelUpdate`. |
+| `abortUpdateRollout` | Devices not yet told are `CANCELLED`, and the rollout ends for good. An update that waits for a [window](#rollout-windows) and that its device has not answered is cancelled too, unless another running or paused rollout wants the same update. | Devices already updating are left to finish, and keep being reported. Cancel any of them with `cancelUpdate`. |
 
 When the number of failed and unknown devices reaches `failureThreshold`, the rollout pauses itself
 with the reason `FAILURE_THRESHOLD`. It also pauses with `ARTIFACT_NOT_ASSIGNABLE` if the artifact is
@@ -231,8 +233,10 @@ Canary cohorts come first, percentages increase, and the last cohort is `100`. A
 
 The next cohort starts once every device in the current one has finished without a failure (a skipped
 or cancelled device does not hold it back). With `manualPromotion` the rollout then pauses and waits for
-a person to call `promoteUpdateRollout`. A failed or unknown device stops the cohort with the reason
-`COHORT_FAILED`; moving on anyway is an explicit decision (`overrideFailure`).
+a person to call `promoteUpdateRollout`. After a failed or unknown device, the
+remaining devices of the cohort are still updated, unless unknown ones take up all of `maxInFlight`. The rollout then stops before the next cohort with the reason
+`COHORT_FAILED`; moving on anyway is an explicit decision (`overrideFailure`). To stop after the first such device, set
+`failureThreshold` to `1`.
 
 `failureRate` is a second automatic stop. It pauses the rollout when more than `percentage` percent of the
 results in the last `windowSeconds` are failures or unknown, once there are at least `minimumSamples` of them.
@@ -275,7 +279,7 @@ A waiting device keeps its place under the cap on devices updating at once. Time
 towards the [deadlines](#deadlines) that come before the installation.
 
 While the rollout is paused, a device that has not answered is not offered the update. Aborting the rollout cancels the update of
-such a device. A device that is already working on it carries on in its own window, as without one.
+such a device, unless another running or paused rollout wants the same update: then the device can still be offered it. A device that is already working on it carries on in its own window, as without one.
 
 **The device keeps the window, so it must know how.** The assignment carries the opening and closing time, and a device begins to install
 only between them. Once the window is open it asks the platform and installs only on the answer to that question, so an update that was
@@ -344,7 +348,7 @@ device will never report, `abandonUnknownUpdate(assignmentToken, reason)` ends t
 component. It does not find out what the device runs, so check before relying on either version.
 
 An update with a [maintenance window](#rollout-windows) gets the deadline again from the next opening when the
-window closed before the deadline passed.
+window closed before the deadline passed, but at most until that opening ends.
 
 ## Signers {#signers}
 

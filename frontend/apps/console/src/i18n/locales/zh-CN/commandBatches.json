@@ -177,7 +177,7 @@
   "unconstrainedHint": "该设备的配置文件没有限制可发送的内容，因此这些只是建议，而非完整集合。",
   "undecidedNothingCreated": "无法决定此批次的处理结果，因此未创建任何内容，也没有向任何设备发送内容。可以直接重新尝试该请求。",
   "unreadableAnswer": "平台的应答既不是批次也不是拒绝。",
-  "unreadableNothingKnown": "无法确定批次是否已创建。再次触发之前请先查看批次列表。使用相同请求重试会复用其令牌，以避免向设备群发送第二份副本。",
+  "unreadableNothingKnown": "无法确定批次是否已创建。再次触发之前请先查看批次列表。使用相同请求重试会复用其 ID，以避免向设备群发送第二份副本。",
   "versionOption": "v{{version}}",
   "versionOptionLabelled": "v{{version}} — {{label}}",
   "vocabularyUnavailable": "无法读取该设备已发布的命令，因此命令键为自由文本。无论如何，平台都会进行检查。",

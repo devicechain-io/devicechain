@@ -25,6 +25,31 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
 }
 
+func TestBoardReportCSVReplay(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = pool.Close() })
+	i := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270622000501" })
+	require.NotEqual(t, -1, i)
+	for _, table := range []string{"board_reports", "board_report_runs"} {
+		require.NoError(t, db.Exec("CREATE TABLE "+table+" (id INTEGER PRIMARY KEY)").Error)
+		require.NoError(t, db.Exec("INSERT INTO "+table+" (id) VALUES (1)").Error)
+	}
+	require.NoError(t, Migrations[i].Migrate(db))
+	for _, table := range []string{"board_reports", "board_report_runs"} {
+		require.NoError(t, db.Exec("INSERT INTO "+table+" (id, csv_permission) VALUES (2, 'saved')").Error)
+	}
+	require.NoError(t, Migrations[i].Migrate(db))
+	for _, table := range []string{"board_reports", "board_report_runs"} {
+		var count int
+		require.NoError(t, db.Raw("SELECT count(*) FROM "+table+" WHERE (id=1 AND csv_permission IS NULL) OR (id=2 AND csv_permission='saved')").Row().Scan(&count))
+		require.Equal(t, 2, count, table)
+	}
+}
+
 func TestDeferralLeaseMigrationIsReplayable(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)

@@ -44,6 +44,8 @@ type Api struct {
 	PositionOracle PositionOracle
 	// BoardReports enables saving board reports (Preview). Nil is off.
 	BoardReports *BoardReportPolicy
+	// SMS enables text messages (Preview). Nil is off.
+	SMS *SMSPolicy
 }
 
 // NewApi wraps an rdb manager and the channel-secret store as the notification

@@ -90,6 +90,7 @@ func TestPurgeTenantReachesEveryDeclaredStreamShape(t *testing.T) {
 		seeded[suffix] = seedStream(t, js, suffix, purgeVictim, purgeBystander)
 	}
 	require.NotEmpty(t, seeded, "the declared inventory is empty, so this test measures nothing")
+	require.Contains(t, seeded, "calculated-averages", "a missing stream would escape both seeding and purge")
 
 	// The seed has to be proven before its absence can mean anything.
 	for suffix, name := range seeded {

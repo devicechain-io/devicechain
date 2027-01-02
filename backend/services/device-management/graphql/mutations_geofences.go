@@ -11,6 +11,17 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 )
 
+type createGeoFenceArgs struct {
+	Request          model.GeoFenceCreateRequest
+	ZoneConfirmation *model.ZoneConfirmation
+}
+
+type updateGeoFenceArgs struct {
+	Token            string
+	Request          model.GeoFenceUpdateRequest
+	ZoneConfirmation *model.ZoneConfirmation
+}
+
 // Create a new geofence. A geofence is an authored tenant resource, so it takes the
 // same device:write authority as the profiles and rules it is authored alongside — AND
 // location:read, for the reason set out on requireFenceAuthoring below.
@@ -21,15 +32,13 @@ import (
 // decorator the resolver happened to reach for. That is deliberately unlike profile
 // publish/rollback, which reach for GetCachedApi because their eviction lives on the
 // decorator's own method.
-func (r *SchemaResolver) CreateGeoFence(ctx context.Context, args struct {
-	Request model.GeoFenceCreateRequest
-}) (*GeoFenceResolver, error) {
+func (r *SchemaResolver) CreateGeoFence(ctx context.Context, args createGeoFenceArgs) (*GeoFenceResolver, error) {
 	if err := requireFenceAuthoring(ctx); err != nil {
 		return nil, err
 	}
 
 	api := r.GetApi(ctx)
-	created, err := api.CreateGeoFence(ctx, &args.Request)
+	created, err := api.CreateGeoFence(model.WithZoneConfirmation(ctx, args.ZoneConfirmation), &args.Request)
 	if err != nil {
 		return nil, err
 	}
@@ -67,16 +76,13 @@ func requireFenceAuthoring(ctx context.Context) error {
 // Update an existing geofence. Same authority pair as creation, and for the same reason: moving
 // or reshaping an existing fence is the same question-shaping primitive as minting a new one, so
 // gating creation alone would leave the inversion open to anyone who could edit one fence.
-func (r *SchemaResolver) UpdateGeoFence(ctx context.Context, args struct {
-	Token   string
-	Request model.GeoFenceUpdateRequest
-}) (*GeoFenceResolver, error) {
+func (r *SchemaResolver) UpdateGeoFence(ctx context.Context, args updateGeoFenceArgs) (*GeoFenceResolver, error) {
 	if err := requireFenceAuthoring(ctx); err != nil {
 		return nil, err
 	}
 
 	api := r.GetApi(ctx)
-	updated, err := api.UpdateGeoFence(ctx, args.Token, &args.Request)
+	updated, err := api.UpdateGeoFence(model.WithZoneConfirmation(ctx, args.ZoneConfirmation), args.Token, &args.Request)
 	if err != nil {
 		return nil, err
 	}

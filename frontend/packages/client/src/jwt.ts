@@ -34,6 +34,8 @@ export interface DecodedClaims {
   scopeAnchors?: string[];
   /** Restrict interactive actions for delegated tokens. The server checks the original claims. */
   agentOrigin?: boolean;
+  /** A superuser acting inside the tenant (the `sudo` claim). Some operations take only a member's own session. */
+  actingAsSuperuser?: boolean;
 }
 
 /** One anchor of a scope, split into its kind and token. */
@@ -69,6 +71,7 @@ export function decodeToken(token: string): DecodedClaims | null {
         (Array.isArray(payload.authorities) && payload.authorities.some(
           (a: unknown) => typeof a === 'string' && a.endsWith(':propose'),
         )) ? { agentOrigin: true } : {}),
+      ...(payload.sudo === true ? { actingAsSuperuser: true } : {}),
       typ: payload.typ ?? '',
       exp: payload.exp,
       iat: payload.iat,
@@ -100,6 +103,17 @@ export function hasAuthority(claims: DecodedClaims | null, required: string): bo
  */
 export function isScoped(claims: DecodedClaims | null): boolean {
   return (claims?.scopeAnchors?.length ?? 0) > 0;
+}
+
+/**
+ * Identifies who the claims belong to and what they may see: the tenant, the person, and their
+ * roles, authorities and scope anchors, in any order. An ordinary refresh keeps the key, so data
+ * read under one key must be dropped once it changes. Null when signed out.
+ */
+export function viewerKey(claims: DecodedClaims | null): string | null {
+  if (!claims) return null;
+  const sorted = (values: readonly string[] | undefined) => [...(values ?? [])].sort();
+  return JSON.stringify([claims.tenant, claims.username, sorted(claims.roles), sorted(claims.authorities), sorted(claims.scopeAnchors)]);
 }
 
 /**

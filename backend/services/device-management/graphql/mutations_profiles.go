@@ -125,3 +125,31 @@ func (r *SchemaResolver) ClearDeviceProfileDecoder(ctx context.Context, args str
 	}
 	return &DeviceProfileResolver{M: *updated, S: r, C: ctx}, nil
 }
+
+func (r *SchemaResolver) SetDeviceProfileOutcome(ctx context.Context, args struct {
+	Token       string
+	Declaration string
+}) (*DeviceProfileResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	updated, err := r.GetApi(ctx).SetDeviceProfileOutcome(ctx, args.Token, args.Declaration)
+	if err != nil {
+		return nil, err
+	}
+	return &DeviceProfileResolver{M: *updated, S: r, C: ctx}, nil
+}
+
+// ClearDeviceProfileOutcome withdraws the equipment draft.
+func (r *SchemaResolver) ClearDeviceProfileOutcome(ctx context.Context, args struct {
+	Token string
+}) (*DeviceProfileResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	updated, err := r.GetApi(ctx).ClearDeviceProfileOutcome(ctx, args.Token)
+	if err != nil {
+		return nil, err
+	}
+	return &DeviceProfileResolver{M: *updated, S: r, C: ctx}, nil
+}

@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -34,6 +35,16 @@ func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
 			FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter))
 }
 
+// A disabled process retires even unexpired permits. Use the same predicate
+// for tenant discovery and the locked close. With no approved profile no permit can
+// have started, and neither of them runs.
+func (api *Api) expiredOutcomes(db *gorm.DB, now time.Time) *gorm.DB {
+	if !api.OutcomePreview {
+		return openOutcomes(db)
+	}
+	return openOutcomes(db).Where("expires_at <= ? OR lease_until <= ?", now, now)
+}
+
 // fleetExpiryTenants discovers at most ten tenants with due operations, after the cursor first and
 // then wrapping to the beginning. Only tenant IDs cross scopes. Due is judged on the database's clock.
 func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
@@ -49,7 +60,11 @@ func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 		// Explicit lists, snapshot plans and a stopped intent's waves are discovered separately and
 		// merged, so a tenant holding only a stranded plan still gets its charge back.
 		var tenants []string
-		for _, candidates := range []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates, intentStrandedWaves} {
+		sources := []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates, intentStrandedWaves}
+		if len(api.OutcomeProfiles) > 0 {
+			sources = append(sources, api.expiredOutcomes)
+		}
+		for _, candidates := range sources {
 			var found []string
 			if err := candidates(api.passDB(system).Model(&FleetOperation{}), now).
 				Where(where, after).Distinct("tenant_id").Order("tenant_id").Limit(limit).Pluck("tenant_id", &found).Error; err != nil {
@@ -108,5 +123,41 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 		}
 		return core.PassResult(len(tenants), failed, lastErr)
 	}
-	return api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
+	err := api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
+	// Release the singleton session before reading the broker. Concurrent
+	// readers serialize on the same permit and cursor as a confirmation.
+	if len(api.OutcomeProfiles) == 0 || api.OutcomePreview && api.OutcomeObserver == nil {
+		return err
+	}
+	tenants, discover := api.RDB.TenantsWithMatching(ctx, &OutcomeOffer{}, openOutcomes)
+	if discover != nil {
+		return errors.Join(err, discover)
+	}
+	_, sweep := core.ForEachTenant(ctx, tenants, func(ctx context.Context, _ string) error {
+		if !api.OutcomePreview { // retire every permit now: the switch can come back on soon
+			_, err := api.ExpireFleetOperations(ctx)
+			return err
+		}
+		return api.sweepOutcomeResponses(ctx)
+	})
+	return errors.Join(err, sweep)
+}
+
+func (api *Api) sweepOutcomeResponses(ctx context.Context) error {
+	var result error
+	for after := ""; ; {
+		rows, next, err := api.OutcomePermits(ctx, after)
+		if err != nil {
+			return errors.Join(result, err)
+		}
+		for _, row := range rows {
+			if err := api.driveOutcome(ctx, *row.PermitId, false); err != nil && !errors.Is(err, errFleetClaimLost) {
+				result = errors.Join(result, err)
+			}
+		}
+		if next == "" {
+			return result
+		}
+		after = next
+	}
 }

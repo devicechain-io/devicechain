@@ -27,20 +27,21 @@ integrado. Para saber cómo funcionan los paneles por dentro, consulta [Paneles]
 <YouTubeLite id="nCxsli5rwzI" title="Crea paneles de IoT en DeviceChain: lienzo, ranuras, widgets y /dash" />
 
 :::note Quién puede hacer qué
-Cualquier miembro del inquilino puede abrir un panel. Crear, editar, publicar y eliminar uno requiere
-el permiso de escritura de paneles. A un miembro sin ese permiso se le muestra la versión publicada,
-nunca el borrador. Si un panel nunca se ha publicado, se le indica que pida a un autor que lo publique.
+Necesitas `dashboard:read` para abrir un panel. Si tu acceso se limita a clientes o grupos de dispositivos,
+solo puedes abrir los paneles publicados que se hayan compartido con ellos. Para crear, editar, publicar
+y eliminar paneles necesitas `dashboard:write` para todo el inquilino. Sin permiso de escritura, ves la
+versión publicada, nunca el borrador. Si el panel aún no se ha publicado, se te indica que pidas a un autor que lo publique.
 :::
 
 ## La lista de paneles
 
 Elige **Supervisión → Paneles** en la barra lateral.
 
-<GuideShot id="dashboards-list" alt="La página Paneles con los botones Importar panel y Nuevo panel. Hay dos paneles, Widget Lab — Stress y Widget Lab, cada uno con una descripción, la hora de actualización y las acciones Clonar y Eliminar." />
+<GuideShot id="dashboards-list" alt="La página Paneles con los botones Importar panel y Nuevo panel. Hay dos paneles, Widget Lab — Stress y Widget Lab, cada uno con una descripción, la hora de actualización y las acciones Compartir, Clonar y Eliminar." />
 
 Cada fila muestra el nombre del panel, su descripción y cuándo se actualizó por última vez.
-Selecciona una fila para abrirlo. **Clonar** hace una copia con un ID nuevo, y **Eliminar** borra
-el panel tras pedirte confirmación. La eliminación no se puede deshacer.
+Selecciona una fila para abrirlo. **Compartir** decide quién puede abrirlo, **Clonar** hace una copia con un ID
+nuevo, y **Eliminar** borra el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 ## Crear un panel
 
@@ -129,7 +130,7 @@ plantillas usan la misma revisión.
 
 Al abrir un panel se muestra con datos en vivo.
 
-<GuideShot id="dashboard-view" alt="El panel Widget Lab en modo de visualización. La cabecera tiene los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, un botón Pausar, un indicador En vivo y los botones Vista previa, Exportar, Historial, Editar y Eliminar. Los widgets incluyen una etiqueta de título, una tarjeta de último valor y un indicador de temperatura de wl-sensor-01, un recuento de alarmas activas de wl-zone-01, una imagen, un gráfico de temperatura y humedad marcado 15m y una tabla de últimos valores con battery, humidity, pressure y temperature." />
+<GuideShot id="dashboard-view" alt="El panel Widget Lab en modo de visualización. La cabecera tiene los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, Intervalo personalizado, un botón Pausar, un indicador En vivo, un selector de ancho de vista previa en Contenedor y los botones Vista previa, Exportar, Historial, Compartir, Editar y Eliminar. Los widgets incluyen una etiqueta de título, una tarjeta de último valor y un indicador de temperatura de wl-sensor-01, un recuento de alarmas activas de Zone 1, una imagen, un gráfico de temperatura y humedad marcado 15m y una tabla de últimos valores con battery, humidity, pressure y temperature." />
 
 En la parte superior:
 
@@ -146,6 +147,8 @@ En la parte superior:
   [Vista previa con datos sintéticos](#previewing-with-synthetic-data)).
 - **Exportar** copia o descarga el panel (consulta [Exportar](#exporting)).
 - **Historial** abre el historial de versiones (consulta [Versiones](#versions)).
+- **Compartir** decide quién puede abrir el panel.
+- La lista de anchos, al principio **Contenedor**, muestra el panel como se ve en una pantalla más estrecha.
 - **Editar** pasa al editor.
 - **Eliminar** borra el panel.
 
@@ -154,10 +157,10 @@ plataforma comprueba cada acción contra tus propios permisos.
 
 ### Elegir un dispositivo y compartir un enlace {#sharing-a-link}
 
-Cuando un panel tiene un slot que siguen varios widgets (un **Target slot** en un mapa, una tabla de
+Cuando un panel tiene un slot que siguen varios widgets (un **Slot de destino** en un mapa, una tabla de
 flota o una tabla de alarmas, o un selector de entidad), elegir un dispositivo redirige los widgets
 vinculados a ese slot. En un mapa, haz clic en un marcador, o llega a él con el tabulador y pulsa
-Intro, para elegir ese dispositivo; define el **Target slot** del mapa en el editor para activarlo.
+Intro, para elegir ese dispositivo; define el **Slot de destino** del mapa en el editor para activarlo.
 Sin él, un marcador es solo una marca.
 
 La dirección del navegador siempre reproduce lo que estás viendo. Al elegir un dispositivo se le
@@ -190,7 +193,7 @@ funciona en el visor /dash; consulta
 El panel *Widget Lab* del inquilino de prueba contiene un widget de cada tipo integrado. Más abajo en
 la página:
 
-<GuideShot id="dashboard-gauges" alt="Widgets indicadores de wl-sensor-01: un indicador lineal y un termómetro de temperatura, con sus bandas de umbral marcadas a lo largo de la escala, un indicador de nivel Tank level lleno hasta su porcentaje de humedad, un icono Battery con su carga, una luz de estado que indica Normal, barras de señal, una luz Powered que indica Apagado y, debajo, una brújula y dos anillos de progreso." />
+<GuideShot id="dashboard-gauges" alt="Widgets indicadores de wl-sensor-01: un indicador lineal y un termómetro de temperatura, con sus bandas de umbral marcadas a lo largo de la escala, un indicador de nivel Tank level lleno hasta su porcentaje de humedad, un icono Battery con su carga, una luz de estado, barras de señal, una luz Powered y, debajo, una brújula y dos anillos de progreso." />
 
 El indicador lineal, el indicador de nivel, la batería, la luz de estado, las barras de señal, la
 brújula y el anillo de progreso muestran cada uno una medición de un dispositivo. Los umbrales
@@ -205,7 +208,7 @@ de tiempo** lo conserva, como *Average, last 5 min* arriba. Activa **Mostrar ten
 
 Con **Cambio respecto al período anterior** activado, elige **Un valor menor es mejor** en **Color del cambio respecto al período anterior** para lecturas como el consumo de agua o electricidad. Elige **Neutro** para usar el color de texto normal en las flechas y los valores. La opción predeterminada, **Un valor mayor es mejor**, muestra los aumentos en verde y las disminuciones en rojo.
 
-El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera. Elija un grupo de dispositivos, un tipo de dispositivo o un cliente, la medición y una estadística (suma, promedio, mínimo, máximo o número de dispositivos con lectura), y la tarjeta mostrará la última lectura de todos los dispositivos de ese destino **que el espectador puede ver**, sumadas, en la unidad en que la plataforma la informa (un recuento no tiene unidad, y la tarjeta no tiene un ajuste de unidad propio). Por eso dos personas que miran el mismo panel pueden ver totales distintos, y cada tarjeta dice una sola vez qué abarca: *48 dispositivos* cuando todos los dispositivos visibles aportan, y *48 de 50 dispositivos, 2 desactualizados* en cuanto algunos no lo hacen (una lectura más antigua que la **Antigüedad máxima de la lectura** de la tarjeta, o ninguna lectura numérica). La tarjeta también indica cuándo calculó el resultado la plataforma. El texto se ajusta y puede desplazarse en una tarjeta pequeña. Si ningún dispositivo aporta, la tarjeta dice *Sin datos*, nunca 0. Si la plataforma rechaza el total (más de 20 000 dispositivos visibles, dispositivos que informan la medición en unidades distintas, falta de acceso), la tarjeta explica el motivo y no muestra ningún número; si solo falla una actualización, conserva el resultado anterior y su hora de cálculo, y explica por qué falló la actualización. Un total de flota lee una vez por minuto, como máximo uno a la vez para su organización, y no mientras su pestaña está oculta o el panel está en pausa. Muestra las últimas lecturas, así que en un panel con una ventana fija del pasado lleva una insignia de *estado actual*. No tiene tendencia, comparación de periodos ni enlace a un dispositivo, un espectador con una versión anterior lo muestra como un widget no compatible, y un panel que contenga uno no se puede publicar como enlace público.
+El widget **Total de flota** (en el grupo Telemetría) totaliza una flota entera. Elige un grupo de dispositivos, un tipo de dispositivo o un cliente, la medición y una estadística (suma, promedio, mínimo, máximo o número de dispositivos con lectura), y la tarjeta mostrará la última lectura de todos los dispositivos de ese destino **que el espectador puede ver**, sumadas, en la unidad en que la plataforma la informa (un recuento no tiene unidad, y la tarjeta no tiene un ajuste de unidad propio). Por eso dos personas que miran el mismo panel pueden ver totales distintos, y cada tarjeta dice una sola vez qué abarca: *48 dispositivos* cuando todos los dispositivos visibles aportan, y *48 de 50 dispositivos, 2 desactualizados* en cuanto algunos no lo hacen (una lectura más antigua que la **Antigüedad máxima de la lectura** de la tarjeta, o ninguna lectura numérica). La tarjeta también indica cuándo calculó el resultado la plataforma. El texto se ajusta y puede desplazarse en una tarjeta pequeña. Si ningún dispositivo aporta, la tarjeta dice *Sin datos*, nunca 0. Si la plataforma rechaza el total (más de 20 000 dispositivos visibles, dispositivos que informan la medición en unidades distintas, falta de acceso), la tarjeta explica el motivo y no muestra ningún número; si solo falla una actualización, conserva el resultado anterior y su hora de cálculo, y explica por qué falló la actualización. Un total de flota lee una vez por minuto, como máximo uno a la vez para tu organización, y no mientras la pestaña está oculta o el panel está en pausa. Muestra las últimas lecturas, así que en un panel con una ventana fija del pasado lleva una insignia de *estado actual*. No tiene tendencia, comparación de periodos ni enlace a un dispositivo, un espectador con una versión anterior lo muestra como un widget no compatible, y un panel que contenga uno no se puede publicar como enlace público.
 
 Para cargar un total de flota, el espectador necesita `state:read` y `device:read`. Consulta [Últimas lecturas de la flota](../reference/graphql-api.md#fleet-latest-readings) para ver los campos de la API y los códigos de rechazo.
 
@@ -226,6 +229,8 @@ necesita `event:read` y `device:read`. Un miembro limitado a algunos clientes no
 dispositivos, así que el mapa le indica que no tiene acceso; para esos miembros usa un ancla o un
 cliente. Un enlace público no puede mostrar un mapa de calor de la flota, y un visor de una versión anterior
 lo muestra como widget no compatible.
+
+<GuideShot id="dashboards-fleet-heat-map" alt="El mapa de calor de la flota Water by building, through the day de Alderbank Campus: una fila por cada uno de los ocho edificios y una columna por minuto, con una escala de color en litros por hora. Tres periodos de mucho consumo se ven como columnas más intensas en todas las filas, con tramos tranquilos entre ellos." />
 
 Un **gráfico de correlación** representa una medición frente a otra, por ejemplo el caudal frente a la
 presión. Indica las dos mediciones en los ajustes del widget, o selecciona exactamente dos en la fuente de
@@ -255,7 +260,7 @@ Las leyendas de series temporales quedan encima de los ejes y ocupan varias lín
 
 Los subtítulos, las tablas de alarmas y las leyendas de comparación muestran los nombres que proporciona la fuente. La información emergente incluye el ID o la clave original. Los valores de las alarmas incluyen la unidad si la fuente la proporciona. Si ningún dispositivo requiere atención, el conteo se muestra en un color neutro, por ejemplo *0 de 8*.
 
-<GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de wl-zone-01: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
+<GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de Zone 1: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
 
 La tabla de flota muestra una fila por dispositivo de un grupo y una columna por medición. Haz clic en
 el encabezado de una columna para ordenar por ella. Sus ajustes se describen en
@@ -265,7 +270,7 @@ Una tarjeta de recuento de flota pone una cifra sobre esa tabla: cuántos dispos
 
 Dos widgets responden a la primera pregunta sobre una flota: si está conectada. Una tarjeta de estado del dispositivo muestra un dispositivo como *En línea* o *Sin conexión*, con la hora a la que se vio por última vez, y un anillo de conexión divide un grupo según cuántos de sus dispositivos están en línea, sin conexión o todavía sin estado. Leen el estado de los dispositivos que conoce la plataforma, no sus lecturas.
 
-Una tabla de historial lista el historial almacenado de un dispositivo como filas: una fila por intervalo de tiempo dentro del intervalo de tiempo del tablero y una columna por medición. Cada cifra es el **promedio** de las lecturas de ese intervalo, no una lectura, y la tabla lo dice bajo las filas (*prom. por 5m*); la hora es el inicio del intervalo. Úsela para leer los números que hay detrás de un gráfico. Su configuración se describe en [Configurar un widget](#configurar-un-widget).
+Una tabla de historial lista el historial almacenado de un dispositivo como filas: una fila por intervalo de tiempo dentro del intervalo de tiempo del tablero y una columna por medición. Cada cifra es el **promedio** de las lecturas de ese intervalo, no una lectura, y la tabla lo dice bajo las filas (*prom. por 5m*); la hora es el inicio del intervalo. Úsala para leer los números que hay detrás de un gráfico. Su configuración se describe en [Configurar un widget](#configurar-un-widget).
 
 Un **diagrama de flujo** muestra a dónde fue un total durante el intervalo de tiempo del panel: la acometida de
 agua de un recinto y los edificios que alimenta, o una línea eléctrica y sus máquinas. Los medidores se
@@ -278,6 +283,8 @@ sin nada ahí es un origen. Todas las entradas deben compartir una unidad. Indic
   de la cantidad, L o kWh.
 - **Un total acumulado**, un contador que solo sube: el último valor menos el primero. Si el contador
   baja dentro del intervalo, se reinició o se sustituyó, y el diagrama indica que su total no se conoce.
+  Compara cada intervalo de agrupación con el anterior, así que puede no detectar un reinicio dentro de un
+  solo intervalo de agrupación, sobre todo en el primero. En ese caso el total es incorrecto.
 
 El grosor de un flujo es su cantidad, con una sola escala para todo el diagrama. **Lo que las partes no explican
 es un flujo propio**, rayado y llamado *Sin explicar*, con su cantidad y su proporción. Cuando una parte no tiene
@@ -286,10 +293,16 @@ el texto bajo el diagrama indica qué parte del intervalo cubren sus lecturas. U
 intervalo habitual del medidor cuenta como tiempo sin lecturas, y no se suma nada por él. Si las partes suman más de
 lo que midió su origen, el diagrama indica cuánto; nunca ajusta una cifra para que encajen.
 
-**Mostrar como tabla** enumera cada entrada con su cantidad, su proporción y el tiempo que cubren sus lecturas.
+**Mostrar como tabla** enumera cada entrada con su cantidad, su proporción respecto a la entrada a la que pertenece y el tiempo que cubren sus lecturas.
 Cada entrada requiere una lectura del historial. Las entradas nombran sus dispositivos, así que un slot no las
 redirige. Un enlace público no puede mostrar un diagrama de flujo, y un visor de una versión anterior lo muestra
 como widget no compatible.
+
+<GuideShot id="dashboards-flow-diagram" alt="El diagrama de flujo Where the water went: Water main se reparte entre ocho edificios, cada uno con sus litros y su proporción, el de Pool el más ancho, y un flujo rayado Sin explicar para lo que no explica ningún contador de edificio. Debajo hay una indicación para leer un flujo y el botón Mostrar como tabla." />
+
+Un panel puede reunirlos. Este sigue el agua de un campus, desde el contador principal hasta cada edificio:
+
+<GuideShot id="dashboards-campus-water" alt="Un panel del agua de un campus a página completa: una imagen del campus con el caudal de cada edificio, el agua suministrada en un día del campus frente al anterior, un gráfico del agua por edificio, una tabla de los edificios ordenada por caudal, el diagrama de flujo Where the water went y el mapa de calor del agua por edificio a lo largo del día." />
 
 Un mapa puede reproducir el recorrido de un dispositivo. Activa **Reproducción del recorrido** en un mapa
 vinculado a un solo dispositivo y el mapa dibuja el camino que siguió durante el intervalo de tiempo del
@@ -304,6 +317,14 @@ atrás. Un marcador en el pasado no lleva color de estado ni etiqueta de medici�
 presente. Un mapa vinculado a varios dispositivos indica que la reproducción necesita uno solo y muestra sus
 posiciones actuales. Un visor de una versión anterior muestra el mapa sin el recorrido, y un enlace público
 no puede mostrar un mapa.
+
+<GuideShot id="dashboards-trip-playback" alt="El mapa Route del camión de acarreo sp-hauler-01 con la reproducción del recorrido: el trayecto por la pista dibujado como un circuito cerrado con un marcador, y debajo del mapa los botones Reproducir y Velocidad 1×, un control deslizante de tiempo y la hora y la velocidad en el marcador." />
+
+El widget **Edificio** (vista previa) muestra las salas de un [plano de edificio](./buildings.md) con sus
+dispositivos, lecturas y alarmas. Cada persona ve solo las salas y los dispositivos que puede ver. Muestra el
+estado actual, y un panel que lo contiene no puede tener un enlace público. Un visor de una versión anterior lo
+muestra como widget no compatible. En [Un edificio en un panel](./buildings.md#dashboard) encontrarás sus ajustes
+y los permisos que necesita quien lo ve.
 
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 
@@ -329,7 +350,7 @@ versión anterior.
 
 ### Descargar los datos de un widget {#downloading-a-widgets-data}
 
-Un widget con datos que entregar muestra un botón de descarga a la derecha de su barra de título. Ábralo para elegir **Descargar CSV** (la tabla de historial, el gráfico de series temporales y la tabla de flota) o **Descargar imagen (PNG)** (los gráficos dibujados en un lienzo: el gráfico de series temporales, el indicador y la brújula).
+Un widget con datos que entregar muestra un botón de descarga a la derecha de su barra de título. Ábrelo para elegir **Descargar CSV** (la tabla de historial, el gráfico de series temporales y la tabla de flota) o **Descargar imagen (PNG)** (los gráficos dibujados en un lienzo: el gráfico de series temporales, el indicador y la brújula).
 
 - El archivo contiene lo que el widget está mostrando, no una consulta nueva: el mismo intervalo de tiempo y el mismo intervalo de agrupación. El nombre del archivo lo dice. Una tabla de historial de la última hora, en intervalos de 5 minutos, se guarda como `Pump-3-history-pump-3-avg-per-5m-20261022T1300Z-20261022T1400Z.csv`: el título, el dispositivo, el intervalo y la ventana que cubre, en UTC.
 - El archivo de la tabla de historial contiene todas las filas, no solo la página en pantalla. El del gráfico de series temporales tiene una fila por punto, con una columna **Base** que indica si un punto es un promedio de intervalo (*prom. por 1m*) o una lectura que llegó en vivo. El de la tabla de flota tiene una fila por dispositivo, en el orden en pantalla, con su última lectura y la hora en que se tomó; una celda sin lectura queda vacía.
@@ -341,10 +362,10 @@ Un widget con datos que entregar muestra un botón de descarga a la derecha de s
 ## Editar en el lienzo
 
 **Editar** convierte el panel en un lienzo. Los botones pasan a ser **Deshacer**, **Rehacer**,
-**Añadir widget**, **Pegar**, **Vista previa**, **Exportar**, **Historial**, **Guardar** y
-**Hecho**, y aparece una barra de ajustes de diseño.
+**Añadir widget**, **Pegar**, **Vista previa**, **Exportar**, **Historial**, **Pase de escenas**,
+**Compartir**, **Guardar** y **Hecho**, y aparece una barra de ajustes de diseño.
 
-<GuideShot id="dashboard-edit" alt="El panel Widget Lab en modo de edición. La cabecera muestra un indicador En vivo, Deshacer y Rehacer, Añadir widget, Pegar, Vista previa, Exportar, Historial, Guardar desactivado y Hecho. Una barra de ajustes muestra Título Widget Lab, Columnas 12, Celda mínima 56, Separación 8, Margen 0, Tamaño Llenar área, Intervalo de tiempo 1h y Densidad Cómoda. Los widgets aparecen enmarcados en el lienzo, cada uno con su última lectura." />
+<GuideShot id="dashboard-edit" alt="El panel Widget Lab en modo de edición. La cabecera muestra un indicador En vivo, Deshacer y Rehacer, Añadir widget, Pase de escenas, Pegar, un selector de ancho de vista previa, Vista previa, Exportar, Historial, Compartir, Guardar desactivado y Hecho. Una barra de ajustes muestra Título Widget Lab, Columnas 12, Celda mínima 56, Separación 8, Margen 0, Tamaño Llenar área, Intervalo de tiempo 1h, Densidad Cómoda, Paleta Estándar, Aspecto del tablero Plano, una casilla para las descargas del panel y Diseño de página en Página estándar. Debajo hay un botón de estados y un selector de punto de ruptura, y luego el lienzo con sus widgets, cada uno con su última lectura." />
 
 - **Título** es el nombre del panel.
 - **Columnas**, **Celda mínima**, **Separación** y **Margen** definen la cuadrícula a la que se
@@ -383,7 +404,7 @@ dice por qué, en un estado atenuado y no con una tarjeta en blanco ni un guion 
 - **Sin dispositivo elegido**: el espacio del widget no tiene dispositivo vinculado. Elige uno en el selector del panel o vincula el espacio.
 - **Este dispositivo no lo informa**: el perfil activo del dispositivo no declara la medición que pide el widget, así que nunca la informará. La solución está en el widget (elegir otra medición) o en el perfil, no en esperar.
 - **Sin datos en este rango**: el perfil declara la medición, pero no llegó nada en el rango de tiempo mostrado. Si se conoce una lectura anterior al rango, el widget añade *Último valor 21,4 °C · hace 3 días*.
-- **Sin acceso**: la plataforma rechazó la lectura porque su acceso se limita a una parte del inquilino.
+- **Sin acceso**: la plataforma rechazó la lectura porque tu acceso se limita a una parte del inquilino.
 - **Datos no disponibles**: el origen de datos no respondió. El mensaje nombra el fallo.
 
 Estos estados son deliberadamente discretos. Usan el color de texto atenuado, sin símbolo de advertencia ni color de severidad, porque en un panel ese estilo significa una alarma. Un widget pequeño muestra solo el título; uno mayor añade la explicación y el último valor. Pasa el cursor sobre el estado para leer la frase completa. Mientras el panel carga, un widget que aún no tiene lectura queda en blanco un momento antes de decir por qué, de modo que una lectura en camino nunca se anuncia como ausente.
@@ -409,16 +430,16 @@ solo cambia el borrador. Los espectadores no ven nada nuevo hasta que publicas u
 
 **Añadir widget** abre el menú de widgets, agrupados según lo que hace cada uno.
 
-<GuideShot id="dashboard-add-widget" alt="El menú Añadir widget abierto en modo de edición, con su grupo Telemetría: gráfico de series temporales 6×4, tarjeta de último valor 3×2, indicador 3×3, tabla 6×3, indicador lineal 4×3, indicador de nivel 3×4, batería 3×2, luz de estado 2×2, barras de señal 2×2, brújula 4×4, anillo de progreso 3×3, tarjeta de estadística 3×3, gráfico de barras 6×4, gráfico circular 4×4 y tabla de flota 12×6. Cada entrada muestra su identificador y su versión, por ejemplo timeseries-chart · v1.0.0, y su tamaño en celdas." />
+<GuideShot id="dashboard-add-widget" alt="El menú Añadir widget abierto en modo de edición, con su grupo Telemetría: gráfico de series temporales 6×4, tarjeta de último valor 3×2, indicador 3×3, tabla 6×3, indicador lineal 4×3, indicador de nivel 3×4, batería 3×2, luz de estado 2×2, barras de señal 2×2, brújula 4×4, anillo de progreso 3×3, tarjeta de estadística 3×3, total de flota 3×3 y gráfico de barras 6×4. La lista continúa más abajo. Cada entrada muestra su identificador y su versión, por ejemplo timeseries-chart · v1.0.0, y su tamaño en celdas." />
 
 | Grupo | Widgets |
 |---|---|
-| Telemetría | Gráfico de series temporales, Tarjeta de último valor, Indicador, Tabla, Indicador lineal, Indicador de nivel, Batería, Luz de estado, Barras de señal, Brújula, Anillo de progreso, Tarjeta de estadística, Gráfico de barras, Gráfico circular, Tabla de flota, Recuento de flota, Estado del dispositivo, Anillo de conexión, Tabla de historial, Cuadrícula de estado, Línea de estados, Símbolo SCADA |
+| Telemetría | Gráfico de series temporales, Tarjeta de último valor, Indicador, Tabla, Indicador lineal, Indicador de nivel, Batería, Luz de estado, Barras de señal, Brújula, Anillo de progreso, Tarjeta de estadística, Gráfico de barras, Gráfico circular, Tabla de flota, Recuento de flota, Total de flota, Estado del dispositivo, Anillo de conexión, Tabla de historial, Cuadrícula de estado, Línea de estados, Símbolo SCADA |
 | Estático | Etiqueta, Imagen |
 | Alarmas | Tabla de alarmas, Contador de alarmas, Severidad de alarmas |
 | Control | Botón de comando, Control deslizante de comando, Interruptor de comando |
 | Navegación | Selector de entidad, que permite al espectador elegir qué dispositivo o entidad muestra el panel |
-| Ubicación | Mapa, que dibuja sobre el mapa del inquilino (consulta [Configuración del inquilino](./tenant-settings.md)) |
+| Ubicación | Mapa, que dibuja sobre el mapa del inquilino (consulta [Configuración del inquilino](./tenant-settings.md)); [Edificio](./buildings.md#dashboard) (vista previa) |
 
 Cada entrada muestra el tamaño, en celdas, con el que se añade el widget, por ejemplo *4×3*. Desplaza
 el menú para ver los grupos que siguen a **Telemetría**. Elige un widget para añadirlo en el primer
@@ -492,6 +513,9 @@ Los ajustes dependen del widget. Los más comunes:
   de este dispositivo. Aparece si puedes escribir notas; necesitas `alarm:write` o
   `dashboard:write`. Tus propias notas tienen **Editar** en la lista de eventos, y quienes pueden
   editar paneles pueden eliminar cualquier nota.
+
+  <GuideShot id="dashboard-notes" alt="El panel Lobby climate. El gráfico Temperature marca dos notas: una banda tenue entre dos líneas discontinuas para el tiempo en que las puertas de entrada estuvieron abiertas y una línea discontinua donde se cambió el filtro de aire. Bajo el gráfico están los eventos en este intervalo (2) y un botón para añadir una nota. Al lado hay una tabla de últimos valores." />
+
 - **Estadística** (tarjeta de estadística): qué cifra del intervalo mostrar: promedio (por defecto),
   mínimo, máximo, suma, número de lecturas o la última lectura. La tarjeta escribe bajo la cifra la
   estadística y el intervalo que abarca, por ejemplo «Máximo · 1h». El mismo ajuste **Intervalo de
@@ -506,9 +530,9 @@ Los ajustes dependen del widget. Los más comunes:
 - **Una barra por** (gráfico de barras): *Medición* (el valor predeterminado) dibuja una barra por cada medición de un dispositivo. *Dispositivo* dibuja una barra por cada dispositivo del grupo al que está vinculado el widget, para la **Medición** que elijas, por lo que la fuente de datos debe ser un grupo de dispositivos. Un grupo demasiado grande se recorta a sus primeras barras en el orden elegido, y el gráfico indica «Mostrando N de M dispositivos».
 - **Una línea por** (gráfico de series temporales): *Medición* (el valor predeterminado) dibuja una línea por cada medición de un dispositivo. *Dispositivo* dibuja una línea por cada dispositivo del grupo al que está vinculado el widget, para la **Medición** que elijas, durante el intervalo de tiempo del panel (o el **Intervalo de tiempo** propio del gráfico), por lo que la fuente de datos debe ser un grupo de dispositivos. Las líneas conservan el orden del grupo y cada dispositivo mantiene su color al llegar lecturas. El historial almacenado se dibuja como el **promedio de cada intervalo de tiempo**, un punto por intervalo, y el gráfico lo indica (por ejemplo «prom. por 6m»); las lecturas que llegan en vivo después se dibujan tal cual. Las líneas de umbral son valores de referencia dibujados en el gráfico: un punto de historial es un promedio por intervalo, no una lectura, y el gráfico lo advierte junto a las líneas. En este modo no se dibujan marcadores de alarmas, de comandos ni de notas.
 - **Máximo de líneas** (gráfico de series temporales, una línea por dispositivo): el máximo de dispositivos dibujados, 5 por defecto y como máximo 12; los colores del gráfico se repiten tras cinco. Cada línea cuesta una lectura de historial y la plataforma lee un dispositivo a la vez, así que mantenlo bajo. Un grupo mayor que el límite muestra sus primeros dispositivos y el gráfico indica «Mostrando N de M dispositivos», de modo que un grupo nunca se recorta en silencio.
-- **Agrupar por** (tabla de alarmas): *Tipo de dispositivo* muestra una tira de pestañas sobre la tabla, una pestaña **Todas** y después una pestaña por cada tipo de dispositivo que tiene una alarma activa en el alcance del widget, con el nombre del tipo de dispositivo. La insignia de una pestaña cuenta sus alarmas **activas** y toma el color de la peor gravedad entre ellas; una pestaña sin alarmas activas no tiene insignia, y una pestaña cuya peor alarma es indeterminada se mantiene neutra. Los recuentos salen de una sola lectura para toda la tabla, y las filas de una pestaña solo se leen cuando la elige. En **Todas** la tabla añade una columna **Tipo de dispositivo**, que la pestaña de cada tipo omite. La pestaña elegida se mantiene al actualizarse los datos. La tira se desplaza horizontalmente en una pantalla estrecha; usa las flechas izquierda y derecha, **Inicio** y **Fin** para moverse entre pestañas, y **Intro** o **Espacio** para elegir una. Los recuentos son exactos, tenga el alcance las alarmas que tenga. Un usuario limitado a algunos clientes solo ve pestañas para los dispositivos que puede ver, y una alarma de un dispositivo que ya no puede ver aparece solo en **Todas**. **Pestañas de tipos de dispositivo** (tabla de alarmas, con la agrupación *Tipo de dispositivo*) enumera los tokens de tipo de dispositivo que se mostrarán como pestañas, en ese orden, en lugar de todos los tipos con alguna alarma; un tipo que no figura aparece solo en **Todas**.
+- **Agrupar por** (tabla de alarmas): *Tipo de dispositivo* muestra una tira de pestañas sobre la tabla, una pestaña **Todas** y después una pestaña por cada tipo de dispositivo que tiene una alarma activa en el alcance del widget, con el nombre del tipo de dispositivo. La insignia de una pestaña cuenta sus alarmas **activas** y toma el color de la peor gravedad entre ellas; una pestaña sin alarmas activas no tiene insignia, y una pestaña cuya peor alarma es indeterminada se mantiene neutra. Los recuentos salen de una sola lectura para toda la tabla, y las filas de una pestaña solo se leen cuando la eliges. En **Todas** la tabla añade una columna **Tipo de dispositivo**, que la pestaña de cada tipo omite. La pestaña elegida se mantiene al actualizarse los datos. La tira se desplaza horizontalmente en una pantalla estrecha; usa las flechas izquierda y derecha, **Inicio** y **Fin** para moverte entre pestañas, y **Intro** o **Espacio** para elegir una. Los recuentos son exactos, tenga el alcance las alarmas que tenga. Un usuario limitado a algunos clientes solo ve pestañas para los dispositivos que puede ver, y una alarma de un dispositivo que ya no puede ver aparece solo en **Todas**. **Pestañas de tipos de dispositivo** (tabla de alarmas, con la agrupación *Tipo de dispositivo*) enumera los tokens de tipo de dispositivo que se mostrarán como pestañas, en ese orden, en lugar de todos los tipos con alguna alarma; un tipo que no figura aparece solo en **Todas**.
 - **Severidad de alarmas**: qué tan grave es la situación, de un vistazo. Una barra apilada muestra las alarmas activas del widget divididas por severidad y, debajo, se enumera cada severidad, de la más grave a la menos grave, con su recuento: *Crítica*, *Mayor*, *Menor*, *Advertencia* e *Indeterminada*. Una severidad sin alarmas permanece en la lista, atenuada, de modo que la lista nunca cambia de forma cuando aparecen o desaparecen alarmas, y no tiene segmento en la barra. Una severidad con alarmas toma su color de severidad; *Indeterminada* se mantiene neutra y, sin ninguna alarma, la barra es una pista vacía. La lista es texto real («Crítica: 2»), de modo que un lector de pantalla lee los recuentos y el color nunca es la única señal; la barra en sí es decorativa. **Estado** (activas por defecto) y **Reconocida** acotan qué alarmas se cuentan. Sin fuente de datos, el widget cuenta todas las alarmas que puede ver, las origine lo que las origine (un dispositivo, un activo, un área, un cliente o un grupo), de modo que su total coincide con el de un contador de alarmas; vinculado a un dispositivo, un ancla o un grupo, cuenta las alarmas de los dispositivos que cubre. **Tipo de dispositivo** cuenta solo las alarmas de dispositivos de ese tipo, por su token, y el pie lo indica (*5 alarmas en dispositivos de tipo pump*). Los recuentos son exactos, haya las alarmas que haya, y a un usuario limitado a algunos clientes solo se le cuentan las alarmas que puede ver. Una fuente de datos que no puede contar alarmas por severidad lo indica en lugar de mostrar ceros. En una reproducción del tablero, el widget cuenta las alarmas grabadas; una grabación no incluye tipos de dispositivo, así que un widget configurado con uno indica que no se puede mostrar. El widget no filtra una tabla de alarmas vinculada al hacer clic en una severidad.
-- **Tabla de flota**: una fila por dispositivo del grupo al que está vinculado el widget y una columna por cada medición que selecciona la fuente de datos. **Columnas** da un encabezado, unidad y precisión por medición; **Umbrales** colorean las celdas de la columna de una medición (la banda normal conserva el color de la tabla); **Obsoleto tras** marca como obsoleta una lectura más antigua que esos segundos, y sin él la tabla solo muestra la antigüedad de cada lectura. **Mostrar antigüedad con retraso** muestra la antigüedad de una lectura solo cuando es al menos esos segundos más antigua que la lectura más reciente de la tabla (o está obsoleta), de modo que una flota que informa cada pocos segundos mantiene una línea por fila y el dispositivo que dejó de informar destaca; el pie del widget sigue mostrando la antigüedad de la lectura más reciente. Haz clic en el encabezado de una columna, o púlsalo con el teclado, para ordenar; **Ordenar por** y **Mayor primero** fijan el orden inicial, y los dispositivos sin valor en la columna ordenada quedan siempre al final. **Dispositivos por página** pagina una flota larga. **Ranura de destino** convierte el nombre del dispositivo en un enlace que selecciona ese dispositivo en los widgets vinculados a la ranura. En un tablero estrecho la tabla pasa a una tarjeta por dispositivo. Una celda sin número explica por qué: *sin datos en el rango*, *no informa esta medición* (el perfil publicado del dispositivo no declara esta medición) o *no se pudo leer*. La tabla lee los primeros 500 dispositivos de un grupo e indica «Mostrando 500 de N dispositivos» cuando el grupo es mayor. Sigue el rango de tiempo del tablero, y un tablero en pausa la detiene.
+- **Tabla de flota**: una fila por dispositivo del grupo al que está vinculado el widget y una columna por cada medición que selecciona la fuente de datos. **Columnas** da un encabezado, unidad y precisión por medición; **Umbrales** colorean las celdas de la columna de una medición (la banda normal conserva el color de la tabla); **Obsoleto tras** marca como obsoleta una lectura más antigua que esos segundos, y sin él la tabla solo muestra la antigüedad de cada lectura. **Mostrar antigüedad con retraso** muestra la antigüedad de una lectura solo cuando es al menos esos segundos más antigua que la lectura más reciente de la tabla (o está obsoleta), de modo que una flota que informa cada pocos segundos mantiene una línea por fila y el dispositivo que dejó de informar destaca; el pie del widget sigue mostrando la antigüedad de la lectura más reciente. Haz clic en el encabezado de una columna, o púlsalo con el teclado, para ordenar; **Ordenar por** y **Mayor primero** fijan el orden inicial, y los dispositivos sin valor en la columna ordenada quedan siempre al final. **Dispositivos por página** pagina una flota larga. **Slot de destino** convierte el nombre del dispositivo en un enlace que selecciona ese dispositivo en los widgets vinculados al slot. En un tablero estrecho la tabla pasa a una tarjeta por dispositivo. Una celda sin número explica por qué: *sin datos en el rango*, *no informa esta medición* (el perfil publicado del dispositivo no declara esta medición) o *no se pudo leer*. La tabla lee los primeros 500 dispositivos de un grupo e indica «Mostrando 500 de N dispositivos» cuando el grupo es mayor. Sigue el rango de tiempo del tablero, y un tablero en pausa la detiene.
 
 - **Recuento de flota**: una cifra para un grupo de dispositivos, vinculada como la tabla de flota. **Contar** elige qué cuenta. *Dispositivos que requieren atención* (por defecto) cuenta los dispositivos cuya última lectura de la **Medición** está en una banda anormal de los **Umbrales** de la tarjeta y la muestra como *3 de 21*, con el nombre de la banda cuando todos los dispositivos señalados están en la misma banda con etiqueta (una banda llamada *Low* se lee «Low») y, si no, «requieren atención». La cifra toma el color de la peor banda entre los señalados; sin ninguno señalado, o con una flota en su banda normal, conserva el color de texto habitual, de modo que una flota sana se ve tranquila. Un dispositivo sin lectura de la medición no está sano ni señalado: se cuenta aparte, como «2 sin informar» cuando no envió nada en el intervalo (también un sensor cuya sonda dejó de funcionar mientras sus otras lecturas siguen llegando) y como «1 sin leer» cuando sus lecturas no se pudieron cargar. Un dispositivo cuyo perfil publicado no declara la medición (una trituradora en un recuento de combustible) queda fuera de la pregunta: no entra en el *de 21* y se indica como «1 no informa esta medición». Eso se decide por el perfil, no por lo que el dispositivo ha enviado, y un dispositivo cuyo perfil no se puede leer, o no declara ninguna medición, se cuenta como sin informar en lugar de quedar fuera. Mientras las lecturas del grupo aún se cargan, la tarjeta no muestra ninguna cifra en lugar de una parcial. *Dispositivos* muestra cuántos dispositivos tiene el grupo, informen lo que informen. **Intervalo de tiempo** funciona como en la tabla de flota; **Obsoleto tras** se aplica a la lectura más reciente del grupo, como en las demás tarjetas. Un grupo mayor de los 500 dispositivos leídos indica «Mostrando 500 de N dispositivos», y el recuento de atención abarca los dispositivos mostrados.
 - **Estado del dispositivo**: si un dispositivo está conectado. La tarjeta dice *En línea* o *Sin conexión* y, debajo, cuándo se vio el dispositivo por última vez (la hora de su evento más reciente). En línea conserva el color de texto habitual; solo *Sin conexión* toma un color, y la palabra lo indica, así que el color nunca es la única señal. Un dispositivo que nunca ha enviado nada no tiene estado todavía y se muestra como *Sin estado todavía* y *Nunca visto* en un color atenuado, no como una caída. El pie del widget indica la antigüedad del estado, y **Obsoleto tras** marca la tarjeta como obsoleta cuando el estado lleva más de esos segundos sin leerse, lo que solo ocurre si la lectura sigue fallando; un dispositivo que simplemente está callado no queda obsoleto, porque si está en línea es el propio estado. Sin él se muestra la antigüedad y nada se marca como obsoleto. Vinculada a un grupo, lo indica en lugar de mostrar un dispositivo de varios. El estado se lee cada 15 segundos y se queda quieto mientras el tablero está en pausa. Mostrarlo requiere permiso para leer el estado de los dispositivos; sin él, la tarjeta dice que no tiene acceso a estos datos.
@@ -585,8 +609,8 @@ Un widget colocado en relación con otro se copia en la cuadrícula con su propi
 
 Editar y publicar el panel requiere `dashboard:write` en todo el inquilino. Completa la actualización a v2.0 y vuelve a cargar las pestañas abiertas del editor antes de guardar estos ajustes. El editor de v1.18 pierde ambos ajustes al guardar.
 
-- Para usar sombras en capas, elige **Profundidad** o **Profundidad con vidrio** en **Aspecto del tablero**. Selecciona un widget y usa **Altura en reposo** para ajustar su altura inicial. Los paneles compatibles se elevan automáticamente si una alarma o una lectura de umbral alcanza gravedad grave o crítica.
-- Para programar un pase en una pantalla mural, abre **Pase de escenas**, marca **Activar el pase en modo quiosco** y añade escenas. Cada pase admite de 1 a 24 escenas de 3 a 300 segundos, con el panel completo o hasta cuatro widgets elegidos por escena. **Pasar a las alarmas nuevas de dispositivos vinculados** añade una interrupción opcional de 3 a 60 segundos para alarmas que alcanzan la gravedad seleccionada. El espectador necesita `alarm:read` para ver esas alarmas.
+- Para usar sombras en capas, elige **Profundidad** o **Profundidad con vidrio** en **Aspecto del tablero**. Selecciona un widget y usa **Altura en reposo** para ajustar su altura inicial. Los paneles compatibles se elevan automáticamente si una alarma o una lectura de umbral alcanza una severidad Mayor o Crítica.
+- Para programar un pase en una pantalla mural, abre **Pase de escenas**, marca **Activar el pase en modo quiosco** y añade escenas. Cada pase admite de 1 a 24 escenas de 3 a 300 segundos, con el panel completo o hasta cuatro widgets elegidos por escena. **Pasar a las alarmas nuevas de dispositivos vinculados** añade una interrupción opcional de 3 a 60 segundos para alarmas de severidad igual o superior a la seleccionada. El espectador necesita `alarm:read` para ver esas alarmas.
 - Usa **Vista previa con datos de muestra** para probar el pase. Elige **Aplicar pase**, guarda el borrador y [publica una versión](#versions). Ábrela en el [visor de quiosco con sesión iniciada](./viewing-dashboards-in-dash.md#broadcast-kiosk).
 
 ## Planos interactivos {#interactive-floor-plans}
@@ -601,14 +625,14 @@ Un marcador empieza con la última lectura guardada del dispositivo y cambia cua
 En **Umbrales**, indica la clave de medición, el valor donde empieza la banda y su severidad. Puedes
 darle un nombre, como *Demasiado caliente*. El nombre de la banda activa aparece en la información
 emergente y está disponible para los lectores de pantalla. Las bandas determinan el color del
-marcador para las mediciones numéricas que las tengan. Las demás conservan el aviso por umbral
-único, y las lecturas de texto siguen admitiendo el **Texto del estado de advertencia**.
+marcador para las mediciones numéricas que las tengan. Las mediciones sin bandas siguen usando **Advertir a partir de**, y las
+lecturas de texto siguen admitiendo el **Texto del estado de advertencia**.
 
-- Para cambiar el equipo o la sala que muestran los widgets vinculados, elige una ranura de
-  destino en este panel. Elige **Dispositivo** e indica su ID para una ranura de dispositivo, o
+- Para cambiar el equipo o la sala que muestran los widgets vinculados, elige un **Slot de
+  destino** en este panel. Elige **Dispositivo** e indica su ID para una ranura de dispositivo, o
   **Seleccionar ancla** e indica la relación, el tipo y el ID para una ranura de ancla.
 - Para abrir el panel publicado de una sala, elige **Panel** e introduce su ID. Para pasar el
-  dispositivo del marcador, indica también la ranura de dispositivo del panel de destino en el
+  dispositivo del marcador, rellena también **Ranura de dispositivo en el panel de destino** en el
   widget de imagen.
 
 Activa el marcador con un clic o enfócalo y pulsa Intro o Espacio. Las acciones están disponibles
@@ -619,14 +643,14 @@ Los enlaces públicos no incluyen widgets de imagen.
 
 **Vista previa** sustituye los datos en vivo por valores generados, para que puedas comprobar
 escalas, umbrales y diseño antes de que informe ningún dispositivo. Un selector junto al botón elige
-la forma de los datos: *Sine wave* (onda sinusoidal), *Ramp* (rampa) o *Random walk* (paseo
-aleatorio). Estos nombres aparecen en inglés también en la consola en español. La vista previa
+la forma de los datos: **Onda senoidal**, **Rampa** o **Paseo aleatorio**. La vista previa
 funciona en los modos de visualización y de edición. Elige **Vista previa** de nuevo para volver a
 los datos en vivo.
 
-<GuideShot id="dashboard-preview" alt="El panel Widget Lab en modo de vista previa, con el selector de generador en Sine wave y el botón Vista previa resaltado. El gráfico muestra curvas sinusoidales suaves, el recuento de alarmas muestra 1 alarma de severidad mayor, las tarjetas y el indicador muestran valores generados y la tabla muestra un único valor generado." />
+<GuideShot id="dashboard-preview" alt="El panel Widget Lab en modo de vista previa, con el selector de generador en Onda senoidal y el botón Vista previa resaltado. El gráfico muestra curvas sinusoidales suaves, el recuento de alarmas muestra 1 alarma de severidad mayor, las tarjetas y el indicador muestran valores generados y la tabla muestra un único valor generado." />
 
-Los datos generados se quedan en tu navegador y nunca se guardan.
+Los datos generados se quedan en tu navegador y nunca se guardan. El widget **Edificio** no tiene datos
+generados: dice que solo se muestra en el panel en vivo.
 
 ## Exportar {#exporting}
 
@@ -679,8 +703,8 @@ grupo elegido ya no es un ámbito de acceso.
 {/* TODO(screenshot): dashboard-share, the Share drawer with customers and groups picked. */}
 
 Vincula los widgets de un panel que compartes a dispositivos, a un área o un activo, o a los clientes
-con los que lo compartes. Un widget vinculado a un cliente, con **Relationship** establecido en `assigned` (la
-relación que crea la pestaña **Assignment** de un dispositivo), muestra a cada usuario de cliente los
+con los que lo compartes. Un widget vinculado a un cliente, con **Relación** establecida en `assigned` (la
+relación que crea la pestaña **Asignación** de un dispositivo), muestra a cada usuario de cliente los
 dispositivos de ese cliente, siempre que el cliente sea uno de los suyos; vinculado a cualquier otro
 cliente, le muestra **No tiene acceso a estos datos**. Un widget vinculado a un área o a un activo
 muestra a cada usuario de cliente solo sus propios dispositivos en ella: un contador de alarmas o un
@@ -692,8 +716,8 @@ con acceso limitado no puede leer, así que en lugar de sus datos le muestra **N
 customer users** (no disponible para usuarios de cliente). En un panel compartido con un grupo,
 vincula los widgets a los dispositivos del grupo, o a un área o un activo en los que estén.
 
-Para los selectores de un panel que compartes, establece **Picker area type** (o **Picker asset
-type**) en un slot raíz de área o de activo con el ID de un tipo, por ejemplo un tipo de planta,
+Para los selectores de un panel que compartes, establece **Tipo de área del selector** (o **Tipo de activo
+del selector**) en un slot raíz de área o de activo con el ID de un tipo, por ejemplo un tipo de planta,
 para que el selector liste solo las áreas de ese tipo. Si lo dejas en blanco, lista todas las que el
 espectador puede ver, que para un usuario de cliente son las áreas en las que están sus dispositivos.
 Si un usuario de cliente abre el panel sobre un área que no puede ver, pasa a la primera que sí puede.
@@ -730,7 +754,7 @@ Los enlaces públicos de paneles están desactivados de forma
 predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
 
 - **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
-  como una lista YAML de ID de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
+  como una lista YAML de ID de tenant. Aplícala con `dcctl upgrade <provider> <instance> --values <file>` e incluye todos
   los ajustes que quieras conservar, incluidas las entradas existentes en la lista.
 - **Proxies de confianza.** Incluye los rangos CIDR del Gateway o controlador de Ingress y de los
   proxies anteriores que reenvían la dirección del cliente. Dashboard-management necesita estos
@@ -748,7 +772,7 @@ predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
   un valor nuevo a `functionalAreas.dashboard-management.shareLinks.epoch` para invalidar los
   enlaces de la copia restaurada. El primer valor es `"1"`, así que usa `"2"` si nunca lo has
   definido. Escribe el valor entre comillas, conserva en el archivo los ajustes que ya tengas y
-  aplícalo con `dcctl upgrade --values`.
+  aplícalo con `dcctl upgrade <provider> <instance> --values <file>`.
 
 Un miembro del tenant sin restricciones de alcance y con los permisos `dashboard:write` y
 `member:write` puede crear un enlace de solo lectura para un cliente con el que ya se comparte el

@@ -7,6 +7,7 @@
 
 import { Disclosure } from '@/components/ui/disclosure';
 import { useMemo, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,6 +15,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FormField } from '@/components/ui/form-field';
 import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
+import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -28,6 +30,7 @@ import { useTenantBasemap } from '@/auth/TenantProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { FenceMap } from './FenceMap';
 import { BoxFields } from './BoxFields';
+import { CORRIDOR_3D, PRISM_3D, emptyZone, isZoneKind, zoneOf, type ZoneDraft, type ZoneKind } from './zones/zone';
 import { EMPTY_BOX, boxComplete, boxOf, toBoxDocument } from './box';
 import { HeightRangeField, draftOf, rangeOf } from './HeightRangeField';
 import {
@@ -49,7 +52,10 @@ import {
   type GeometryProblem,
   type Vertex,
 } from './geometry';
+import { LoadingState } from '@/components/ui/loading-state';
+import { RouteSuspense } from '@/components/RouteSuspense';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 // The basemap now cascades (ADR-079): the tenant owns one, and these two keys are a
 // PERSONAL override on top of it — how someone tries a provider in their own browser
@@ -60,7 +66,12 @@ import { recordName } from '@/lib/record-name';
 // serve it. What changed is that a blank field no longer means a blank map — it
 // means "use whatever the tenant configured".
 
-// The two ways to describe a fence.
+// The editor of prisms and corridors, which most tenants never open.
+const ZoneEditor = lazy(() => import('./zones/ZoneEditor').then((m) => ({ default: m.ZoneEditor })));
+const ZoneView = lazy(() => import('./zones/ZoneView'));
+
+// The ways to describe a fence.
+type Shape = 'drawn' | 'box' | ZoneKind;
 const DRAWN = 'drawn';
 const BOX = 'box';
 
@@ -73,13 +84,23 @@ const PROBLEM_KEYS: Record<GeometryProblem, string> = {
   selfIntersecting: 'entities:geofenceErrSelfIntersecting',
 };
 
-export function GeoFenceForm({
-  entity,
-  onDone,
-}: {
+interface FormProps {
   entity?: GeoFence;
   onDone: (message: string) => void;
-}) {
+}
+
+/**
+ * The page stays open after a save, so the form starts again from the record that comes back: held
+ * against the older one, a value changed back would look unchanged and would not be sent. Any other
+ * refresh leaves the form, and what is typed in it, alone.
+ */
+export function GeoFenceForm({ entity, onDone }: FormProps) {
+  const [form, setForm] = useState<{ round: number; replaced?: GeoFence }>({ round: 0 });
+  if (form.replaced && entity !== form.replaced) setForm({ round: form.round + 1 });
+  return <Form key={form.round} entity={entity} onDone={(message) => { setForm({ ...form, replaced: entity }); onDone(message); }} />;
+}
+
+function Form({ entity, onDone }: FormProps) {
   const { t } = useTranslation(['entities', 'common', 'basemap']);
   const tenantBasemap = useTenantBasemap();
   const editing = entity != null;
@@ -102,9 +123,13 @@ export function GeoFenceForm({
   const heightOffered = hadHeight || (kinds.data ?? []).includes(POLYGON_2_5D);
   // A fence keeps the way it was made: only a new one can choose between drawing and a box.
   const savedBox = useMemo(() => (opened ? boxOf(opened.geometry) : null), [opened]);
-  const [shape, setShape] = useState<'drawn' | 'box'>(savedBox ? 'box' : 'drawn');
+  const savedZone = useMemo(() => (opened ? zoneOf(opened.geometry) : null), [opened]);
+  const [shape, setShape] = useState<Shape>(() => (savedBox ? BOX : savedZone ? savedZone.draft.kind : DRAWN));
   const [box, setBox] = useState(savedBox?.draft ?? EMPTY_BOX);
   const boxOffered = !editing && (kinds.data ?? []).includes(BOX_3D);
+  // Each shape keeps its own draft while a person looks at the other.
+  const [zones, setZones] = useState<Partial<Record<Shape, ZoneDraft>>>(savedZone ? { [savedZone.draft.kind]: savedZone.draft } : {});
+  const zonesOffered = editing ? [] : ([PRISM_3D, CORRIDOR_3D] as const).filter((kind) => (kinds.data ?? []).includes(kind));
   // An existing ring opens CLOSED. Otherwise the first click anywhere on the map
   // would append a corner to a finished fence, which is never what someone who
   // opened it to change its name was reaching for.
@@ -129,8 +154,9 @@ export function GeoFenceForm({
   // canvas would overwrite the real shape with nothing. Refusing to edit is the only
   // safe reading of "cannot parse", and the partial update does not soften it: the
   // danger was never the fields the request omits, it is the one it names wrongly.
+  // A prism or corridor is edited only while the instance accepts writes of one.
   const unreadable = editing && entity.geometry !== '' &&
-    (fromGeometryDocument(entity.geometry) === null || (entity.kind === BOX_3D && !savedBox));
+    (savedZone ? !kinds.data?.includes(savedZone.draft.kind) : fromGeometryDocument(entity.geometry) === null || (entity.kind === BOX_3D && !savedBox));
 
   /**
    * 🔴 A ring that falls below three corners cannot still be "finished", and the
@@ -153,6 +179,11 @@ export function GeoFenceForm({
     setVertices(next);
     setClosed(false);
   };
+
+  // The words a zone's own write carries: all of a new fence's, only what changed of a stored one's.
+  const texts = { name: name.trim() || null, description: description.trim() || null };
+  const changedTexts = Object.fromEntries((Object.keys(texts) as (keyof typeof texts)[])
+    .filter((key) => !opened || texts[key] !== (opened[key]?.trim() || null)).map((key) => [key, texts[key]]));
 
   const check = checkGeometry(vertices);
   const tilePairProblem = tileUrlDraft.trim() !== '' && attributionDraft.trim() === ''
@@ -230,6 +261,18 @@ export function GeoFenceForm({
     writePreference(TILE_ATTRIBUTION_KEY, nextAttribution);
   };
 
+  if (savedZone && kinds.loading && !kinds.data) return <LoadingState description={t('common:loading')} />;
+  // A zone this instance takes no writes of is still enforced, so it is still shown.
+  if (unreadable && savedZone && kinds.data) {
+    return (
+      <div className="space-y-4">
+        <Notice>{t('entities:geofenceZoneReadOnly')}</Notice>
+        <RouteSuspense>
+          <ZoneView zone={savedZone} />
+        </RouteSuspense>
+      </div>
+    );
+  }
   if (unreadable) {
     return (
       <ErrorBanner message={t('entities:geofenceUnreadableGeometry')} />
@@ -253,17 +296,33 @@ export function GeoFenceForm({
         />
       </FormField>
 
-      {boxOffered && (
-        <SegmentedControl<'drawn' | 'box'>
+      {(boxOffered || zonesOffered.length > 0) && (
+        <SegmentedControl<Shape>
           ariaLabel={t('entities:geofenceShape')}
           value={shape}
           onValueChange={setShape}
           disabled={busy}
+          // The names are long, and four of them are wider than the panel.
+          className="max-w-full flex-wrap"
           options={[
             { value: DRAWN, label: t('entities:geofenceShapeDrawn') },
-            { value: BOX, label: t('entities:geofenceShapeBox') },
+            ...(boxOffered ? [{ value: BOX, label: t('entities:geofenceShapeBox') } as const] : []),
+            ...zonesOffered.map((kind) => ({ value: kind, label: t(`entities:geofenceShape_${kind}`) })),
           ]}
         />
+      )}
+      {isZoneKind(shape) && (
+        <RouteSuspense>
+          <ZoneEditor
+            key={shape}
+            draft={zones[shape] ?? emptyZone(shape)}
+            saved={savedZone}
+            onChange={(next) => setZones({ ...zones, [shape]: next })}
+            write={{ token: entity?.token ?? token.trim(), name: name.trim() || null, fields: changedTexts, editing }}
+            ready={!editing || Object.keys(changedTexts).length > 0}
+            onDone={() => onDone(t(editing ? 'entities:geofenceUpdatedToast' : 'entities:geofenceCreatedToast', { token: recordName({ token: token.trim(), name }) }))}
+          />
+        </RouteSuspense>
       )}
       {shape === 'box' && (
         <BoxFields
@@ -352,6 +411,7 @@ export function GeoFenceForm({
       {heightOffered && <HeightRangeField draft={height} onChange={setHeight} disabled={busy} />}
       </>)}
 
+      {!isZoneKind(shape) && (<>
       <Disclosure className="rounded-md border px-3 py-2" keepMounted summary={t('entities:geofenceBasemap')}>
         <div className="mt-3 space-y-3">
           <FormField
@@ -396,6 +456,7 @@ export function GeoFenceForm({
           {editing ? t('common:saveChanges') : t('entities:geofenceCreateAction')}
         </Button>
       </div>
+      </>)}
     </div>
   );
 }

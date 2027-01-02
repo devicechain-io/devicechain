@@ -130,8 +130,8 @@ operator has switched that on; see [Connecting devices from outside the cluster]
   as a command whose response carries the value, but that is a vocabulary you define on the
   device profile, not something the transport provides.
 
-- **Client certificates.** Instead of a token or password, a device can authenticate with an X.509 client certificate presented in the TLS handshake, with the MQTT username `{tenant}:@x509` and no password. The certificate must chain to a [trust anchor](../concepts/device-certificates.md) the tenant added, either pinned to a device's credential or accepted by a certificate profile that registers the device on its first connect. The limits are stated plainly: a CA with name constraints is refused, there is no CRL fetching, and the optional per-anchor OCSP check is off by default and does not yet end live sessions (upload a CA's revocation list or revoke a certificate by fingerprint, which also ends the open sessions it affects, disable the credential or the anchor to end sessions without revoking a certificate, and use short-lived certificates). In the Console, certificate provisioning profiles can opt in to [in-place certificate renewal](../guides/device-x509.md#renewal). Renewal requires MQTT and an anchor with OCSP disabled. Grace can allow renewal after expiry and never extends authentication. The C# SDK and the Unity package can present a client certificate. See [Connecting with a certificate](../guides/device-x509.md).
-- **Gateways.** A device can front other devices. The [edge agent](../deployment/edge-services.md#gateway-identity) signs in as a gateway device and publishes each device's events in the [gateway namespace](./device-protocol.md#gateway-namespace). The platform accepts an event only for a device assigned to that gateway, and refuses any other loudly (the reason `NotGatewayChild`, a counter, and a notice to the gateway) rather than letting the broker acknowledge it and drop it. Commands to devices behind a gateway are not routed yet.
+- **Client certificates.** Instead of a token or password, a device can authenticate with an X.509 client certificate presented in the TLS handshake, with the MQTT username `{tenant}:@x509` and normally no password. When you renew with a new key, enable key changes on the profile and send the proof signed with the current key as the password. The certificate must chain to a [trust anchor](../concepts/device-certificates.md) the tenant added, either pinned to a device's credential or accepted by a certificate profile that registers the device on its first connect. The limits are stated plainly: a CA with name constraints is refused, the platform can fetch CRLs on a schedule from URLs you configure, and the optional per-anchor OCSP check is off by default and does not yet end live sessions (upload a CA's revocation list or revoke a certificate by fingerprint, which also ends the open sessions it affects, disable the credential or the anchor to end sessions without revoking a certificate, and use short-lived certificates). In the Console, certificate provisioning profiles can opt in to [in-place certificate renewal](../guides/device-x509.md#renewal). Renewal requires MQTT and an anchor with OCSP disabled. Grace can allow renewal after expiry and never extends authentication. The C# SDK and the Unity package can present a client certificate. See [Connecting with a certificate](../guides/device-x509.md).
+- **Gateways.** A device can front other devices. The [edge agent](../deployment/edge-services.md#gateway-identity) signs in as a gateway device and publishes each device's events in the [gateway namespace](./device-protocol.md#gateway-namespace). The platform accepts an event only for a device assigned to that gateway, and refuses any other loudly (the reason `NotGatewayChild`, a counter, and a notice to the gateway) rather than letting the broker acknowledge it and drop it. [Commands to devices behind the edge agent](../deployment/edge-services.md#agent-commands) are a Preview and off by default: turn them on with `commands.enabled` in the agent's configuration. Control claims do not cover them, so a tenant that enforces claims cannot send commands this way.
 
 ### HTTP
 
@@ -139,10 +139,10 @@ A `POST` endpoint for the same JSON event body, plus opt-in command polling.
 
 - **Subscribe ●** — `POST /{instanceId}/{tenant}/events` returns:
   - `202` once the event is stored in the platform's inbound stream, with an `X-DC-Event-Id` receipt header;
-  - `401` when the tenant in the path does not exist or the credential in the body will not authenticate (one answer for both);
+  - `401` if the check confirms an unknown tenant or rejects the credential. If the check is inconclusive, you may get `202` and the event may still be refused later;
   - `400` on a body that is not JSON or is JSON the platform refuses (the latter with a JSON Pointer to the offending value in the JSON body), or a syntactically invalid tenant;
   - `404` when the instance id in the path is wrong;
-  - `429` when the tenant is over its ingest ceiling, counted in readings. This is checked before
+  - `429` when the tenant is over its message or reading limit. This is checked before
     backpressure, so a tenant over its own ceiling gets `429`, never the backpressure `503`;
   - **`503` with a `Retry-After` header when the platform is applying backpressure**: it is
     refusing new events so that they cannot push out events a consumer has not processed yet (see
@@ -174,7 +174,7 @@ A `POST` endpoint for the same JSON event body, plus opt-in command polling.
 
 ### Self-registration {#self-registration}
 
-Not a transport for readings, but the way a device with no credential yet gets one. With a secret, it is HTTPS only.
+Use HTTPS to register a device with a provisioning secret. For local tests only, `dcctl device register --insecure-plaintext` allows HTTP and exposes the secret to anyone on the network path.
 
 | Door | Registers a device? |
 | --- | :---: |
@@ -221,7 +221,8 @@ The platform can also act as a client on a broker you already run, to ingest fro
   the broker grants the subscription again.
 
   **One pod reads each source, under a client id of its own.** The platform connects to your
-  broker as `devicechain:<instance>:<source>:<pod>`, so two instances, two sources or two
+  broker as `devicechain:<instance>:<source>:<pod>`. The platform may replace special characters in `<source>`
+  and add a short suffix to keep IDs distinct. This way, two instances, two sources or two
   `event-sources` pods never share a session. A broker keeps one session per client id and drops
   the older connection when a second arrives, and the single shared id that earlier releases used
   lost messages that way. However many `event-sources` pods run, only one reads a given source at
@@ -259,8 +260,8 @@ For brownfield fleets already speaking Sparkplug to their own broker.
 - **Subscribe ◐** — NBIRTH/NDATA/DBIRTH/DDATA are decoded, including alias tables and sequence
   tracking, and BIRTH/DEATH drive authoritative presence rather than presence inferred from a
   timeout. What keeps it from `●`: **only numeric metrics become measurements**. A boolean,
-  string, byte-array, DataSet or Template metric is skipped as the payload is decoded, with
-  nothing recorded and nothing said. If your fleet's interesting signals are booleans — a run
+  string, byte-array, DataSet or Template metric produces no reading. You can track these skips
+  in `samples_skipped_total` with `reason="non_numeric"`. If your fleet's interesting signals are booleans — a run
   flag, a fault bit — you will see a device that is authoritatively online and reporting nothing.
 
   While the platform is applying backpressure (see
@@ -317,14 +318,11 @@ For constrained devices over CoAP/UDP with DTLS.
 - **Write ◐** — a **single scalar resource** at a time. Writing an object instance, writing
   several resources in one operation, and partial update are not supported. Values are capped at
   8 KiB.
-- **Subscribe ◐** — Observe works, but **only SenML-JSON notifications are decoded**, and of those
-  **only numeric resources become measurements**. A boolean-primary object yields no telemetry at
-  all — the same limit Sparkplug has.
-
-  Size this up front: a conformant **LwM2M 1.0-only** client cannot produce SenML, so it
-  correctly refuses the Observe. Such a device still registers, drives presence and accepts
-  commands, but reports **no telemetry at all**. Decoding the older TLV format is the follow-up
-  that closes this.
+- **Subscribe ◐** — Observe requests SenML-JSON by default. Named, finite numeric readings in
+  an admitted pack can become measurements alongside skipped records of other types.
+  A TLV-only client can register and accept commands while refusing the default Observe.
+  [TLV telemetry (Preview)](../deployment/edge-services.md#lwm2m-10-only-clients) lets an operator
+  enable Temperature Sensor Value (`/3303/{instance}/5700`) for that identity.
 
   Observed objects are restricted to a built-in allowlist that is not configurable, capped at 32
   observations per registration. Observations **do not survive a leader failover**: presence is
@@ -354,7 +352,7 @@ For constrained devices over CoAP/UDP with DTLS.
 | Reboot (`lwm2m.reboot`) | ● | A named command that Executes the Device object's Reboot resource; takes no parameters |
 | Read device information (`lwm2m.readDeviceInfo`) | ◐ | A named command that reads the Device object's manufacturer, model, serial number, firmware version and battery level, and lists the resources the device did not have. Text/plain and LwM2M TLV answers are decoded |
 | Device-information harvest | ◐ | On registration the same resources are read once and recorded as client attributes; at most once an hour per device, and it never delays registration or telemetry. Text/plain and LwM2M TLV answers are decoded |
-| Observe | ◐ | SenML-JSON only; numeric resources only; fixed object allowlist; 32 per registration |
+| Observe | ◐ | SenML-JSON by default; TLV temperature per identity (Preview); numeric readings only; fixed object allowlist; 32 per registration |
 | Discover | ○ | Not implemented |
 | Create | ○ | Not implemented |
 | Delete | ○ | Not implemented |
@@ -364,10 +362,10 @@ For constrained devices over CoAP/UDP with DTLS.
 The two device-information cells remain `◐` because the recorded conformance run measured the
 older text/plain-only implementation and its TLV limitations. The current implementation decodes
 TLV too, but that change has not been measured by a new rig run; the recorded results and limit
-checks have not been changed. This does not add TLV decoding to Observe.
+checks have not been changed. The TLV-only control measures the default Observe setting.
 
-Device authentication is per device, at the DTLS handshake, using pre-shared keys. X.509 and
-raw-public-key credentials are planned.
+During the DTLS handshake, each device uses a pre-shared key or, if enabled, a registered
+X.509 client certificate (Preview). Raw public keys are planned.
 
 ### Inbound integrations {#inbound-integrations}
 
@@ -455,4 +453,4 @@ These are named explicitly because, from outside the platform, "absent from the 
 | Client certificates over HTTP | Events only, on an [HTTPS address of its own](../guides/device-x509.md#https) that is off by default (Preview). Everything else over HTTP uses a token or basic credential. |
 | Raw NATS as a device transport | Not available. A device credential authorizes an MQTT connection, and there is no NATS-native device client. |
 | Sparkplug command egress (`DCMD`) | Available when a source enables it, confirmed by the node reporting the value rather than by an acknowledgement, which Sparkplug does not have — see [above](#sparkplug-b). |
-| Industrial fieldbus protocols — OPC-UA, Modbus, BACnet | Not available as platform transports, and **nothing the project ships speaks them.** The supported shape is a local gateway that speaks the fieldbus on the plant network and forwards over MQTT or HTTP; you supply the protocol translation. The project does ship `dc-edge-agent`, which does the *other* half of that job: it terminates the device MQTT path locally, spools durably across a WAN outage, and forwards **over MQTT only**. It speaks no fieldbus itself. |
+| Industrial fieldbus protocols — OPC-UA, Modbus, BACnet | Not available as platform transports. The supported shape is a local gateway on the plant network that forwards over MQTT or HTTP. For **Modbus TCP** and **OPC UA**, `dc-edge-agent` can be that gateway: it [reads registers and nodes](../deployment/edge-services.md#read-equipment) (Preview, off by default, read-only), stores them durably across a WAN outage, and forwards over MQTT. For BACnet and serial Modbus, **nothing the project ships speaks them**; you supply the protocol translation. |

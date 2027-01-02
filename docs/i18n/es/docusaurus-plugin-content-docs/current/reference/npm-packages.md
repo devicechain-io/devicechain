@@ -47,8 +47,8 @@ Importa solo las rutas expuestas en el mapa `exports` de cada paquete:
 | Paquete | Puntos de entrada |
 | --- | --- |
 | `@devicechain/client`, `@devicechain/dashboards` | API raíz y `/package.json` |
-| `@devicechain/widget-sdk` | API raíz, `/echarts`, `/empty-state`, `/strict-csp`, `/package.json` |
-| `@devicechain/widgets` | API raíz, `/host-context`, `/vite`, `/package.json` |
+| `@devicechain/widget-sdk` | API raíz, `/echarts`, `/empty-state`, `/strict-csp`, `/thresholds` (vista previa), `/package.json` |
+| `@devicechain/widgets` | API raíz, `/host-context`, `/distribution`, `/vite`, `/scada` (vista previa), `/package.json` |
 | `@devicechain/brand` | `/tokens.json`, `/tokens`, `/css/brand.css`, `/css/shadcn.css`, `/css/infima.css`; sin API raíz |
 
 La raíz del SDK de widgets no incluye gráficos. Su punto de entrada `/echarts` exporta `EChart`,
@@ -96,7 +96,7 @@ en primer lugar, y son anteriores al workflow que las firma.
 import { DashboardRenderer } from '@devicechain/widgets';
 import { DashboardHub, parseDashboardDefinition } from '@devicechain/dashboards';
 
-const hub = new DashboardHub({ resolver, authorities: user.scopes });
+const hub = new DashboardHub({ resolver, authorities: user.authorities });
 const definition = parseDashboardDefinition(json);
 
 <DashboardRenderer definition={definition} hub={hub} actions={hub} />;
@@ -117,12 +117,16 @@ operador, limitada al propio elemento del panel; `@devicechain/widget-sdk` expor
 import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
 
-const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
-const connection = useHubConnectionState(hub);
+function BoardWithControls() {
+  const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
+  const connection = useHubConnectionState(hub);
 
+  return (<>
 <TimeRangeBar state={range} controls={controls} />
 <HubConnectionBadge state={connection} labels={{ live: 'En vivo', reconnecting: 'Reconectando', offline: 'Sin conexión' }} />
-<DashboardRenderer definition={definition} hub={hub} actions={hub} timeRange={range} />;
+<DashboardRenderer definition={definition} hub={hub} actions={hub} timeRange={range} />
+  </>);
+}
 ```
 
 Omite `actions` para un montaje estrictamente de solo lectura, y los widgets que actúan se renderizan

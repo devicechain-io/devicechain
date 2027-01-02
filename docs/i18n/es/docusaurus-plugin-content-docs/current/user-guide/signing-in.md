@@ -22,7 +22,7 @@ crear desde la página de inicio de sesión.
 
 La página de inicio de sesión te pide primero el correo electrónico, y solo después lo demás.
 
-<GuideShot id="signin-identify" alt="La página de inicio de sesión de la consola. Bajo el logotipo de DeviceChain y la frase 'Inicia sesión en la consola de gestión' hay una tarjeta con un campo Correo electrónico, un botón Continuar y un botón Iniciar sesión con SSO. Debajo de la tarjeta hay un selector de idioma con English y Español." />
+<GuideShot id="signin-identify" alt="La página de inicio de sesión de la consola. Bajo el logotipo de DeviceChain y la frase 'Inicia sesión en la consola de gestión' hay una tarjeta con un campo Correo electrónico, un botón Continuar y un botón Iniciar sesión con SSO. Debajo de la tarjeta hay un selector de idioma con English, Español, Deutsch y chino simplificado." />
 
 1. Escribe tu correo electrónico y elige **Continuar**.
 2. La consola comprueba si tu organización configuró el inicio de sesión único para el dominio de
@@ -81,17 +81,13 @@ Si el paso caduca (cinco minutos, cinco intentos), vuelves a la contraseña. Par
 Un inquilino es el espacio de trabajo que contiene los dispositivos, reglas y paneles de tu
 organización. Tu cuenta puede pertenecer a más de uno.
 
-- Si perteneces a **un** inquilino, entras directamente en él.
-- Si perteneces a **varios**, la consola muestra «Elige un inquilino para continuar» con un botón
-  por inquilino. Elige aquel en el que quieres trabajar. **Volver** te devuelve al formulario de
-  inicio de sesión.
-- Un inquilino que exige el inicio de sesión único sigue en la lista, marcado como «Requiere
-  inicio de sesión único», pero no puedes entrar en él tras iniciar sesión con contraseña. Usa
-  **Iniciar sesión con SSO**.
-- Si tu cuenta aún no pertenece a ningún inquilino, la consola te lo indica. Pide a un
-  administrador que te agregue a uno.
+- Si **todos** tus inquilinos exigen el inicio de sesión único, al usar una contraseña se omite el selector. Elige **Iniciar sesión con SSO**.
+- Si perteneces a **un** inquilino y admite el inicio de sesión con contraseña, entras directamente.
+- Si perteneces a **varios** inquilinos y alguno admite el inicio de sesión con contraseña, la consola muestra «Elige un inquilino para continuar».
+  Elige uno o pulsa **Volver** para regresar al formulario. Los inquilinos marcados con «Requiere inicio de sesión único»
+  están deshabilitados. Usa SSO para entrar en ellos.
 
-El selector muestra los nombres de los inquilinos con sus ID debajo. Puedes copiar los ID y usarlos para distinguir inquilinos con el mismo nombre. Si un inquilino no tiene nombre, verás su ID.
+El selector muestra un ID que puedes copiar para cada inquilino. Usa el ID para distinguir inquilinos con el mismo nombre. Si el inquilino no tiene nombre o te exige otro paso para entrar, solo ves su ID.
 
 Los operadores de la instancia (superusuarios) no eligen inquilino al iniciar sesión: llegan a la
 consola de administración, que se describe en
@@ -115,7 +111,7 @@ mientras tenías una sesión con contraseña, el aviso lo dice y te pide usar
 Tu nombre y tu correo aparecen al pie de la barra lateral. Selecciónalos para abrir el menú de
 usuario.
 
-<GuideShot id="user-menu" alt="La página de inicio de la consola con el menú de usuario abierto abajo a la izquierda. El menú muestra el nombre y el correo de la persona, un control de tema de tres posiciones con iconos de sol, luna y monitor, un control de idioma con English y Español, y las opciones Editar perfil, Vincular cuenta de inicio de sesión único y Cerrar sesión." />
+<GuideShot id="user-menu" alt="La página de inicio de la consola con el menú de usuario abierto abajo a la izquierda. El menú muestra el nombre y el correo de la persona, un control de tema de tres posiciones con iconos de sol, luna y monitor, un control de idioma con English, Español, Deutsch y 简体中文, con Español seleccionado, y las opciones Editar perfil, Seguridad de la cuenta, Vincular cuenta de inicio de sesión único y Cerrar sesión." />
 
 Desde el menú de usuario puedes:
 
@@ -123,6 +119,7 @@ Desde el menú de usuario puedes:
   configuración de tu equipo.
 - **Cambiar el idioma**, igual que en la página de inicio de sesión.
 - **Editar tu perfil** (ver más abajo).
+- **Abrir Seguridad de la cuenta** para activar la [autenticación en dos pasos](#two-factor).
 - **Vincular tu cuenta al inicio de sesión único.** **Vincular cuenta de inicio de sesión único**
   conecta tu cuenta con el proveedor de identidad de tu organización, para que a partir de
   entonces puedas iniciar sesión a través de él. Necesita un inicio de sesión reciente con

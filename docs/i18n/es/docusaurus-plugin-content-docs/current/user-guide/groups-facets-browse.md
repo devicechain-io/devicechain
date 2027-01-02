@@ -48,7 +48,7 @@ Hay dos clases de grupo:
 
 Una **faceta** es una clave de atributo que declaras como eje de clasificación para una familia, como
 `zone` para los dispositivos. Declarar una faceta hace dos cosas: la ofrece como filtro en la pantalla
-Explorar y le da un campo de valor en la pestaña **Facetas** de cada entidad.
+Explorar y le da un campo de valor en la sección **Facetas** de cada entidad.
 
 Los valores en sí viven en las entidades, no en esta pantalla. Una faceta declarada que no tiene
 valor en ninguna entidad no coincide con nada.
@@ -88,16 +88,15 @@ cualquier grupo dinámico guardado que use la faceta sigue funcionando.
 
 ### Asignar valores de faceta
 
-Para dar un valor de faceta a una entidad, ábrela y ve a su pestaña **Facetas**. Cada faceta declarada
+En un dispositivo, abre **Facetas** dentro de **Detalles**. En las demás entidades, abre la pestaña **Facetas**. Cada faceta declarada
 para esa familia aparece con su valor actual, o **Sin valor**. Escribe un valor y haz clic en
 **Guardar**, o haz clic en **Borrar** para quitarlo. Si hay grupos dinámicos que dependen de la
-faceta, la pestaña te dice en qué grupos entraría o de cuáles saldría la entidad con el cambio. La
-pestaña se describe en [Activos, clientes y áreas](./assets-customers-areas.md#facets); los
-dispositivos tienen la misma pestaña.
+faceta, el panel te dice en qué grupos entraría o de cuáles saldría la entidad con el cambio.
+Consulta [Activos, clientes y áreas](./assets-customers-areas.md#facets).
 
 Para asignar valores desde un script, usa `dcctl attr`. Direcciona una entidad por tipo (`device`,
 `asset`, `area` o `customer`) y ID, inicia sesión con la identidad que le indiques y escribe el
-mismo valor que la pestaña Facetas:
+mismo valor que la sección Facetas:
 
 ```bash
 dcctl attr set device meter-0042 floor 3 --tenant acme --email you@example.com --password <password>
@@ -134,7 +133,7 @@ A medida que defines condiciones, el panel **Coincidencias** muestra el **Select
 la consola, el número de miembros que coinciden y una muestra de ellos. El recuento se actualiza
 cuando dejas de escribir.
 
-<GuideShot id="browse-filter" alt="La pantalla Explorar con la familia Dispositivo seleccionada. En Ejes de facetas, Zone está en es rooftop y Floor se ignora. El panel Coincidencias muestra el selector attr zone igual a rooftop, 2 miembros coinciden, y lista bp-therm-002 y bp-therm-003, con el botón Guardar como grupo. Debajo, Grupos dinámicos guardados lista rooftop-units con la insignia dinámico, su selector y un botón Miembros." />
+<GuideShot id="browse-filter" alt="La pantalla Explorar con la familia Dispositivo seleccionada. En Facetas, Zone está en es rooftop y Floor se ignora. El panel Coincidencias muestra el selector attr zone igual a rooftop, 2 miembros coinciden, y lista Rooftop AHU 1 return air y Rooftop AHU 2 return air, cada uno con su ID debajo del nombre, con el botón Guardar como grupo. Debajo, Grupos dinámicos guardados lista Rooftop units con la insignia dinámico, su selector y un botón Miembros." />
 
 El selector se muestra tal como se guardará. Está escrito en CEL, el mismo lenguaje de expresiones que
 usan las reglas de detección.
@@ -145,7 +144,7 @@ Cuando el filtro coincide con lo que buscas, haz clic en **Guardar como grupo**.
 mostrar el selector y pide un **ID** (el botón de al lado genera uno) y un **Nombre** opcional. Haz
 clic en **Guardar grupo**.
 
-<GuideShot id="browse-save-group" alt="El panel Guardar como grupo dinámico, con el selector attr zone igual a offices, un campo ID con un botón para generarlo, un campo Nombre opcional y el botón Guardar grupo." />
+<GuideShot id="browse-save-group" alt="El panel Guardar como grupo dinámico, con el selector attr zone igual a offices, un campo Nombre opcional, un campo ID con un botón para generarlo y el botón Guardar grupo." />
 
 La plataforma vuelve a comprobar el selector al guardar y rechaza uno que no puede ejecutar de forma
 eficiente. Una vez guardado, el grupo aparece en **Grupos dinámicos guardados** de esa familia, con su

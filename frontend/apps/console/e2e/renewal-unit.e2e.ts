@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import en from '../src/i18n/locales/en/provisioning.json' with { type: 'json' };
 import de from '../src/i18n/locales/de/provisioning.json' with { type: 'json' };
+import { openPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 const route = '/provisioning-profiles/certificate-fleet';
@@ -35,7 +36,7 @@ async function openRenewal(page: Page, baseURL: string, width: number, locale: s
     }
     return request.fallback();
   });
-  await page.goto(route);
+  await openPage(page, route);
   await expect(page.locator('html')).toHaveAttribute('lang', locale);
   return saves;
 }

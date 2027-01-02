@@ -54,7 +54,7 @@ export DC_URL=http://localhost MQTT_HOST=devicechain-control-plane
 ./tour.sh sites/site-a.env verify   # wait for the loop, then check the operator's and the customer's views
 ```
 
-这些脚本可以放心地重复运行。已存在的内容保持不变，定义有变化的仪表板会被更新，并作为新版本发布。
+这些脚本可以重复运行。再次运行会重新创建模拟器容器，替换客户仪表板的共享名单，并重新发出客户用户尚未接受的邀请。定义有变化的仪表板还会被更新，并作为新版本发布。
 
 脚本生成的密码（站点运维人员的、客户用户的和设备的）写入 `.state/<tenant>/`，该目录已被 git 忽略，只有你自己可读。密码永远不会被打印出来。
 
@@ -78,7 +78,7 @@ export DC_URL=http://localhost MQTT_HOST=devicechain-control-plane
 
 接着它发布该配置文件，并在其上创建设备类型 `cold-room`。**发布很关键：**规则只有在配置文件发布之后才会作用于实时读数，平台在此时编译规则，所以无法编译的规则会在这里被拒绝，而不是日后悄悄失效。声明了命令的配置文件只接受这些命令。
 
-在控制台中：**Devices → Device Profiles**（规则、指标和命令）以及 **Devices → Device Types**。参见[设备类型与配置文件](/user-guide/device-types-and-profiles)和[检测规则](/user-guide/detection-rules)。
+在控制台中：**Devices → Device profiles**（规则、指标和命令）以及 **Devices → Device types**。参见[设备类型与配置文件](/user-guide/device-types-and-profiles)和[检测规则](/user-guide/detection-rules)。
 
 ## 3. 设备 {#3-devices}
 
@@ -113,7 +113,7 @@ curl -s http://localhost/api/device-state/graphql -H "Authorization: Bearer $DC_
 
 仪表板是一份 JSON 定义，其中的组件绑定到**槽位**，例如“当前正在查看的设备”。创建第一个仪表板有两种方式，导览两种都用。
 
-**在控制台中，从设备类型创建。**打开 **Devices → Device Types → Cold room**，选择 **Profile** 标签页，再选择 **Create dashboard**。抽屉会读取配置文件的声明，并预览一块看板：一个设备选择器、每个测量值一张卡片、一张图表、一个告警表，以及每条可以安全地从看板发送的命令各一个按钮。为它指定一个令牌，选择 **Create draft and open editor**，看板便带着实时数据打开。它是**草稿**：在你从编辑器的 **History** 面板发布之前，查看者什么也看不到。参见[从设备类型创建仪表板](/user-guide/dashboards#from-a-device-type)。
+**在控制台中，从设备类型创建。**打开 **Devices → Device types → Cold room**，选择 **Profile** 标签页，再选择 **Create dashboard**。抽屉会读取配置文件的声明，并预览一块看板：一个设备选择器、每个测量值一张卡片、一张图表、一个告警表，以及每条可以安全地从看板发送的命令各一个按钮。为它指定一个令牌，选择 **Create draft and open editor**，看板便带着实时数据打开。它是**草稿**：在你从编辑器的 **History** 面板发布之前，查看者什么也看不到。参见[从设备类型创建仪表板](/user-guide/dashboards#from-a-device-type)。
 
 **用脚本。**`03-dashboards.sh` 根据 [`dashboard.jq`](https://github.com/devicechain-io/devicechain/blob/main/examples/feature-tour/dashboard.jq) 构建同类的看板，用 `createDashboard` 创建，用 `publishDashboard` 发布，并且做两次：
 
@@ -164,12 +164,12 @@ query {
 
 以 `ops@acme.example` 登录（密码在 `.state/tour-a/customer-password` 中）。该用户会看到：
 
-- 只有 **Home**、**Dashboards**、**Alarms** 和 **Devices** 的侧边栏，没有其他内容；
+- 侧边栏中有 **Home**（首页）、**Dashboards**（仪表板）、**Alarms**（告警）、**Event history**（事件历史）、**Devices**（设备）、**Alarm maintenance**（告警维护）；
 - 一个设备，`coldroom-a1`；
 - 一个仪表板 `tour-a-customer`，带有实时读数和他们自己冷库的告警；
 - 看不到 `coldroom-a2`，看不到它的读数和告警，也看不到运维人员的看板。
 
-右上角的租户标签显示 `Acme Foods · viewer`。`05-verify.sh` 以客户用户的身份逐项检查以上内容，还会检查发送命令是否被拒绝。参见[成员、角色与客户用户](/user-guide/members-roles-and-customer-users)。
+右上角的租户标签显示 `Acme Foods · viewer`。`05-verify.sh` 以客户用户的身份通过 API 检查客户能访问哪些设备、告警、读数和仪表板，并确认客户无法发送命令。参见[成员、角色与客户用户](/user-guide/members-roles-and-customer-users)。
 
 ## 检查会打印什么 {#what-the-checks-print}
 
@@ -207,8 +207,8 @@ PASS  the read-only customer user cannot send a command (refused: FORBIDDEN)
 
 | 章节 | 增加什么 | 前提条件 | 默认是否开启？ | 从这里开始 |
 | --- | --- | --- | --- | --- |
-| 接入与自注册 | 设备用共享的预配密钥自我介绍，并自行生成凭据，而不是事先创建。 | 一个预配配置文件（**Connect → Provisioning Profiles**）。设备通过实例的 API 入口以 HTTPS 注册，所以需要有到达它的路由。 | 该能力属于标准安装。在你创建预配配置文件之前，不会注册任何设备。 | [设备自注册](../guides/device-self-registration.md) |
-| X.509 客户端证书 | 设备用证书向代理认证，证书可以固定到某个设备，也可以通过在首次连接时注册设备的 CA 获得信任。 | `openssl` 和一个你信任的 CA（指南会生成一个一次性的）。仅限 MQTT；吊销列表是上传的；按信任锚配置的可选 OCSP 检查默认关闭。仓库中的 `examples/x509-device` 会跑完整个流程。 | 无需开启。只有当你添加信任锚或固定证书之后，信任才存在。 | [使用证书连接](../guides/device-x509.md) |
+| 接入与自注册 | 设备用共享的预配密钥自我介绍，并自行生成凭据，而不是事先创建。 | 一个预配配置文件（**Connect → Provisioning profiles**）。设备通过实例的 API 入口以 HTTPS 注册，所以需要有到达它的路由。 | 该能力属于标准安装。在你创建预配配置文件之前，不会注册任何设备。 | [设备自注册](../guides/device-self-registration.md) |
+| X.509 客户端证书 | 设备用证书向代理认证，证书可以固定到某个设备，也可以通过在首次连接时注册设备的 CA 获得信任。 | `openssl` 和一个你信任的 CA（指南会生成一个一次性的）。MQTT 支持首次连接时注册设备。HTTPS 事件接入和 LwM2M 也支持已注册的证书（预览）。你可以上传吊销列表或定期下载。按信任锚配置的可选 OCSP 检查默认关闭。仓库中的 `examples/x509-device` 会演示整个流程。 | MQTT 已内置。你需要分别为 HTTPS 和 LwM2M 启用证书认证。只有当你添加信任锚或固定证书之后，信任才存在。 | [使用证书连接](../guides/device-x509.md) |
 | 双因素认证 | 密码登录时使用验证器应用中的验证码，可用于单个账户，或由租户强制要求。 | 每个人的验证器应用；所有节点的时钟正确。 | 内置且**不强制**：每个人在 **Account security** 中自行开启，租户管理员可以强制要求。 | [双因素认证](../guides/two-factor-authentication.md) |
 | 设备配置 | 由配置文件声明的共享属性构建的期望配置，带修订版本以及已应用或已拒绝的报告，下发到设备。 | 在配置文件上声明键并发布。设备必须使用 MQTT；只支持 HTTP 的设备无法使用该通道。 | 所有安装均可用。在配置文件声明键之前，设备不会收到任何内容。 | [连接设备](../guides/connecting-a-device.md#reserved-device-topics) |
 | 已签名的空中升级 | 制品目录、签名者、已签名的分配和发布，每次尝试都会被跟踪，直到设备证明新版本已在运行。 | 用于存放制品内容的对象存储（共享卷或 S3）、一个已注册的签名者，以及一个遵循更新协议的 MQTT 设备。参考设备是 `examples/ota-device`。 | 包含在 `default` 配置档中。`telemetry` 和 `ingest-only` 配置档不包含它，没有对象存储的实例会以 `OBJECT_STORE_NOT_CONFIGURED` 拒绝制品。 | [空中升级](../concepts/over-the-air-updates.md)和[为更新签名](../guides/signing-updates.md) |

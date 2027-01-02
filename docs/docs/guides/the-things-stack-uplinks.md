@@ -254,7 +254,7 @@ curl -i -X POST "https://<host>/api/integrations/<tenant>/ttn-eu1/uplink-message
   }'
 ```
 
-`202 Accepted` means the request was read and the token is good; it does not mean anything was stored. Then look in DeviceChain:
+`202 Accepted` means the token passed authentication. Under load, the service can return it before reading the body. Check that the readings reached DeviceChain:
 
 - The device's page shows the readings: `temperature` 21.5, `humidity` 45, `battery` 3300 and `door` 1.
 - The integration's page shows **Rejected token** if a request failed authentication, an **undecoded** count for uplinks with nothing to store, and **Unregistered devices seen** for identifiers no device in scope carries.

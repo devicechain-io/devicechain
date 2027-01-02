@@ -21,8 +21,8 @@ POST_FENCE = PLANNER["POST_FENCE"]
 # migrated PG16/17 fixtures below.
 UNIT = {
     "N03-mixed-census": ("TestSnapshotScaleCensusRefusesAnyOtherWriter/previous_release", "fleet_snapshot_scale_preview.go",
-                        "if !p.OptedIn || p.Image != own.Image || p.ImageID != own.ImageID {",
-                        "if !p.OptedIn {"),
+                        "if !optedIn || p.Image != own.Image || p.ImageID != own.ImageID {",
+                        "if !optedIn {"),
     "N04-lease-expiry": ("TestSnapshotLeaseExpiryClosesBeforeARenewal", "fleet_snapshot_lease.go",
                         "if !cur.open || now.Before(cur.until) {", "if cur != nil {"),
     "N05-lease-generation": ("TestSnapshotLeaseReopeningBeforeTheDeadlineIsANewGeneration",
@@ -41,8 +41,8 @@ UNIT = {
                              "if !qualifies {", "if !qualifies && !present {"),
     "authority-outage": ("TestAnUnavailableAnswerHoldsAndNeverPassesOrPauses/an_error",
                          "api_fleet_operation_drive.go",
-                         "if err != nil || answer == nil {\n\t\treturn nil, FleetHoldAuthorityUnavailable, nil",
-                         'if err != nil || answer == nil {\n\t\treturn &FleetLease{Epoch: op.ExecutionEpoch, '
+                         "if err != nil {\n\t\t\treturn nil, FleetHoldAuthorityUnavailable, nil",
+                         'if err != nil {\n\t\t\treturn &FleetLease{Epoch: op.ExecutionEpoch, '
                          'Grantee: op.Grantee, Deadline: sent.Add(FleetLeaseTTL)}, "", nil'),
     "multi-key-image": ("TestSnapshotPostKeyedImagesAndPublication", "api_fleet_snapshot_post.go",
                         "posted[ch.Key] = fleetAttributeImage(ch.After, ch.Generation)",

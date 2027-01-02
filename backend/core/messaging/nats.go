@@ -178,6 +178,8 @@ type NatsManager struct {
 	// allowCeilingShrink lifts the refusal to lower a per-event stream's ceiling below what it
 	// holds (shrinkRefusal). Only the administrator reads it.
 	allowCeilingShrink bool
+	// optionalStreams is what EnableOptionalStreams set; only the administrator's reconcile reads it.
+	optionalStreams []string
 	// reconciled, when set, is told what each reconcile did (admin.go).
 	reconciled func(kind, name, action string)
 
@@ -1398,7 +1400,7 @@ func (nmgr *NatsManager) NewWriter(suffix string) (MessageWriter, error) {
 		return nil, err
 	}
 	w := &natsWriter{nmgr: nmgr, suffix: suffix}
-	if IsPerDeviceSuffix(suffix) && streams.DeviceReconnectFor(suffix) != streams.BufferOnReconnect {
+	if streams.DeviceReconnectFor(suffix) == streams.RefuseOnReconnect {
 		link, err := nmgr.devicePublisher()
 		if err != nil {
 			return nil, err
@@ -1451,6 +1453,9 @@ func refuseTenantWide(suffix string) error {
 	// somehow matched, would broadcast one device's message to every device. Refuse
 	// rather than let the addressing be decided by which method a caller happened to
 	// reach for.
+	if streams.ShapeOf(suffix) == streams.ShapeGatewayDesired {
+		return fmt.Errorf("messaging: %q requires a gateway and child", suffix)
+	}
 	if IsPerDeviceSuffix(suffix) {
 		return fmt.Errorf("messaging: %q is a per-device subject; use WriteToDevice", suffix)
 	}
@@ -1563,6 +1568,10 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 	if err != nil {
 		return err
 	}
+	return w.publishSubject(ctx, subject, barrier, msgs...)
+}
+
+func (w *natsWriter) publishSubject(ctx context.Context, subject string, barrier *PublishBarrier, msgs ...Message) error {
 	// After the tenant check, so a publish with no tenant still fails as the tenant error it
 	// is, not as a retryable refusal. The whole call is refused or none of it is: a batch the
 	// gate cut in half would leave the caller unable to say which part landed.
@@ -1574,13 +1583,14 @@ func (w *natsWriter) publish(ctx context.Context, deviceToken string, barrier *P
 		// Start a fresh send budget after the bounded wait, even if we
 		// bypass the turn. Both paths capture the barrier at the request.
 		var release func()
-		if w.device != nil && w.suffix == streams.DeviceDesired {
+		if w.device != nil && (w.suffix == streams.DeviceDesired || w.suffix == streams.GatewayDesired) {
 			// Sync and enable can offer the same immutable OTA assignment
 			// concurrently. Keep other desired writers strictly serialized.
 			var offer string
 			if w.nmgr.area() == "update-management" {
 				offer = string(msgs[i].Value)
 			}
+			var err error
 			release, err = w.device.takeDesiredTurn(ctx, subject, offer)
 			if err != nil {
 				return err

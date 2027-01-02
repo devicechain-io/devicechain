@@ -86,6 +86,19 @@ const base: BuildArgs = {
 
 const raise = (alarmKey: string) => [{ type: 'raiseAlarm' as const, alarmKey, command: '', payload: '' }];
 
+/** Both the containment check and the alarm use the reservation that survives a rename. */
+export function roomAlarmDefinition(fence: string, name: string): string {
+  return buildDefinition({
+    ...base,
+    definitionName: name,
+    severity: 'warning',
+    ruleType: 'threshold',
+    condMode: 'cel',
+    cel: 'geo.inFence(' + JSON.stringify(fence) + ')',
+    actions: raise(fence),
+  });
+}
+
 /**
  * Builds a preset's definition. `name`/`description` are the user-facing strings (the caller
  * supplies the translation; the preset module holds no i18n).
@@ -148,6 +161,28 @@ export function buildPreset(id: PresetId, params: PresetParams, text: { name: st
       return { definition, ruleType: 'duration', metricToConfirm: true };
     }
   }
+}
+
+/**
+ * "Unlike its own past" (Preview): a threshold on a distance metric (see unusual-reading.ts), raised
+ * only when the reading is FARTHER than the author's distance, under an alarm key of its own. It is
+ * not one of PRESET_IDS: it needs a metric and a distance first, and live averages.
+ */
+export function buildUnusualReading(
+  params: { metric: string; distance: number; alarmKey: string },
+  text: { name: string; description: string },
+): string {
+  return buildDefinition({
+    ...base,
+    definitionName: text.name,
+    description: text.description,
+    severity: 'warning',
+    ruleType: 'threshold',
+    condMetric: params.metric,
+    condOp: 'gt',
+    condThreshold: String(params.distance),
+    actions: raise(params.alarmKey),
+  });
 }
 
 // buildDefinition writes a missing number as 0, which is a plausible value for a bound the

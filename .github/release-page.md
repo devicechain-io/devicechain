@@ -1,34 +1,31 @@
-## DeviceChain 2.0: run your whole fleet from the Console
+## DeviceChain 2.2: see what a rule would do before it goes live
 
-DeviceChain 2.0 is about the daily work of looking after devices. You can see what needs attention, find any device, change settings across many devices safely, and put it all on a screen other people can read.
+DeviceChain 2.2 lets you try alarm rules on another device profile and test formulas on past readings. You can also see what the platform would do to keep a reading in range, then ask someone else to review the trial. And you can draw your buildings and see your devices in their rooms.
 
-**[See what is new, with pictures](https://devicechain.io/v2/)** · **[Install](https://docs.devicechain.io/deployment/bootstrap)** · **[Upgrade from v1.18]({{upgrade-notes}})**
+**[See what is new and how to upgrade from v2.1]({{upgrade-notes}})** · **[Install](https://docs.devicechain.io/deployment/bootstrap)**
 
 ### Five things to try first
 
-1. **Start your day on Console Home.** Active alarms, recent disconnects, running changes and items waiting for your approval are on one page. Press Ctrl+K (⌘K on a Mac) to find any device, dashboard or page.
-2. **Change many devices at once, with a way back.** Pick the devices, review the change, then follow, pause or abort it. You can also create a reversal for approval.
-3. **Roll out firmware in steps.** Send it to one device first if you like, then continue at the rate you set.
-4. **Build a dashboard from a template.** Choose one of eight starting layouts, run it as a timed show on a wall display, and let a new alarm interrupt the show.
-5. **Share a dashboard with a link.** Once an operator turns sharing on, anyone with the link can view it, read-only, without signing in.
+1. **Reuse alarm rules (Preview, off by default).** Export rules from a published device profile. Match the readings on another profile, compare the rules side by side and add one at a time to the draft. The draft still needs approval before you publish it.
+2. **Try a moving average (Preview).** In the formula editor, average a temperature over the last 15 minutes and try it on stored readings. Publishing these averages is off by default.
+3. **Try an outcome intent (Preview, off by default).** Under **Operate → Outcome intents**, choose a device and a target range. See which adjustments the trial would make and why. After 24 hours of sufficient evidence, ask for an independent review. **In v2.2, outcome intents run trials and reviews only. They do not control equipment.**
+4. **Draw a building (Preview, off by default).** Upload a picture of a floor, set its scale and trace the rooms. Publish the plan, place devices in their rooms and select one to see its readings and alarms. You can also view it in 3D and put it on a dashboard. Further switches add more floors, equipment and alarms for a room.
+5. **See where devices spend time (Preview, off by default).** Draw a 3D corridor for alarms. On the geofence page, choose a height range and use the heat map to see where devices spent the most time.
 
-No devices yet? In an empty tenant, start the **live demo** on Console Home: 12 simulated cold storage sensors, a dashboard and an alarm, all in your browser tab.
+### Upgrading from v2.1
 
-### Upgrading from v1.18
+- **No planned pause.** The upgrade is rolling. Back up both databases, the root key escrow and your values file first. With v2.2's `dcctl`, run `dcctl install` once per cluster with its original settings, then `dcctl upgrade` for each instance.
+- **Older than v2.1?** Upgrade to v2.1.0 first.
+- **Pause approvals of alarm proposals from agents.** After the upgrade, ask agents to preview and resubmit pending proposals. Approval now applies to the exact alarm occurrence you reviewed.
+- **Retry affected requests during the rollout.** While v2.1 and v2.2 run together, some requests about device configuration, profiles or last locations can fail once.
+- **Wait until every pod runs v2.2** before you turn on a new Preview. Check broker space first for gateway configuration and live averages. Turn on each Preview in its own upgrade.
+- **Provider console (Preview).** Sign-in pauses during its separate upgrade. From v2.1.0, use v2.2.0's `dcctl fleet-manager provider upgrade`.
 
-This upgrade needs a planned pause. Four things to know:
-
-- **The whole instance stops** while the databases move to v2.0. Telemetry sent during the pause may not be stored.
-- **Back up both databases first**, along with your root key escrow and values file. Without them there is no way back to v1.18.
-- **Use `dcctl upgrade`.** Every instance must already run v1.18.0. An instance installed directly with Helm has no supported in-place upgrade.
-- **Some API clients and custom widgets need changes**, mainly OAuth scopes and widget imports.
-
-Follow the **[upgrade notes]({{upgrade-notes}})** from the top before you start.
+Read the **[upgrade notes]({{upgrade-notes}})** before you start.
 
 ### Also in this release
 
-- **Devices:** an overview page for each device, eSIM inventory, safer hardware replacement (off until an operator turns it on), and a Python SDK (Preview).
-- **Dashboards:** fleet totals, fleet maps, detail views, period comparison, and layered or glass looks.
-- **Console:** works on phones and with the keyboard alone, and now covers German under the compatibility policy.
-- **Operations:** a guided terminal installer, and `dcctl doctor` to check an installation.
-- **Still in Preview:** control enforcement, intent promotion review and activation, and the optional Fleet provider.
+- **Edge gateways (Preview, off by default).** Devices behind a gateway can receive configuration and report back through it.
+- **Dashboards.** Links open after single sign-on. On a phone, value cards show the whole number. Try the campus demo to follow water from the main to each building.
+- **Console.** Device pages and alarm lists show familiar units such as °C. If a change review can't run, the Console tells you why. Signing out in one browser tab ends your session in the others.
+- **Edge agents.** When you free disk space, the agent resumes forwarding saved events; local devices must reconnect. With `uplink.retireOn: accept`, one device over the ingest limit no longer holds up the others.

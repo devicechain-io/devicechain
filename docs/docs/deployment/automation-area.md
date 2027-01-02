@@ -6,7 +6,7 @@ title: Running the automation area
 
 The automation area holds [declared intents](../guides/intents.md): each one names a configuration value a published group of devices should hold. An intent is observed and reported on, and the area itself does not write to devices. This page is for the person who runs the instance: how to turn the area on, what it needs, how to check its safety controls, what the bulk-change alert means, and how to turn the area off and on again.
 
-Shadow drift counts compare the intent with DeviceChain's desired records. Use `dcctl intent counts TOKEN` or `intentConfigurationCounts` to see counts based on both desired records and the last accepted device reports. Use `dcctl intent status TOKEN --watch` or `intentEvents` to follow lifecycle and evaluation changes.
+Shadow drift counts compare the intent with DeviceChain's desired records. Use `dcctl intent counts TOKEN` or `intentConfigurationCounts` to see counts based on both desired records and the last accepted device reports. These counts require tenant-wide `intent:read` and `device:read`. Use `dcctl intent status TOKEN --watch` or `intentEvents` to follow lifecycle and evaluation changes.
 
 The `automationInfo.limits.maxDevicesPerIntent` field reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
 
@@ -16,7 +16,7 @@ The `automationInfo.limits.maxDevicesPerIntent` field reports the admission ceil
 - It evaluates every published intent in `SHADOW`: every 15 seconds each pod reads the targets of the intents that are due from device-management, at most two at a time, and records what each intent would change in the area's own database. The [intents guide](../guides/intents.md#shadow-evaluation) describes the status, plans and shadow report it serves. A pod that cannot show the broker refuses an anonymous client evaluates nothing until it can. The chart ships five automation alerts when alerts are enabled. The [alert runbook](./alert-runbook.md) covers `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost`, `IntentEvaluationsStalled` and [`IntentReconcilerBacklogged`](./alert-runbook.md#intentreconcilerbacklogged).
 - It does not write to devices or create bulk changes. A published intent sits in `SHADOW`. When a tenant administrator lets [one approved intent act](../guides/intents.md#acting-intents), a Preview that is off by default, this area confirms the approval to device-management every minute, and device-management decides and makes each bulk change. This works only in a tenant that does not enforce control holds and claims.
 - The [alert below](#canary) tells you at once if a bulk change carries an intent's name without that permission.
-- It is managed through GraphQL and `dcctl intent`, and not through the console.
+- Configuration intents are managed through GraphQL and `dcctl intent`, and not through the console. Outcome intents (Preview) are on the Console page **Operate > Outcome intents**.
 
 ## Turning the area on {#enable}
 
@@ -29,7 +29,7 @@ dcctl enable-area local my-instance automation
 
 A v1.18 `full` instance already runs this area, so upgrading to v2.0 does not add it; count its connection pool on the shared relational store when you budget connections for the rollout. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. For a `dcctl`-managed instance, raise the cluster's database connection budget by rerunning its original `dcctl install` command with a larger `--max-connections`, then retry `dcctl upgrade`. See [Adding a functional area later](./bootstrap.md#enable-area).
 
-Enabling the area deploys it; it does not give anyone access. Reading intents needs `intent:read` and changing them needs `intent:write`, and no role grants either by default. Grant them to a role in the tenant before expecting `dcctl intent` to work.
+Enabling the area deploys it without granting access. Reading intents requires `intent:read` and most changes require `intent:write`. No role grants either by default. To preview, publish or roll back an intent, you also need `device:read`. You can suspend an intent with either `intent:write` or `alarm:write`. Grant the permissions you need to a role in the tenant before using `dcctl intent`.
 
 The area refuses to run on a message broker that does not authenticate its clients, and `dcctl` refuses to deploy it onto one. The reason is below.
 
@@ -43,10 +43,11 @@ The area is given less than other areas, deliberately:
 | Mint credential | Secret `dci-<id>-mint-automation` | Lets the pod obtain service tokens. At least 32 characters. |
 | Configuration | Secret `dci-<id>-config-automation` | A cut-down copy of the instance configuration with no shared credential in it. A pod given the full instance document, or any key outside the reduced set, exits at startup naming the keys. |
 | Migration configuration | Secret `dci-<id>-config-automation-migrate` | Read only by the migration Job. |
+| Intent event cursor keys | Secret `dci-<id>-automation-intent-events` | The Deployment mounts `intent-event-keys` if present. |
 
-`dcctl` writes all four. An install that manages its own Secrets must create them and name them in the chart values: `instance.areaDatabaseSecrets.automation`, `instance.areaMintSecrets`, `instance.existingSecret` together with `instance.areaConfigChecksums.automation` and `instance.areaMigrateConfigChecksums.automation`. The chart refuses to render, and says which value is missing, if one is absent. Set `instance.areaDatabaseLoginGenerations.automation` to a new value whenever the login's password changes, so the pods restart onto it.
+`dcctl` manages all five Secrets. If you manage them yourself, set `instance.areaDatabaseSecrets.automation` to the name of the database login Secret. The mint Secret defaults to `dci-<id>-mint-automation`. To use another name, set `instance.areaMintSecrets.automation`. If you use `instance.existingSecret`, supply both reduced configuration Secrets and set `instance.areaConfigChecksums.automation` and `instance.areaMigrateConfigChecksums.automation` to the SHA-256 checksums of their respective `instance` documents. Set `instance.areaDatabaseLoginGenerations.automation` to a new value whenever the login's password changes, so the pods restart onto it.
 
-The area has no broker login. With `networkPolicy.enabled`, its egress is cluster DNS, user-management, device-management and the relational store, and nothing else.
+The area has no broker login. With `networkPolicy.enabled`, its egress is cluster DNS, user-management, device-management and the relational store, plus any ranges in `networkPolicy.additionalAllowedCidrs`.
 
 ### The migration Job {#migration-job}
 
@@ -64,7 +65,7 @@ kubectl -n dci-my-instance logs job/my-instance-automation-migrate
 The area holds no broker login, so its safety rests on the broker authenticating every client. At start and every 60 seconds the area opens one connection that presents no credential of any kind and closes it as soon as the broker answers.
 
 - **If the broker lets that connection in at start,** the area does not start, and its log says to turn broker authentication on.
-- **If the broker starts letting it in later,** the pod leaves its Service endpoints (`/readyz` answers 503) and every intent mutation except `suspendIntent` and `retireIntent` is refused `BOUNDARY_NOT_HELD`. The pod is not restarted. The same happens when a check cannot tell, for example on a TLS mismatch, or when no check has completed for three minutes.
+- **If the broker starts letting it in later,** the pod leaves its Service endpoints (`/readyz` answers 503). The area rejects changes that require this check and returns `BOUNDARY_NOT_HELD`. You can still suspend or retire an intent, retire an outcome intent, revoke an approval or turn off actuation. The pod is not restarted. The same happens when a check cannot tell, for example on a TLS mismatch, or when no check has completed for three minutes.
 - A connection the network refuses before the broker answers, as an egress policy does, counts as refused.
 - Both clear once a later check is refused again.
 
@@ -95,7 +96,7 @@ dcctl disable-area local my-instance automation
 
 - It takes the same options as `dcctl enable-area`: `--kube-context`, `--dry-run` and `--escrow-file`. It needs `tofu` and the machine that holds the instance's state, and it refuses when your `dcctl` is from a different release than the instance.
 - It is refused for an area the instance's profile deploys. On a `full` instance the area is part of the profile, so the command names that and changes nothing; use a profile that omits it, or leave it on and suspend or retire intents instead.
-- It removes the area's Deployment and migration Job, then the failed migration Jobs and pods kept for reading, the area's database login, and the four Secrets above. The login is dropped only if it owns nothing; if it owns any object the command names the objects and drops nothing.
+- It removes the area's Deployment and migration Job, then the failed migration Jobs and pods kept for reading, the area's database login, and the five Secrets above. The login is dropped only if it owns nothing; if it owns any object the command names the objects and drops nothing.
 - **The area's schema and rows are not touched.** Intents, versions and events are still there, and a tenant purge still clears them.
 - While the area is off, `dcctl intent` reports that the instance does not serve intents, and the intents are neither observed nor changed.
 - The next `dcctl upgrade` does not bring the area back. Run `dcctl enable-area local my-instance automation` to do that: it makes a new login and new credentials over the same data.

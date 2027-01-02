@@ -24,6 +24,7 @@ func (a apiProfile) toLive() (*LiveProfile, error) {
 		Category: deref(a.Category), Metadata: doc("metadata", a.Metadata), Location: a.Location,
 		ConfigurationDeclaration: configKeys(a.ConfigDecl),
 	}
+	p.Outcome = doc("outcome", a.Outcome)
 	if a.Decoder != nil {
 		p.Decoder = doc("decoder", &a.Decoder.Document)
 	}
@@ -64,6 +65,19 @@ func (a apiProfile) toLive() (*LiveProfile, error) {
 	lp := &LiveProfile{Profile: p}
 	if a.Active != nil {
 		v := &PublishedView{Config: configKeys(a.Active.ConfigDecl)}
+		if a.Active.Outcome != nil {
+			var limits map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(*a.Active.Outcome), &limits); err != nil {
+				return nil, fmt.Errorf("published outcome: %w", err)
+			}
+			delete(limits, "profileVersion")
+			raw, err := json.Marshal(limits)
+			if err != nil {
+				return nil, err
+			}
+			unstamped := string(raw)
+			v.Outcome = doc("published outcome", &unstamped)
+		}
 		if a.Active.Decoder != nil {
 			v.Decoder = doc("published decoder", &a.Active.Decoder.Document)
 		}
@@ -115,7 +129,7 @@ func (v *PublishedView) sort() {
 // a formula-only change cannot be told apart from the active version. The run that makes the
 // change republishes; if that publish is skipped or fails, --republish closes the gap.
 func publishedViewOf(p Profile) *PublishedView {
-	v := &PublishedView{Config: append([]ConfigKey(nil), p.ConfigurationDeclaration...), Decoder: p.Decoder}
+	v := &PublishedView{Config: append([]ConfigKey(nil), p.ConfigurationDeclaration...), Decoder: p.Decoder, Outcome: p.Outcome}
 	for _, m := range p.Metrics {
 		v.Metrics = append(v.Metrics, pubMetric{Key: m.Key, DataType: m.DataType, Unit: m.Unit, Min: m.Min, Max: m.Max, Enum: m.Enum})
 	}

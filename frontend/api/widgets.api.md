@@ -276,6 +276,124 @@ export declare function useMapRuntime(): MapRuntime | null;
 export declare function useTenantBasemap(): Basemap | null;
 ```
 
+## `./scada:DEFAULT_ON_AT`
+
+```ts
+export declare const DEFAULT_ON_AT = 1;
+```
+
+## `./scada:ENERGY_SYMBOLS`
+
+```ts
+export declare const ENERGY_SYMBOLS: readonly [
+    'solar-panel',
+    'wind-turbine',
+    'generator',
+    'transformer',
+    'inverter',
+    'grid',
+    'meter',
+    'heat-pump',
+    'filter'
+];
+```
+
+## `./scada:EnergySymbol`
+
+```ts
+export type EnergySymbol = (typeof ENERGY_SYMBOLS)[number];
+```
+
+## `./scada:FlowDirection`
+
+```ts
+export type FlowDirection = 'forward' | 'reverse' | 'none';
+```
+
+## `./scada:SCADA_SYMBOLS`
+
+```ts
+export declare const SCADA_SYMBOLS: readonly [
+    'pump',
+    'valve',
+    'tank',
+    'motor',
+    'fan',
+    'pipe',
+    'sensor',
+    'breaker',
+    'light'
+];
+```
+
+## `./scada:ScadaReading`
+
+```ts
+export interface ScadaReading {
+    state: ScadaState;
+    flow: FlowDirection;
+}
+```
+
+## `./scada:ScadaState`
+
+```ts
+export type ScadaState = 'unknown' | 'stopped' | 'running' | 'fault';
+```
+
+## `./scada:ScadaSymbol`
+
+```ts
+export type ScadaSymbol = (typeof SCADA_SYMBOLS)[number] | EnergySymbol;
+```
+
+## `./scada:SeverityLevel`
+
+```ts
+re-export of SeverityLevel from @devicechain/widget-sdk
+```
+
+## `./scada:Threshold`
+
+```ts
+re-export of Threshold from @devicechain/widget-sdk
+```
+
+## `./scada:isContinuous`
+
+```ts
+export declare function isContinuous(symbol: ScadaSymbol): boolean;
+```
+
+## `./scada:isEnergySymbol`
+
+```ts
+export declare function isEnergySymbol(v: unknown): v is EnergySymbol;
+```
+
+## `./scada:isScadaSymbol`
+
+```ts
+export declare function isScadaSymbol(v: unknown): v is (typeof SCADA_SYMBOLS)[number];
+```
+
+## `./scada:parseThresholds`
+
+```ts
+re-export of parseThresholds from @devicechain/widget-sdk
+```
+
+## `./scada:readScadaSymbol`
+
+```ts
+export declare function readScadaSymbol(symbol: ScadaSymbol, value: number | null | undefined, props?: {
+    onAt?: number;
+    thresholds?: readonly Threshold[];
+}): ScadaReading & {
+    band: Threshold | undefined;
+};
+```
+
 ## `./vite:viteMapRuntime`
 
 ```ts
@@ -3721,6 +3839,19 @@ export declare const WIDGET_OPTIONS: {
             readonly helpId: 'widgetHintWindowSeconds';
         };
     }>;
+    readonly building: import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
+        };
+    }>;
 };
 ```
 
@@ -6718,6 +6849,19 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+    }>>,
+    import("@devicechain/widget-sdk").WidgetDefinition<"none", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
+        };
     }>>
 ];
 ```
@@ -9668,6 +9812,19 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly max: 604800;
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
+        };
+    }>>,
+    import("@devicechain/widget-sdk").WidgetDefinition<"none", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
         };
     }>>
 ];
@@ -12620,6 +12777,19 @@ export declare const builtinWidgetDescriptors: {
             readonly helpId: 'widgetHintWindowSeconds';
         };
     }>>;
+    readonly building: WidgetDescriptor<"none", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
+        };
+    }>>;
 };
 ```
 
@@ -12974,6 +13144,13 @@ types: ./dist/host-context.d.ts
 
 ```ts
 default: ./package.json
+```
+
+## `exports:./scada`
+
+```ts
+import: ./dist/scada.js
+types: ./dist/scada.d.ts
 ```
 
 ## `exports:./vite`
@@ -15965,6 +16142,19 @@ export declare const builtinWidgetDescriptors: {
             readonly max: 604800;
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
+        };
+    }>>;
+    readonly building: WidgetDescriptor<"none", DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
         };
     }>>;
 };

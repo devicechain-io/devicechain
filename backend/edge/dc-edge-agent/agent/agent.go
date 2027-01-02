@@ -54,6 +54,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
+	"github.com/devicechain-io/dc-edge-agent/industrial"
 )
 
 const (
@@ -118,6 +119,12 @@ type Agent struct {
 	Version   string
 	startedAt time.Time
 
+	workers       sync.WaitGroup
+	stopBroker    context.CancelFunc
+	writeFault    atomic.Pointer[error]
+	captureFailed atomic.Int64
+	baseSeq       uint64 // capture LastSeq at the start of this broker
+
 	srv *natsserver.Server
 	nc  *nats.Conn
 	js  nats.JetStreamContext
@@ -147,6 +154,9 @@ type Agent struct {
 	// replay-stable dedup key (identical altId/occurredTime across a redelivery). nil
 	// in prod, so forwards go to the real uplink.
 	publishOverride func(topic string, payload []byte) error
+
+	// deliveryOverride substitutes the spool delivery in virtual-time tests.
+	deliveryOverride func(*nats.Msg) spoolDelivery
 
 	// metrics is the E3 observability surface (loopback Prometheus /metrics + /healthz).
 	// nil until Run starts it, and nil for the whole life of an agent whose configured
@@ -243,6 +253,10 @@ type Agent struct {
 	// scan resumes at (see shedOnce).
 	shedMu     sync.Mutex
 	shedCursor [numClasses]uint64
+
+	// reads is nil unless the site allows equipment to be read.
+	industrialDrivers map[string]industrial.Driver
+	reads             *industrial.Supervisor
 }
 
 // New builds an Agent from validated config (the uplink credential is resolved
@@ -279,8 +293,12 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		cfg: cfg, log: log, uplink: up, Version: "dev", startedAt: time.Now().UTC(), localPassword: localPassword, ready: make(chan struct{}),
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
+		industrialDrivers: industrial.NewDrivers(),
 	}
 	up.onNotice = a.handleNotice
+	if cfg.ChildConfiguration {
+		up.bridge = &configBridge{a: a, children: make(map[string]childState)}
+	}
 	if cfg.Commands.Enabled {
 		a.cmd = newCommandPlane(cfg.Commands)
 		up.onCommand, up.onLost, up.report = a.acceptCommand, a.cmd.linkLost, a.statusBody
@@ -326,22 +344,110 @@ func (a *Agent) Run(ctx context.Context) error {
 	// resolve the stream-incarnation epoch it is (re)minted/read against — folded into
 	// every minted altId so a stream delete/recreate cannot re-issue sequences that
 	// collide with keys the cloud already consumed (MAJOR-4).
-	epoch, err := a.bootstrapStream()
+	epoch, err := a.bootstrapStream(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil // asked to stop while the store was being opened
+		}
 		return fmt.Errorf("bootstrap capture stream: %w", err)
 	}
 	a.streamEpoch = epoch
 
-	// Phase 2 (serve): full start with the device MQTT listener enabled.
-	srv, err := a.newServer(true)
+	if a.cfg.IndustrialReads.Enabled {
+		// One for the life of the process: a plan that ended in memory must not come back from a
+		// store that could not be changed, and the counters go on. Before the metrics that read it.
+		a.reads = a.newIndustrial()
+		a.uplink.config = a.newGatewayConfig()
+	}
+
+	// Metrics and the updater belong to the process, not to a broker connection.
+	if err := a.startMetrics(); err != nil {
+		return fmt.Errorf("start metrics endpoint: %w", err)
+	}
+	defer a.stopMetrics()
+
+	onReady := func() {
+		if !a.isReady() {
+			close(a.ready)
+			if upd != nil {
+				go upd.loop(ctx)
+			}
+		}
+	}
+	backoff := time.Second
+	for ctx.Err() == nil {
+		if a.writeFault.Load() != nil {
+			if err != nil {
+				a.log.Warn("cannot reopen capture store", "err", err, "retry_in", backoff)
+			}
+			select {
+			case <-ctx.Done():
+				continue
+			case <-time.After(backoff):
+			}
+			backoff = min(2*backoff, time.Minute)
+			// Creating an empty file can succeed on a full volume. Require
+			// a real write and fsync before opening the MQTT port again.
+			if err = persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
+				continue
+			}
+		}
+		started := time.Now()
+		err = a.serve(ctx, onReady)
+		if ctx.Err() == nil && a.writeFault.Load() == nil {
+			return err
+		}
+		if time.Since(started) >= time.Minute {
+			backoff = time.Second
+		}
+	}
+	if err := persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
+		a.log.Warn("could not persist final acked-count", "err", err)
+	}
+	if upd != nil && upd.restart.Load() {
+		return ErrRestart
+	}
+	return nil
+}
+
+// serve owns one opening of the existing store. Never run stream creation,
+// epoch minting or the acked-count seed again during recovery.
+func (a *Agent) serve(parent context.Context, onReady func()) error {
+	previous := a.writeFault.Load()
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	a.stopBroker = stop
+	srv, err := a.newServer(parent, true)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("start embedded broker: %w", err)
 	}
 	a.srv = srv
+	// Shut the listener and existing connections even if drain is still
+	// waiting for a cloud PUBACK. Never call Shutdown under a store lock.
+	a.workers.Go(func() {
+		<-ctx.Done()
+		// Nil is an ordinary stop: previous was cleared once the store was
+		// back. The drain settles its batch before the store closes then.
+		if fault := a.writeFault.Load(); fault != nil && fault != previous {
+			srv.Shutdown()
+		}
+	})
 	defer func() {
-		a.srv.Shutdown()
-		a.srv.WaitForShutdown() // release the StoreDir file locks before Run returns (a
-		// same-store restart must not race a still-closing store).
+		stop()
+		srv.Shutdown()
+		srv.WaitForShutdown()
+		a.workers.Wait()
+		// Wait for handlers that entered before stop. Later callbacks
+		// see the cancelled context under the same lock.
+		a.uplink.callbacks.Lock()
+		a.uplink.callbacks.Unlock()
+		a.pending.expire(0) // old deliveries belong to the closed connection
+		if a.cmd != nil {
+			a.cmd.linkLost()
+		}
 	}()
 
 	if err := a.connect(); err != nil {
@@ -358,18 +464,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		filter,
 		forwarderDurable,
 		nats.BindStream(captureStream),
-		// Unlimited redelivery: a multi-day outage must never exhaust delivery
-		// attempts and silently drop a buffered event. (No Nak anywhere — redelivery
-		// comes from AckWait lapsing, never from a Nak fuse.)
+		// Both an expired delivery and a delayed NAK can return on a
+		// later pull. An outage must never exhaust delivery attempts.
 		nats.MaxDeliver(-1),
-		// AckWait bounds how long a delivered-but-un-acked message waits before
-		// redelivery. It is a recovery-latency knob, not a correctness bound: a pull
-		// consumer only redelivers in response to a Fetch, and this single-threaded
-		// drain acks every message in a batch before it issues the next Fetch, so a
-		// message can never be concurrently redelivered while still in flight — even if
-		// a slow batch outlives AckWait. Sized above a single publish's worst case so
-		// the redelivery latency after a mid-batch drop stays small.
 		nats.AckWait(a.ackWait()),
+		nats.MaxAckPending(a.forwarderPending()),
 	)
 	if err != nil {
 		return fmt.Errorf("bind durable consumer: %w", err)
@@ -384,14 +483,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	// acked-count seed already happened in phase 1 (bootstrapStream), before MQTT.
 	a.warnIfDiskUndersized()
 
-	// Start the loopback metrics/health endpoint (E3), unless disabled (metricsPort 0).
-	// A bind failure is fail-closed: fold down the broker first so the deferred Shutdowns
-	// still run, then return the error loudly.
-	if err := a.startMetrics(); err != nil {
-		return fmt.Errorf("start metrics endpoint: %w", err)
-	}
-	defer a.stopMetrics()
-
 	// The command downlink (opt-in) is up BEFORE the uplink connects, so the first command the
 	// broker delivers finds the inbox and ledger ready.
 	if a.commandsOn() {
@@ -400,18 +491,30 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 
+	if a.cfg.ChildConfiguration {
+		if err := a.startChildConfig(ctx); err != nil {
+			return fmt.Errorf("child configuration: %w", err)
+		}
+	}
+
+	if a.cfg.IndustrialReads.Enabled {
+		join := a.startGatewayConfig(ctx)
+		defer join()
+		defer stop()
+	}
+
 	// The uplink runs its own bounded-backoff reconnect loop for the life of ctx.
-	go a.uplink.Run(ctx)
+	a.workers.Go(func() { a.uplink.Run(ctx) })
 
 	// A device that publishes on a DIFFERENT instanceId than we forward silently
 	// misses the capture stream (F9). Watch the whole device-events space across any
 	// instance and count the mismatches so a config typo is visible, not a silent drop.
 	a.watchInstanceMismatch()
 
-	go a.sampleLoop(ctx)
-	go a.shedLoop(ctx)
+	a.workers.Go(func() { a.sampleLoop(ctx) })
+	a.workers.Go(func() { a.shedLoop(ctx) })
 	if !a.cfg.Status.Disabled {
-		go a.statusLoop(ctx)
+		a.workers.Go(func() { a.statusLoop(ctx) })
 	}
 
 	// Announce the local-auth posture loudly so an unintentionally open listener is
@@ -427,10 +530,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.log.Info("local MQTT listener requires a shared-secret credential", "local_user", a.cfg.Local.Username)
 	}
 
-	close(a.ready) // substrate is up; a device publish is now guaranteed captured
-	if upd != nil {
-		go upd.loop(ctx) // only now: reaching the platform from here is what confirms a new version
+	// A failure during startup must win over readiness.
+	if !a.writeFault.CompareAndSwap(previous, nil) {
+		return ctx.Err()
 	}
+	onReady()
 
 	a.log.Info("dc-edge-agent up",
 		"instance_id", a.cfg.InstanceId,
@@ -442,15 +546,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		"uplink", a.cfg.Uplink.BrokerURL)
 
 	a.drain(ctx, sub)
-
-	// Persist the final acked-count on a clean shutdown so the next boot's drop baseline
-	// is exact (the sample tick persists it periodically; this closes the last window).
-	if err := persistAckedCount(a.cfg.Local.StoreDir, a.ackedCount.Load()); err != nil {
-		a.log.Warn("could not persist final acked-count", "err", err)
-	}
-	if upd != nil && upd.restart.Load() {
-		return ErrRestart
-	}
 	return nil
 }
 
@@ -462,8 +557,8 @@ func (a *Agent) Run(ctx context.Context) error {
 // baseline exact: no device can publish (and so no RUNTIME eviction can occur and be
 // silently folded into the seed) between adoption and the seed read. It returns the
 // stream-incarnation epoch.
-func (a *Agent) bootstrapStream() (string, error) {
-	srv, err := a.newServer(false)
+func (a *Agent) bootstrapStream(ctx context.Context) (string, error) {
+	srv, err := a.newServer(ctx, false)
 	if err != nil {
 		return "", fmt.Errorf("start bootstrap broker: %w", err)
 	}
@@ -485,6 +580,9 @@ func (a *Agent) bootstrapStream() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := a.ensureChildCapture(js); err != nil {
+		return "", fmt.Errorf("child report capture: %w", err)
+	}
 	if a.commandsOn() {
 		if err := a.ensureCommandPlane(js); err != nil {
 			return "", fmt.Errorf("command downlink streams: %w", err)
@@ -502,6 +600,7 @@ func (a *Agent) bootstrapStream() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve acked-count token: %w", err)
 	}
+	a.baseSeq = info.State.LastSeq
 	a.ackedCount.Store(acked)
 	return epoch, nil
 }
@@ -512,9 +611,10 @@ func (a *Agent) bootstrapStream() (string, error) {
 // spool. When mqttEnabled, the MQTT gateway (opts.MQTT.Port) is the ONLY exposed
 // surface; the agent's own client reaches JetStream over an in-process connection.
 // When not, nothing external is bound at all (the phase-1 bootstrap).
-func (a *Agent) newServer(mqttEnabled bool) (*natsserver.Server, error) {
+func (a *Agent) newServer(ctx context.Context, mqttEnabled bool) (*natsserver.Server, error) {
 	opts := &natsserver.Options{
 		Host:       "127.0.0.1",
+		NoSigs:     true, // main owns process signals across broker restarts
 		DontListen: true, // no bound client port; in-process only (F5)
 		JetStream:  true, // required for the MQTT gateway and the durable spool
 		StoreDir:   a.cfg.Local.StoreDir,
@@ -561,15 +661,8 @@ func (a *Agent) newServer(mqttEnabled bool) (*natsserver.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Route the embedded server's own logs (a bind failure on the MQTT port, an
-	// unwritable StoreDir) somewhere visible — otherwise a fatal startup fault is
-	// invisible behind the generic "not ready within 15s" below.
-	srv.ConfigureLogger()
-	go srv.Start()
-	if !srv.ReadyForConnections(15 * time.Second) {
-		srv.Shutdown()
-		return nil, fmt.Errorf("embedded broker not ready within 15s (mqtt=%t, storeDir %q) — check the server log above for a bind or store error",
-			mqttEnabled, a.cfg.Local.StoreDir)
+	if err := a.startAndWait(ctx, srv); err != nil {
+		return nil, fmt.Errorf("embedded broker did not start (mqtt=%t, storeDir %q): %w", mqttEnabled, a.cfg.Local.StoreDir, err)
 	}
 	return srv, nil
 }
@@ -596,6 +689,18 @@ func (a *Agent) connect() error {
 	a.nc = nc
 	a.js = js
 	return nil
+}
+
+// JetStream keeps its own in-memory record even for a delayed NAK.
+// Half the standard reader limit leaves room under 64 MiB for both
+// the broker and the agent (TestSpoolPendingHeap).
+const acceptWindow = messaging.ReaderMaxAckPending / 2
+
+func (a *Agent) forwarderPending() int {
+	if a.retireOnAccept() {
+		return acceptWindow
+	}
+	return messaging.ReaderMaxAckPending
 }
 
 // ackWait sizes the consumer's redelivery timeout above a single publish's worst-case
@@ -638,13 +743,14 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 	// The ack wait follows the retire mode, so a box that switches modes keeps its backlog and
 	// its delivery bookkeeping instead of failing to bind.
 	filterOk := ci.Config.FilterSubject == subject && len(ci.Config.FilterSubjects) == 0
-	if filterOk && ci.Config.AckWait == a.ackWait() {
+	if filterOk && ci.Config.AckWait == a.ackWait() && ci.Config.MaxAckPending == a.forwarderPending() {
 		return nil
 	}
 	cfg := ci.Config
 	cfg.FilterSubject = subject
 	cfg.FilterSubjects = nil
 	cfg.AckWait = a.ackWait()
+	cfg.MaxAckPending = a.forwarderPending()
 	if _, err := a.js.UpdateConsumer(captureStream, &cfg); err != nil {
 		return err
 	}
@@ -657,7 +763,7 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 // ensureStream creates (or adopts) the local capture stream and returns its
 // stream-incarnation epoch (see identity.go). It captures the same device-events subject
 // the cloud does, so once it exists the embedded MQTT gateway writes each device publish
-// here BEFORE it PUBACKs the device (the ADR-030 durability floor, one hop earlier).
+// here asynchronously. Its PUBACK covers the separate MQTT store (see below).
 // WorkQueue retention makes it a true spool: a message is removed only when the drain
 // acks it (in E2, only after the cloud confirms), and un-acked messages persist on disk
 // across a restart.
@@ -679,12 +785,13 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 // UpdateStream diff; shrinking below current usage evicts immediately.
 func ensureStream(js nats.JetStreamContext, subject, storeDir string, maxBytes int64) (string, error) {
 	cfg := &nats.StreamConfig{
-		Name:      captureStream,
-		Subjects:  []string{subject},
-		Storage:   nats.FileStorage,
-		Retention: nats.WorkQueuePolicy,
-		MaxBytes:  maxBytes,
-		Discard:   nats.DiscardOld,
+		Name:        captureStream,
+		Subjects:    []string{subject},
+		Storage:     nats.FileStorage,
+		Retention:   nats.WorkQueuePolicy,
+		MaxBytes:    maxBytes,
+		Discard:     nats.DiscardOld,
+		AllowDirect: true,
 	}
 	if _, err := js.StreamInfo(captureStream); err != nil {
 		if !errors.Is(err, nats.ErrStreamNotFound) {
@@ -771,6 +878,7 @@ func (a *Agent) hardenStoreDirPerms() {
 // publishes in flight never exceed the window and a box's drain rate is about window/RTT
 // rather than 1/RTT.
 func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
+	var spill spillCursor
 	for {
 		if ctx.Err() != nil {
 			return
@@ -791,6 +899,9 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 			// A fetch that finds nothing before MaxWait returns ErrTimeout — that is
 			// the idle case, not a fault.
 			if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				if a.retireOnAccept() {
+					a.offerOverflow(ctx, &spill)
+				}
 				continue
 			}
 			if ctx.Err() != nil {
@@ -799,7 +910,15 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 			a.log.Warn("drain fetch failed", "err", err)
 			continue
 		}
-		a.forwardBatch(ctx, msgs)
+		batch := make([]*spoolMessage, len(msgs))
+		for i, m := range msgs {
+			batch[i] = &spoolMessage{Msg: m}
+		}
+		a.forwardBatch(ctx, batch)
+		// Redeliveries can keep the pull busy even with no free slots.
+		if a.retireOnAccept() && a.received.Load() >= acceptWindow {
+			a.offerOverflow(ctx, &spill)
+		}
 	}
 }
 
@@ -808,7 +927,7 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 // message whose publish failed or timed out stays un-acked and is redelivered after
 // AckWait with the same minted key. A failure stops the batch from starting any more
 // publishes (the uplink is likely down; the Connected() gate in drain pauses the pull).
-func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
+func (a *Agent) forwardBatch(ctx context.Context, msgs []*spoolMessage) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, msg := range msgs {
@@ -825,6 +944,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 			a.forwardErrors.Add(1)
 			a.log.Warn("forward failed — leaving event buffered for redelivery", "subject", msg.Subject, "err", err)
 			return
+		}
+		// Return a paced delivery before registering it as sent. The durable owns
+		// the wait, so neither a sibling nor shutdown waits for this child.
+		if a.retireOnAccept() {
+			if delay := a.pending.delay(ev.child); delay > 0 {
+				a.retryLater(msg, delay)
+				continue
+			}
 		}
 		// Held BEFORE the publish: a notice can arrive before this goroutine is scheduled
 		// again, and a refusal that finds nothing held is a refusal whose payload was lost.
@@ -843,7 +970,7 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 		}
 		a.inflight.Add(1)
 		wg.Add(1)
-		go func(msg *nats.Msg, wait func() error) {
+		go func(msg *spoolMessage, wait func() error) {
 			defer wg.Done()
 			defer a.inflight.Add(-1)
 			if err := wait(); err != nil {
@@ -885,8 +1012,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 // removals and clamping a real eviction into invisibility (an UNDER-report, the one
 // direction the drop metric must never take). AckSync ties the count to a confirmed
 // removal; its round-trip is negligible on the in-process pipe against the SyncAlways fsync.
-func (a *Agent) ackAndCount(msg *nats.Msg) {
-	if err := msg.AckSync(); err != nil {
+func (a *Agent) ackAndCount(msg *spoolMessage) {
+	var err error
+	if msg.direct != 0 {
+		err = a.js.DeleteMsg(captureStream, msg.direct)
+	} else {
+		err = a.delivery(msg.Msg).AckSync()
+	}
+	if err != nil {
 		a.log.Warn("ack not confirmed; event will be redelivered", "err", err)
 		return
 	}
@@ -904,7 +1037,7 @@ func (a *Agent) ackAndCount(msg *nats.Msg) {
 // (malformed), and an event the cloud could only refuse (the gateway's own token, or a token
 // the platform's grammar cannot hold) is counted as refused and written to the dead-letter
 // file, where an operator can read it.
-func (a *Agent) prepare(msg *nats.Msg) (ev *sentEvent, handled bool, err error) {
+func (a *Agent) prepare(msg *spoolMessage) (ev *sentEvent, handled bool, err error) {
 	// A well-formed device-events subject has no '/'. A device that put a '.' inside a
 	// golden-MQTT topic level lands here as a subject with a '/' in a token
 	// (SubjectToMqttTopic's documented precondition), which would round-trip to a mangled
@@ -1233,7 +1366,7 @@ func (a *Agent) metricsAddr() string {
 // tick rather than staying green forever. Uplink state is deliberately NOT a gate —
 // surviving a down uplink is the whole point, so it is a metric, never a readiness fail.
 func (a *Agent) healthzHandler(w http.ResponseWriter, _ *http.Request) {
-	if a.isReady() && a.healthy.Load() {
+	if a.isReady() && a.healthy.Load() && a.writeFault.Load() == nil {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 		return

@@ -328,16 +328,17 @@ func TestMigrationStartupAdvisoryLockPostgresCancelledWaiter(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enteredOnce, releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
-	ctx := advisoryContext(t)
-	a, b, observer, key, _ := advisoryStartup(t, func(tx *gorm.DB) error {
+	var ctx context.Context
+	a, b, observer, key, _ := advisoryStartup(t, func(*gorm.DB) error {
 		enteredOnce.Do(func() { close(entered) })
 		select {
 		case <-release:
-			return tx.Exec("SELECT pg_sleep(1)").Error
+			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	})
+	ctx = advisoryContext(t) // the fixture's own set-up is not part of the startup budget
 	first := advisoryRun(t, func() advisoryResult { return advisoryResult{err: a.ExecuteInitialize(ctx)} })
 	advisoryEntered(t, entered)
 	waitCtx, cancel := context.WithCancel(ctx)
@@ -350,7 +351,14 @@ func TestMigrationStartupAdvisoryLockPostgresCancelledWaiter(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second)
 	require.EqualValues(t, 1, advisoryRows(t, observer, key, true), "cancelling a waiter must not disturb the holder")
 	releaseOnce.Do(func() { close(release) })
-	require.NoError(t, advisoryDone(t, first).err)
+	// The holder still has its migration bookkeeping to write: it has the whole startup
+	// context for that, not the three seconds a cancelled waiter is held to.
+	select {
+	case r := <-first:
+		require.NoError(t, r.err)
+	case <-ctx.Done():
+		t.Fatal("the holder did not finish its startup")
+	}
 	advisoryWait(t, observer, key, false, 0)
 	require.Zero(t, advisoryRows(t, observer, key, true))
 }

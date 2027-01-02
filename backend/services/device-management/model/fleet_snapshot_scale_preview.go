@@ -18,7 +18,7 @@ import (
 // read from the environment, never from the shared configuration document, so a pod of
 // an earlier release still parses everything it is given. The chart sets it, together
 // with the pod inventory credential the census needs, when fleetSnapshotScalePreview is
-// enabled. With it unset (the default) or "false", nothing below runs, the planner stays
+// enabled. With it unset (the default) or "false", the planner stays
 // at its legacy cap and snapshot activation stays closed.
 const EnvSnapshotScalePreview = "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"
 
@@ -70,27 +70,27 @@ const (
 
 // SnapshotScalePod is one device-management pod as the census sees it: the pod's UID, the
 // image its device-management container was given, the image digest it is actually running
-// (empty until the container has started), whether that container was given the opt-in
+// (empty until the container has started), which previews that container opted into
 // and whether the pod has finished for good.
 type SnapshotScalePod struct {
-	UID      string
-	Image    string
-	ImageID  string
-	OptedIn  bool
-	Finished bool
+	UID       string
+	Image     string
+	ImageID   string
+	OptedIn   bool // snapshot bulk changes
+	Buildings bool // building writes
+	Finished  bool
 }
 
 // SnapshotScaleInventory lists every device-management pod of the instance, whatever its
 // release. main.go supplies one backed by the Kubernetes API.
 type SnapshotScaleInventory func(context.Context) ([]SnapshotScalePod, error)
 
-// snapshotScaleCensus opens snapshot activation on an opted-in install once every
-// device-management pod runs this replica's own image digest, and has for
-// snapshotScaleSettle. A pod of an earlier release cannot carry a snapshot change, so a
-// census that sees one, cannot find this replica, or cannot read the inventory keeps
-// activation closed.
+// snapshotScaleCensus grants a lease for one preview after every active
+// device-management writer has run this replica's image digest with that
+// preview enabled for snapshotScaleSettle. Missing or stale evidence fails closed.
 type snapshotScaleCensus struct {
 	self       string
+	buildings  bool
 	inventory  SnapshotScaleInventory
 	now        func() time.Time
 	mu         sync.Mutex
@@ -158,7 +158,7 @@ func (c *snapshotScaleCensus) observe(started time.Time, pods []SnapshotScalePod
 		c.closeLocked()
 		cur = c.lease.current(now)
 	}
-	if err != nil || now.Sub(started) > snapshotScaleReadBound || !snapshotScaleClean(c.self, pods) {
+	if err != nil || now.Sub(started) > snapshotScaleReadBound || !c.clean(pods) {
 		c.closeLocked()
 		return
 	}
@@ -211,10 +211,10 @@ func (c *snapshotScaleCensus) closeLocked() {
 	c.lease.close()
 }
 
-func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
+func (c *snapshotScaleCensus) clean(pods []SnapshotScalePod) bool {
 	var own *SnapshotScalePod
 	for i := range pods {
-		if self != "" && pods[i].UID == self {
+		if c.self != "" && pods[i].UID == c.self {
 			own = &pods[i]
 		}
 	}
@@ -223,12 +223,15 @@ func snapshotScaleClean(self string, pods []SnapshotScalePod) bool {
 	}
 	for _, p := range pods {
 		// A finished pod runs nothing. Every other one, starting, running or terminating,
-		// may still write, so it must be this very build, opted in the same way: a pod of
-		// the same build without the opt-in counts permits the earlier way.
+		// may still write, so it must be this build with this preview enabled.
 		if p.Finished {
 			continue
 		}
-		if !p.OptedIn || p.Image != own.Image || p.ImageID != own.ImageID {
+		optedIn := p.OptedIn
+		if c.buildings {
+			optedIn = p.Buildings
+		}
+		if !optedIn || p.Image != own.Image || p.ImageID != own.ImageID {
 			return false
 		}
 	}
@@ -251,7 +254,7 @@ func (c *snapshotScaleCensus) confirm(ctx context.Context) bool {
 	if err != nil || c.now().Sub(started) > snapshotScaleReadBound {
 		return false
 	}
-	if !snapshotScaleClean(c.self, pods) {
+	if !c.clean(pods) {
 		c.withdraw()
 		return false
 	}
@@ -299,23 +302,47 @@ func (api *Api) EnableSnapshotScalePreview(self string, inventory SnapshotScaleI
 	api.fleetDriver.scale = true
 }
 
+// EnableBuildingCensus uses the same inventory and lease rules without
+// installing a bulk-change participant or changing the driver's cadence.
+func (api *Api) EnableBuildingCensus(self string, inventory SnapshotScaleInventory) {
+	api.buildingCensus = &snapshotScaleCensus{self: self, inventory: inventory, now: time.Now, buildings: true}
+}
+
+// WriterCensusEnabled controls the periodic task shared by the two previews.
+func (api *Api) WriterCensusEnabled() bool {
+	return api != nil && (api.snapshotScale != nil || api.buildingCensus != nil)
+}
+
 // SnapshotScalePreview reports whether this replica opted in.
 func (api *Api) SnapshotScalePreview() bool { return api != nil && api.snapshotScale != nil }
 
 // RunSnapshotScaleCensus takes one census. It returns the read error so the periodic
 // task counts it, after withdrawing activation.
 func (api *Api) RunSnapshotScaleCensus(ctx context.Context) error {
+	// Both consumers use the same Kubernetes read. Keep independent clean
+	// runs so a replica opting in to one preview cannot qualify the other.
 	c := api.snapshotScale
+	if c == nil {
+		c = api.buildingCensus
+	}
 	if c == nil || c.inventory == nil {
-		return errors.New("snapshot scale census is not enabled")
+		return errors.New("writer census is not enabled")
 	}
 	started := c.now()
 	readCtx, cancel := context.WithTimeout(ctx, snapshotScaleReadBound)
 	defer cancel()
 	pods, err := c.inventory(readCtx)
-	c.observe(started, pods, err)
+	if api.snapshotScale != nil {
+		api.snapshotScale.observe(started, pods, err)
+	}
+	if api.buildingCensus != nil {
+		api.buildingCensus.observe(started, pods, err)
+	}
 	return err
 }
 
 // WithdrawSnapshotScale closes activation at once, for shutdown.
-func (api *Api) WithdrawSnapshotScale() { api.snapshotScale.withdraw() }
+func (api *Api) WithdrawSnapshotScale() {
+	api.snapshotScale.withdraw()
+	api.buildingCensus.withdraw()
+}

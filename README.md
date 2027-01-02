@@ -60,7 +60,7 @@ More on the [DeviceChain YouTube channel](https://www.youtube.com/@devicechain-i
 
 You need Docker, `kubectl`, `kind` and OpenTofu 1.10 or later on your `PATH`, plus `dcctl` and
 `dc-simulator` from the [releases page](https://github.com/devicechain-io/devicechain/releases).
-Give Docker at least 4 CPUs, 8 GB of memory and 40 GB of free disk. Most of the time is the
+For `--compact`, give Docker at least 2 CPUs, 8 GB of memory and 40 GB of free disk. Most of the time is the
 bootstrap; the [quickstart](https://docs.devicechain.io/quickstart/first-device) budgets about half
 an hour end to end. The commands are for a bash shell (on Windows, Git Bash or WSL).
 
@@ -178,8 +178,9 @@ so BI tools and `psql` can read it through a read-only analytics schema
 ([SQL and BI access](https://docs.devicechain.io/guides/sql-and-bi-access)). An optional
 [MCP server](https://docs.devicechain.io/concepts/mcp) lets AI assistants read a tenant's data under
 the signed-in user's own token. In Preview, and off by default, an assistant can also propose
-acknowledging or clearing alarms, or sending one command to one device, and a person approves it
-in the console.
+acknowledging or clearing alarms, or sending one command to one device. From v2.1 it can also
+propose a bulk change to a list of devices, or a new automation intent. A person approves each
+proposal in the console.
 
 ## How it runs
 

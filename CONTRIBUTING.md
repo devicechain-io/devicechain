@@ -394,6 +394,12 @@ The pull request cannot know which version ships it, so two rules apply at relea
   runs `hack/previous-release-sdl.sh --check --strict` and refuses a release whose snapshot is not
   of its own baseline.
 
+## Re-running merge queue checks
+
+Wait for the workflow to finish. In `ci.yml`, use "Re-run failed jobs".
+In `upgrade-gate.yml`, use "Re-run all jobs". The builder and the tests must
+run in the same attempt because the artifact name includes the attempt number.
+
 ## Re-running a release whose chart is already published
 
 Use GitHub's "Re-run failed jobs". The release packages each chart once, in the `chart-package` job,
@@ -465,6 +471,12 @@ For both release candidates and final tags, wait for a successful nightly CI run
 commit or dispatch CI on a branch pointing at it with `gh workflow run ci.yml --ref <branch>`.
 Check the run's head SHA and wait for `ci-complete` to verify full race coverage before pushing
 the tag. A green merge queue run covers plain tests for every package.
+
+Before a release candidate, also run the live test of the AI provider on the release branch with
+`gh workflow run ai-live-nightly.yml --ref release/vX.Y`, and read its log. It needs the provider
+key, which only `main` and the release branches can use, so no pull request runs it. The comment at
+the top of `backend/services/event-processing/internal/ailive/live_test.go` says what it covers and
+how to run it by hand.
 
 ### Release notes
 

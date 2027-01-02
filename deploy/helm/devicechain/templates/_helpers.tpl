@@ -59,6 +59,22 @@ inside the cluster only.
 {{- end -}}
 {{- end }}
 
+{{/*
+devicechain.optionalStreams: the comma-joined streams that exist only while a feature is on, for the
+features this release has on. Each entry maps a stream to its values key; core/streams declares the
+same pair (Stream.Switch) and a test holds the two together.
+*/}}
+{{- define "devicechain.optionalStreams" -}}
+  {{- $on := list -}}
+  {{- range $stream, $key := dict
+      "calculated-averages" "liveAveragesPreview"
+      "gateway-desired" "gatewayConfigPreview"
+  -}}
+    {{- if (index $.Values $key | default dict).enabled -}}{{- $on = append $on $stream -}}{{- end -}}
+  {{- end -}}
+  {{- join "," $on -}}
+{{- end }}
+
 {{- define "devicechain.enabledAreas" -}}
   {{- $standard := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "update-management" -}}
   {{- $profiles := dict
@@ -442,7 +458,7 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 
 {{- /* Enrolment needs the optional census AND its dcctl-supplied image pins. */}}
 {{- define "devicechain.ownerAccount" -}}
-{{- if and (eq .area "device-management") ((.root.Values.fleetSnapshotScalePreview | default dict).enabled) -}}
+{{- if and (eq .area "device-management") (include "devicechain.writerCensus" .root) -}}
 {{- include "devicechain.snapshotScaleCensusName" .root -}}
 {{- else -}}
 {{- printf "dc-%s-owner-%s" .root.Values.instance.id .area -}}
@@ -455,6 +471,13 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 
 {{- define "devicechain.usageReportsName" -}}
 {{- printf "dc-%s-usage" .Values.instance.id -}}
+{{- end -}}
+
+{{- /* Either preview needs the pod list. Only the bulk switch opts in to snapshot scale. */ -}}
+{{- define "devicechain.writerCensus" -}}
+{{- if or (.Values.fleetSnapshotScalePreview | default dict).enabled (include "devicechain.buildingsPreview" .) -}}
+true
+{{- end -}}
 {{- end -}}
 
 {{- define "devicechain.snapshotScaleCensusName" -}}
@@ -2477,29 +2500,53 @@ area audiences. */ -}}
 {{- end -}}
 
 {{/*
+"true" when buildings are switched on (buildingsPreview.enabled), else empty.
+*/}}
+{{- define "devicechain.buildingsPreview" -}}
+{{- if and (.Values.buildingsPreview | default dict).v2Writes (not (.Values.buildingsPreview | default dict).enabled) -}}
+{{- fail "buildingsPreview.v2Writes needs buildingsPreview.enabled" -}}
+{{- end -}}
+{{- if and (.Values.buildingsPreview | default dict).v3Writes (not (.Values.buildingsPreview | default dict).v2Writes) -}}
+{{- fail "buildingsPreview.v3Writes needs buildingsPreview.v2Writes" -}}
+{{- end -}}
+{{- if (.Values.buildingsPreview | default dict).roomFences -}}
+{{- if not .Values.buildingsPreview.v3Writes -}}
+{{- fail "buildingsPreview.roomFences needs buildingsPreview.v3Writes" -}}
+{{- end -}}
+{{- if not (.Values.zones3dPreview | default dict).enabled -}}
+{{- fail "buildingsPreview.roomFences needs zones3dPreview.enabled" -}}
+{{- end -}}
+{{- end -}}
+{{- if (.Values.buildingsPreview | default dict).enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 The areas that mount the filesystem object-store volume, as a JSON array: blobStorage.mountAreas
-when set, else the default. ONE definition, used by deployment.yaml (to mount) and
+when set, else the default, plus device-management while buildings are on. ONE definition, used by deployment.yaml (to mount) and
 blob-pvc.yaml (to validate), so an override that drops an area is judged against the same
 default the mount uses and the two cannot disagree. Decode with fromJsonArray.
 */}}
 {{- define "devicechain.blobMountAreas" -}}
 {{- $areas := (.Values.blobStorage | default dict).mountAreas | default (list "user-management" "update-management") -}}
 {{- if eq (include "devicechain.updateObjectStore" .) "none" -}}{{- $areas = without $areas "update-management" -}}{{- end -}}
+{{- if include "devicechain.buildingsPreview" . -}}{{- $areas = append $areas "device-management" | uniq -}}{{- end -}}
 {{- $areas | toJson -}}
 {{- end -}}
 
 {{/*
 The Go services that build an object store and so need the volume mounted: mirrors the code
-(user-management for branding logos, update-management for update artifacts) the way the
+(user-management for branding logos, update-management for update artifacts, device-management for
+floor pictures while buildings are on) the way the
 hard-dependency catalog above mirrors backend/k8s/functionalarea. Keep it in sync as consumers
 land. As a JSON array; decode with fromJsonArray.
 */}}
 {{- define "devicechain.blobConsumers" -}}
-{{- if eq (include "devicechain.updateObjectStore" .) "none" -}}
-{{- list "user-management" | toJson -}}
-{{- else -}}
-{{- list "user-management" "update-management" | toJson -}}
-{{- end -}}
+{{- $consumers := list "user-management" -}}
+{{- if ne (include "devicechain.updateObjectStore" .) "none" -}}{{- $consumers = append $consumers "update-management" -}}{{- end -}}
+{{- if include "devicechain.buildingsPreview" . -}}{{- $consumers = append $consumers "device-management" -}}{{- end -}}
+{{- $consumers | toJson -}}
 {{- end -}}
 
 {{/*
@@ -2516,7 +2563,8 @@ loadbalancer), host, and brokerService (the broker Service's name). Every refusa
 render-time failure rather than a Service or route that quietly leaves the broker reachable some
 other way than the one asked for.
 
-Plaintext MQTT is never exposed off-cluster by this feature, so it refuses unless the broker's own
+Both transports use the same in-namespace broker. WebSocket TLS terminates at the Gateway.
+For native MQTT, plaintext is never exposed off-cluster, so it refuses unless the broker's own
 TLS is known to be on, and it fails CLOSED when that is not known. Where the answer comes from
 depends on who composes the instance config:
   - the chart does (no instance.existingSecret): the inline instance.config must say
@@ -2534,13 +2582,22 @@ depends on who composes the instance config:
 {{- end -}}
 {{- $host := $m.host | default "" -}}
 {{- $svc := "" -}}
-{{- if ne $mode "none" -}}
-{{- if not (regexMatch "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" $host) -}}
-{{- fail (printf "mqttExposure.host %q is not a fully-qualified lower-case DNS name. Devices verify the broker's certificate against the name they dial, and the Gateway routes by that name, so it is required whenever mqttExposure.mode is not none." $host) -}}
+{{- $ws := (.Values.mqttWebSocket | default dict).enabled -}}
+{{- $dnsName := "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" -}}
+{{- if $ws -}}
+{{- $ing := .Values.ingress | default dict -}}
+{{- if not (and $ing.enabled (eq $ing.controller "gateway") ($ing.tls | default dict).enabled (regexMatch $dnsName ($ing.host | default ""))) -}}
+{{- fail "mqttWebSocket.enabled needs an HTTPS Gateway. Set ingress.enabled and ingress.tls.enabled to true and give ingress.host the instance's full DNS name." -}}
 {{- end -}}
+{{- end -}}
+{{- if or $ws (ne $mode "none") -}}
 {{- $cfg := .Values.instance.config | default dict -}}
 {{- $infra := $cfg.infrastructure | default dict -}}
 {{- $nats := $infra.nats | default dict -}}
+{{- if ne $mode "none" -}}
+{{- if not (regexMatch $dnsName $host) -}}
+{{- fail (printf "mqttExposure.host %q is not a fully-qualified lower-case DNS name. Devices verify the broker's certificate against the name they dial, and the Gateway routes by that name, so it is required whenever mqttExposure.mode is not none." $host) -}}
+{{- end -}}
 {{- if .Values.instance.existingSecret -}}
 {{- if not (and (kindIs "bool" $m.brokerTLSConfirmed) $m.brokerTLSConfirmed) -}}
 {{- fail "mqttExposure.mode is not none, but nothing states that the broker's TLS is on: this release's instance configuration lives in the Secret named by instance.existingSecret, which the chart cannot read. Plaintext MQTT is never exposed outside the cluster. Set mqttExposure.brokerTLSConfirmed=true only if the broker terminates TLS, or leave mqttExposure.mode at none." -}}
@@ -2548,9 +2605,13 @@ depends on who composes the instance config:
 {{- else if not (and (kindIs "bool" ($nats.tls | default dict).enabled) ($nats.tls | default dict).enabled) -}}
 {{- fail "mqttExposure.mode is not none, but the broker's TLS is not on in instance.config.infrastructure.nats.tls.enabled. Plaintext MQTT is never exposed outside the cluster; turn the broker's TLS on or leave mqttExposure.mode at none." -}}
 {{- end -}}
+{{- end -}}
 {{- $parts := splitList "." ($nats.hostname | default "dc-nats") -}}
 {{- $svc = first $parts -}}
 {{- if and (gt (len $parts) 1) (ne (index $parts 1) (include "devicechain.instanceNamespace" .)) -}}
+{{- if eq $mode "none" -}}
+{{- fail (printf "mqttWebSocket.enabled needs a broker in the instance namespace %q." (include "devicechain.instanceNamespace" .)) -}}
+{{- end -}}
 {{- fail (printf "mqttExposure.mode is not none, but the broker runs in namespace %q and this instance's routes live in %q. A route cannot reach a Service in another namespace without a grant, and this chart renders none; expose a broker that runs in the instance's own namespace." (index $parts 1) (include "devicechain.instanceNamespace" .)) -}}
 {{- end -}}
 {{- end -}}

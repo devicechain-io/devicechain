@@ -34,7 +34,7 @@ var secretsEscrowCmd = &cobra.Command{
 	Use:   "escrow",
 	Short: "Work with root-key escrow artifacts",
 	Long: "The instance secret-store root key wraps every stored secret. Kubernetes stores the key in\n" +
-		"etcd, which no DeviceChain backup contains — so `dcctl bootstrap` writes an\n" +
+		"etcd, which no DeviceChain backup contains — so `dcctl bootstrap` normally writes an\n" +
 		"encrypted escrow artifact, and these commands are how you check that artifact is the right\n" +
 		"one BEFORE the day you need it.",
 }
@@ -81,8 +81,9 @@ var secretsEscrowVerifyCmd = &cobra.Command{
 	Long: `Compare a root-key escrow artifact with the root key a live instance is running.
 
 By default, compare only the cleartext header fingerprint with the key in the instance's
-configuration Secret (read through --kube-context, or the current context). This needs no
-passphrase and decrypts nothing. A matching header does not prove the artifact can open.
+root-key Secret or the legacy key in its configuration Secret. If both exist, they must
+agree. Use --kube-context to override the current context. This needs no passphrase and
+decrypts nothing. A matching header does not prove the artifact can open.
 
 With --open, decrypt and authenticate the artifact and compare the recovered key bytes
 with the running key. Supply the original passphrase using --escrow-passphrase-file or

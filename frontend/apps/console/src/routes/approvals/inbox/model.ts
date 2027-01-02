@@ -4,7 +4,7 @@
 // What the approvals inbox lists. Each area keeps its own records and its own checks: a source only reads
 // what that area says waits for the caller, and the review it opens decides through that area's operation.
 
-export type ApprovalKind = 'alarm-proposal' | 'change-proposal' | 'command-proposal' | 'intent-proposal' | 'rule-review' | 'protection-change' | 'bulk-change' | 'rollout-stage' | 'intent-review';
+export type ApprovalKind = 'alarm-proposal' | 'change-proposal' | 'command-proposal' | 'intent-proposal' | 'rule-review' | 'protection-change' | 'bulk-change' | 'rollout-stage' | 'intent-review' | 'outcome-review';
 
 export interface WaitingItem {
   kind: ApprovalKind;
@@ -28,7 +28,7 @@ export interface WaitingItem {
 
 export interface WaitingSource {
   /** Stable name of the source, also its key in the inbox catalog when it does not answer. */
-  id: 'alarms' | 'commands' | 'intentProposals' | 'changeReviews' | 'bulkChanges' | 'rollouts' | 'intents';
+  id: 'alarms' | 'commands' | 'intentProposals' | 'changeReviews' | 'bulkChanges' | 'rollouts' | 'intents' | 'outcomes';
   /**
    * Reads what waits for THIS caller. It must throw when the area does not answer: an empty list means the
    * area said nothing waits.
@@ -40,7 +40,7 @@ export interface WaitingSource {
 
 export const SOURCE_OF: Record<ApprovalKind, WaitingSource['id']> = {
   'alarm-proposal': 'alarms', 'change-proposal': 'alarms', 'command-proposal': 'commands', 'intent-proposal': 'intentProposals', 'rule-review': 'changeReviews', 'protection-change': 'changeReviews',
-  'bulk-change': 'bulkChanges', 'rollout-stage': 'rollouts', 'intent-review': 'intents',
+  'bulk-change': 'bulkChanges', 'rollout-stage': 'rollouts', 'intent-review': 'intents', 'outcome-review': 'outcomes',
 };
 
 export const itemKey = (item: Pick<WaitingItem, 'kind' | 'id'>) => `${item.kind}/${item.id}`;

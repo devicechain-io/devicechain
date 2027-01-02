@@ -117,8 +117,8 @@ func sqliteDeliveryStore(t *testing.T) *rdb.RdbManager {
 	t.Helper()
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
-		&model.EntityAttribute{}, &model.AttributeGeneration{}, &model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{}, &model.EntityGroupMembership{},
+	require.NoError(t, db.AutoMigrate(&model.Device{}, &model.Placement{}, &model.DeviceESIM{}, &model.DeviceType{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
+		&model.EntityAttribute{}, &model.AttributeGeneration{}, &model.OutcomePost{}, &model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{}, &model.EntityGroupMembership{},
 		&model.EntityGroupFacetRef{}, &model.EntityRelationship{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.Alarm{},
 		&model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{}, &model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{},
 		&model.DetectionRule{}, &model.DetectionRuleScopeRef{},
@@ -650,5 +650,40 @@ func TestUpdateFamilyReportsAreLeftToUpdateManagement(t *testing.T) {
 	require.Empty(t, f.letters(t), "an update-family report was dead-lettered by the configuration consumer")
 	for _, reason := range []string{"malformed", "unattributable", "throttled", "unknown_device", "unknown_revision", "digest_mismatch", "stale"} {
 		require.Zero(t, f.counter(t, "config_reports_rejected_total", reason), reason)
+	}
+}
+
+func TestGatewayReportPreview(t *testing.T) {
+	for _, preview := range []string{"", "true"} {
+		t.Run("preview="+preview, func(t *testing.T) {
+			t.Setenv("DC_GATEWAY_DESIRED_PREVIEW", preview)
+			f := startDeliveryFixture(t)
+			up := messaging.GatewayReportsSubject(f.instance, "acme", "gw", "dev")
+			route := ota.GatewayConfigRoute{SessionID: "live", AssignmentID: "gone"}
+			body, err := ota.EncodeGatewayReport(route,
+				[]byte(`{"v":1,"kind":"sync","config":{"haveRevision":0}}`))
+			require.NoError(t, err)
+			if preview == "" {
+				_, err = f.nc.Request(up, body, time.Second)
+				require.ErrorIs(t, err, nats.ErrNoResponders)
+				return
+			}
+			got := make(chan *nats.Msg, 1)
+			_, err = messaging.SubscribeSynced(f.nc, messaging.GatewayDesiredSubject(f.instance, "acme", "gw", "dev"),
+				func(m *nats.Msg) { got <- m })
+			require.NoError(t, err)
+			require.NoError(t, f.nc.Publish(up, body))
+			// The same subscriber handles both frames in order. Only the status settles.
+			status, err := ota.EncodeGatewayReport(route, []byte(`{"v":1,"kind":"config.status","revision":1,"digest":"`+model.ConfigurationDigest([]byte("{}"))+`","status":"APPLIED"}`))
+			require.NoError(t, err)
+			require.NoError(t, f.nc.Publish(up, status))
+			select {
+			case m := <-got:
+				require.Equal(t, status, m.Data)
+				require.Empty(t, m.Header)
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing settlement of refused status")
+			}
+		})
 	}
 }

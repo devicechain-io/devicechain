@@ -13,8 +13,10 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | --- | --- | --- |
 | add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` | `backend/core/rdb` |
 | bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
+| bound HTTP responses from a tenant AWS destination | `egress.Guard.AWSClient` | `backend/core/egress` |
 | call the Kubernetes API from a service with a projected ServiceAccount token | `incluster.Open`, `incluster.Cluster.Do` | `backend/core/incluster` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
+| check whether a token could represent a signed-in alarm operator | `auth.IsAlarmOwnerSession` | `backend/core/auth` |
 | classify a Postgres error | `rdb.SQLState`, `rdb.IsDeadlock`, `rdb.IsTransactionConflict`, `rdb.IsLockNotAvailable`, `rdb.IsStatementCanceled`, `rdb.IsLockTableFull`, `rdb.IsUniqueViolation`, `rdb.IsConnectionFailure`, `rdb.IsInvalidPassword` | `backend/core/rdb` |
 | compare or store an email address, or match its domain | `emailaddr.Canonical`, `emailaddr.NormalizeDomain`, `emailaddr.Domain` | `backend/core/emailaddr` |
 | confirm a live dispatch for one transport attempt | `cmddownlink.ConfirmOnce`, `cmddownlink.ConfirmedDispatch.Send`, `cmddownlink.ConfirmedDispatch.Nonce` | `backend/core/cmddownlink` |
@@ -29,13 +31,16 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | keep a standalone JetStream store across worker restarts | `test.StartJetStream` | `backend/core/test` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
+| make an AWS request with explicit credentials through the tenant egress guard | `awscfg.New` | `backend/core/egress/awscfg` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
 | park a test worker at a selected checkpoint | `handoffqual.Arm`, `handoffqual.ArmCheckpoint`, `handoffqual.Pause.Hit`, `handoffqual.Pause.Wait`, `handoffqual.Pause.Release` | `backend/core/test/handoffqual` |
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
 | prove a failed device publish has left the NATS reconnect buffer | `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` | `backend/core/messaging` |
 | read a stored dashboard definition in Go | `boarddef.Parse`, `boarddef.Widget.Device`, `boarddef.Present` | `backend/core/boarddef` |
+| read another area's GraphQL under the caller's own token, never a service token | `callerread.Post`, `callerread.NewHTTPClient`, `callerread.AreaURL`, `callerread.Devices`, `callerread.DeviceList`, `callerread.DeviceStates` | `backend/core/callerread` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
+| read the alarm owners Preview switch in either service | `config.AlarmOwnersPreviewEnabled` | `backend/core/config` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
 | register control writer logins and raise an owner's control writer floor | `controljournal.WriterFloor.Ensure`, `controljournal.WriterFloor.Register`, `controljournal.WriterFloor.Raise`, `controljournal.WriterFloor.Generation` | `backend/core/controljournal` |
 | repair work abandoned on the last delivery | `messaging.NatsManager.RecoverFinal` | `backend/core/messaging` |
@@ -64,6 +69,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Not for:** writes to anything other than the Instance
 - **Tags:** dcctl, instance, compare and set, resourceVersion, retry on conflict
 
+### check whether a token could represent a signed-in alarm operator
+
+- **Use:** `auth.IsAlarmOwnerSession` (`backend/core/auth`)
+- **Replaces:** separate token, agent, service account, session and superuser checks in each service
+- **Example:** backend/services/user-management/identity/alarm_owners.go auth.IsAlarmOwnerSession(c)
+- **Not for:** proving live session standing or granting alarm access
+
 ### read a stored dashboard definition in Go
 
 - **Use:** `boarddef.Parse`, `boarddef.Widget.Device`, `boarddef.Present` (`backend/core/boarddef`)
@@ -71,6 +83,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/dashboard-management/model/share_payload.go compileSharePayload parses the pinned version, and shareSelector turns a Problem into its own refusal
 - **Not for:** storing or versioning a definition, which stays opaque JSON
 - **Tags:** dashboard, widget, definition, share link, report
+
+### read another area's GraphQL under the caller's own token, never a service token
+
+- **Use:** `callerread.Post`, `callerread.NewHTTPClient`, `callerread.AreaURL`, `callerread.Devices`, `callerread.DeviceList`, `callerread.DeviceStates` (`backend/core/callerread`)
+- **Replaces:** a hand-written GraphQL POST that forwards a user's bearer, or a second copy of a device read's document
+- **Example:** backend/services/mcp/server/graphql.go GraphQLClient.Query sends every tool's document through Post
+- **Not for:** a service's own reads of a peer, which use core/svcclient and a service token
+- **Tags:** bearer, confused deputy, assistant, MCP
 
 ### confirm a live dispatch for one transport attempt
 
@@ -87,6 +107,13 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/command-delivery/processor/broker_handoff.go Reserve then Send with the prepared broker message
 - **Not for:** legacy SHADOW claims or independent reconciliation of an uncertain send
 - **Tags:** commands, dispatch, reservation, settlement, retry
+
+### read the alarm owners Preview switch in either service
+
+- **Use:** `config.AlarmOwnersPreviewEnabled` (`backend/core/config`)
+- **Replaces:** independent parsing of DC_ALARM_OWNERS_PREVIEW during startup
+- **Example:** backend/services/user-management/main.go mscfg.AlarmOwnersPreviewEnabled(os.Getenv)
+- **Not for:** switches with different defaults or accepted values
 
 ### sign or verify exact activation evidence for a single purpose
 
@@ -158,6 +185,20 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
 - **Not for:** deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
 - **Tags:** device identity, devicesByToken, incarnation, createdAt, token to id
+
+### bound HTTP responses from a tenant AWS destination
+
+- **Use:** `egress.Guard.AWSClient` (`backend/core/egress`)
+- **Replaces:** ad hoc proxy, redirect, compression and response size controls
+- **Example:** backend/core/egress/awscfg/aws.go supplies the guarded HTTP client to the SDK
+- **Not for:** callers needing transparent redirects or decompression
+
+### make an AWS request with explicit credentials through the tenant egress guard
+
+- **Use:** `awscfg.New` (`backend/core/egress/awscfg`)
+- **Replaces:** a default AWS loader or a hand-built HTTP client with ambient routing or credentials
+- **Example:** backend/services/outbound-connectors/publish/aws.go builds the SNS and SQS send configuration
+- **Not for:** platform stores using workload identity or SDK defaults
 
 ### compare or store an email address, or match its domain
 

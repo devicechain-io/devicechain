@@ -111,6 +111,9 @@ func TestEveryDuplicateWindowCoversItsRepublishInterval(t *testing.T) {
 		streams.ResolvedEvents: onRedelivery,
 		// DETECT re-publishes every detection past its checkpoint after a restart.
 		streams.DerivedEvents: afterRestart,
+		// DETECT retries under the parent ID. Persistence and projection must tolerate
+		// a replay after the broker forgets it, including a long restart.
+		streams.CalculatedAverages: firstWindowOnly,
 		// REACT, on each delivery of the derived event.
 		streams.ConnectorDispatch: onRedelivery,
 		streams.RaiseAlarm:        onRedelivery,
@@ -133,6 +136,7 @@ func TestEveryDuplicateWindowCoversItsRepublishInterval(t *testing.T) {
 		streams.DeviceAttribute:         noID,
 		streams.DeviceCommands:          noID,
 		streams.DeviceDesired:           noID,
+		streams.GatewayDesired:          noID,
 		streams.DeviceReports:           noID,
 		streams.DeviceEventsCapture:     noID,
 		streams.CommandResponses:        noID,
@@ -389,6 +393,8 @@ func TestDuplicateWindowsFitTheBrokerMemoryLimit(t *testing.T) {
 		streams.DerivedEvents:     referenceEvents / 10,
 		streams.RaiseAlarm:        referenceEvents / 10,
 		streams.ConnectorDispatch: referenceEvents / 10,
+		// One parent ID per event carrying averages at the preview design rate.
+		streams.CalculatedAverages: 1_200,
 		// Give-ups: zero in steady state; budgeted at a burst of 100/s.
 		streams.DeadLetters:           100,
 		streams.ConnectorDispatchDead: 100,

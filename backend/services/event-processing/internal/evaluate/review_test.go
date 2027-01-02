@@ -134,7 +134,7 @@ func TestAttributeRulesDegradeAndMissingMetricsWarn(t *testing.T) {
 	}
 
 	res = mustRun(t, params([]Rule{hotRule()}, []Event{reading("d1", t0, "humidity", 90)}))
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], `rule "hot" watches temperature`) {
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "window averages") || !strings.Contains(res.Warnings[0], `rule "hot" watches temperature`) {
 		t.Fatalf("warnings = %v", res.Warnings)
 	}
 	if res = mustRun(t, params([]Rule{hotRule()}, []Event{reading("d1", t0, "temperature", 9)})); len(res.Warnings) != 0 {

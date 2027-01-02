@@ -23,10 +23,16 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "A person's text about a time on a dashboard's charts; it records what happened and stays with the dashboard, which deletes it. DeviceID pins the device incarnation it is about, so a device created later under the token does not show it."},
 	"backend/services/dashboard-management/model/model_shares.go:DashboardShare": {
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
+	"backend/services/device-management/model/api_package_apply.go:PackageReceipt": {
+		deletionHistory, "A receipt pins the staged rule and profile by ID until tenant purge so a retry cannot recreate deleted work."},
+	"backend/services/device-management/model/gateway_reports.go:gatewayBinding": {
+		deletionPurge, "The devices delete trigger removes the child's binding, including on old writers. A gateway with children cannot be deleted until each move or clear has invalidated its generation."},
 	"backend/services/device-management/model/desired_publish_obligations.go:desiredPublishObligation": {
 		deletionHistory, "A pending row pins the device token, revision and binding of one desired publish and has no foreign key to devices, on purpose: deleting a device must not erase evidence of a publish that may still arrive. It is removed only by the attempt's own proof (PubAck or a proven refusal); until then it vetoes the tenant's relational purge sweep, so the purge can remove a row only after that proof has cleared it."},
 	"backend/services/device-management/model/effect_permit.go:effectPermit": {
 		deletionHistory, "A permit receipt records the device id, token and token generation it was decided for, and has no foreign key to devices, on purpose: withdrawing a device must not erase a possible exposure. Acquire, consume and recover lock the live device and refuse a changed token or generation, so a receipt never applies to replacement hardware. Release still resolves a withdrawn device's receipt. The tenant purge erases the rows."},
+	"backend/services/device-management/model/model_buildings.go:Placement": {
+		deletionPurge, "DeleteDevice removes the placement by tenant and device ID in the deletion transaction. Published reads require the live device ID and token. Tenant purge erases leftovers."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
 		deletionPurge, "DeleteEntityGroup refuses a group pinned by live rules; syncProfileScopeRefsAndEnroll hard-deletes refs on profile publish/rollback/delete before group deletion can proceed."},
 	"backend/services/device-management/model/model_fleet_target_snapshots.go:FleetTargetSnapshot": {
@@ -37,6 +43,10 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing facet references with the deleted group's ID."},
 	"backend/services/device-management/model/model_group_scoping.go:EntityGroupMembership": {
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing membership rows with the deleted group's ID."},
+	"backend/services/device-management/model/outcome.go:OutcomePost": {
+		deletionHistory, "Movement charges survive device deletion by incarnation and setting. Tenant purge erases the history."},
+	"backend/services/device-management/model/outcome.go:OutcomeOffer": {
+		deletionHistory, "Inert evidence pins device identity and physical generation. A replacement cannot reuse it. Tenant purge erases the review and reviewer bindings."},
 	"backend/services/device-management/model/model_profile_decoder.go:ProfileDecoderSample": {
 		deletionHistory, "Failing uplink input is frozen with CreatedAt and profile/version for decoder replay, not used as current device state. StoreDecoderSample keeps only 20 samples per profile; profile deletion cascades them."},
 	"backend/services/device-state/model/dropped_measurements.go:DroppedMeasurement": {
@@ -77,6 +87,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "Write-time state-change payload records OccurredTime and event/payload identity; DataLifecyclePolicy retention bounds history when enabled. A read by a reused token returns only rows whose stored parent was received at or after its latest recorded deletion."},
 	"backend/services/event-management/model/failed_events.go:FailedEventRecord": {
 		deletionHistory, "Failure index records occurrence-time diagnostics rather than current device state; DataLifecyclePolicy.FailedEventRetentionDays always ages these out, including history for a reused token."},
+	"backend/services/event-management/model/parquet_read.go:ParquetMeasurement": {
+		deletionHistory, "Parquet reads historical MeasurementEvent rows under their retention policy even after device deletion. Balance stores only marker counts and time bounds in parquet_gaps. Tenant purge erases those rows directly by tenant_id."},
 	"backend/services/event-management/model/scope_rules.go:eventAnchorKey": {
 		deletionPurge, "Read shape of the event_anchors table; EntityAnchorReconciler and DeleteAnchorsForEntity remove the underlying EventAnchor rows strictly before DeletedTime, with an orphan sweep for missing entities."},
 	"backend/services/event-management/model/usage.go:tenantUsageDeviceRow": {

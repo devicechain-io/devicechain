@@ -321,9 +321,8 @@ func NewDeliveryMetrics(ms *core.Microservice) DeliveryMetrics {
 				"(the claim is a compare-and-set), so read a rate on one path with none on the other "+
 				"rather than the total", []string{"path"}),
 		ClaimsStranded: ms.NewCounter("command_delivery_claims_stranded_total",
-			"Commands left reading SENT because their publish failed and the release failed too. "+
-				"On LwM2M the stranded reconciler re-arms these; on MQTT they still expire as "+
-				"TIMEOUT, wrongly blaming the device"),
+			"Failed attempts to release or defer a dispatch claim. Commands can stay SENT even if publication failed. "+
+				"The stranded reconciler can recover eligible LwM2M commands. On MQTT, TIMEOUT can wrongly blame the device."),
 		DispatchesExhausted: ms.NewCounter("command_delivery_dispatches_exhausted_total",
 			"Commands failed because the platform could not publish them to their device as many "+
 				"times as the configured bound allows, so it stopped retrying. Each row records "+
@@ -336,12 +335,11 @@ func NewDeliveryMetrics(ms *core.Microservice) DeliveryMetrics {
 		UndeliverableFailed: ms.NewCounter("command_delivery_undeliverable_total",
 			"Commands failed because the device's transport carries no command path at all"),
 		PresenceReadErrors: ms.NewCounter("command_delivery_presence_read_errors_total",
-			"Sweep passes that could not read the presence projection; the gate fails OPEN, so a "+
-				"standing rate here means commands are being dispatched ungated"),
+			"Presence read errors during dispatch, hold reconciliation and stranded recovery. "+
+				"Sustained errors risk unchecked dispatch. Both reconcilers skip unresolved devices."),
 		PresenceGateOffDispatches: ms.NewCounter("command_delivery_presence_gate_off_dispatches_total",
-			"Commands dispatched with no presence check because the presence gate is switched off by "+
-				"missing configuration (the service secret or the device-state endpoint). Zero while the "+
-				"gate is wired; any rate here is commands to offline devices being published and dropped"),
+			"Dispatch attempts before the claim, with no presence check because the service secret or device-state endpoint is missing. "+
+				"Zero with the presence gate wired. Without it, the broker can drop published commands to offline devices."),
 		ImpactLookupFailures: ms.NewCounter("command_delivery_impact_lookup_failures_total",
 			"Commands dispatched without a command-impact stamp because device-management could not "+
 				"decide the impact. A transport that gates on impact (Sparkplug reboot) fails closed on "+
@@ -374,10 +372,8 @@ func NewDeliveryMetrics(ms *core.Microservice) DeliveryMetrics {
 			"Commands found sitting in SENT with no outcome for longer than the platform could "+
 				"still have been retrying them"),
 		StrandedRecovered: ms.NewCounterVec("command_delivery_stranded_recovered_total",
-			"Stranded commands re-armed instead of expiring as TIMEOUT against a device that was "+
-				"never sent them, by the status they landed on. PARKED means the command will be "+
-				"delivered when its device next wakes; CANCELLED means its batch had been called "+
-				"off, so the row was cleaned up rather than re-delivered", []string{"disposition"}),
+			"Stranded commands spared a possible TIMEOUT, by status after recovery. PARKED allows a retry on wake. "+
+				"CANCELLED ends retries for a cancelled batch. The device may already have acted.", []string{"disposition"}),
 		StrandedSkipped: ms.NewCounterVec("command_delivery_stranded_skipped_total",
 			"Stranded commands the reconciler declined to act on, by reason. A high and steady "+
 				"reason=\"transport\" rate is expected on MQTT deployments and is not a fault", []string{"reason"}),

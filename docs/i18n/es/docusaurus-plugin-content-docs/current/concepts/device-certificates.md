@@ -65,7 +65,7 @@ Un dispositivo que creas de antemano y reservas para un perfil de certificado de
 
 Un certificado puede encadenar con las anclas de más de un perfil. Gana el perfil cuyo ancla está **más cerca del certificado**, de modo que un perfil anclado en un intermedio tiene prioridad sobre uno anclado en su raíz. Si dos perfiles utilizables empatan a la misma distancia, la conexión se rechaza en lugar de adivinar, y salta la alerta `DeviceX509JitMisconfigured`. Da a cada perfil su propio ancla, o ancla uno en una CA más estrecha.
 
-El registro en la primera conexión **crea** dispositivos con la estrategia `ALLOW_NEW`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla, con un nombre común que ningún dispositivo haya usado, registra un dispositivo nuevo, hasta el `maxDevices` del perfil. Si eso es demasiado abierto, ancla en el intermedio más estrecho, fija un tope y deshabilita el ancla ante un compromiso. Todavía no se pueden adoptar dispositivos creados y reservados de antemano.
+El registro en la primera conexión **crea** dispositivos con la estrategia `ALLOW_NEW`. Con `ALLOW_NEW`, un certificado verificado cuya cadena llega al ancla puede registrar un dispositivo hasta alcanzar el `maxDevices` del perfil. Usa un nombre común sin usar de 1 a 256 caracteres en UTF-8 válido. Evita los caracteres NUL y los espacios en blanco al principio o al final. Si eso es demasiado abierto, ancla en el intermedio más estrecho, fija un tope y deshabilita el ancla ante un compromiso. Todavía no se pueden adoptar dispositivos creados y reservados de antemano.
 
 Un operador puede habilitar la renovación en el mismo dispositivo en un perfil de aprovisionamiento por certificado. El nuevo certificado debe conservar el nombre común y la clave pública del dispositivo y encadenarse a la misma ancla. Consulta [cómo renovar](../guides/device-x509.md#renewal). Otro ajuste permite que una renovación traiga una clave nueva, si la clave actual del dispositivo la ha firmado; consulta [renovar con una clave nueva](../guides/device-x509.md#renewal-new-key).
 
@@ -100,7 +100,7 @@ La comprobación se ejecuta después de las de cadena, caducidad, listas y revoc
 
 La URL del respondedor sale de la entrada Authority Information Access del certificado, o del `ocspResponderUrl` del propio ancla, que un tenant fija con `updateDeviceTrustAnchor` y que sustituye a la entrada del certificado. Toda consulta pasa por la protección de salida (egress) de la plataforma. Una URL tomada de un certificado no recibe lista de permitidos del operador; solo el `ocspResponderUrl` de un ancla puede llegar a un destino que un operador haya permitido.
 
-Límites actuales: una respuesta `revoked` rechaza esa conexión, pero todavía no termina las sesiones abiertas y no se escribe en el almacén de revocaciones, así que no se comparte con otros certificados ni réplicas más allá del propio rechazo. No hay actualización en segundo plano; una respuesta se obtiene cuando una conexión la necesita. Pasa las anclas a un modo de comprobación solo después de que haya terminado una actualización progresiva, porque las réplicas que aún no se han actualizado no comprueban OCSP y podrían admitir un certificado que otra réplica rechaza. Un rechazo por OCSP se cuenta en `callout_x509_total` como `ocsp_revoked` (una respuesta revocada) u `ocsp_unavailable` (`REQUIRE_CURRENT` no pudo confirmar).
+Límites actuales: una respuesta `revoked` rechaza esa conexión, pero todavía no termina las sesiones abiertas y no se escribe en el almacén de revocaciones, así que no se comparte con otros certificados ni réplicas más allá del propio rechazo. No hay actualización en segundo plano; una respuesta se obtiene cuando una conexión la necesita. Pasa las anclas a un modo de comprobación solo después de que haya terminado una actualización progresiva, porque las réplicas que aún no se han actualizado no comprueban OCSP y podrían admitir un certificado que otra réplica rechaza. Un rechazo por OCSP se cuenta en `callout_x509_total` como `ocsp_revoked` (una respuesta que indica que se revocó el certificado) u `ocsp_unavailable` (`REQUIRE_CURRENT` no pudo confirmar).
 
 Un rechazo por lista o por revocación manual se cuenta como `cert_revoked`, y uno por `REQUIRE_CURRENT` como `revocation_unknown`, en `callout_x509_total`. Los certificados de corta duración siguen siendo la revocación más barata; usa las listas y la revocación manual para el certificado que no puedes esperar a que caduque.
 
@@ -130,20 +130,19 @@ La plataforma descarga y guarda la lista antes de que la llamada termine, y rech
 
 ## Restablecimiento y recuperación de certificados {#certificate-reset-and-recovery}
 
-Para volver a inscribir un dispositivo, conserve su registro. Revoque el certificado que va a
-retirar con `revokeDeviceCertificate` y ejecute `resetDeviceCertificates(deviceToken: ...)`
-con permiso `device:write`. Se eliminan las credenciales de certificado y se cierran las
-sesiones. Se conservan el token, el historial y el perfil de aprovisionamiento. El dispositivo
-puede volver a inscribirse con un certificado válido para la misma identidad. Si el
-certificado se fijó manualmente, agregue la nueva credencial al mismo dispositivo.
+Para volver a inscribir un dispositivo de forma rutinaria, conserva su registro. Antes de
+restablecerlo, revoca el certificado que vas a retirar con `revokeDeviceCertificate`.
+Después ejecuta la mutación GraphQL `resetDeviceCertificates(deviceToken: ...)` con el
+permiso `device:write`. Se eliminan las credenciales fijadas de certificado y se cierran
+las sesiones del dispositivo. Se conservan el token, la asignación, el historial y el
+perfil de aprovisionamiento. Si el dispositivo está reservado para un perfil de
+aprovisionamiento por certificado, puede volver a inscribirse con un certificado válido
+para la misma identidad. Si fijaste el certificado manualmente, agrega la nueva credencial
+al mismo dispositivo.
 
 Si se eliminó el registro, la [cuarentena del token](../user-guide/devices.md#reusing-a-deleted-device-token)
 también se aplica al registro automático con el mismo nombre común. Para autorizar una
-recuperación anticipada, consulte `deviceTokenQuarantine(token: ...) { deletionGeneration }`.
-Indique ese identificador y la huella SHA-256 del certificado final en
-`recoverDeletedCertificateToken`, o ejecute `dcctl device recover-token <token>` con
-`--deletion-generation <id> --certificate-fingerprint <sha256>`. La solicitud auditada permite un registro coincidente y sigue
-exigiendo el vaciado de la cola MQTT estricta y las comprobaciones del certificado.
+recuperación anticipada, consulta `deviceTokenQuarantine(token: ...) { deletionGeneration }`. Indica esa generación y la huella SHA-256 del certificado de hoja en `recoverDeletedCertificateToken`, o ejecuta `dcctl device recover-token <token>` con `--deletion-generation <id> --certificate-fingerprint <sha256>` y las opciones de inicio de sesión de la instancia y del tenant. Esta solicitud auditada permite un único registro coincidente y mantiene en vigor cualquier requisito de vaciado estricto de MQTT que se aplique. El certificado debe seguir superando las comprobaciones de confianza y revocación del perfil.
 
 ## Lo que no se admite {#not-supported}
 

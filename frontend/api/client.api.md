@@ -22,6 +22,7 @@ export declare const AREAS: readonly [
     'notification-management',
     'update-management',
     'automation',
+    'ai-inference',
     'ai-inference/admin',
     'outbound-connectors/admin'
 ];
@@ -58,6 +59,7 @@ export interface DecodedClaims {
     iat?: number;
     scopeAnchors?: string[];
     agentOrigin?: boolean;
+    actingAsSuperuser?: boolean;
 }
 ```
 
@@ -511,6 +513,12 @@ export declare function subscribeAuthSession(listener: () => void): () => void;
 
 ```ts
 export declare function validateMask(mask: string): MaskProblem | null;
+```
+
+## `.:viewerKey`
+
+```ts
+export declare function viewerKey(claims: DecodedClaims | null): string | null;
 ```
 
 ## `exports:.`

@@ -1369,7 +1369,7 @@ export function DashboardWorkspace({
   const boardView = (
         // The runtime measures the selected width even when it exceeds this pane.
         // Only fixed previews need an outer horizontal scroll region.
-        <div className={fullPage ? 'h-full min-h-0' : viewportWidth === undefined ? 'h-full min-h-0 p-4' : 'h-full min-h-0 min-w-0 overflow-auto p-4'}>
+        <div className={fullPage ? 'h-full min-h-0 pb-14' : viewportWidth === undefined ? 'h-full min-h-0 p-4' : 'h-full min-h-0 min-w-0 overflow-auto p-4'}>
           <div
             data-testid={viewportWidth === undefined ? undefined : 'viewport-surface'}
             className="h-full"
@@ -1531,7 +1531,7 @@ export function DashboardWorkspace({
       fullBleed
     >
       {viewportWidth !== undefined && (
-        <div role="status" aria-live="polite" className="shrink-0 border-b border-border px-6 py-2 text-sm">
+        <div role="status" aria-live="polite" className="max-h-[30dvh] shrink-0 overflow-y-auto border-b border-border px-6 py-2 text-sm">
           <p className="font-medium">{t('workspaceViewportFindings', { width: viewportWidth })}</p>
           {viewportFindings.length === 0 ? <p>{t('workspaceViewportNoFindings')}</p> : (
             <ul className="list-inside list-disc">
@@ -1609,6 +1609,7 @@ export function DashboardWorkspace({
               key={selected.id}
               widget={selected}
               depth={working.canvas.depth !== undefined}
+              preview={preview}
               registry={registry}
               datasource={resolveConcrete(working, selected)}
               slotName={widgetSlotName(selected)}
@@ -1663,7 +1664,11 @@ export function DashboardWorkspace({
       ) : (
         fullPage ? (
           <Dialog open onOpenChange={(open) => { if (!open) setLeftFullPage(true); }}>
-            <DialogContent aria-describedby={undefined} data-full-page="">
+            <DialogContent aria-describedby={undefined} data-full-page="" className="outline-none"
+              onOpenAutoFocus={(event) => {
+                event.preventDefault();
+                if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+              }}>
               <DialogTitle className="sr-only">{heading}</DialogTitle>
               {boardView}
               <Button className="absolute right-2 bottom-2" size="sm"

@@ -332,6 +332,89 @@ type StateChangeEventSearchResults {
     endCursor: String
 }
 
+"""
+Preview. Where a local coordinate frame sits. Copy the numbers from a device-management LocalFrame or
+one of its revisions.
+"""
+input PathFrameInput {
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """Compass heading of the y axis, 0 up to but not including 360. Omitted means 0."""
+    yawDegrees: Float
+}
+
+"""Preview. Inclusive heights above the frame origin in metres."""
+input DwellBandInput {
+    """Lower height."""
+    minZ: Float!
+    """Upper height, greater than minZ."""
+    maxZ: Float!
+}
+
+"""Time credited to one square, indexed from zero at (minX, minY)."""
+type DwellCell {
+    """Column along the frame's x axis."""
+    x: Int!
+    """Row along the frame's y axis."""
+    y: Int!
+    """Sum of credited seconds across devices."""
+    deviceSeconds: Float!
+}
+
+"""Excluded device-seconds. Each interval counts under the first matching reason."""
+type DwellExcluded {
+    """Time before the first or after the last fix, or the whole window without fixes."""
+    unsupported: Float!
+    """More than 30 seconds between fixes."""
+    longGap: Float!
+    """Either fix lacks usable coordinates or elevation, or the device reported two places at that instant."""
+    invalidFix: Float!
+    """The earlier fix falls outside the XY bounds."""
+    outsideXY: Float!
+    """The earlier fix falls outside the height band."""
+    outsideZ: Float!
+}
+
+"""Preview. Estimated time across the requested devices in one local grid."""
+type LocalDwellGrid {
+    """Only cells with credited time, ordered by row then column."""
+    cells: [DwellCell!]!
+    """Total device-seconds credited to the grid."""
+    creditedSeconds: Float!
+    """Fraction credited of the window length times the number of requested devices."""
+    coverage: Float!
+    """Device-seconds left out, by reason."""
+    excluded: DwellExcluded!
+}
+
+"""Preview. One position on a device's path."""
+type DevicePathPoint {
+    """The stored location fix."""
+    location: LocationEvent!
+    """Metres along the frame's x axis. Null when the query names no frame."""
+    x: Float
+    """Metres along the frame's y axis. Null when the query names no frame."""
+    y: Float
+    """
+    Metres above the frame's origin. Null when the query names no frame or the fix has no elevation.
+    """
+    z: Float
+}
+
+"""Preview. One page of a device's path, oldest first."""
+type DevicePath {
+    """The positions on this page, in the order they happened."""
+    points: [DevicePathPoint!]!
+    """Whether another page follows."""
+    hasMore: Boolean!
+    """The cursor of the last position on this page. Null on an empty page."""
+    endCursor: String
+}
+
 """One page of measurement events."""
 # Search results returned from a measurement event query.
 type MeasurementEventSearchResults {
@@ -497,6 +580,15 @@ type CalculatedEventsResult {
     skipped: [CalculatedSkipCount!]!
     """How many decimal places stored inputs keep."""
     inputDecimalPlaces: Int!
+    """
+    Preview: may change in a minor release. Explains why a window average is an estimate.
+    Readings are ordered by event time and may include repairs. These points are
+    left out and are not counted in skipped: those without a full window of history in the
+    read, those where the averaged metric is missing or not a valid value, and those whose
+    window held more than 1,024 readings (the text says when that happened). Null for a formula
+    without a window.
+    """
+    windowEstimate: String
 }
 
 """
@@ -623,7 +715,8 @@ input CalculatedMetricBackfillInput {
     The calculated metrics to fill. Omit to fill the metrics that are new in the version, those
     its previous published version did not calculate; a version with none then needs them named.
     A metric whose formula changed since an earlier version may be named, and is flagged in
-    warnings.
+    warnings. Naming a metric that uses a window average refuses the request. The default
+    selection skips these metrics with a warning and requires at least one metric it can fill.
     """
     metricKeys: [String!]
     """Start of the range, an RFC 3339 timestamp. Not older than retention allows."""
@@ -849,6 +942,53 @@ type Query {
         criteria: EventSearchCriteria!
     ): LocationEventSearchResults!
     """
+    Preview. Where a device was over a span of time, oldest first. Fixes without a latitude and
+    longitude are left out. With a frame, each position is also given in metres of that frame.
+    Requires location:read. A member whose access is limited to some customers sees only positions
+    recorded while the device belonged to one of them.
+    """
+    devicePath(
+        """Token of the device."""
+        deviceToken: String!
+        """Start of the span, an RFC 3339 timestamp, included."""
+        startTime: String!
+        """End of the span, an RFC 3339 timestamp, included."""
+        endTime: String!
+        """The local frame to give positions in as well."""
+        frame: PathFrameInput
+        """Positions per page. Omitted or below 1 means the default of 100; above 1000 is capped at 1000."""
+        pageSize: Int
+        """Continue after an endCursor of the same device and span. Omit for the first page."""
+        after: String
+    ): DevicePath!
+    """
+    Preview. Requires tenant-wide location:read. Credits the earlier cell between consecutive
+    valid fixes up to 30 seconds apart. Refuses over 20,000 location rows across all devices,
+    including incomplete fixes. The grid spans at most 128 cells on either axis.
+    """
+    localDwellGrid(
+        """One to eight distinct device tokens."""
+        deviceTokens: [String!]!
+        """Included start, RFC 3339."""
+        startTime: String!
+        """Included end, RFC 3339, after the start by at most 24 hours."""
+        endTime: String!
+        """Origin and orientation of the grid."""
+        frame: PathFrameInput!
+        """Inclusive lower x bound in local metres."""
+        minX: Float!
+        """Exclusive upper x bound in local metres."""
+        maxX: Float!
+        """Inclusive lower y bound in local metres."""
+        minY: Float!
+        """Exclusive upper y bound in local metres."""
+        maxY: Float!
+        """Side length in metres. The last row and column are clipped to the bounds."""
+        cellSize: Float!
+        """Local height range. Both fixes must have elevation."""
+        band: DwellBandInput!
+    ): LocalDwellGrid!
+    """
     Searches stored measurements, newest first by occurred time, one page at a time. Requires
     event:read. A member whose access is limited to some customers sees only
     events recorded while the device belonged to one of them.
@@ -912,7 +1052,8 @@ type Query {
     full-precision reading. Only the inputs the formula reads are fetched and returned, so an
     event holding none of them is not a sample. The range must be longer than zero and at most
     7 days; a range holding more than 50,000 samples, or more than 250,000 input values, is
-    refused with LIMIT_EXCEEDED rather than truncated. Nothing is stored. Requires event:read. A member whose
+    refused with LIMIT_EXCEEDED rather than truncated. For a window average (Preview) these limits include
+    up to one window before the range. Nothing is stored. Requires event:read. A member whose
     access is limited to some customers sees only events recorded while the device belonged to
     one of them.
     """
@@ -1095,12 +1236,25 @@ extend type Query {
         """The id of a stored replay job."""
         id: ID!
     ): FailedEventReplay
+    """
+    Preview. Whether this instance accepts failed-event replays now. When false, replayFailedEvents
+    refuses dry runs and submissions. Requires tenant-wide device:write.
+    """
+    failedEventReplayAvailable: Boolean!
+    """
+    Preview. The tenant's most recent replay jobs, newest first. Empty when nothing was replayed.
+    Requires tenant-wide device:write.
+    """
+    failedEventReplays(
+        """How many jobs to return, 1 to 50."""
+        limit: Int! = 10
+    ): [FailedEventReplaySummary!]!
 }
 
 extend type Mutation {
     """
-    Preview. Failed-event replay submissions and dry runs are unavailable in this release.
-    The failedEventReplay query still reads stored jobs.
+    Preview. Replays failed events into the tenant's history, or with dryRun only says what would
+    happen to each. Refused while failedEventReplayAvailable is false; stored jobs stay readable.
     Requires tenant-wide device:write.
     """
     replayFailedEvents(
@@ -1165,6 +1319,20 @@ type FailedEventReplay {
     counts: [FailedEventReplayCount!]!
     """The selected events and their outcomes."""
     items: [FailedEventReplayItem!]!
+}
+
+"""Preview. A replay job without its events. Read the events with failedEventReplay."""
+type FailedEventReplaySummary {
+    """The job id."""
+    id: ID!
+    """When the job was submitted, RFC 3339."""
+    createdAt: String!
+    """The subject of the access token that submitted the job."""
+    requestedBy: String!
+    """True once no selected event is still pending."""
+    complete: Boolean!
+    """How many selected events are in each outcome."""
+    counts: [FailedEventReplayCount!]!
 }
 
 """Preview. The number of events in one replay outcome."""

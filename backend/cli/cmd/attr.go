@@ -37,7 +37,7 @@ written at CLIENT or SERVER scope is valid, reads back, and matches nothing in B
 a dynamic group; pass --scope only for an attribute that is not a facet value.
 
 SHARED is also the scope a device reads its configuration from. Writing or removing a SHARED
-attribute on a device whose profile declares that key as configuration creates a new
+attribute on a device whose profile declares that key as configuration can create a new
 configuration revision for the device, whether or not you meant it as a facet value.
 
 The server authorizes every call as the identity you sign in with. This command checks no

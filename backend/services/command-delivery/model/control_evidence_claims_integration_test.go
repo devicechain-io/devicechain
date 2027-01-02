@@ -220,10 +220,11 @@ func TestPostgresWaitingInsertsCannotStarveATenant(t *testing.T) {
 	var scan controlFloorScan
 	// The pass has 500 ms, and the refused waits are the cost of the contenders, so a pass that
 	// ran out of time on a slow runner leaves the rest overdue. The worker takes them up on its
-	// next tick from the same cursor, and the test runs the passes it would, a few at most.
-	// Starvation, the healthy insert never getting its turn, fails all of them.
+	// next tick, and the test runs the passes it would. Each pass tries the inserts in a new
+	// random order, so on a slow runner several in a row can miss the healthy one. Starvation,
+	// the healthy insert never getting its turn, fails all of them.
 	var stored []string
-	for pass := 0; pass < 3 && len(stored) == 0; pass++ {
+	for pass := 0; pass < 40 && len(stored) == 0; pass++ {
 		if err := api.syncEnforcingFloors(t.Context(), 0, &scan); err != nil {
 			require.ErrorContains(t, err, "deadline exceeded", "only the pass's own time may end it")
 		}

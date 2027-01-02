@@ -41,7 +41,7 @@ import GuideShot from '@site/src/components/GuideShot';
 - **ID**：标识符。会按运维人员为此类实体设定的模式根据名称自动填入。旁边的按钮可以换一个。你也可以自己输入。ID 可以包含字母、数字、连字符和下划线，且必须以字母或数字开头。
 - **Name**（名称）和 **Description**（描述）：自由文本。
 
-<GuideShot id="assets-new" alt="New asset 抽屉，包含 Asset type 选择器、带有生成按钮的 ID 字段、Name 和 Description 字段，以及“Create asset”按钮。" />
+<GuideShot id="assets-new" alt="New asset 抽屉，包含 Name 字段、Asset type 选择器、带有生成按钮的 ID 字段、Description 字段，以及“Create asset”按钮。" />
 
 点击 **Create asset**（创建资产）保存。在选择类型并输入 ID 之前，该按钮保持禁用。
 
@@ -53,7 +53,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Basic**（基本信息）选项卡的表单与创建实例时相同。你可以修改类型、名称和描述，然后点击 **Save changes**（保存更改）。ID 可见但不可编辑。
 
-<GuideShot id="asset-detail-basic" alt="HVAC Unit 1 的详情页，位于 Basic 选项卡：Asset type 为 HVAC Unit，只读的 ID 并附说明资产 ID 不可更改，以及 Name、Description 和“Save changes”按钮。Basic 旁边是 Facets、Hierarchy、Properties 和 Devices 选项卡。" />
+<GuideShot id="asset-detail-basic" alt="HVAC Unit 1 的详情页，位于 Basic 选项卡：Asset type 为 HVAC Unit，只读的 ID 并附说明其在创建时设定、不可更改，以及 Name、Description 和“Save changes”按钮。Basic 旁边是 Facets、Hierarchy、Properties 和 Devices 选项卡。" />
 
 每个资产、客户和区域还有一个 **Facets**（分面）选项卡，见[下文](#facets)。资产另有三个选项卡：Hierarchy、Properties 和 Devices。客户另有两个：Devices 和 Users。
 
@@ -76,7 +76,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Devices**（设备）选项卡列出分配给该资产的设备，这是设备分配关系的反向视图。点击某台设备即可打开它。要将设备分配给资产，请参阅[管理分配](/guides/managing-assignments)。
 
-<GuideShot id="asset-detail-devices" alt="HVAC Unit 1 的 Devices 选项卡，只有一台设备 bp-therm-001。" />
+<GuideShot id="asset-detail-devices" alt="HVAC Unit 1 的 Devices 选项卡，只有一台设备 Lobby thermostat（ID bp-therm-001）。" />
 
 ### 设备与用户（客户） {#customer-devices-and-users}
 
@@ -114,7 +114,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 需要了解两点：
 
-- 将该字段留空会**撤回**契约。这与空列表 `[]` 不同，后者声明此类型的资产不携带任何属性。
+- 留空会**清除草稿中的契约**。你无法发布空白字段。要声明这类资产不携带任何属性，请保存并发布 `[]`。
 - 保存只会更改草稿。在你再次发布之前，资产按**已发布**版本校验。
 
 <GuideShot id="asset-type-properties" alt="HVAC Unit 资产类型的 Properties 选项卡。一条说明指出此类型的资产按已发布的版本 1 校验，修改须再次发布后才生效。Property contract 字段包含一个 JSON 数组，声明了 manufacturer、ratedCapacityKw、installedYear 和 serviceTier。" />

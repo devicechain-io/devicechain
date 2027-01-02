@@ -34,9 +34,9 @@ dcctl product apply ./acme --tenant acme-prod --email you@example.com --password
 5 change(s).
 ```
 
-每行以 `+`（创建）、`~`（更新）、`-`（删除）或 `^`（发布）开头。对于已经包含该包的租户，`plan` 打印 `No changes`。加上 `--fail-on-changes` 后，只要有任何变更就以非零状态退出，从而让计划成为 CI 中的偏移检查。
+每项变更以 `+`（创建）、`~`（更新）、`-`（删除）或 `^`（发布）开头。说明和阻塞项分别以 `note:` 和 `blocked:` 开头。如果没有变更或阻塞项，`plan` 打印 `No changes`。加上 `--fail-on-changes` 后，只要有任何变更就以非零状态退出，从而让计划成为 CI 中的偏移检查。
 
-`apply` 构建同样的计划，打印并执行它。传入 `--yes` 可跳过先打印计划。它按令牌执行 upsert，因此运行两次与运行一次相同，中途失败的运行只需再次运行即可完成。
+`apply` 构建同样的计划，打印并执行它。传入 `--yes` 可跳过先打印计划。它按令牌更新资源。中途失败时，你可以重新运行。如果规则或位置的更改已保存到草稿，但发布失败，请加上 `--republish` 重试。
 
 用 `--kinds` 可把命令限定在 `device-types`、`profiles`、`integrations`、`connectors` 和 `dashboards` 中的部分类型。不带该参数时，在未运行出站连接器功能区的实例上，`export` 会跳过连接器并给出警告；`plan` 和 `apply` 只读取包中含有的类型。
 
@@ -51,7 +51,7 @@ connectors/<token>.yaml
 dashboards/<token>.json
 ```
 
-每个文件都以其内部的令牌命名，并带有 `kind`。读取是严格的：未知字段、未知目录、文件名不是其令牌，或令牌重复，都会产生指明文件的错误。键按字母顺序写出，文件内的每个 JSON 文档都以规范形式写出（键已排序、没有多余空白），与服务器返回的格式无关。
+清单文件名为 `product.yaml`。每个资源文件都以其令牌命名，并带有 `kind`。读取时，未知字段、文件名与令牌不符或令牌重复都会报错。包的根目录下只允许上面列出的目录和以 `.` 开头的目录。导出时会对 YAML 键排序，并统一内嵌 JSON 的格式。仪表板 JSON 带有缩进，前两个字段是 `kind` 和 `token`。
 
 ### 设备类型
 
@@ -70,6 +70,8 @@ metadata: {sku: T-1}
 
 配置文件对应的文件包含该配置文件及其上创建的全部内容。
 
+`temp-c` 带有连字符，你需要通过 `m` 读取它。
+
 ```yaml
 kind: DeviceProfile
 token: thermostat
@@ -86,7 +88,7 @@ decoder:                      # 载荷解码器文档，包括其测试向量
 metrics:
   - {token: m-temp-c, key: temp-c, dataType: DOUBLE, unit: Cel, min: -40, max: 85}
 calculatedMetrics:
-  - {token: m-temp-f, key: temp-f, dataType: DOUBLE, expression: temp-c * 9 / 5 + 32}
+  - {token: m-temp-f, key: temp-f, dataType: DOUBLE, expression: 'double(m["temp-c"]) * 9.0 / 5.0 + 32.0'}
 commands:
   - token: c-reboot
     key: reboot
@@ -100,6 +102,10 @@ rules:
 ```
 
 定义的令牌（`metrics`、`calculatedMetrics`、`commands`、`rules`）在整个租户范围内唯一：一个令牌无论位于何处都指向同一个定义。指标的 `key` 是测量值使用的键，在配置文件内唯一。
+
+配置文件还可以包含 `outcome` 部分，即结果意图的限制。包中没有该部分时，已存储的限制保持不变；`outcome: null` 会将其删除。
+
+要更改或删除限制，请在运行 `apply` 之前，在目标实例上[开启 `outcomeIntentsPreview.enabled`](../deployment/tuning-an-instance.md)，使用 `--no-publish` 时也是如此。否则 `apply` 会在该步骤停止，之前的步骤保持已完成，已存储的限制不会改变。
 
 ### 仪表板
 
@@ -143,7 +149,7 @@ linkMetrics: true
 - 连接器用**句柄**来指代凭据，而不是值：`env:NAME` 表示“运行 `apply` 时的环境变量 `NAME`”。对于持有凭据的连接器，`export` 会写入 `env:DC_CONNECTOR_<TOKEN>`。任何其他方案都会被拒绝。
 - 每个包都会被扫描是否含有形似机密的值：位于 `password`、`secret` 或 `apiKey` 等键下的值、私钥块、云访问密钥 ID、Web 令牌、持有者凭据，或带密码的 URL。若有发现，`export` 拒绝写入，`plan` 和 `apply` 拒绝读取。消息会指明文件和规则，绝不打印该值。对于你确认不是机密的值，可在 `plan` 和 `apply` 上使用 `--allow-suspected-secrets` 跳过扫描。
 
-`apply` 只会把凭据发送给尚未设置凭据的连接器。平台无法告诉你存储了什么，因此无法判断变量是否已更改；传入 `--rotate-secrets` 可把凭据发送给所有已设置变量的连接器。需要凭据而其变量未设置的连接器会阻塞计划。从连接器文件中删除 `credential` 会删除已存储的凭据。
+如果连接器尚未设置凭据，`apply` 会发送凭据。如果你更改连接器类型或配置后，凭据的接收方发生了变化，且变量已设置，`apply` 会再次发送凭据。运行前请核对目标地址。如果只有变量值发生了变化，传入 `--rotate-secrets` 可把凭据发送给所有已设置变量的连接器。如果连接器需要新凭据，而你没有设置变量，计划就会被阻塞。从连接器文件中删除 `credential` 会删除已存储的凭据。
 
 入站集成的持有者令牌由服务器在创建集成时生成。`apply` 不会请求它，因此它从不会被接收、打印或保存。要签发一个，请运行 [`dcctl product rotate-integration-token <integration-token>`](../reference/dcctl.md#dcctl-product-rotate-integration-token)（它只在 stdout 上打印新令牌，旧令牌立即失效），或在控制台中轮换。
 
@@ -152,9 +158,10 @@ linkMetrics: true
 Apply 按依赖顺序运行：连接器、含其定义的配置文件、设备类型、集成，最后是仪表板。在配置文件内部，它先删除包中不再列出的定义，然后更新，再创建，因此被删除腾出的键可以重新使用。
 
 - **先草稿，后发布。** 配置文件、连接器或仪表板先作为草稿收敛，然后发布。只有在内容发生变化或资源从未发布过时，Apply 才会发布。对于配置文件，当活动版本的指标、命令、解码器或配置声明与包不同时，也会发布。已发布的版本无法回读其规则或位置声明，因此在 `apply` 之外对规则或位置所做的更改本身不会触发发布。连接器在其草稿的写入时间晚于最新版本时发布，仪表板在草稿与已发布版本不同时发布。`--no-publish` 只收敛草稿并停止，`--republish` 则会发布包中的每个配置文件、连接器和仪表板，无论是否看起来有变化：可用它来完成在草稿写入后被跳过或失败的发布。发布的版本带有标签 `dcctl product apply`。
-- **只处理包中指明的内容。** 位于租户中但不在包里的设备类型、配置文件、集成、连接器或仪表板不会被改动，`plan` 会把它们列为说明。唯一的例外是包所含配置文件下的定义，它们会收敛到包中的内容：`apply` 会删除未列出的草稿指标、命令或规则。
+- **包外的资源。** `plan` 会在说明中列出包里省略的资源。`apply` 会保留这些资源，但如果包把某个定义的令牌列在另一个配置文件下，`apply` 会从省略的配置文件中移出该定义。对于包里包含的配置文件，`apply` 会删除包里未列出的草稿指标、命令或规则。
 - **移动。** 若某个定义的令牌应归于另一个配置文件，则通过更新来移动，而不是删除后重建。
 - **无法更改的内容。** 集成的类型，以及指标是测量型还是计算型，在创建时就已固定。包与租户在这两点上不一致即为阻塞项，`apply` 会在写入任何内容之前拒绝整个计划。
+- **时间窗口平均值（预览）。** 如果配置文件中有使用 `window.avg` 的计算指标，则只有在运维人员启用了 `liveAveragesPreview.enabled` 的实例上才能发布。否则 `plan` 会显示阻塞项，`apply` 会在写入任何内容之前拒绝。使用 `--no-publish` 仍可保存草稿。
 
 ## 并发编辑 {#concurrency}
 

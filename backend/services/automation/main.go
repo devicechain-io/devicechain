@@ -3,9 +3,9 @@
 
 // The automation area (Preview): the home of the intent layer. In this release it is a service on
 // core/service with a relational store and a GraphQL plane and no broker connection. It serves
-// automationInfo and the intent resource (Preview), runs the SHADOW reconciler that observes
-// published intents and acts on nothing (reconcile.go), and reads user-management and
-// device-management with area-bound service tokens.
+// automationInfo and the intent resource (Preview). The reconciler evaluates published intents
+// in SHADOW mode. A separate task rechecks approval before asking device-management to run
+// the next wave or stop an execution that a person started (reconcile.go).
 //
 // Its one contact with the broker is the anonymous boundary probe (boundary.go): the area refuses
 // to start on a broker that admits a client presenting nothing (serving its metrics, unready, long
@@ -36,6 +36,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/svcclient"
@@ -383,6 +384,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := parseConfiguration(); err != nil {
 		return err
 	}
+	preview, err := outcome.PreviewEnabled()
+	if err != nil {
+		return err
+	}
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers, err := buildPeers(infra, Microservice.FunctionalArea)
 	if err != nil {
@@ -413,6 +418,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
 			store := intentStore(m.Rdb, w)
+			store.OutcomePreview = preview
 			store.PromotionInstallation = promotionInstallation
 			// Agent proposals are decided by user-management UNDER THE CALLER'S OWN TOKEN, never one
 			// this area mints. Without its address every proposal and approval is refused.

@@ -123,7 +123,7 @@ mutation {
 ## 限制 {#limits}
 
 - 窗口属于设备类型。没有分组、按设备或租户默认的窗口，也没有禁止窗口或节假日。
-- 空中升级的控制尚未构建。
+- 对于空中升级，你可以为每次发布单独设置每周维护窗口 `window`（预览）。它决定何时向设备提供更新，以及设备何时可以开始安装。
 - 入队时如果无法访问设备管理，命令会被拒绝，而不是不受控制地发送。
 
 计数器 `devicechain_commanddelivery_command_delivery_window_restamps_total` 统计其保留因编辑、删除、窗口在设备返回前再次关闭，或其设备类型改用另一个窗口或不再有窗口而被移动的命令数。计数器 `devicechain_commanddelivery_command_delivery_window_commands_undefined_total` 统计因设备的配置文件不再定义而失败的等待中命令数。

@@ -47,19 +47,12 @@ import (
 // write, invisible to a round trip of that write — reached this time through a table
 // that held no rows rather than a snapshot that held stale ones.
 //
-// WHY A PARALLEL TABLE AND NOT A SECOND CODE PATH. Each op renders itself AS an
-// entity, so seed, verify, tamper and the receipt need no second anything: the receipt
-// format is unchanged, the read-back comparison is the same field-by-field compare, and
-// the only new behaviour is three lines in createDoc/readDoc/readObject. A publish that
-// needed its own verifier would be a second, weaker verifier.
-
-// publishOp is one publish mutation and the query that reads its version back.
-//
-// Uniform by construction — all four are publishX(token:,label:,description:) against a
-// parent token, read back through xVersions(token:) newest-first. There is nothing to
-// vary, so nothing is made variable: the documents are rendered from this shape rather
-// than spelled out per op, which is what stops one of the four drifting.
+// Each operation renders as an entity so seed and verify compare the same
+// version metadata. Buildings also expose the plan through a separate query.
 type publishOp struct {
+	// Buildings use edit and placement revisions in place of a label.
+	Params []param
+
 	// Name is the receipt key. Same rule as entity.Name: never reuse or rename one.
 	Name string
 	// Area is the functional area serving the mutation.
@@ -100,9 +93,13 @@ func (p publishOp) entity() entity {
 		Fields:     p.Fields,
 		Requires:   p.Requires,
 		Publish:    true,
+		Params:     p.Params,
 		Wrap:       p.Wrap,
 		WrapMarker: p.WrapMarker,
 		Vars: func(s *state) map[string]any {
+			if p.Mutation == "publishBuilding" {
+				return map[string]any{"token": s.tok(p.Of), "expectedUpdatedAt": s.draftRevision, "expectedEpoch": s.placementEpoch}
+			}
 			return map[string]any{
 				"token": s.tok(p.Of),
 				"label": "apiprobe-" + p.Name,
@@ -139,6 +136,16 @@ const publishVersionFields = "version label description publishedBy"
 // publishes is the publish coverage claim, the same way entities is the create one.
 // TestThePublishTableCoversEveryPublishMutation counts it against the schemas.
 var publishes = []publishOp{
+	{
+		Name:     "building-version",
+		Area:     "device-management",
+		Mutation: "publishBuilding",
+		Read:     "buildingVersions",
+		Of:       "building",
+		Fields:   "version publishedBy",
+		Requires: []string{"BuildingCreateRequest.document", "Query.buildingVersion"},
+		Params:   []param{{"token", "String!"}, {"expectedUpdatedAt", "String!"}, {"expectedEpoch", "ID!"}},
+	},
 	{
 		// 🔴 THE ONE THAT IS NOT ABOUT ITS OWN TABLE. Publishing the profile is what
 		// emits the DetectionRulesPublishedEvent that projects the seeded detection
@@ -218,6 +225,8 @@ var publishes = []publishOp{
 // group can be published`. The table now seeds both, so that exclusion was deleted
 // rather than left to look maintained.
 var publishesNotCovered = map[string]string{
+	"publishOutcomeIntent": "The outcome preview is disabled and the seed has no qualified equipment or checked target digest.",
+
 	"publishAgentPolicy": "not in this table because it takes no token and no label, the two arguments " +
 		"every row here is rendered with; it IS exercised, by the agent-policy entity's After step " +
 		"(entities.go), and the version it writes is read back and compared through agentPolicy. " +

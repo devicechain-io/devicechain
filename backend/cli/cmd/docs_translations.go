@@ -13,22 +13,25 @@ import (
 var referenceTranslations = []struct {
 	english, spanish, chinese string
 }{
+	{mqttWebSocketUsage, "ofrece MQTT por WebSocket en wss://HOST/mqtt (vista previa). Requiere una puerta de enlace HTTPS y un nombre DNS completo. Desactivado de forma predeterminada. Omite la opción para conservar la elección guardada o usa =false para desactivarla. Los cambios requieren actualizar la infraestructura", "通过 wss://HOST/mqtt 提供 MQTT over WebSocket（预览版）。需要 HTTPS 网关和完整的 DNS 名称。默认关闭。省略此选项可保留已记录的设置，使用 =false 可关闭。更改此设置需要更新基础设施"},
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
 	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
 Elige trust, identity-db, fleet-db, adoption o signing con --credential.
-Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Proporciona todos los archivos actuales de CA y de valores fijados (*pins*), incluidos
+los del punto de conexión OIDC externo y la URL de retorno. Sustituye solo el material
+que vas a rotar.
 Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 --candidate-secret. signing genera una clave sellada sin conexión.
-Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
-sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
-de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+Se cierran ambas rutas y se detienen ambas cargas de trabajo. Con --compromised se
+sustituye la configuración de confianza de firma, se cierran todas las sesiones y
+se invalidan los permisos integrados. Revísalos antes de restituirlos. Para
+reintentar, usa la misma solicitud y los mismos datos de entrada. Si Kubernetes creó una ruta o
 un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
 limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
 externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
 API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
-y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+y depósito, todos los archivos actuales de CA y de valores fijados (*pins*) y sin candidato
 elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
 con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
@@ -53,7 +56,7 @@ CA 和端点固定文件，不提供候选值。它会删除已确认创建的�
 恢复已开启的请求或使用 --abort 时，请省略 --confirm-origin。`},
 	{"Preview. Credential to rotate (trust, identity-db, fleet-db, adoption, signing)", "Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)", "预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）"},
 	{"Preview. Private file with the new password or adoption JSON", "Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción", "预览。包含新密码或接管密钥 JSON 的私有文件"},
-	{"Preview. Immutable Secret with plan, request and candidate", "Vista previa. Secret inmutable con plan, request y candidate", "预览。包含 plan、request 和 candidate 的不可变 Secret"},
+	{"Preview. Immutable Secret with exactly three keys: plan (plan digest), request (request ID) and candidate (new password or adoption JSON)", "Vista previa. Secret inmutable con exactamente tres claves: plan (resumen criptográfico del plan), request (ID de la solicitud) y candidate (nueva contraseña o JSON de adopción)", "预览。不可变 Secret 必须正好包含三个键：plan（计划摘要）、request（请求 ID）和 candidate（新密码或接管密钥 JSON）"},
 	{"Preview. Undo an unfinished rotation that has not switched a credential", "Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial", "预览。撤销尚未切换任何凭据的未完成轮换"},
 	{"Preview. NAME=dcctl or NAME=foreign: the audit-log creator of a Secret this new rotation retires whose creation dcctl cannot prove", "Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar", "预览。名称=dcctl 或 名称=foreign：本次新轮换将退役、但 dcctl 无法证明由其创建的 Secret 在审计日志中的创建者"},
 	{"Preview. Replace signing trust and invalidate all sessions and built-in grants", "Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas", "预览。替换签名信任并使所有会话和内置账号授权失效"},
@@ -105,13 +108,13 @@ https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade`
 			"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
 	},
 	{
-		english: `Destroying the simulator starts a background purge of its tenant data, including devices,
+		english: `Successful tenant deletion starts a background purge of the tenant's data, including devices,
 dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
 simulator's tenant token is permanently retired.`,
-		spanish: "Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, " +
+		spanish: "Cuando se elimina el tenant del simulador, empieza la purga de sus datos en segundo plano, " +
 			"incluidos los dispositivos, los paneles y la telemetría. Usa un nombre nuevo para el simulador de reemplazo. " +
 			"El token del tenant eliminado queda retirado de forma permanente.",
-		chinese: "销毁模拟器会在后台开始清除其租户数据，包括设备、仪表板和遥测数据。" +
+		chinese: "成功删除模拟器的租户后，系统会在后台清除该租户的数据，包括设备、仪表板和遥测数据。" +
 			"请为替代模拟器使用新名称。已删除模拟器的租户令牌永久停用。",
 	},
 	{
@@ -234,7 +237,8 @@ and complete=true does not describe them.
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
 If purge has started for any selected tenant before or during collection, the export fails.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
+An error exits with status 1 and preserves an existing output file.
+Verification errors leave stdout empty. A write error can leave partial output on stdout.
 Export billing history before tenant purge. Purge erases usage and removes the tenant from
 the registry.`,
 		spanish: "Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. " +
@@ -248,25 +252,26 @@ the registry.`,
 			"Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.\n\n" +
 			"La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. " +
 			"La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. " +
-			"En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. " +
+			"En caso de error, el comando termina con estado 1 y conserva cualquier archivo de salida existente. " +
+			"Si falla la verificación, stdout queda vacío. Si falla la escritura en stdout, puedes recibir una exportación parcial. " +
 			"Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.",
 		chinese: "每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。" +
 			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
 			"一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。" +
 			"因此，即使 `complete=true`，结果仍可能遗漏这些事件。\n\n" +
-			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。\n\n" +
+			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都必须支持 `usage:read`，并返回所请求的每一天的数据。\n\n" +
 			"所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。" +
 			"CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。" +
 			"两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。\n\n" +
 			"运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。" +
 			"验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。" +
-			"发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。" +
+			"发生错误时，命令以状态码 1 退出，并保留已有的输出文件。验证失败时，stdout 无输出。写入 stdout 失败时，你可能只会收到部分导出数据。请在清除租户前导出计费历史。" +
 			"清除会删除用量数据，并从注册表中移除该租户。",
 	},
 	{
-		english: "Approve this dcctl's release for Bootstrap and Upgrade (Preview)",
-		spanish: "Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)",
-		chinese: "批准此 dcctl 所属的发行版本用于 Bootstrap 和 Upgrade（Preview）",
+		english: "Approve this dcctl's release for Upgrade and AreaChange (Preview)",
+		spanish: "Aprueba la versión de este dcctl para Upgrade y AreaChange (vista previa)",
+		chinese: "批准在 Upgrade 和 AreaChange 中使用此 dcctl 对应的发行版本（预览）",
 	},
 	{
 		english: executorPreviewHelp,
@@ -290,13 +295,13 @@ the registry.`,
 	},
 	{
 		english: "Approves the release this dcctl was built from, naming its chart and every image by the digest the release published. " +
-			"The executor refuses a Bootstrap or Upgrade whose release is not approved. To approve another release, run that release's dcctl. " +
+			"The executor requires an approved release for Upgrade and AreaChange. In this Preview it cannot run Bootstrap, even with approval. To approve another release, run that release's dcctl. " +
 			"An approval cannot be edited or removed; unenroll and enroll again to start over.",
 		spanish: "Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. " +
-			"El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. " +
+			"El ejecutor exige una versión aprobada para `Upgrade` y `AreaChange`. En esta vista previa, no puede ejecutar `Bootstrap` aunque apruebes la versión. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. " +
 			"Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.",
 		chinese: "批准用于构建此 `dcctl` 的发行版本，并使用该版本发布的摘要标识 chart 和每个镜像。" +
-			"执行器会拒绝使用未获批准版本的 `Bootstrap` 或 `Upgrade` 请求。要批准其他发行版本，请运行该版本的 `dcctl`。" +
+			"执行 `Upgrade` 和 `AreaChange` 需要你先批准发行版本。在此预览版中，即使你批准了发行版本，执行器也无法运行 `Bootstrap`。要批准其他发行版本，请运行该版本的 `dcctl`。" +
 			"批准在本次登记期间不可编辑或删除。如需重新开始，请取消登记后再次登记。",
 	},
 	{
@@ -307,6 +312,27 @@ image count. An unstamped build reports none (not a release build).`,
 		chinese: "正式发行的构建在 `manifest:` 行中显示发行制品列表的摘要和镜像数量。" +
 			"未写入发行元数据的构建会显示 `none (not a release build)`。",
 	},
+	{"Preview. Check prerequisites and render each phase without changing anything", "Vista previa. Comprueba los requisitos previos y genera cada fase sin cambiar nada", "预览。检查前置条件并渲染每个阶段，不做任何更改"},
+	{"Preview. Correct console trust for this request only while both databases are empty and pending", "Vista previa. Corrige la confianza de la consola para esta solicitud, solo mientras ambas bases de datos están vacías y pendientes", "预览。仅当两个数据库均为空且处于待处理状态时，为本次请求更正控制台信任配置"},
+	{"Preview. Customer CA bundle for the issuer (PEM)", "Vista previa. Paquete de CA del cliente para el emisor (PEM)", "预览。客户提供的签发方 CA 证书包（PEM）"},
+	{"Preview. Escrow passphrase file", "Vista previa. Archivo con la frase de contraseña de custodia", "预览。密钥托管口令文件"},
+	{"Preview. Exact built-in incarnation from resolve", "Vista previa. Encarnación integrada exacta obtenida con resolve", "预览。resolve 返回的内置账号身份实例标识（需完全一致）"},
+	{"Preview. Exact configured issuer", "Vista previa. Emisor configurado exacto", "预览。已配置的签发方（需完全一致）"},
+	{"Preview. Exact principal or external subject", "Vista previa. Identidad principal o sujeto externo exacto", "预览。主体或外部 subject（需完全一致）"},
+	{"Preview. Exact provider email", "Vista previa. Correo exacto del proveedor", "预览。提供商账号的电子邮件地址（需完全一致）"},
+	{"Preview. File containing the session ID", "Vista previa. Archivo que contiene el ID de sesión", "预览。包含会话 ID 的文件"},
+	{"Preview. File with the one-time enrollment password", "Vista previa. Archivo con la contraseña de registro de un solo uso", "预览。包含一次性注册密码的文件"},
+	{"Preview. Fleet root-key escrow file", "Vista previa. Archivo de custodia de la clave raíz de Fleet", "预览。Fleet 根密钥托管文件"},
+	{"Preview. New private file for recovery codes (0600)", "Vista previa. Archivo privado nuevo para los códigos de recuperación (0600)", "预览。用于保存恢复码的新私有文件（0600）"},
+	{"Preview. New private file for the TOTP key (0600)", "Vista previa. Archivo privado nuevo para la clave TOTP (0600)", "预览。用于保存 TOTP 密钥的新私有文件（0600）"},
+	{"Preview. Path to the built-in issuer CA bundle", "Vista previa. Ruta al paquete de CA del emisor integrado", "预览。内置签发方 CA 证书包的路径"},
+	{"Preview. Path to the external OIDC endpoint and callback pins", "Vista previa. Ruta a los valores fijados (pins) del punto de conexión OIDC externo y de la URL de retorno", "预览。外部 OIDC 端点和回调地址固定值的路径"},
+	{"Preview. Path to the external issuer CA bundle", "Vista previa. Ruta al paquete de CA del emisor externo", "预览。外部签发方 CA 证书包的路径"},
+	{"Preview. Path to the independent console CA bundle", "Vista previa. Ruta al paquete de CA independiente de la consola", "预览。独立的控制台 CA 证书包的路径"},
+	{"Preview. Path to the public provider JSON plan", "Vista previa. Ruta al plan JSON público del proveedor", "预览。公开的提供商 JSON 计划的路径"},
+	{"Preview. Private temporary password file (0400 or 0600)", "Vista previa. Archivo privado con la contraseña temporal (0400 o 0600)", "预览。私有的临时密码文件（0400 或 0600）"},
+	{"Preview. Unique operation ID, reused only for a retry", "Vista previa. ID único de la operación; solo se reutiliza para reintentar", "预览。唯一的操作 ID，仅在重试时复用"},
+	{"Preview. inventory:read, placements:write, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve", "Vista previa. inventory:read, placements:write, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request u operations:approve", "预览。inventory:read、placements:write、usage:read、adoption:plan、adoption:accept、management:authorize、operations:request 或 operations:approve"},
 }
 
 func translateReferenceBody(locale, body string) (string, error) {

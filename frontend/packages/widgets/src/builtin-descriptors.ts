@@ -1811,6 +1811,26 @@ export const builtinWidgetDescriptors = {
     interactions: {},
     layout: { defaultSpan: { cols: 8, rows: 3 }, minSpan: { cols: 4, rows: 2 } },
   }),
+
+  // Preview: may change in a minor release. The saved board holds the building's ID and a title only; its
+  // rooms, devices and names are read for whoever looks at the board.
+  building: defineRuntimeDescriptor({
+    id: 'building',
+    version: VERSION,
+    sdkApiVersion: 1,
+    optionsVersion: 1,
+    display: { title: 'Building', category: 'Location', titleId: 'widgetTypeBuilding', categoryId: 'widgetCategoryLocation' },
+    channel: 'none',
+    datasource: NO_DATASOURCE,
+    binding: {},
+    options: {
+      title: TITLE,
+      buildingToken: { kind: 'string', required: true, control: 'building-token', labelId: 'widgetLabelBuilding', helpId: 'widgetHintBuilding' },
+    },
+    defaults: { title: 'Building' },
+    interactions: {},
+    layout: { defaultSpan: { cols: 8, rows: 5 }, minSpan: { cols: 3, rows: 3 } },
+  }),
 } as const satisfies Record<BuiltinWidgetId, WidgetDescriptor>;
 
 // The catalog the headless validators read. Constructed at module load, so a built-in that

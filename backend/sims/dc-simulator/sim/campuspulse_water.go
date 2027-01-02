@@ -63,12 +63,26 @@ func campusFlowGauge(id string, b box, slot string) dashboardWidget {
 	return w
 }
 
+func campusWaterBalance(b box) dashboardWidget {
+	const main = "Water main"
+	entries := []map[string]any{{
+		"name": main, "deviceToken": campusWaterMain, "measurement": campusWaterUsedKey, "reads": "amount",
+	}}
+	for _, building := range campusBuildings() {
+		entries = append(entries, map[string]any{
+			"name": building.name, "parent": main, "deviceToken": building.token,
+			"measurement": campusWaterUsedKey, "reads": "amount",
+		})
+	}
+	return buildFlowDiagramWidget("water-balance", b, "Where the water went", "L", entries)
+}
+
 func buildCampusWaterBoard() (string, error) {
 	used := buildStatCardWidget("used", box{12, 6, 0, 4}, widgetSubject{Slot: campusMainSlot, Measurements: []string{campusWaterUsedKey}},
-		"Water used in one campus day (24 minutes)", campusWaterUsedKey, "sum", "L", 0, 0, nil)
+		"Water supplied in one campus day (24 minutes)", campusWaterUsedKey, "sum", "L", 0, 0, nil)
 	used.Options["sparkline"], used.Options["previousPeriodDelta"] = true, true
 	used.Options["deltaPolarity"], used.Options["bucketResolution"] = "lowerIsBetter", officepulseHourBucket
-	buildings := buildFleetTableWidget("buildings", box{12, 6, 4, 6},
+	buildings := buildFleetTableWidget("buildings", box{12, 6, 4, 8},
 		widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey}}, "Buildings",
 		[]map[string]any{{"measurement": campusWaterKey, "label": "Water", "unit": "L/h", "precision": 0}}, nil, 0, campusWaterKey)
 	buildings.Options["ageLagSeconds"] = officepulseStaleSeconds
@@ -83,14 +97,22 @@ func buildCampusWaterBoard() (string, error) {
 
 	canvas := campusWaterCanvas()
 	canvas.FullPage = true
-	return campusBoard(dashboardDefinition{
+	return marshalBoard(dashboardDefinition{
 		Title: "Alderbank Campus water", Canvas: canvas,
 		Slots: map[string]dashboardSlot{
 			campusAreaSlot:     harborAnchor("Alderbank Campus", "area", campusArea),
 			campusSelectedSlot: campusDeviceSlot("Building", campusPool),
 			campusMainSlot:     campusDeviceSlot("Main water meter", campusWaterMain),
 		},
-		Widgets:   []dashboardWidget{campusSelects(campusWaterPlan(box{0, 12, 0, 6})), used, buildings, campusWaterByBuilding(box{0, 12, 6, 4})},
+		Widgets: []dashboardWidget{
+			campusSelects(campusWaterPlan(box{0, 12, 0, 6})), used, buildings, campusWaterByBuilding(box{0, 12, 6, 6}),
+			campusWaterBalance(box{0, 8, 12, 7}),
+			// Only the eight building meters belong to the campus area. The heat map and the
+			// buildings table are each as tall as their eight rows need.
+			buildFleetHeatmapWidget("water-heat", box{8, 10, 12, 5},
+				widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey}},
+				"Water by building, through the day", campusWaterKey, "L/h"),
+		},
 		TimeRange: &dashboardTimeRange{DefaultSeconds: officepulseTimeRangeSeconds},
 		States: []dashboardState{{Id: campusBuildingState, Name: "Building", DeviceSlot: campusSelectedSlot, Widgets: []dashboardWidget{
 			hours, peak, campusFlowGauge("b-now", box{12, 6, 2, 4}, campusSelectedSlot),
@@ -109,7 +131,7 @@ func buildCampusNightDesk() (string, error) {
 	demand := campusLine("library-demand", box{0, 18, 12, 4}, campusLibrarySlot, "Electricity into the library", campusLoadKey, "kW")
 	limit := campusBuildings()[0].limit // the library's
 	demand.Options["thresholds"] = []widgetThreshold{{Value: limit, Level: SeverityMajor, Label: "Agreed limit"}}
-	return campusBoard(dashboardDefinition{
+	return marshalBoard(dashboardDefinition{
 		Title: "Night desk", Canvas: campusWaterCanvas(),
 		Slots: map[string]dashboardSlot{
 			campusAreaSlot:    harborAnchor("Alderbank Campus", "area", campusArea),
@@ -131,7 +153,7 @@ func buildCampusNightDesk() (string, error) {
 	})
 }
 
-func campusBoard(def dashboardDefinition) (string, error) {
+func marshalBoard(def dashboardDefinition) (string, error) {
 	def.SchemaVersion = dashboardSchemaVersion
 	if len(def.States) > 0 {
 		def.SchemaVersion = dashboardStatesSchemaVersion

@@ -23,6 +23,8 @@ Probablemente no necesitas uno cuando el servidor de red ya decodifica la trama.
 - la trama lleva un payload Cayenne LPP, que `lpp.decode` lee en una sola llamada;
 - el dispositivo se conecta directamente a la plataforma, sin servidor de red de por medio, y publica una trama binaria compacta o JSON con una forma propia: puede [enviar esa carga útil tal cual](#device-connection).
 
+Antes de escribir uno, busca tu dispositivo entre los [decodificadores para sensores comunes](./common-sensor-decoders.md).
+
 ## Qué es un decodificador {#what-it-is}
 
 Un decodificador pertenece a un perfil de dispositivo y viaja con él:

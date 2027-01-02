@@ -4,9 +4,9 @@ title: User guide
 
 # User guide
 
-This guide walks through the DeviceChain web console, screen by screen, in the order the
-console's own navigation presents them. Each chapter explains what a screen is for, when you
-would use it, and what to expect, and is illustrated with screenshots of the console as shipped.
+This guide walks through the DeviceChain web console, screen by screen. Each chapter explains
+what a screen is for, when you would use it and what to expect, with screenshots of the
+console as shipped.
 
 This is the guide for working **in the console**. For tasks done through the API or on the
 device side, such as connecting a device or sending a command from code, see the
@@ -49,12 +49,13 @@ Chapters are published as they are completed.
 | 18 | [API explorer](./api-explorer.md) | Running a GraphQL query or mutation against one area with your own sign-in, with suggestions and checks from the published schema. |
 | 19 | [Assets, customers and areas](./assets-customers-areas.md) | The registry families: lists, hierarchy, property schemas and members. |
 | 20 | [Geofences](./geofences.md) | Drawing and editing fences, and their history. |
-| 21 | [Groups, facets and Browse](./groups-facets-browse.md) | Facet keys, the Browse query builder, and saving a result as a dynamic group. |
-| 22 | [Members, roles and customer users](./members-roles-and-customer-users.md) | Inviting members and changing their access, the tenant's own roles, and logins limited to your customers: what they see, and sharing dashboards with them. |
-| 23 | [Service accounts](./service-accounts.md) | Machine identities for scripts and integrations: what an account can do, creating one, obtaining a token, rotating a secret, and disabling or deleting it. |
-| 24 | [Audit](./audit.md) | The tenant audit journal, filters and export. |
-| 25 | [Tenant settings](./tenant-settings.md) | Branding, map and language. |
-| 26 | [Administering the instance](./administering-the-instance.md) | Tenants, deletions, tiers, identities, roles, identity providers, AI providers, instance audit and settings. |
+| 21 | [Buildings](./buildings.md) | A floor plan with your devices on it (Preview): drawing rooms over a picture, publishing the plan, and placing devices. |
+| 22 | [Groups, facets and Browse](./groups-facets-browse.md) | Facet keys, the Browse query builder, and saving a result as a dynamic group. |
+| 23 | [Members, roles and customer users](./members-roles-and-customer-users.md) | Inviting members and changing their access, the tenant's own roles, and logins limited to your customers: what they see, and sharing dashboards with them. |
+| 24 | [Service accounts](./service-accounts.md) | Machine identities for scripts and integrations: what an account can do, creating one, obtaining a token, rotating a secret, and disabling or deleting it. |
+| 25 | [Audit](./audit.md) | The tenant audit journal, filters and export. |
+| 26 | [Tenant settings](./tenant-settings.md) | Branding, map and language. |
+| 27 | [Administering the instance](./administering-the-instance.md) | Tenants, deletions, tiers, identities, roles, identity providers, AI providers, instance audit and settings. |
 
 :::tip Try it
 

@@ -27,7 +27,8 @@ func TestAPublishedCalculatedMetricResolvesAsCalculated(t *testing.T) {
 	f.api.CalculatedMetricsCeiling = &stubCeiling{n: 1}
 	f.metric("voltage", "DOUBLE", "")
 	f.metric("current", "DOUBLE", "")
-	f.metric("power_kw", "DOUBLE", "voltage * current / 1000.0")
+	const source = "voltage  * current / 1000.0"
+	f.metric("power_kw", "DOUBLE", source)
 	require.NoError(t, f.publish())
 
 	var profile DeviceProfile
@@ -43,6 +44,9 @@ func TestAPublishedCalculatedMetricResolvesAsCalculated(t *testing.T) {
 	def, ok := r.Metric("power_kw")
 	require.True(t, ok)
 	assert.True(t, def.Calculated())
+	var version DeviceProfileVersion
+	require.NoError(t, f.api.RDB.DB(f.ctx).First(&version).Error)
+	assert.Contains(t, string(version.Snapshot), `"Expression":{"String":"`+source+`","Valid":true}`)
 
 	// And it computes, from the published version alone.
 	calc := r.BeginCalculation(nil)

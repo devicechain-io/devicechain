@@ -483,6 +483,24 @@ variable "max_connections" {
   }
 }
 
+variable "mqtt_websocket" {
+  description = "Preview MQTT over WebSocket for password and token devices. The Gateway terminates TLS, so certificate devices cannot use this listener. Requires broker authentication and a CNI enforcing NetworkPolicy."
+  type        = bool
+  default     = false
+}
+
+variable "mqtt_websocket_origin" {
+  description = "Exact instance HTTPS origin for browser clients, for example https://devices.example.org. Devices may omit Origin."
+  type        = string
+  default     = ""
+}
+
+variable "traefik_namespace" {
+  description = "Namespace of the cluster root's Traefik Gateway controller."
+  type        = string
+  default     = "traefik"
+}
+
 variable "mqtt_capable_users" {
   description = <<-EOT
     The static logins that may connect over MQTT. When set (a list, even an empty one), EVERY static
@@ -1492,7 +1510,7 @@ locals {
   # Absent unless set, so an instance that never asked renders the broker config it always did.
   limits_merge = { for k, v in { max_connections = var.max_connections, max_payload = var.max_payload } : k => v if v > 0 }
   shard_merge  = { for k, v in { server_tags = ["<< $SERVER_NAME >>"] } : k => v if var.shard_groups > 0 }
-  config_merge = merge(local.auth_part, local.profiling_merge, local.limits_merge, local.shard_merge)
+  config_merge = merge(local.auth_part, local.profiling_merge, local.limits_merge, local.shard_merge, local.websocket_merge)
   chart_values_encoded = length(local.config_merge) > 0 ? yamlencode(merge(local.chart_values, {
     config = merge(local.chart_values.config, { merge = local.config_merge })
   })) : yamlencode(local.chart_values)
@@ -1607,6 +1625,98 @@ resource "kubernetes_config_map_v1" "nats_ca" {
   }
 }
 
+# Use config.merge instead of enabling the chart's WebSocket Service port.
+# Only the dedicated Service below should advertise the Gateway's plaintext hop.
+locals {
+  websocket_port = 8083
+  websocket_merge = {
+    for k, v in {
+      websocket = {
+        port              = local.websocket_port
+        no_tls            = true
+        allowed_origins   = [var.mqtt_websocket_origin]
+        handshake_timeout = "5s"
+      }
+    } : k => v if var.mqtt_websocket
+  }
+
+  broker_selector = {
+    "app.kubernetes.io/name"      = "nats"
+    "app.kubernetes.io/instance"  = var.release_name
+    "app.kubernetes.io/component" = "nats"
+  }
+}
+
+resource "kubernetes_network_policy_v1" "mqtt_websocket" {
+  count = var.mqtt_websocket ? 1 : 0
+
+  metadata {
+    name      = "${var.release_name}-mqtt-ws"
+    namespace = var.namespace
+  }
+
+  spec {
+    pod_selector {
+      match_labels = local.broker_selector
+    }
+    policy_types = ["Ingress"]
+
+    # Selecting the broker for ingress isolates ALL its ports. Keep client,
+    # MQTT, cluster routes, exporter, broker metrics and monitoring reachable.
+    ingress {
+      dynamic "ports" {
+        for_each = [1883, 4222, 6222, 7777, local.broker_metrics_port, 8222]
+        content {
+          port     = tostring(ports.value)
+          protocol = "TCP"
+        }
+      }
+    }
+
+    ingress {
+      ports {
+        port     = tostring(local.websocket_port)
+        protocol = "TCP"
+      }
+      # A single peer intersects the namespace and pod selectors.
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = var.traefik_namespace }
+        }
+        pod_selector {
+          # Same chart labels as modules/traefik's anti-affinity rule.
+          match_labels = {
+            "app.kubernetes.io/name"     = "traefik"
+            "app.kubernetes.io/instance" = "traefik-${var.traefik_namespace}"
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "kubernetes_service_v1" "mqtt_websocket" {
+  count = var.mqtt_websocket ? 1 : 0
+
+  metadata {
+    name      = "${var.release_name}-mqtt-ws"
+    namespace = var.namespace
+  }
+
+  spec {
+    type     = "ClusterIP"
+    selector = local.broker_selector
+    port {
+      name        = "mqtt-ws"
+      port        = local.websocket_port
+      target_port = local.websocket_port
+      protocol    = "TCP"
+    }
+  }
+
+  depends_on = [helm_release.nats]
+}
+
 resource "helm_release" "nats" {
   max_history = local.helm_max_history
 
@@ -1655,6 +1765,7 @@ resource "helm_release" "nats" {
   # the material out was for, because a data source stores what it reads.
   depends_on = [
     kubernetes_config_map_v1.nats_ca,
+    kubernetes_network_policy_v1.mqtt_websocket,
   ]
 
   # https://github.com/nats-io/k8s — config.* maps onto nats-server config. The
@@ -1663,6 +1774,27 @@ resource "helm_release" "nats" {
   values = [local.chart_values_encoded]
 
   lifecycle {
+    precondition {
+      condition     = !var.mqtt_websocket || var.enable_auth
+      error_message = "MQTT over WebSocket requires broker authentication (enable_auth=true)."
+    }
+
+    # A null list leaves static accounts unrestricted on every transport.
+    precondition {
+      condition     = !var.mqtt_websocket || var.mqtt_capable_users != null
+      error_message = "MQTT over WebSocket requires mqtt_capable_users to restrict static logins to their existing protocols."
+    }
+
+    precondition {
+      condition     = !var.mqtt_websocket || can(regex("^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", var.mqtt_websocket_origin))
+      error_message = "Set mqtt_websocket_origin to the instance's exact HTTPS origin on port 443, e.g. https://devices.example.org."
+    }
+
+    precondition {
+      condition     = !var.mqtt_websocket || var.profiling_port != local.websocket_port
+      error_message = "The broker profiling port conflicts with MQTT over WebSocket on 8083."
+    }
+
     precondition {
       condition     = var.shard_groups <= local.cluster_replicas
       error_message = "shard_groups needs at least one distinct NATS server per group; increase cluster_replicas."

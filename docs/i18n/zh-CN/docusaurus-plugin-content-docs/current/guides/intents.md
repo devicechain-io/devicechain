@@ -2,9 +2,13 @@
 title: 读取和更改意图
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # 读取和更改意图
 
-使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。意图会观察并报告将会进行的更改。一项默认关闭的预览功能允许租户管理员让[一个已批准的意图执行](#acting-intents)。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。配置意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。结果意图（预览版）在控制台中有自己的页面：**运维 > 结果意图**。结果意图的试运行只计入设备以自身身份发送的读数，即设备使用自己的登录信息、证书或凭据登录平台后发送的读数；通过网关、集成、Sparkplug 或 LwM2M 到达的读数不计入，更换设备的物理单元之后，通过普通 MQTT 登录发送的读数也不计入。这些命令需要启用自动化区域。意图会观察并报告将会进行的更改。一项默认关闭的预览功能允许租户管理员让[一个已批准的意图执行](#acting-intents)。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+
+<GuideShot id="outcome-intent-trial" alt="结果意图 ahu-201-supply-air 的页面，标记为试运行且不改变任何内容。当前状态列出在请求审核之前还缺少什么。它可以做什么说明送风温度的目标范围、它会修改的设定值及其限制。试运行部分显示有多少分钟具有可用读数，以及平台做出了什么决定和原因。" />
 
 ## 意图是什么，不是什么 {#what-an-intent-is}
 
@@ -117,7 +121,7 @@ dcctl intent retire harbor-mode --server localhost --tenant harbor --email autho
 
 GraphQL 查询 `previewIntent` 接收一份意图文档，并答复其目标当前的情况：目标中有多少设备、这些设备按其配置文件为该键声明的值类型的分布，以及有多少设备持有值。配置文件未声明该键的设备计入 `declaredValueType` 为空的一行。它不存储任何内容，并且需要同时具备 `intent:write` 和 `device:read`；代理、服务令牌以及仅限租户部分范围的成员会被拒绝。
 
-它的 `eligibility` 为 `ELIGIBLE`，或者发布时针对目标、声明或与其他意图的重叠会给出的拒绝代码。符合条件并不表示该文档一定会发布：该答复是一个快照，而且发布时还会检查租户的被观察设备配额，预览不读取该配额，因此发布仍可能被拒绝。每个租户同一时间只运行一个预览；第二个会以 `CONFLICT` 拒绝，可以重试。答复中的每个计数都来自期望记录。
+它的 `eligibility` 为 `ELIGIBLE`，或者发布时针对目标、声明或与其他意图的重叠会给出的拒绝代码。符合条件并不表示该文档一定会发布：该答复是一个快照，而且发布时还会检查租户的被观察设备配额，预览不读取该配额，因此发布仍可能被拒绝。每个 `automation` Pod 同一时间只能为同一租户运行一个预览。如果该租户的第二个预览请求到达同一个 Pod，你会收到 `CONFLICT`。请等第一个预览结束后重试。答复中的每个计数都来自期望记录。
 
 ```bash
 dcctl intent preview -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
@@ -167,7 +171,7 @@ MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profil
 最近一次记录的配置同步或报告已超过 72 小时。
 
 显式查询计数会请求异步刷新。在过去 24 小时内有查询的意图，每五分钟最多启动一次刷新。
-`observedAt` 是读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
+`observedAt` 记录 device-management 读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
 同一范围内最近一次成功的快照可单独标注并显示。草稿、已暂停和已停用的意图返回
 `NOT_OBSERVING`。计数是只读数据，无新鲜度 SLO。
 
@@ -263,6 +267,8 @@ mutation Publish($token: String!, $digest: String!) {
 
 可执行意图是预览功能，默认关闭。执行中的意图通过普通的[批量变更](./bulk-changes.md)，每次在少量设备上更改与其不一致的配置键。
 
+只有 `class` 为 `OPTIMIZATION`、并且设置某个配置值（而不是清除该值）的意图才能执行。审核也会接受其他意图，但随后 `prepareIntentExecution` 会拒绝它们。请在发布前检查类别：要更改类别，必须编辑草稿并发布新版本，而且 `SHADOW` 中的 24 小时会重新开始计算。
+
 **限制：仅适用于未[强制执行控制保持和声明](./enforcing-control-holds.md)的租户。** 租户强制执行期间，其期望配置对意图关闭。启动意图会被拒绝并返回 `DESIRED_CONFIGURATION_CLOSED`，已启动的意图不再创建批量变更，未完成的批量变更中剩余的行会以同一代码跳过。
 
 ### 开启 {#acting-intents-on}
@@ -276,7 +282,7 @@ mutation Publish($token: String!, $digest: String!) {
 
 ### 执行限制 {#acting-intents-limits}
 
-- 每个意图同一时间只有一个批量变更，彼此至少间隔 15 分钟，最多 50 台设备，每秒一台。
+- 每个意图同一时间只有一个批量变更，最多 50 台设备，每秒一台。两次变更至少间隔 15 分钟；如果已批准规格中的 `reconcile.minIntervalSeconds` 更长，则以它为准。
 - 每台设备的更改次数不超过意图自身的每日限制。一个租户的所有意图合计最多使用其每日批量变更数的一半。
 - 当一个批量变更中十分之一的设备失败，或十分之一的设备在一小时内没有上报时，意图会自动停止。少于 20 台设备的批量变更中，一台即会停止。
 - 只更改已审核的设备。设备组中出现新设备、发布新版本、批准被撤销或过期、所有者失去访问权限，或审核人失去所需权限、其身份被重置或删除时，意图会停止并需要重新审核。
@@ -299,13 +305,14 @@ mutation Publish($token: String!, $digest: String!) {
 
 | `waitingCode` 或 `stopCode` | 含义 |
 | --- | --- |
-| `WAVE_OPEN`、`WAVE_INTERVAL` | 上一个批量变更仍在等待结果，或距今不足 15 分钟。 |
+| `WAVE_OPEN`、`WAVE_INTERVAL` | 上一个批量变更仍在等待结果，或下一个尚未到时间：距今不足 15 分钟，或不足更长的已批准间隔。 |
 | `NOTHING_ELIGIBLE` | 目前没有既需要更改又允许更改的设备。 |
 | `TENANT_WAVE_LIMIT` | 该租户的意图已用完其一半的每日批量变更数。 |
 | `DESIRED_CONFIGURATION_CLOSED` | 该租户强制执行控制保持和声明。 |
 | `AWAITING_CONFIRMATION` | 刚刚启动：批准的首次确认将在一分钟内到来。 |
 | `WAVE_FAILED` | 无法创建或启动批量变更，例如租户正在运行的批量变更过多。系统会重试。 |
-| `UNREVIEWED_MEMBER` | 已停止：设备组中有未经审核的设备。 |
+| `UNREVIEWED_MEMBER`、`TARGET_TOO_LARGE` | 已停止：设备组中有未经审核的设备，或设备数量超过已批准的上限。 |
+| `AUTHORITY_REVOKED` | 已停止：启动该意图的人员失去了启动所需的某项权限。 |
 | `PLAN_CHANGED` | 在首个批量变更之前已停止：已审核的计划不再是最新计划。 |
 | `FAILURE_THRESHOLD`、`AMBIGUITY_THRESHOLD` | 已停止：失败或未响应的设备过多。 |
 | `APPROVAL_WITHDRAWN`、`APPROVAL_EXPIRED`、`REVIEWER_LOST` | 已停止：批准不再涵盖该意图，或某位审核人不再符合条件。 |

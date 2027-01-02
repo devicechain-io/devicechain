@@ -38,6 +38,7 @@ func (api *Api) AlarmsByToken(ctx context.Context, tokens []string) ([]*Alarm, e
 
 // alarmFacets are the filters an alarm search and an alarm count share.
 type alarmFacets struct {
+	owner           *AlarmOwnerFilter
 	originatorType  *string
 	originatorToken *string
 	state           *string
@@ -51,6 +52,11 @@ type alarmFacets struct {
 // knows which type to resolve against). ok is false when the originator names nothing, which the
 // caller answers with an empty result rather than an error.
 func (f alarmFacets) resolve(ctx context.Context, api *Api) (filter func(*gorm.DB) *gorm.DB, originatorId *uint, ok bool, err error) {
+	if f.owner != nil {
+		if err := f.owner.validate(ctx); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	if f.originatorToken != nil {
 		if f.originatorType == nil {
 			return nil, nil, false, errors.New("originatorType is required when filtering by originator")
@@ -82,6 +88,9 @@ func (f alarmFacets) resolve(ctx context.Context, api *Api) (filter func(*gorm.D
 		}
 		if f.alarmKey != nil {
 			result = result.Where("alarms.alarm_key = ?", *f.alarmKey)
+		}
+		if f.owner != nil {
+			result = f.owner.apply(result)
 		}
 		return result
 	}, originatorId, true, nil
@@ -131,7 +140,7 @@ func (api *Api) Alarms(ctx context.Context, criteria AlarmSearchCriteria) (*Alar
 	empty := &AlarmSearchResults{Results: make([]Alarm, 0), Pagination: rdb.SearchResultsPagination{}}
 	filter, originatorId, originatorFound, err := alarmFacets{
 		originatorType: criteria.OriginatorType, originatorToken: criteria.OriginatorToken, state: criteria.State,
-		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey,
+		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey, owner: criteria.Owner,
 	}.resolve(ctx, api)
 	if err != nil {
 		return nil, err
@@ -228,8 +237,9 @@ func alarmCursorFilters(c AlarmSearchCriteria, originatorId *uint, start, end *t
 		Acknowledged                                     *bool
 		Start, End                                       *time.Time
 		Anchor                                           *AlarmAnchor
+		Owner                                            *AlarmOwnerFilter `json:",omitempty"`
 	}{c.RaisedDuringSuppression, originatorId, c.OriginatorType, c.OriginatorToken, c.State, c.Severity,
-		c.AlarmKey, c.DeviceType, c.Acknowledged, utc(start), utc(end), c.Anchor}
+		c.AlarmKey, c.DeviceType, c.Acknowledged, utc(start), utc(end), c.Anchor, c.Owner}
 }
 
 type alarmPageKey struct {
@@ -263,7 +273,7 @@ func (api *Api) AlarmCountsByDeviceType(ctx context.Context, criteria AlarmCount
 	}
 	filter, _, ok, err := alarmFacets{
 		originatorType: criteria.OriginatorType, originatorToken: criteria.OriginatorToken, state: criteria.State,
-		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey,
+		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey, owner: criteria.Owner,
 	}.resolve(ctx, api)
 	if err != nil {
 		return nil, err
@@ -331,7 +341,7 @@ func (api *Api) AlarmCountsBySeverity(ctx context.Context, criteria AlarmCountCr
 	out := make([]AlarmSeverityCount, 0)
 	filter, _, ok, err := alarmFacets{
 		originatorType: criteria.OriginatorType, originatorToken: criteria.OriginatorToken, state: criteria.State,
-		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey,
+		severity: criteria.Severity, acknowledged: criteria.Acknowledged, alarmKey: criteria.AlarmKey, owner: criteria.Owner,
 	}.resolve(ctx, api)
 	if err != nil {
 		return nil, err

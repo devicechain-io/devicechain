@@ -3,6 +3,7 @@
 
 import { useCallback, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { viewerKey } from '@devicechain/client';
 import { useTranslation } from 'react-i18next';
 import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTrigger } from '@/components/ui/sidebar';
 import { AppSidebar, isLeaf, NAV, navLeaves, useVisibleNav } from '@/routes/AppSidebar';
@@ -31,9 +32,10 @@ export function placeOf(pathname: string) {
 
 export default function AppLayout() {
   const { claims } = useAuth();
-  // Identity changes must drop tenant configuration, current-user data, and page form state.
+  // A change of person or of their rights must drop tenant configuration, current-user data,
+  // and page form state. An ordinary refresh keeps the key, and with it unsaved work.
   return (
-    <TenantProvider key={`${claims?.tenant ?? ''}:${claims?.username ?? ''}`}>
+    <TenantProvider key={viewerKey(claims)}>
       <CurrentUserProvider>
         <TenantShell />
       </CurrentUserProvider>

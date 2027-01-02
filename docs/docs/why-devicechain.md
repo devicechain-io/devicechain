@@ -74,20 +74,24 @@ Each kind of solution is the right answer in some situations.
 
 This list is here so that you find these things out before you adopt DeviceChain, not after.
 
-- **Industrial fieldbus drivers.** There are no BACnet, Modbus or OPC-UA drivers, and nothing the
-  project ships speaks them. The supported shape is a local gateway that speaks the fieldbus and
-  forwards over MQTT or HTTP; you supply the protocol translation. See
+- **Industrial fieldbus drivers.** There is no BACnet driver. The edge agent can
+  [read Modbus TCP and OPC UA equipment](./deployment/edge-services.md#read-equipment) (Preview, read-only). For
+  anything else, the supported shape is a local gateway that speaks the fieldbus and forwards over
+  MQTT or HTTP; you supply the protocol translation. See
   [Not available](./reference/transport-matrix.md#not-available).
 - **SNMP.** DeviceChain does not collect from SNMP agents or receive SNMP traps. Use a collector that
   forwards over MQTT or HTTP.
 - **Other transports.** WebSocket device ingest is not available, and CoAP reaches the platform only
-  through LwM2M. Only the platform's MQTT broker authenticates a device by client certificate; HTTP
-  uses a token or basic credential and LwM2M uses pre-shared keys. See the
+  through LwM2M. The platform's MQTT broker authenticates a device by client certificate. In
+  Preview, and off by default, [HTTPS event posting](./guides/device-x509.md#https) and
+  [LwM2M](./deployment/edge-services.md#lwm2m-certificates) accept one too. Otherwise HTTP uses a
+  token or basic credential and LwM2M uses pre-shared keys. See the
   [transport capability matrix](./reference/transport-matrix.md#not-available).
 - **Certificate renewal.** You can enable [in-place renewal](./guides/device-x509.md#renewal) on
   a certificate provisioning profile in the Console. Renewal is in Preview and requires a
-  replacement certificate from your issuer and a device connection over MQTT. Changing the device
-  key or trust anchor, or using an anchor with OCSP enabled, requires a manual pin.
+  replacement certificate from your issuer and a device connection over MQTT. To change keys at renewal,
+  enable that option on the profile. The device must sign the proof with its current key.
+  Changing the trust anchor or using one with OCSP enabled requires a manual pin.
 - **Commands to devices behind a network server.**
   [LoRaWAN downlink](./guides/inbound-integrations.md#lorawan-downlink) must be enabled, and the
   inbound integration needs a working downlink connector. A generic sender can use a
@@ -97,7 +101,8 @@ This list is here so that you find these things out before you adopt DeviceChain
 - **A mobile app.** DeviceChain has a web console and dashboards that adapt to a phone screen, and
   client libraries for [JavaScript](./reference/npm-packages.md) and, in the repository's
   [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) directory, .NET and Unity.
-  It has no native mobile application.
+  A [Python device SDK](./reference/python-sdk.md) is in Preview and is installed from the
+  repository, not from a package index. DeviceChain has no native mobile application.
 - **eSIM profiles.** DeviceChain records eSIM inventory, including the reported active profile.
   Provisioning or switching eSIM profiles requires separate tooling.
 - **Over-the-air update limits.** Managed updates require a regular MQTT device connection.
@@ -113,11 +118,16 @@ This list is here so that you find these things out before you adopt DeviceChain
   links open a read-only view of the saved dashboard version. See
   [Public dashboard share links](./user-guide/dashboards.md#public-dashboard-share-links).
 - **MCP actions.** The optional [MCP server](./concepts/mcp.md) has read tools and Preview tools for
-  proposing alarm actions and commands. Those proposals require human approval before execution.
-- **Fleet provider console.** The console is in Preview. Users with the required project grants can
-  view inventory and accept plans for observation only. Instance creation and operations use
-  separate tools. For a console installed with dcctl, run `dcctl fleet-manager provider upgrade`
-  from the target release with the original plan, escrow and trust files. See
+  proposing alarm actions, commands, [bulk changes](./concepts/mcp.md#proposing-changes) and
+  [new intents](./concepts/mcp.md#proposing-an-intent). Those proposals require human approval
+  before execution.
+- **Fleet provider console.** The console is in Preview, and the optional provider is installed
+  separately. Users with the required project grants can view inventory and accept plans for
+  observation. Once the instance's owner allows it, they can also
+  [upgrade an instance or change its areas](./deployment/kubernetes-operator.md#provider-changes),
+  with an approval for each change. The console cannot create instances. For a console installed
+  with dcctl, run `dcctl fleet-manager provider upgrade` from the target release with the original
+  plan, escrow and trust files. See
   [upgrading the provider console](./deployment/fleet-manager.md#rerun) for supported releases and steps.
 - **Platforms other than Kubernetes.** The platform runs on Kubernetes. A local instance runs in a
   [kind](./quickstart/first-device.md) cluster, and a real one in your own cluster.

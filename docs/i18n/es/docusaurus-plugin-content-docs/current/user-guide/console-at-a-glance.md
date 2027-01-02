@@ -16,14 +16,16 @@ tendrán más sentido.
 
 ## La página de inicio
 
-Después de iniciar sesión llegas a la página de inicio. Te da la bienvenida por tu nombre y
-muestra cuántos **Dispositivos** y **Tipos de dispositivo** tiene tu inquilino. Selecciona cualquiera
-de los dos recuentos para abrir esa lista. Con `state:read`, también muestra **Dispositivos en línea**
-y **Dispositivos fuera de línea**; los dispositivos que nunca han enviado datos no cuentan en ninguno.
-Con `alarm:read`, **Alarmas activas por severidad** muestra un recuento por severidad; selecciona uno
-para abrir la lista de alarmas filtrada por esa severidad y por el estado activo.
+Después de iniciar sesión, la página de inicio te da la bienvenida por tu nombre. Con `device:read`
+para todo el inquilino, ves cuántos **Dispositivos** tiene. Con `state:read` para todo el inquilino,
+ves cuántos están **En línea** y **Fuera de línea**. Los que nunca han enviado datos no cuentan en ninguno.
+Con `alarm:read`, ves el número de alarmas activas de cada severidad. Selecciona un recuento para
+abrir la lista correspondiente.
 
-<GuideShot id="console-home" alt="La página de inicio de la consola. La barra lateral está a la izquierda. La cabecera dice Inicio, con el distintivo de inquilino 'acme (sim)' arriba a la derecha. La página se titula 'Bienvenido, Dana Okafor' y muestra dos tarjetas: 13 Dispositivos y 1 Tipos de dispositivo." />
+Debajo de los recuentos están los paneles **Alarmas activas**, **Desconexiones recientes**, **Paneles**,
+**Cambios masivos en curso** y **Despliegues de actualizaciones**. Ves los que tu rol puede leer.
+
+<GuideShot id="console-home" alt="La página de inicio de la consola. La barra lateral está a la izquierda. La cabecera dice Inicio, con el distintivo de inquilino 'Acme Properties' arriba a la derecha. La página da la bienvenida a Dana Okafor. Una fila de recuentos muestra 13 dispositivos, 12 en línea, 0 fuera de línea y las alarmas activas por severidad. Debajo están los paneles Alarmas activas, Desconexiones recientes, Paneles, Cambios masivos en curso y Despliegues de actualizaciones." />
 
 La entrada **Inicio**, arriba del todo en la barra lateral, siempre te trae de vuelta aquí. No es
 lo mismo que **Paneles**, que contiene los paneles que crea tu equipo.
@@ -49,7 +51,7 @@ En un teléfono, usa el botón de filtros de la lista para ver los filtros activ
 La barra lateral de la izquierda es la forma de moverte por la consola. Enumera las áreas de tu
 inquilino en un orden fijo.
 
-<GuideShot id="console-sidebar" alt="La barra lateral de la consola. Bajo el logotipo de DeviceChain y las palabras Consola de gestión enumera Inicio y seis secciones plegables: Supervisión, Dispositivos, Conectar, Organización, Acceso y Configuración. El encabezado de cada sección lleva una flecha que indica que se abre y se cierra. El nombre y el correo de la persona que inició sesión están al pie." />
+<GuideShot id="console-sidebar" alt="La barra lateral de la consola. Bajo el logotipo de DeviceChain y las palabras Consola de gestión enumera Inicio y Favoritos y siete secciones plegables: Supervisión, Dispositivos, Operar, Conectar, Organización, Acceso y Configuración. Supervisión, Dispositivos y Operar están abiertas. El encabezado de cada sección lleva una flecha que indica que se abre y se cierra. El nombre y el correo de la persona que inició sesión están al pie." />
 
 **Inicio** es una sola página y **Favoritos** abre tu propia lista. Cada una de las demás entradas es una **sección plegable** que agrupa
 páginas relacionadas. Selecciona el encabezado de una sección para abrirla o cerrarla, y selecciona
@@ -99,18 +101,20 @@ La lista es solo tuya y pertenece al inquilino en el que has iniciado sesión. E
 navegadores. Un dispositivo o un panel aparece con su nombre actual. Si se eliminó, o si tu acceso ya no lo
 incluye, la entrada dice **No disponible** y solo se puede quitar; vuelve a aparecer si recuperas el acceso.
 
+<GuideShot id="favourites-list" alt="La página de inicio con la lista de Favoritos abierta junto a la barra lateral. Contiene el panel Lobby climate, el dispositivo Lobby thermostat con su ID y la página Alarmas, cada uno con un icono de su tipo y una cruz para quitarlo." />
+
 ## La cabecera de página y el distintivo de inquilino
 
 Todas las páginas tienen una barra de cabecera. A la izquierda indica dónde estás: la sección,
 la lista y, en una página de detalle, el registro abierto. El nombre de la lista te lleva de vuelta a ella.
 
-En el extremo derecho, el distintivo muestra el nombre del inquilino actual. Selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, el distintivo muestra su ID, que puedes copiar.
+En el extremo derecho, el distintivo muestra el nombre del inquilino. En pantallas grandes, selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, verás su ID.
 
-<GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'acme (sim)' y, debajo, el ID 'sim-acme' en letra monoespaciada." />
+<GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'Acme Properties' y, debajo, el ID 'sim-acme' en letra monoespaciada con un icono para copiarlo." />
 
 Si tu inquilino ha subido un logotipo, el distintivo muestra el logotipo en lugar del icono de
 edificio.
-Si tu acceso está limitado a algunos de los clientes del inquilino, el distintivo también muestra esos clientes y tu rol, por ejemplo **Acme · viewer**.
+Si tu acceso se limita a clientes o grupos de dispositivos, el distintivo también muestra esos clientes o grupos y tus roles, por ejemplo **Acme · viewer**.
 Todo lo que ves y cambias en la consola pertenece a este inquilino. Para trabajar en
 otro inquilino, cierra sesión y elígelo al volver a iniciarla.
 

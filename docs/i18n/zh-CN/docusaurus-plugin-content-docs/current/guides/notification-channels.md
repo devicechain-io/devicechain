@@ -33,6 +33,8 @@ title: 配置通知渠道
 
 如果客户端逐字段绑定变量，未提供的变量会成为显式 `null`，**清除密钥**。声明 `bearer` 或 `header` 的 webhook 中，同样的 `null` 会让整个更新失败，即使本来只想重命名。请将整个请求作为单个变量发送，并省略 `secret` 键。
 
+如果渠道持有已存储凭据，更改渠道类型、SMTP 主机/端口/安全模式或 PagerDuty 区域时，也必须在同一请求中发送 `secret`。请重新提供凭据，或使用 `null` 清除凭据。省略该字段时，系统会在写入任何更改之前返回 `SECRET_RESUPPLY_REQUIRED`。
+
 ### 创建 SMTP 渠道 {#create-an-smtp-channel}
 
 ```graphql
@@ -63,6 +65,8 @@ webhook 渠道向 URL POST 渲染后的通知。创建方式相同，使用 `cha
 | `header` | 将密钥放入 `authHeader` 指定标头；设置 `authScheme` 时，在前面添加该方案和一个空格。例如 `"authHeader":"X-API-Key"` 发送原始令牌，`"authHeader":"Authorization","authScheme":"Token"` 发送 `Authorization: Token <secret>`。 | 必填 |
 
 只有 `header` 读取 `authHeader` 和 `authScheme`。`none` 或 `bearer` 时请省略，设置它们会被拒绝，而不是静默忽略。
+
+如果 webhook 持有已存储凭据，更改完整的 `url`、`auth`、`authHeader` 或 `authScheme` 时，必须在同一次更新中发送 `secret`。省略该字段时会返回 `SECRET_RESUPPLY_REQUIRED`。修改自定义请求头 `headers` 或链接基础 URL `linkBaseUrl` 会保留凭据。
 
 `auth` 与 `secret` 不一致的渠道保存时就会被拒绝，不等告警触发。包括缺少 `auth`、`bearer`/`header` 没有密钥，以及 `none` 带密钥。要让 `bearer` 渠道匿名，请在同一更新发送 `auth` 为 `none` 和 `secret: null`。只重命名、修改描述或禁用的更新不检查，因此总能关闭配置错误的渠道；启用时会检查。
 
@@ -158,6 +162,73 @@ mutation {
 }
 ```
 
+### 短信（预览） {#alarm-text-messages}
+
+从 v2.3 起，你可以通过通知策略用短信发送告警动态。
+适配器使用 Twilio Messages API。
+短信服务商会收取短信费。
+此预览功能默认关闭。
+
+**为租户启用短信。** 启用前，请先将所有 notification-management Pod 升级到 v2.3。
+旧版服务可能会确认已处理告警，却没有发送短信。
+
+如果你负责运维，请在配置文件的 `functionalAreas.notification-management.smsPreview.tenants` 下添加租户令牌。
+将 `origin` 设为服务商的 HTTPS 地址，例如 `https://sms.example.com`。
+地址只包含协议、主机和可选的端口号。
+将 `dailyLimit` 设为正整数。
+在下面的示例中，租户 `acme` 每个 UTC 日最多可预留 25 条短信的额度。
+
+```yaml
+functionalAreas:
+  notification-management:
+    smsPreview:
+      tenants:
+        acme:
+          origin: https://sms.example.com
+          dailyLimit: 25
+```
+
+请在文件中保留其他自定义设置，因为 `--values` 会替换已保存的自定义配置。
+运行 `dcctl upgrade --values values.yaml local devicechain`。
+请将 `local` 和 `devicechain` 分别替换为你的基础设施提供商名称和实例名称。
+
+**设置渠道。** 先征得收件人同意，才能向其发送告警短信。
+
+1. 在控制台创建**Text messages (Preview)**（短信（预览））渠道。
+2. 输入短信服务商的账号 ID 和身份验证令牌。
+3. 输入发送号码和一个接收号码。每个号码以 `+` 开头，后接 8 到 15 位数字。第一位数字必须为 1 到 9。
+4. 选择英语、西班牙语、德语或简体中文。
+5. 确认收件人已同意接收短信，然后保存渠道。
+6. 启用该渠道。
+7. 在通知策略中选择该渠道。将规则的收件人列表留空。
+
+如需发往另一个号码，请新建渠道。
+如果收件人撤回同意，请在该渠道中选择**End consent**（撤回同意）。
+此操作会清除凭据并停用渠道。
+要恢复发送，请重新征得收件人同意并再次填写凭据。
+
+**短信内容。** 每条短信都会说明告警的严重程度和发生的事件。
+剩余空间用于显示告警键，过长时会截短。
+为让每条短信只占一个计费段，DeviceChain 不允许你添加自定义文本。
+短信也会省略设备名称和读数。
+
+**每日上限。** 同一租户的所有短信渠道共用一个上限。
+即使服务商没有确认接收，预留的每条短信也计入当日的 UTC 用量。
+当天首次预留额度后再调高上限，新上限要到次日 UTC 零点才生效。
+DeviceChain 会跳过超出上限的短信。
+次日也不会补发。
+
+**投递结果。** [投递记录](#delivery-ledger)中的 `UNKNOWN` 表示 DeviceChain 无法确认服务商是否接受了这条短信。
+为避免重复，每次告警更新在每个渠道上最多只向服务商提交一次。
+DeviceChain 不会重发结果未知的短信。
+收件人可能因此错过告警。
+请为关键告警保留第二个通知渠道。
+
+**关闭预览。** 从列表中移除该租户。
+如需回到旧版本，请先设置 `tenants: {}`，为所有租户关闭短信。
+用同一条 `dcctl upgrade --values` 命令应用更新后的文件。
+请等所有 notification-management Pod 都应用了这次变更后，再启动旧版服务。
+
 ### 在控制台中 {#channels-in-the-console}
 
 侧边栏中**通知策略**旁边的**通知渠道**页面，可用针对每种类型的表单列出、创建、编辑和删除渠道。凭据输入框只写：已有渠道的输入框会提示已存储凭据，留空则保留它。
@@ -245,7 +316,7 @@ mutation {
 
 **静默时段**用来避免策略在不合适的时间（例如深夜）打扰人员。策略处于静默时段内时，会**暂存**通知而不是发送，并在静默时段结束时发出。每条策略都有自己的静默时段，因此夜班策略和日班团队的策略可以遵循不同的时间表。
 
-静默时段不是[维护窗口](./maintenance-windows.md)。维护窗口属于设备类型，规定破坏性命令何时可以*开始*；静默时段属于通知策略，规定该策略何时*暂存通知*。两者使用相同的时段格式，以及相同的时区和夏令时规则，除此之外互不相关，也不会相互影响。
+静默时段不是[维护窗口](./maintenance-windows.md)。维护窗口属于设备类型，规定中断性命令何时可以*开始*；静默时段属于通知策略，规定该策略何时*暂存通知*。两者使用相同的时段格式，以及相同的时区和夏令时规则，除此之外互不相关，也不会相互影响。
 
 策略通过三个字段获得静默时段。没有静默时段的策略，这三个字段均为 `null`。
 
@@ -328,11 +399,11 @@ mutation {
 | `dropped_exhausted` | 一条暂存的通知在 5 次发送都没有送达任何渠道后被丢弃，并同时记录为死信。 |
 | `superseded` | 一条暂存的通知因策略已针对同一告警的更新事件发出通知而被丢弃。 |
 
-在控制台中，静默时段在 **Monitor → Notification Policies** 页面编辑；参见[通知策略](../user-guide/notification-policies.md)。
+在控制台中，静默时段在 **监控 → 通知策略** 页面编辑；参见[通知策略](../user-guide/notification-policies.md)。
 
 ## 投递记录 {#delivery-ledger}
 
-每次通过某个渠道发送告警通知的尝试，都会记录在租户的**投递记录**中，因此"这个告警是否真的通知到了、通知了谁、没通知到又是为什么"都有答案。使用 `notificationAttempts` 查询（需要 `notification:read`）：
+你可以在租户的**投递记录**中查看告警通知的收件人和投递结果。队列已满或写入失败时，记录可能不完整。使用 `notificationAttempts` 查询（需要 `notification:read`）：
 
 ```graphql
 query {
@@ -345,7 +416,7 @@ query {
 }
 ```
 
-每条记录对应一次尝试，按时间从新到旧排列。一个允许尝试三次的渠道如果失败两次后投递成功，会留下三条记录：`FAILED`（第 1 次）、`FAILED`（第 2 次）和 `SENT`（第 3 次）。可按 `alarmToken`、`channelToken` 或 `status` 过滤，也可用 `since` 和 `until`（RFC 3339）按时间过滤。
+每条记录对应一次尝试，按时间从新到旧排列。一个允许尝试三次的渠道如果失败两次后投递成功，通常会留下三条记录：`FAILED`（第 1 次）、`FAILED`（第 2 次）和 `SENT`（第 3 次）。可按 `alarmToken`、`channelToken` 或 `status` 过滤，也可用 `since` 和 `until`（RFC 3339）按时间过滤。
 
 | `status` | 含义 |
 | --- | --- |
@@ -372,8 +443,6 @@ query {
 2. **创建策略**，将关注的严重程度映射到该渠道。
 3. **触发真实告警。** 在测试设备触发检测规则（参见[事件处理与告警](../concepts/event-processing.md)），确认邮件或 webhook 到达。
 4. **检查投递状态。** 服务为每个告警保存已执行操作的只读记录。查询 `notificationStatesByAlarmToken(alarmTokens: [...])`，或通过 `notificationStates` 搜索。检查 `firstNotifiedAt` 和 `notifyCount`；告警未确认超过升级窗口后，检查 `escalationLevel`。
-5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 列出该告警的每次尝试及其结果。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
+5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 按从新到旧的顺序列出该告警最近的最多 20 条尝试记录。增大 `pageNumber` 即可查看更早的记录。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
 
 确认或解除告警会停止后续升级。状态行在通知历史旁记录 `acknowledgedAt`/`clearedAt`。如果告警解除后其条件再次出现，平台会重新打开同一个告警，其状态行也会为新周期重新开始：在该周期被确认或解除之前，升级会再次进行。
-
-如果渠道持有已存储凭据，更改渠道类型、webhook URL 或认证方式、SMTP 主机/端口/安全模式或 PagerDuty 区域时，必须在同一请求中发送 `secret`。省略时将返回 `SECRET_RESUPPLY_REQUIRED`，且不会写入任何更改。请重新提供凭据，或使用 `secret: null` 删除凭据。名称、自定义请求头和链接基础 URL 的编辑会保留凭据。

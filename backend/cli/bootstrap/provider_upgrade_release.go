@@ -164,37 +164,37 @@ type providerPair struct {
 type providerPairs map[[2]string]providerPair
 
 var qualifiedProviderPairs = providerPairs{
-	{"v2.0.0", "v2.1.0"}: {
+	{"v2.2.0", "v2.3.0"}: {
 		images: providerImages{
-			operator: fleetImage{Registry: "ghcr.io/devicechain-io", Tag: "v2.0.0", Digest: "sha256:0d0e0a67c478c6abab79aeb1a270993bd193e3a1189765bea9dc808851f391fb"},
-			provider: "sha256:e7c8fdd153a073cbed20844320ea5f74bacc2a1a777f29487d5a509f3baa562b",
-			identity: "sha256:da779e06aaabfc84c79ce8e14d3eb395b63be0eba2c592cdd7bde54016d3c77b",
-			broker:   "sha256:5459967a0f78f2aa019c4922e6f42c7fa1ea755be51798646b69fd1244c076a0",
-			ui:       "sha256:bd7fab7c5a596142a917ce6eea9d9965acf6491102e90f9bf72e5847ba0018e3",
+			operator: fleetImage{Registry: "ghcr.io/devicechain-io", Tag: "v2.2.0", Digest: "sha256:2c97fa0b323ad8797e20efaa7ca8920226f9f966218a1cb3014a8ee5398f46e9"},
+			provider: "sha256:b7a40a927a866a09a84e5e9c34abbb748c1bd88069a821d0155703d36f8f0edc",
+			identity: "sha256:6bee345ccd7933101500578f649f093b732b02f68c472ce521cf731b4ee41cae",
+			broker:   "sha256:132a7e4c98185c9d35d3f6209294a98657354cf51ac9b7582fa803c6f25c03fe",
+			ui:       "sha256:50e5a8553cd44a3b7c97f10975428ea640322952c5f35076e9dab47771817759",
 		},
-		schemas: providerSchemasFromV20,
-		running: providerRunningV20,
+		schemas: providerSchemasFromV22,
+		running: providerRunningV22,
 	},
 }
 
-// providerRunningV20 holds the linux/amd64 and linux/arm64 images of each v2.0.0 index, from
-// the manifest stamped into the published v2.0.0 dcctl.
-var providerRunningV20 = map[string][]string{
+// providerRunningV22 holds the linux/amd64 and linux/arm64 images of each v2.2.0 index, from
+// the manifest stamped into the published v2.2.0 dcctl.
+var providerRunningV22 = map[string][]string{
 	"dc-nats-server": {
-		"sha256:28901efb32dcb1fec7fdd974d9593685e34383ac47cbebf5bfd6a515c9c418d0",
-		"sha256:d6530cdf8336b75183152cb016e64f522edfe22817a89c26417d12cf0c9dc9ce",
+		"sha256:35e7d07b84ec4da03d1f4091dd41005b660cf5de55ae109dd66a877a17774b79",
+		"sha256:3d3b762ab4d20d3e1f3cf3149c676a484e376e66066e23e929383c0bccfd08a6",
 	},
 	"fleet-provider": {
-		"sha256:414c49cac4481578ee525fc4abc469b8cc2091f3ce3e8993bad39245d4058e68",
-		"sha256:8411cc9565e886d0964aba3d71a00032537e46a9c806cba80f0a02b9bc16a71e",
+		"sha256:19fcccd0fcd92ee64eb0f27c3369f2053b743b2e6c12bb1cb2478ede7a91227f",
+		"sha256:31a403ceb08545a16d9c2dda255a4c3a3ceb39464b3838cb87448a3459a4b697",
 	},
 	"frontend": {
-		"sha256:816c665d74127b643e220f4182394856d7a6654de7d66b9935ae450c1535ed59",
-		"sha256:d69ebd6e9b8740f93ce91ef22a4ee2e0b8514c807b9f7b3be8b0d901a1f82b8b",
+		"sha256:000820d8387928b5c22fa9417ded13b982d0b7e5f08eec1cdb27787fe6c990e7",
+		"sha256:43295f985a54c2d4351b3fb1ab461d26bacf59d539d36981d01ddccbbb50343a",
 	},
 	"user-management": {
-		"sha256:150d1bcb69c94133fa592f5e04a461813eb5876116b2c98bce01210f70791224",
-		"sha256:cdf188a6768da48a455035d166c9b059a0f80d7e362129a3d0613b0a99da4329",
+		"sha256:a788f30afe9b8e3440705a54ec5ab0835ce46b84797badb2291b9e561ca76380",
+		"sha256:ab3f86fbfc55a8092d7485a022ed68ffdb794f57885ee9a18d08e66eec3baafa",
 	},
 }
 

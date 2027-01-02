@@ -2,12 +2,14 @@
 title: Geocercas
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Geocercas
 
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D` y `PRISM_3D`, nombres reservados que hoy se rechazan en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`), [prismas y corredores](#zones) (`PRISM_3D`, `CORRIDOR_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -38,7 +40,7 @@ Si ningún nivel tiene una fuente de teselas —un operador definió el valor po
 
 ## Reglas de los contornos {#what-a-boundary-may-be}
 
-Los contornos se almacenan como GeoJSON, con las posiciones en orden `[longitude, latitude]` y los anillos cerrados de forma explícita (la primera posición repetida como última). La consola se encarga de eso por ti; una integración que autora a través de GraphQL suministra el documento directamente.
+Los contornos se almacenan como GeoJSON, con las posiciones en orden `[longitude, latitude]` y los anillos cerrados de forma explícita (la primera posición repetida como última). La consola se encarga de eso por ti; una integración que crea geocercas mediante GraphQL suministra el documento directamente.
 
 Se aplican tres límites, y cada uno acota un costo distinto:
 
@@ -56,16 +58,16 @@ Los límites se comprueban al guardar una geocerca, porque la puerta de costo de
 
 ### Guardar cuando superas un límite {#saving-when-you-are-over-a-limit}
 
-:::note Cambiar una geocerca solo se rechaza cuando empeora las cosas
-Si tu inquilino ya supera un límite, conservas todas las geocercas que tienes. Guardar solo se rechaza cuando el cambio haría el número **mayor** de lo que ya es.
+:::note Cómo editar una geocerca si superas un límite
+Si tu inquilino ya supera un límite, conservas todas las geocercas que tienes. Puedes editar una geocerca si el cambio no aumenta un recuento que ya supera su límite. Para crear una geocerca siempre necesitas un espacio libre.
 :::
 
 Tu inquilino puede superar un límite porque cambió un plan, o porque las geocercas son anteriores al límite. En ese estado:
 
-- Editar el nombre o la descripción de una geocerca siempre funciona.
-- **Eliminar** una geocerca siempre funciona.
+- Los límites permiten editar el nombre y la descripción. Edita las geocercas de las salas desde el edificio que las gestiona.
+- Antes de **eliminar** una geocerca que delimita un área, desvincúlala del área. Elimina las geocercas de las salas desde el edificio.
 - Hacer una geocerca *más pequeña* casi siempre funciona. La excepción: como el total del conjunto cuenta formas distintas, hacer diferente una de varias geocercas dibujadas igual la separa de las demás y puede subir tu total aunque esa geocerca se haya hecho más pequeña. El rechazo lo indica cuando ocurre.
-- Eliminar baja el total almacenado, así que un inquilino por encima del límite que elimine una geocerca no puede volver a crearla. Para mover una geocerca a un token nuevo, **crea primero la nueva y elimina después la antigua**.
+- Eliminar la última copia de una forma reduce el total de posiciones. Si superas el límite, quizá no puedas volver a crearla. Para cambiar el token, **crea primero la nueva geocerca** si tienes espacio. Si alcanzas o superas el límite de geocercas, comprueba ambos límites antes de eliminar una para hacer sitio.
 
 ### Los anillos deben delimitar un área {#rings-must-bound-an-area}
 
@@ -98,9 +100,9 @@ Una geocerca puede llevar una altura mínima y una máxima, de modo que una regl
 
 ### Activarlo {#height-range-turn-on}
 
-Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después, en una actualización propia, pasa esta [superposición de valores](../deployment/tuning-an-instance.md) con `--values`:
+Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después añade este ajuste a la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia y pásala completa con `--values`, en una actualización propia. El archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
@@ -115,11 +117,17 @@ Algunos lugares son más fáciles de describir en metros que en grados: una puer
 
 Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha, y z es la altura en metros sobre el origen del marco. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
 
-Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Al eliminar un marco se eliminan también sus revisiones, y no se rechaza porque haya una caja dibujada en él. Una versión posterior puede rechazarlo mientras otra cosa use el marco. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Al eliminar un marco se eliminan también sus revisiones, y no se rechaza porque haya una caja dibujada en él. No puedes eliminar el marco mientras un edificio lo use. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+
+<GuideShot id="local-frame-revisions" alt="La pestaña de revisiones del marco local Loading dock. Una tabla enumera dos ubicaciones, la más reciente primero, cada una con la fecha en que se guardó, su latitud, longitud, altura sobre el elipsoide y el rumbo del eje y. La revisión 2 cambió el rumbo de 0 a 12 grados." />
 
 ### Dibujar una caja {#box-fence}
 
-En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e introduce el centro, el rumbo y el tamaño. El contorno aparece en el mapa mientras escribes. A través de GraphQL, el tipo es `BOX_3D`:
+En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e introduce el centro, el rumbo y el tamaño. El contorno aparece en el mapa mientras escribes.
+
+<GuideShot id="geofences-new-box" alt="El panel Nueva geocerca con la opción de caja en un marco local seleccionada. El marco local es Loading dock. Los campos contienen el centro x, y y z en metros, el rumbo y la profundidad, la anchura y la altura de la caja. Un mapa debajo muestra el contorno de la caja sobre el terreno." />
+
+A través de GraphQL, el tipo es `BOX_3D`:
 
 ```json
 {
@@ -135,10 +143,39 @@ En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e i
 
 - La **profundidad** se mide a lo largo del rumbo de la caja, la **anchura** a través de él y la **altura** hacia arriba. El rumbo gira en el sentido de las agujas del reloj desde el eje y del marco.
 - El centro es el punto medio de la caja, así que la puerta anterior va desde la altura del origen del marco hasta 6 m por encima.
-- Cada lado mide entre 0,1 m y 10 000 m, y el centro está a menos de 10 000 m del origen.
+- Cada lado mide entre 0,1 m y 10 000 m. El centro puede estar a un máximo de 10 000 m del origen en horizontal y hasta 10 000 m por encima o por debajo de él.
 - La plataforma añade al documento guardado la posición del marco y el contorno. Lo que envíes en su lugar se reemplaza.
 
 Las reglas usan el mismo `geo.inFence("token")`. Una caja necesita la altura de cada posición cercana a su contorno, igual que un [rango de altura](#height-range), y el [mismo ajuste](#height-range-turn-on) permite guardarla.
+
+### Prismas y corredores {#zones}
+
+Un **prisma** es un contorno de 3 a 64 vértices entre dos alturas. Un **corredor** es todo lo que queda dentro de un radio alrededor de una línea que pasa por entre 2 y 64 puntos de paso, y cada punto tiene su propia altura. Ambos se sitúan en metros de un marco local y conservan la revisión con la que se guardaron, igual que una caja.
+
+**Solo sirven para alarmas.** Una regla de detección puede usar uno para generar una alarma y para nada más. Una regla que además envíe un comando, o que actúe de cualquier otra forma, no puede nombrarlo.
+
+En una geocerca nueva, elige **Prisma en un marco local (vista previa)** o **Corredor en un marco local (vista previa)**. Dibuja los puntos en el plano o escríbelos, y selecciona **Revisar y confirmar**. La consola muestra la zona tal como la guardaría el servidor. Una persona tiene que confirmar cada cambio, también un nombre nuevo, con un segundo factor usado en los últimos cinco minutos. Un agente o una cuenta de servicio no puede hacerlo.
+
+A través de GraphQL, los tipos son `PRISM_3D` y `CORRIDOR_3D`:
+
+```json
+{
+  "kind": "CORRIDOR_3D",
+  "zone": {
+    "frame": { "token": "loading-dock", "revision": 4 },
+    "points": [[-30, -12, 2], [-8, -10, 6.5], [14, 4, 11]],
+    "radius": 2.5
+  }
+}
+```
+
+Un prisma lleva `points` de dos números, con `minZ` y `maxZ` en lugar del radio. Consulta antes `reviewZone`: devuelve el documento tal como se guardaría y los valores que la escritura espera en `zoneConfirmation`. Si entretanto cambian la zona, su marco o el conjunto de geocercas, la escritura se rechaza y hay que revisar de nuevo.
+
+Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia, en una actualización propia y cuando todos los pods ejecutan la nueva versión. Pasa la superposición completa con `dcctl upgrade --values`: el archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
+
+Mientras esté activada la vista previa de zonas 3D, si tienes `location:read` en todo el inquilino, abre **Mapa de calor (vista previa)** en la página de la geocerca. Verás cuánto tiempo pasaron hasta ocho dispositivos en cada cuadro del marco.
+
+<GuideShot id="geofences-heat-map" alt="La pestaña Mapa de calor (vista previa) de la geocerca Loading yard. Un formulario contiene el marco local, tres carretillas, el intervalo de tiempo, la zona, las alturas y el lado del cuadro. Debajo, una cuadrícula coloreada según el tiempo pasado en cada cuadro, el tiempo contado y excluido, una leyenda y una tabla de los cuadros de mayor a menor tiempo." />
 
 ## Contención esférica {#the-maths-is-spherical}
 
@@ -153,7 +190,7 @@ Tres casos límite, cada uno decidido de una manera y aplicado de forma uniforme
 
 - **El borde está dentro.** Una posición que cae exactamente sobre la arista de una geocerca está contenida. Si se dejara a la biblioteca de geometría subyacente, el borde se repartiría entre regiones adyacentes, así que dos geocercas que comparten una arista reclamarían cada una una parte y ninguna reclamaría el resto. Una prueba explícita de «sobre la arista» lo evita, con una tolerancia de unos 6 mm sobre el terreno.
 - **El borde de un hueco también está dentro**, por la misma regla. Una posición estrictamente dentro de un hueco está fuera de la geocerca; una posición sobre el anillo del hueco está dentro de la geocerca. Dos geocercas adyacentes, o una geocerca y su propio hueco, nunca discrepan sobre un punto que comparten.
-- **El sentido del anillo da igual.** Las versiones en sentido horario y antihorario del mismo anillo dan la misma respuesta. El sentido se normaliza en lugar de darse por bueno, así que una integración que autora GeoJSON sobre la API no tiene que acertarlo. La única forma que esto no puede rescatar es una «geocerca» tan grande que envuelve casi todo el globo, donde «la región más pequeña» es ambigua. El límite de posiciones y la exigencia de delimitar un área dejan eso muy lejos de lo que parece una geocerca real.
+- **El sentido del anillo da igual.** Las versiones en sentido horario y antihorario del mismo anillo dan la misma respuesta. El sentido se normaliza en lugar de darse por bueno, así que una integración que genera GeoJSON mediante la API no tiene que acertarlo. La única forma que esto no puede rescatar es una «geocerca» tan grande que envuelve casi todo el globo, donde «la región más pequeña» es ambigua. El límite de posiciones y la exigencia de delimitar un área dejan eso muy lejos de lo que parece una geocerca real.
 
 ## Versiones e historial del conjunto de geocercas {#fences-change}
 
@@ -199,7 +236,7 @@ Exprésala en su lugar como dos reglas — una sobre la geocerca, otra sobre la 
 
 ### Geocercas desconocidas o ausentes {#unknown-fence}
 
-`geo.inFence("typo")` compila y publica: nada comprueba al publicar que el token nombre una geocerca real. En la evaluación la llamada no puede responder, y la plataforma no se inventa una respuesta. La muestra se **omite y se cuenta como error de evaluación**, nunca se responde «fuera». Responder «fuera» sería peor que inútil: para una regla que sostiene una condición en el tiempo, parecería que el dispositivo sale de la geocerca.
+`geo.inFence("typo")` puede compilarse y publicarse con un token desconocido. La publicación rechaza las reglas habilitadas que nombran una geocerca de sala retirada. Las reglas que hacen referencia a prismas o corredores solo pueden generar alarmas. Si falta el token al evaluar la regla, la llamada no puede responder, y la plataforma no se inventa una respuesta. La muestra se **omite y se cuenta como error de evaluación**, nunca se responde «fuera». Responder «fuera» sería peor que inútil: para una regla que sostiene una condición en el tiempo, parecería que el dispositivo sale de la geocerca.
 
 Cuatro situaciones lo producen, y solo la primera es un error:
 
@@ -207,7 +244,7 @@ Cuatro situaciones lo producen, y solo la primera es un error:
 | --- | --- |
 | El token está mal escrito, o la geocerca se eliminó | Errores de evaluación en cada evento de ubicación, desde que la regla entra en vigor |
 | Previsualizar una regla sobre eventos **anteriores a que se dibujara la geocerca** | Errores durante todo el tramo previo a su existencia — la geocerca realmente no estaba en el conjunto entonces |
-| Una regla autorada contra una geocerca que existe en una versión *posterior* a los eventos que se reproducen | Lo mismo, y por la misma razón |
+| Una regla creada para una geocerca que existe en una versión *posterior* a los eventos que se reproducen | Lo mismo, y por la misma razón |
 | La primerísima regla de geocerca de un inquilino, en los segundos posteriores a publicarla | Transitorio; el motor carga el conjunto de geocercas al llegar la regla |
 
 Los errores de evaluación aparecen solo en dos sitios:
@@ -225,7 +262,7 @@ No se pierde nada del historial cuando eso ocurre. La instantánea de cada versi
 
 El motor también vuelve a leer el conjunto de geocercas actual de cada inquilino desde el historial almacenado cada pocos minutos. Normalmente eso no cambia nada, porque una edición de geocerca se le anuncia al motor en el momento. Importa en un caso poco común: guardar una geocerca nunca falla porque no se haya podido enviar el anuncio, así que si ese anuncio se pierde, el motor seguiría evaluando contra la versión anterior hasta su siguiente reinicio. La relectura periódica cierra ese hueco, así que **una edición de geocerca surte efecto en unos pocos minutos como mucho, incluso si su anuncio nunca llega** — sin reinicio y sin necesidad de volver a guardar la geocerca.
 
-Para saber cómo se autoran y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
+Para saber cómo se crean y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
 
 ## Leer la trayectoria de un dispositivo (vista previa) {#device-path}
 
@@ -253,7 +290,7 @@ Copia los números del marco local o de una de sus revisiones. `z` es null cuand
 
 `geo.inFence` dice si una posición está dentro de una geocerca. Un dron a velocidad de carrera puede enviar una posición antes de una puerta y la siguiente después, y ninguna dentro. Una regla de **paso por una puerta** mira el trayecto entre dos posiciones, así que encuentra ese paso, su momento y su sentido.
 
-La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta**, o escribe la definición mediante GraphQL:
+La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta (vista previa)**, o escribe la definición mediante GraphQL:
 
 ```json
 { "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }

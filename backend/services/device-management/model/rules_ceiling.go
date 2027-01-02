@@ -43,6 +43,9 @@ func (api *Api) checkActiveRuleCount(ctx context.Context, tx *gorm.DB, profileID
 	if err != nil {
 		return err
 	}
+	if err := checkZonePublication(tx, rules); err != nil {
+		return err
+	}
 	previous := 0
 	var profile DeviceProfile
 	if err := tx.First(&profile, profileID).Error; err != nil {

@@ -131,6 +131,8 @@ DeviceChain.Sdk.Ingest.LocationFix.LocationFix(double latitude, double longitude
 DeviceChain.Sdk.Ingest.LocationFix.Longitude.get -> double
 DeviceChain.Sdk.Ingest.LocationFix.Speed.get -> double?
 DeviceChain.Sdk.Ingest.LocationFix.Speed.init -> void
+DeviceChain.Sdk.Ingest.LocationFix.VerticalAccuracy.get -> double?
+DeviceChain.Sdk.Ingest.LocationFix.VerticalAccuracy.init -> void
 DeviceChain.Sdk.Ingest.MqttDeviceEventCarrier
 DeviceChain.Sdk.Ingest.MqttDeviceEventCarrier.CarriesBodyCredential.get -> bool
 DeviceChain.Sdk.Ingest.MqttDeviceEventCarrier.MqttDeviceEventCarrier(DeviceChain.Sdk.Mqtt.MqttDeviceSession! session, string! deviceToken) -> void

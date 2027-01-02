@@ -271,7 +271,7 @@ func TestDuplicateKeysAreAProblem(t *testing.T) {
 	p := newProfileFormulas([]*MetricDefinition{
 		{MetricKey: "voltage", DataType: "DOUBLE"}, expr("voltage * 2.0"), expr("voltage * 3.0"),
 	})
-	problems := p.problems()
+	problems := p.problems(false)
 	require.NotEmpty(t, problems)
 	assert.Contains(t, problems[0], `metric key "power" is declared more than once`)
 }
@@ -659,4 +659,57 @@ func TestRollbackEnforcesTheCalculatedMetricsCeiling(t *testing.T) {
 		require.NoError(t, rollback(f, 1))
 		assert.EqualValues(t, 1, active(f))
 	})
+}
+
+func TestWindowPublishBlocked(t *testing.T) {
+	f := newCalcFixture(t)
+	f.metric("temp", "DOUBLE", "")
+	res, err := f.api.TestMetricFormula(f.ctx, &MetricFormulaTestRequest{ProfileToken: "meter",
+		Expression: `window.avg(temp, "15m") * 2.0`, DataType: "DOUBLE", Sample: []MetricValueInput{{Key: "temp", Value: "20"}}})
+	require.NoError(t, err)
+	require.Nil(t, res.CompileError)
+	require.Nil(t, res.Value, "the typed reading is not its average")
+	require.Equal(t, "history_only", *res.SkippedReason)
+	require.Equal(t, []string{"temp"}, res.Inputs)
+	require.Contains(t, res.Warnings[0], "cannot be published until")
+	f.metric("mean", "DOUBLE", `window.avg(temp, "15m")`)
+	require.EqualError(t, f.publish(), "cannot publish device profile: 1 calculated metric problem(s): "+
+		"calculated metric \"mean\" averages over a time window (Preview), which can be published only where the operator turned liveAveragesPreview.enabled on")
+	require.Zero(t, f.versions())
+}
+
+func TestLiveAveragesSwitchHoldsPublishAndRollback(t *testing.T) {
+	f := newCalcFixture(t)
+	f.metric("temp", "DOUBLE", "")
+	require.NoError(t, f.publish()) // version 1, no average
+	mean := f.metric("mean", "DOUBLE", `window.avg(temp, "15m")`)
+	require.ErrorContains(t, f.publish(), "averages over a time window")
+
+	f.api.LiveAverages = true
+	require.False(t, f.api.HistoryOnly(mean))
+	require.NoError(t, f.publish()) // version 2, with the average
+	res, err := f.api.TestMetricFormula(f.ctx, &MetricFormulaTestRequest{ProfileToken: "meter",
+		Expression: `window.avg(temp, "15m")`, DataType: "DOUBLE", Sample: []MetricValueInput{{Key: "temp", Value: "20"}}})
+	require.NoError(t, err)
+	require.Nil(t, res.Value, "one typed reading has no average, whatever the switch says")
+	require.Equal(t, "history_only", *res.SkippedReason)
+	require.NotContains(t, res.Warnings, historyOnlyWarning)
+
+	active := func() int64 {
+		p, err := f.api.deviceProfileByToken(f.ctx, "meter")
+		require.NoError(t, err)
+		return int64(p.ActiveVersion.Int32)
+	}
+	rollback := func(v int32) error {
+		_, err := f.api.RollbackDeviceProfile(f.ctx, "meter", v)
+		return err
+	}
+	f.api.LiveAverages = false
+	require.EqualValues(t, 2, active(), "turning it off leaves the active version alone")
+	require.NoError(t, rollback(1), "a version without an average is always a way back")
+	require.ErrorContains(t, rollback(2), `cannot make version 2 of device profile "meter" active: calculated metric "mean"`)
+	require.EqualValues(t, 1, active())
+	f.api.LiveAverages = true
+	require.NoError(t, rollback(2))
+	require.EqualValues(t, 2, active())
 }

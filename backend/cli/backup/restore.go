@@ -93,7 +93,7 @@ func PrepareRestore(dir, instance string, forceForeign bool) (*RestorePlan, erro
 		if !ok && item.Kind == backupset.KindGatewayStream && absent[name] {
 			continue
 		} // New exports explicitly attest that MQTT was disabled at the source.
-		if !ok && item.Kind == backupset.KindStream && slices.Contains(m.DisabledStreams, name) {
+		if !ok && item.Kind == backupset.KindStream && (slices.Contains(m.DisabledStreams, name) || optionalStream(item.Name)) {
 			continue
 		}
 		if !ok {
@@ -268,12 +268,16 @@ func (p *RestorePlan) Plan(ctx context.Context, nc *nats.Conn, blobs func(contex
 					return nil, fmt.Errorf("target stream %q belongs to an enabled area but backup has no data: source area was disabled; cannot restore this coverage", name)
 				}
 			}
-			if live != nil {
+			// An empty optional stream only says that its feature is on.
+			if live != nil && !(optionalStream(item.Name) && live.State.Msgs == 0) {
 				return nil, fmt.Errorf("missing checkpoint entry for target stream %q", name)
 			}
 			a.Action, a.Reason = "skip", "gateway absent from backup and target"
 			if item.Kind == backupset.KindStream {
 				a.Reason = "source area disabled: backup has no data; stream also disabled and absent on target"
+			}
+			if optionalStream(item.Name) {
+				a.Reason = "optional stream: backup has no data; empty or absent on target"
 			}
 		} else if errors.Is(err, nats.ErrStreamNotFound) {
 			a.Action = "create"

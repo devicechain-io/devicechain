@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # 生产环境加固 {#production-hardening}
 
 将实例开放到互联网之前，请检查其公共端口提供哪些内容，使用可信 TLS 证书，并限制集群访问。
@@ -34,9 +31,10 @@ API 端口根本不提供这些路径。Kubernetes 探针和 chart 的 Prometheu
 ## 服务令牌权限上限 {#service-token-ceiling}
 
 自 v1.13 起，`functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `enforce`。它仅管辖共享密钥签发（`/auth/service-token`）；区域绑定签发（`/auth/area-service-token`，由自动化区域使用）始终强制执行其上限。
-user-management 会将通过共享密钥认证的有效签发请求与调用方允许的权限逐一比对，并在
+在两种模式下，`/auth/service-token` 都会拒绝绑定到功能区或服务的调用方，以及请求服务专用权限的调用方，返回 HTTP 403。请求未知权限时返回 HTTP 400。这些请求在检查上限前就会被拒绝。
+user-management 会将其余通过认证的签发请求与调用方允许的权限逐一比对，并在
 `devicechain_usermanagement_service_token_checks_total{caller,verdict}` 上记录判定结果。
-超出调用方权限上限、请求通配权限或来自未知调用方的签发请求会收到带有
+在 `enforce` 模式下，超出调用方权限上限、请求通配权限或来自未知调用方的签发请求会收到带有
 `SERVICE_TOKEN_CEILING_VIOLATION` 错误码的 HTTP 403 响应，且不会签发令牌。已签发的令牌在正常到期前仍有效。
 
 Helm Chart 仅为 user-management 设置 `DC_SERVICE_TOKEN_CEILING_MODE`。服务启动时读取该变量，
@@ -48,7 +46,7 @@ user-management 会拒绝的权限，因此滚动升级无需任何准备。如�
 功能区，或其他任何使用共享密钥签发令牌的组件，请在升级前于 v1.12 上检查该计数器：
 `over_ceiling`、`wildcard` 或 `unknown_caller` 的任何增量都是 v1.13 会拒绝的签发请求。
 
-`observe` 保留 v1.12 的行为：记录判定结果，但仍签发令牌。如需保留该行为，将值设为 `observe`
+在 `observe` 模式下，通过前述检查的请求即使超出上限，也会记录判定结果并签发令牌。要使用此模式，将值设为 `observe`
 （例如在 `dcctl --values` 覆盖文件中），再滚动更新 user-management；将其改回 `enforce` 或删除该值即可重新启用强制模式。
 
 ## 自有入口或边缘 {#edge-rule}

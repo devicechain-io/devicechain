@@ -103,7 +103,7 @@ Para recuperarte:
 
 ## Deshabilita un dispositivo, no lo elimines {#disable-dont-delete}
 
-Deshabilita una unidad que quieras mantener fuera. No la elimines. El número de serie de un dispositivo eliminado vuelve a ser desconocido, así que con `ALLOW_NEW` la siguiente unidad que lo presente se registra como un dispositivo nuevo.
+Deshabilita una unidad que quieras mantener fuera. No la elimines. Con `ALLOW_NEW`, una unidad con el mismo número de serie puede registrarse en cuanto el token de dispositivo derivado vuelva a estar disponible. Durante la cuarentena, el registro devuelve `409` con `TOKEN_QUARANTINED`.
 
 ## Eliminar un perfil y sus dispositivos {#deleting}
 

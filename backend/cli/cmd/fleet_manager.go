@@ -184,10 +184,10 @@ from interrupted publication before checking installation prerequisites.
 
 ` + attachProviderHelp + `
 
-Exit status: 0 when the console is published and verified, 20 when the private
-workloads are ready and the first operator has to enroll and be finalized, 1 for
-every other result. With status 20 the only line on standard output is
-"provider-install-outcome: awaiting-enrollment".
+Exit status: 0 when the dry run succeeds or the console is published and verified,
+20 when the private workloads are ready and the first operator has to enroll and
+be finalized, 1 for every other result. With status 20 the only line on standard
+output is "provider-install-outcome: awaiting-enrollment".
 
 For a Helm-managed provider, keep using helm upgrade with your provider values file.
 See https://docs.devicechain.io/deployment/fleet-manager#rerun`,

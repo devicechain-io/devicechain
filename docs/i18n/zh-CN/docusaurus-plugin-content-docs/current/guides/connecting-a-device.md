@@ -8,12 +8,12 @@ title: 连接设备
 设备通过 **MQTT** 或 **HTTP** 向 DeviceChain 发送事件。MQTT 由 NATS 内置的 MQTT 服务器直接在 1883 端口提供，无需独立消息代理。两种传输都进入同一条解码 → 解析 → 持久化流水线，因此 JSON 事件正文完全相同。
 
 :::note 状态
-MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](../concepts/lwm2m.md)，使用带 DTLS 的 CoAP/UDP 连接；既有设备群可使用 [Sparkplug B](../concepts/sparkplug.md)。[设备自助注册](./device-self-registration.md)已可用，也可以通过 [device-management GraphQL API](../reference/graphql-api.md) 的 `initiateDeviceClaim` 和 `claimDevice` 变更操作认领设备。WebSocket 传输仍在规划中。
+MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](../concepts/lwm2m.md)，使用带 DTLS 的 CoAP/UDP 连接；既有设备群可使用 [Sparkplug B](../concepts/sparkplug.md)。[设备自助注册](./device-self-registration.md)已可用，也可以通过 [device-management GraphQL API](../reference/graphql-api.md) 的 `initiateDeviceClaim` 和 `claimDevice` 变更操作认领设备。浏览器客户端请参阅[通过 WebSocket 连接 MQTT](#mqtt-over-websocket)。
 :::
 
 通过 LoRaWAN 网络服务器（ChirpStack、The Things Stack）或其他系统的 webhook 上报的设备不会自行连接，参见[入站集成](./inbound-integrations.md)。
 
-连接在消息代理处受到保护。MQTT/NATS 监听器使用 TLS，NATS auth-callout 对每个连接进行认证，并将其绑定到该设备自己的主题，因此设备只能发布自己的事件、读取自己的命令。通过 HTTP 时，每个事件中的凭据负责认证设备。通过平台的 MQTT 代理时，已认证的连接就是身份：事件正文不携带凭据，包含凭据的事件会被拒绝。默认设备认证模式为 `required`，因此每个 HTTP 事件和每个 MQTT 连接都需要凭据。参见[设备凭据](./device-credentials.md)。LwM2M 和 Sparkplug B 在传输握手时认证，而不是逐事件认证。
+连接在消息代理处受到保护。MQTT/NATS 监听器使用 TLS，NATS auth-callout 对每个连接进行认证，并授权该设备访问自己的主题。通过 HTTP 时，每个事件中的凭据负责认证设备。通过平台的 MQTT 代理时，已认证的连接就是身份：事件正文不携带凭据，包含凭据的事件会被拒绝。默认设备认证模式为 `required`，因此每个 HTTP 事件和每个 MQTT 连接都需要凭据。参见[设备凭据](./device-credentials.md)。LwM2M 和 Sparkplug B 在传输握手时认证，而不是逐事件认证。
 
 ## 三种标识符 {#three-identifiers}
 
@@ -23,7 +23,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 | --- | --- | --- |
 | **设备 ID** | 注册表中的设备身份，例如 `sensor-001`。由你选择。 | 事件正文的 `device` 字段和主题中的 `{token}` 段。二者必须一致：事件声称的设备与主题不同，就会被拒绝。 |
 | **凭据 ID** | 设备用来证明自身身份的值。对于 `ACCESS_TOKEN` 凭据，控制台标注为**访问令牌**；对于 `MQTT_BASIC`，标注为**用户名**。 | 通过 MQTT 时认证连接，事件正文不携带凭据。通过 HTTP 时从正文认证每个事件。MQTT 用户名为 `{tenant}:{credentialId}`。访问令牌只在设置时显示一次，之后无法读回。 |
-| **MQTT 客户端 ID** | `{instanceId}:{tenant}:{deviceToken}`。它是会话键，不是标签。 | 用于 MQTT 连接，不会出现在控制台中。 |
+| **MQTT 客户端 ID** | `{instanceId}:{tenant}:{deviceToken}`。它是会话键，不是标签。 | 用于 MQTT 连接。**Send data**（发送数据）中的 MQTT 命令会显示客户端 ID，其中实例 ID 用占位符表示。 |
 
 :::warning MQTT 用户名不是单独的凭据 ID
 它是 **`{tenant}:{credentialId}`**。直接将控制台的“用户名”值复制到客户端，是最常见的连接失败原因。
@@ -35,7 +35,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 设备无法连接时，请按以下顺序检查：
 
-1. 客户端 ID。这是控制台从不显示、需要你自行构造的值。
+1. 客户端 ID。在 **Send data** 的 MQTT 命令中，把 `-i` 参数里的 `<instance-id>` 替换为安装时选定的实例 ID。
 2. 用户名中的 `{tenant}:` 前缀。
 3. 凭据本身。
 
@@ -43,7 +43,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 ## 事件正文 {#the-event-body}
 
-通过任何传输进入的每个事件都是 JSON 对象：
+通过任何传输进入的每个事件都是 JSON 对象。下面是 HTTP 示例；通过 MQTT 发送时，去掉凭据字段，其余内容相同：
 
 ```json
 {
@@ -149,6 +149,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
       "longitude": "-84.38800000",
       "elevation": "320.5",
       "accuracy":  "4.2",
+      "verticalAccuracy": "1.5",
       "speed":     "0.0",
       "heading":   "271.5"
     }
@@ -163,14 +164,17 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 | `latitude` / `longitude` | WGS84（EPSG:4326）十进制度 | ±90 / ±180 |
 | `elevation` | 相对于 WGS84 **椭球面**的米数，不是相对于平均海平面 | — |
 | `accuracy` | 水平精度，米 | 大于等于 0 |
+| `verticalAccuracy` | `elevation` 的误差，米 | 大于等于 0 |
 | `speed` | 米/秒 | 大于等于 0 |
 | `heading` | 从真北顺时针计算的度数 | 大于等于 0，小于 360 |
+
+`verticalAccuracy` 只随设备的最后已知位置保存，不进入位置历史。建筑平面图需要它以及 `elevation` 和 `accuracy`，才能把设备显示在某个楼层上。无效值（例如某些手机在高度未知时上报的负值）视为未上报，位置仍会保留。
 
 :::caution 高度相对于椭球面，而不是海平面
 报告平均海平面以上高度的接收器必须在发送前转换。真实地形中两者可相差数十米，足以让机器落在地理围栏的错误一侧。两种值看起来都合理，因此错误会产生看似可信但错误的位置，而不是可见的报错。
 :::
 
-超出范围的值会在首次送达时作为错误数据拒绝，不会重试。最常见的错误是发送乘以 10⁷ 的度数（某些 GPS 和 LwM2M 协议栈的惯例），而 `337490000` 无论如何都不是有效纬度。
+其他超出范围的值会在首次送达时作为错误数据拒绝，不会重试。最常见的错误是发送乘以 10⁷ 的度数（某些 GPS 和 LwM2M 协议栈的惯例），而 `337490000` 无论如何都不是有效纬度。
 
 ### 告警 {#alert}
 
@@ -190,7 +194,7 @@ MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](..
 
 MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devices/{token}/events` 的消息，会由 `event-sources` 以 subject `{instanceId}.{tenant}.devices.{token}.events` 消费。
 
-- 设备只获准发布到**自己的**事件主题。
+- 请将事件发布到设备**自己的**事件主题。命令响应和设备报告各有自己的主题。
 - 主题中的 `{token}` 必须与正文中的 `device` 匹配。声称来自其他设备的事件会被拒绝。
 - 第一段是**实例 ID**（部署时的 `instance.id`，例如 `devicechain`）。它为设备平面提供命名空间，避免共享消息代理的实例发生交叉；设备凭据只授权其自身实例的主题树。
 
@@ -209,6 +213,36 @@ MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devic
 :::tip 诊断被拒绝的客户端 ID
 错误客户端 ID、缺少 `{tenant}:` 前缀及错误凭据都会产生相同的 CONNACK 返回码 5，因此曾能连接的设备突然无法连接时，应先检查客户端 ID，再检查凭据（参见[三种标识符](#three-identifiers)）。持续使用错误 MQTT 密码重试的设备还会被限速：连续失败 10 次后，即使密码正确，其连接也会在每次最长 30 秒内被拒绝（参见[减缓重复失败的连接](./device-credentials.md#connect-backoff)）。修复密码后，等待半分钟，再判断修复是否有效。
 :::
+
+### 通过 WebSocket 连接 MQTT（预览） {#mqtt-over-websocket}
+
+浏览器或只能通过 HTTPS 访问实例的设备可以使用 `wss://HOST/mqtt`。路径必须恰好是 `/mqtt`。浏览器页面必须来自实例自身的地址 `https://HOST`。不使用浏览器的设备可以省略 `Origin` 请求头。请使用设备访问令牌或 MQTT 用户名和密码进行身份验证。TLS 连接在网关终止，因此使用客户端证书的设备须继续使用 [MQTT over TLS](./device-x509.md)。
+
+此功能在 v2.3 中为预览版，默认关闭。运维人员需要为实例配置 HTTPS 网关和完整的 DNS 名称。运行 `dcctl upgrade <provider> <instance> --mqtt-websocket` 即可启用。所有服务必须已运行 v2.3，因此请先升级，再单独运行一次命令来启用。使用 `--mqtt-websocket=false` 可关闭。省略此选项会保留已保存的设置。更改设置时，所有消息代理 Pod 会逐个重启。
+
+在设备页面打开**发送数据 → MQTT**，复制 WSS 地址。在由该实例提供的浏览器应用中运行 `npm install mqtt` 安装 [MQTT.js](https://github.com/mqttjs/MQTT.js)。将地址、实例 ID（`lab`）、租户（`acme`）和设备令牌（`sensor-001`）替换为自己的值。将设备的**访问令牌**传给 `sendReading`。此示例在首次连接时发送一条读数。如果连接中断，客户端每五秒尝试重连一次。任何能打开该页面的人都能读取访问令牌，因此请使用仅属于该设备的令牌。
+
+```js
+import { connect } from 'mqtt';
+
+export function sendReading(accessToken) {
+  const client = connect('wss://devices.example.org/mqtt', {
+    protocolVersion: 4,
+    clientId: 'lab:acme:sensor-001:browser',
+    username: `acme:${accessToken}`,
+    reconnectPeriod: 5000,
+  });
+
+  client.once('connect', () => {
+    client.publish('lab/acme/devices/sensor-001/events', JSON.stringify({
+      device: 'sensor-001',
+      eventType: 'Measurement',
+      payload: { entries: [{ measurements: { temperature: '21.5' } }] },
+    }));
+  });
+  return client;
+}
+```
 
 ### 发布事件 {#publishing-an-event}
 
@@ -303,13 +337,13 @@ QoS 1 完全受支持。如果设备链路中丢失传输中的发布比存储�
 - 路径中的租户不存在，或正文中的凭据无法通过认证（未知、已过期、密钥错误、属于所指名设备之外的另一台设备，或在实例要求凭据时缺失）时，返回 **401 Unauthorized**。响应体始终是 `{"error":"unauthorized"}`，对所有原因都相同，因此无法借此端点查明哪些租户或凭据 id 存在；运营者可通过 `total_http_ingest_refused` 计数器得知具体原因。未存储任何内容，重新发送同一请求会得到相同的响应。参见[为什么看不到我的数据](./why-isnt-my-data-showing-up.md)。
 - 租户超过 HTTP 摄取上限时返回 **429 Too Many Requests**。上限按读数计数，因此包含多个读数的消息比单个读数消息成本更高。MQTT 路径会丢弃超限消息，而不返回响应。
 - 正文无法读取或不是 JSON，或路径中的租户不是有效令牌时，返回 **400 Bad Request**。重新发送相同请求仍会得到相同结果。
-- 正文是 JSON 但内容被平台拒绝时返回 **400 Bad Request**：未知的 `eventType`、没有条目的载荷、空条目、不是 RFC 3339 的时间戳、超过 256 个读数。响应体会指出有问题的值，便于您修正该字段：
+- 正文是 JSON 但内容被平台拒绝时返回 **400 Bad Request**：未知的 `eventType`、没有条目的载荷、空条目、不是 RFC 3339 的时间戳、超过 256 个读数。响应体会指出有问题的值，便于你修正该字段：
 
   ```json
   {"error":"unprocessable_event","message":"unable to decode event: ...","eventId":"9f2c…","errors":[{"pointer":"/payload/entries/1/measurements","detail":"measurement entry 1 carries no measurements"}]}
   ```
 
-  `pointer` 是指向您所发送正文的 [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) JSON Pointer，空字符串表示整个文档。未存储任何内容，重新发送同一请求会得到相同的响应。
+  `pointer` 是指向你所发送正文的 [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901) JSON Pointer，空字符串表示整个文档。未存储任何内容，重新发送同一请求会得到相同的响应。
 - 事件在入队之前被丢弃时返回 **500 Internal Server Error**，原因是无法构建其消息（它携带的凭据无法密封，或事件无法编码）。事件未被存储，重新发送同一请求会得到相同的响应，因此不要重试；原因记录在 `event-sources` 日志中，`total_msg_build_dropped` 按原因对其计数。
 - 事件未被接受时返回 **503 Service Unavailable**。带 `Retry-After` 响应头时，平台正在拒绝新事件（[背压](../deployment/observability.md#ingest-backpressure)），事件未被存储：等待指定秒数后重新发送。不带该响应头时，发布失败，但事件仍可能已经存储，因此除非带 `altId` 和 `occurredTime`，重发就可能存储两次（参见[服务质量](#quality-of-service)）。两种情况都应重试。租户自身上限先被检查，因此超出租户上限会返回 `429`，而不是这里的 `503`。[传输矩阵](../reference/transport-matrix.md#http)列出完整结果。
 
@@ -339,7 +373,7 @@ POST https://<instance-host>/api/integrations/{tenant}/{integration}[/{messageTy
 
 摄取监听器限制请求耗时。设备有 **5 秒**发送请求头，有 **60 秒**发送完整请求（包括头和正文）。二者均可在实例的 `event-sources` 功能域 `httpIngest` 设置中配置。
 
-超过任一限制的请求都会被**关闭连接**。服务器在事件创建前关闭连接，因此没有响应、没有事件，也没有流水线记录可供追踪。症状看起来像偶发的设备端不稳定，且只影响最慢的设备。在受限链路（NB-IoT、2G、卫星）上，完成请求耗时数秒很常见，此时应提高限制，而不是让设备静默失败。`total_http_connections_closed_before_request` 指标统计未能提交请求的连接，这正是这类设备留下的痕迹。
+如果未能按时收到请求头，服务器可能会关闭连接而不响应。`total_http_connections_closed_before_request` 统计未能提交请求的连接。读取请求体超时时，服务器会尝试返回 `400`，这类连接不计入该指标。在较慢的链路（NB-IoT、2G、卫星）上，请调高设备超出的那项时限。
 
 ## 接收命令 {#receiving-commands}
 
@@ -349,7 +383,7 @@ POST https://<instance-host>/api/integrations/{tenant}/{integration}[/{messageTy
 {instanceId}/{tenant}/device-commands/{deviceToken}
 ```
 
-设备只获准订阅该主题。它无法看到发给其他设备的命令，也无需自行过滤。使用发布事件时的相同凭据订阅：
+设备通过此主题接收发给它的命令。你还可以订阅设备的期望状态。网关另有用于所分配设备的主题。请使用发布事件时的同一凭据订阅：
 
 ```bash
 mosquitto_sub \
@@ -582,15 +616,15 @@ openssl pkeyutl -sign -rawin -inkey k.pem -in digest | base64 | tr -d '\n'
 带有[维护窗口](../concepts/over-the-air-updates.md#rollout-windows)的更新，其 `update.assignment` 会多出两个字段，且总是同时出现：`{"v":1,"kind":"update.assignment",…,"opensAt":"2026-11-07T22:00:00Z","closesAt":"2026-11-08T02:00:00Z"}`。它们只限制何时**开始安装**：
 
 1. 将这两个时间与更新一起保存。下载和校验可随时进行，随后报告 `VERIFIED`。
-2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且只依据您在该窗口内所提问题的答复。镜像校验完成且窗口已打开时，发送一个带有未曾用过的 `syncId` 的 `sync`：`{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}`（最多 128 个字母、数字、`-` 和 `_`，以字母或数字开头）。重复您**最近一次** `syncId` 的分配即允许安装。`update.cancel` 表示更新在此期间已被取消。
-   - 其他任何分配只告知时间，不允许安装，即使它在窗口打开期间到达：没有 `syncId` 的、带有较早 `syncId` 的，或对您在 `opensAt` 之前所发 `sync` 的答复。它可能在更新被取消之前就已在途中。
+2. 只在 `opensAt` 到 `closesAt` 之间开始安装，并且只依据你在该窗口内所提问题的答复。镜像校验完成且窗口已打开时，发送一个带有未曾用过的 `syncId` 的 `sync`：`{"v":1,"kind":"sync","config":{"haveRevision":3},"syncId":"boot-7-1"}`（最多 128 个字母、数字、`-` 和 `_`，以字母或数字开头）。只有带回你**最近一次** `syncId` 的那条分配才允许安装。`update.cancel` 表示更新在此期间已被取消。
+   - 其他任何分配只告知时间，不允许安装，即使它在窗口打开期间到达：没有 `syncId` 的、带有较早 `syncId` 的，或对你在 `opensAt` 之前所发 `sync` 的答复。它可能在更新被取消之前就已在途中。
    - 每隔几分钟重复提问，每次使用新的 `syncId`，直到得到答复。离线期间请继续等待。
    - 如果重新连接时镜像已校验且窗口已打开，请把 `syncId` 放在连接时发送的 `sync` 中：平台会忽略五秒内的第二个 `sync`。
    - 同一分配可能到达多次。只要 `assignmentId` 相同，就是同一次更新。
 3. 在第一个无法撤销的步骤之前，再次检查时钟。
 4. `closesAt` 过后，对 `sync` 的答复会带有下一个窗口的时间。
 
-没有这两个字段的分配没有窗口，但不会移除您已为同一更新保存的窗口。已经开始的安装无论何时都要完成。
+没有这两个字段的分配没有窗口，但不会移除你已为同一更新保存的窗口。已经开始的安装无论何时都要完成。
 
 ## 接下来会发生什么 {#what-happens-next}
 

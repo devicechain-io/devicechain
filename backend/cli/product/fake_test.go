@@ -39,6 +39,8 @@ type fakeTenant struct {
 
 	// writes counts mutations; a plan or an unchanged apply must leave it alone.
 	writes int
+	// liveAverages answers liveAveragesEnabled: nil, false or true.
+	liveAverages *bool
 	// log records every mutation operation name with its token, in order.
 	log []string
 	// calls records every (endpoint, document, variables) for schema validation.
@@ -218,6 +220,8 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 			rows = append(rows, r)
 		}
 		return page(rows, "deviceTypes"), nil
+	case "ProductLiveAverages":
+		return map[string]any{"liveAveragesEnabled": f.liveAverages}, nil
 	case "ProductProfiles":
 		var rows []map[string]any
 		for _, p := range sorted(f.profiles) {
@@ -362,6 +366,12 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 		}
 		p["configurationDeclaration"] = v["keys"]
 		return map[string]any{"setDeviceProfileConfigurationDeclaration": map[string]any{"token": tok}}, nil
+	case "ProductSetOutcome":
+		f.profiles[tok]["outcome"] = v["doc"]
+		return map[string]any{"setDeviceProfileOutcome": map[string]any{"token": tok}}, nil
+	case "ProductClearOutcome":
+		delete(f.profiles[tok], "outcome")
+		return map[string]any{"clearDeviceProfileOutcome": map[string]any{"token": tok}}, nil
 	case "ProductSetDecoder":
 		pt := v["profileToken"].(string)
 		p := f.profiles[pt]
@@ -385,6 +395,9 @@ func (f *fakeTenant) dispatch(op string, v map[string]any) (any, error) {
 			ver = int(n["version"].(float64)) + 1
 		}
 		snap := f.activeSnapshot(tok)
+		if raw, ok := p["outcome"].(string); ok {
+			snap["outcome"] = strings.Replace(raw, "{", `{"profileVersion":"`+tok+`@1",`, 1)
+		}
 		snap["version"] = float64(ver)
 		p["_active"] = snap
 		return map[string]any{"publishDeviceProfile": map[string]any{"version": ver}}, nil

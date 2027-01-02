@@ -47,6 +47,10 @@ func runInference(ctx context.Context, res *inference.Resolver, metrics *Metrics
 		Prompt:          req.Prompt,
 		MaxOutputTokens: maxOutputTokens,
 	})
+	// Counted for BOTH entrypoints: an operator smoke test spends the same real budget
+	// a tenant draft does, so excluding it would understate what the key actually cost.
+	// Before the error: an answer that was cut off or declined was paid for too.
+	metrics.recordUsage(out.InputTokens, out.OutputTokens)
 	if err != nil {
 		// Classified by which deadline fired, not by the error's shape: only THIS
 		// deadline expiring, with the caller's own context still live, is the provider
@@ -56,16 +60,12 @@ func runInference(ctx context.Context, res *inference.Resolver, metrics *Metrics
 		}
 		return nil, err
 	}
-	// Counted for BOTH entrypoints: an operator smoke test spends the same real budget
-	// a tenant draft does, so excluding it would understate what the key actually cost.
-	metrics.recordUsage(out.InputTokens, out.OutputTokens)
 	return &InferenceResultResolver{candidate: out.Candidate, model: out.Model, provider: resolved.Token}, nil
 }
 
-// tenantSafeError coarsens an inference error for the TENANT-facing path. Two
-// sentinels are surfaced as-is because each is actionable by the caller and neither
-// reveals anything but the caller's own situation: ErrConsentRequired (the tenant opts
-// in) and ErrRateLimited (the caller retries shortly). Everything else collapses to
+// tenantSafeError coarsens an inference error for the TENANT-facing path. A sentinel is
+// surfaced as-is when what the caller should do next depends on it and it reveals nothing
+// about the provider, its endpoint or its key. Everything else collapses to
 // the bare ErrUnavailable sentinel with the detail logged server-side, so an
 // unprivileged caller never learns internal topology (the user-management URL, the
 // provider endpoint) or which specific gate tripped. The operator testAiProvider path
@@ -91,6 +91,12 @@ func tenantSafeError(err error) error {
 		// provider, how long — stays in the server log.
 		log.Info().Err(err).Msg("Tenant inference timed out")
 		return inference.ErrTimedOut
+	}
+	for _, cause := range []error{inference.ErrNoModel, inference.ErrMisconfigured, inference.ErrCutOff, inference.ErrRefused} {
+		if errors.Is(err, cause) {
+			log.Warn().Err(err).Msg("Tenant inference failed")
+			return cause
+		}
 	}
 	log.Warn().Err(err).Msg("Tenant inference failed")
 	return inference.ErrUnavailable
@@ -153,27 +159,40 @@ func (r *SchemaResolver) InferSolutionCandidate(ctx context.Context, args struct
 // function token would be a client-settable entitlement surface, letting a caller shop across
 // functions for whichever one its tenant pointed at the most capable model.
 func (r *SchemaResolver) infer(ctx context.Context, function string, req InferenceRequestInput, maxOutputTokens int) (*InferenceResultResolver, error) {
-	if r.Inference == nil {
+	return r.inferWith(ctx, r.Inference, function, req, maxOutputTokens, nil)
+}
+
+// inferWith is infer over a named resolver: the assistant's carries its own provider connection.
+// admit, when given, is asked last, after every gate and before the provider, so a call that no
+// gate would let through costs nothing. Its error is served as it is.
+func (r *SchemaResolver) inferWith(ctx context.Context, res *inference.Resolver, function string, req InferenceRequestInput, maxOutputTokens int, admit func(context.Context) error) (*InferenceResultResolver, error) {
+	if res == nil {
 		return nil, fmt.Errorf("inference is not configured")
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return nil, fmt.Errorf("inference requires a tenant context")
 	}
-	if err := r.Inference.ValidatePrompt(req.systemPrompt(), req.Prompt); err != nil {
+	if err := res.ValidatePrompt(req.systemPrompt(), req.Prompt); err != nil {
 		return nil, err
 	}
 	// Every exit past this point records exactly one outcome, so the served + shed +
 	// denied counts reconcile against the requests that reached the cascade.
-	resolved, err := r.Inference.ResolveForFunction(ctx, tenant, function)
+	resolved, err := res.ResolveForFunction(ctx, tenant, function)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
 	}
+	if admit != nil {
+		if err := admit(ctx); err != nil {
+			r.Metrics.recordCall(outcomeFor(err))
+			return nil, err
+		}
+	}
 	// The usage receipt: an in-memory admission, written later off this path and counted as
 	// lost if it cannot be (usagereceipt.Batcher). It can never delay or fail the call.
 	r.Receipts.Admit(tenant, rand.Text())
-	result, err := runInference(ctx, r.Inference, r.Metrics, resolved, req, maxOutputTokens)
+	result, err := runInference(ctx, res, r.Metrics, resolved, req, maxOutputTokens)
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)

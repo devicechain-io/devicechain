@@ -6,18 +6,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const gql = vi.fn(async (..._args: unknown[]) => ({}));
 vi.mock('@devicechain/client', () => ({ gql: (...a: unknown[]) => gql(...a) }));
 
-import { createSeverityPolicy, severityCovered, type NotificationPolicy } from './notifications';
+import {
+  createSeverityPolicy,
+  listNotificationPolicies,
+  severityCovered,
+  type NotificationPolicy,
+} from './notifications';
 
 beforeEach(() => gql.mockClear());
 
 type Channel = { token: string; enabled: boolean; channelType: string } | null;
 const policy = (
-  o: { enabled?: boolean; severity?: string; channel?: Channel; recipients?: string | null; deviceTypeToken?: string | null } = {},
+  o: { enabled?: boolean; severity?: string; channel?: Channel; recipients?: string | null } = {},
 ): NotificationPolicy => ({
   token: 'p',
   name: null,
   enabled: o.enabled ?? true,
-  deviceTypeToken: o.deviceTypeToken ?? null,
   rules: [
     {
       severity: o.severity ?? 'MAJOR',
@@ -49,11 +53,18 @@ describe('severityCovered', () => {
     expect(severityCovered([policy({ channel: smtp, recipients: '["a@x.io"]' })], 'major')).toBe(true);
     expect(severityCovered([policy()], 'major')).toBe(true);
   });
-  it('does not count a device-type-scoped policy', () => {
-    expect(severityCovered([policy({ deviceTypeToken: 'sensor' })], 'major')).toBe(false);
-  });
   it('is not covered with no policies at all', () => {
     expect(severityCovered([], 'major')).toBe(false);
+  });
+});
+
+describe('listNotificationPolicies', () => {
+  it('does not select the deprecated device-type scope', async () => {
+    gql.mockResolvedValueOnce({ notificationPolicies: { results: [], pagination: { totalRecords: 0 } } });
+    await listNotificationPolicies();
+    const document = JSON.stringify(gql.mock.calls[0][1]);
+    expect(document).toContain('notificationPolicies');
+    expect(document).not.toContain('deviceTypeToken');
   });
 });
 

@@ -294,6 +294,8 @@ export function buildLineOption(
       name,
       type: 'line' as const,
       showSymbol: false,
+      // Hovering redraws an emphasised series without its line, leaving only the hovered point.
+      emphasis: { disabled: true },
       ...(cue && { symbol: cue.symbol }),
       lineStyle: { color, ...(type && { type }) },
       itemStyle: { color },

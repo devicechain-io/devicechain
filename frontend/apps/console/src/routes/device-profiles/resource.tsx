@@ -60,9 +60,11 @@ import {
 } from '@/lib/api/device-management';
 import '@/i18n/lazy/deviceProfiles';
 import { recordName } from '@/lib/record-name';
+import '@/i18n/lazy/entities';
 
 // The change-review panel and its catalog load only when the tab is opened, so the profile page's
 // first download does not carry a Preview feature most visits never open.
+const OutcomeLimitsPanel = lazy(() => import('./outcome/OutcomeLimitsPanel').then((m) => ({ default: m.OutcomeLimitsPanel })));
 const AutomationReviewPanel = lazy(() =>
   import('@/routes/automation-reviews/AutomationReviewPanel').then((m) => ({ default: m.AutomationReviewPanel })),
 );
@@ -198,7 +200,8 @@ const metricColumns: DefinitionColumn<MetricDefinition>[] = [
     cell: (d) => (
       <span className="inline-flex items-center gap-2">
         <span className="font-medium">{d.metricKey}</span>
-        {d.calculated && <CalculatedBadge />}
+        {d.calculated && !d.historyOnly && <CalculatedBadge />}
+        {d.historyOnly && <HistoryOnlyBadge />}
       </span>
     ),
   },
@@ -222,6 +225,16 @@ function CalculatedBadge() {
   return (
     <Badge variant="secondary" tooltip={t('metricCalculatedBadgeTitle')}>
       {t('metricKindCalculated')}
+    </Badge>
+  );
+}
+
+/** A calculated metric that no arriving reading computes yet: an average over a time window. */
+function HistoryOnlyBadge() {
+  const { t } = useTranslation('deviceProfiles');
+  return (
+    <Badge variant="secondary" tooltip={t('metricHistoryOnlyBadgeTitle')}>
+      {t('metricHistoryOnlyBadge')}
     </Badge>
   );
 }
@@ -341,6 +354,15 @@ export const deviceProfileResource: RegistryResource<DeviceProfile> = {
       // Keyed by token: the panel also refuses to show another profile's decoder while a new one
       // loads, but a remount is what resets the editor's own state (test input, vectors, unsaved edits).
       render: (p) => <DecoderPanel key={p.token} profileToken={p.token} activeVersion={p.activeVersion ?? null} />,
+    },
+    {
+      value: 'outcome-limits',
+      label: 'entities:deviceProfileOutcomeTab',
+      render: (p) => (
+        <Suspense fallback={null}>
+          <OutcomeLimitsPanel key={p.token} profileToken={p.token} activeVersion={p.activeVersion ?? null} />
+        </Suspense>
+      ),
     },
     {
       value: 'detection-rules',

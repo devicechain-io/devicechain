@@ -13,6 +13,9 @@ import (
 
 func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "device-management".package_receipts
+ (tenant_id, request_id, created_at, actor, package_digest, plan_digest, profile_id, activation_id, rule_id, entity_token, draft_digest)
+ VALUES (?, 'drill', now(), 'drill', 'package', 'plan', ?, 1, 1, 'rule', 'draft')`, tenant, base+5)
 	mustExec(t, db, `INSERT INTO "device-management".control_activation_rounds
  (tenant_id,incarnation,epoch,proof_round,request_id,census_hash,manifest)
  VALUES (?,1,1,1,'drill',sha256('census'),'manifest')`, tenant)
@@ -48,6 +51,29 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	             VALUES (?, ?, ?, ?)`, base+2, tenant, tenant+"-area", base+1)
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".buildings
+		(id,tenant_id,created_at,updated_at,token,name,frame_id,draft,published_version)
+		VALUES (?,?,now(),now(),'office','Office',?,'{}',1)`, base, tenant, base)
+	mustExec(t, db, `INSERT INTO "device-management".building_versions
+		(tenant_id,building_id,created_at,version,document,published_by)
+		VALUES (?,?,now(),1,'{}','drill')`, tenant, base)
+	mustExec(t, db, `INSERT INTO "device-management".building_spaces
+		(tenant_id,building_id,created_at,version,floor_key,space_key,area_id)
+		VALUES (?,?,now(),1,'ground','hall',?)`, tenant, base, base+2)
+	mustExec(t, db, `INSERT INTO "device-management".geo_fences (id,tenant_id,token,geometry)
+		VALUES (?,?,'room-drill','{}')`, base, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".room_fences (tenant_id,building_id,space_key,fence_id,token)
+		VALUES (?,?,'hall',?,'room-drill')`, tenant, base, base)
+	mustExec(t, db, `INSERT INTO "device-management".placements
+		(tenant_id,building_id,created_at,updated_at,device_id,device_token,floor_key,space_key,x_mm,y_mm,z_mm,updated_by)
+		VALUES (?,?,now(),now(),?,?,'ground','hall',0,0,0,'drill')`, tenant, base, base+3, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".building_picture_deletions
+		(tenant_id,picture_id,token,sha256,object_ref,size_bytes) VALUES (?,1,'old',repeat('a',64),'ref',100)`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".building_pictures
+		(tenant_id,building_id,created_at,token,status,sha256,size_bytes,width_px,height_px,object_ref,created_by)
+		VALUES (?,?,now(),'plan','READY',repeat('a',64),100,1,1,'drill','drill')`, tenant, base)
+	mustExec(t, db, `INSERT INTO "device-management".gateway_bindings
+		(tenant_id, device_token, device_id, generation) VALUES (?, ?, ?, 1)`, tenant, tenant+"-dev", base+3)
 	// One current raise through the legacy writer, plus a previous cycle
 	// with the same ID in both tenants to exercise the composite cascade.
 	mustExec(t, db, `INSERT INTO "device-management".alarms
@@ -64,6 +90,9 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "device-management".alarm_cycle_milestones
 		(tenant_id, cycle_id, kind, occurred_at)
 		VALUES (?, '00000000-0000-4000-8000-000000000001', 'CLEAR', now() - interval '1 day')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".alarm_assignment_changes
+		(tenant_id, cycle_id, revision, actor_membership_id, new_membership_id, changed_at)
+		VALUES (?, '00000000-0000-4000-8000-000000000001', 1, 11, 12, now() - interval '2 days')`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".device_esim (tenant_id, device_id, eid, source, observed_at)
 	             VALUES (?, ?, '89049032123451234512345678901235', 'DEVICE_REPORT', now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".edge_agents
@@ -109,6 +138,12 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	             VALUES (?, ?, ?, ?)`, base+7, tenant, tenant+"-type", base+5)
 	mustExec(t, db, `INSERT INTO "device-management".intent_execution_policies (tenant_id, enabled, changed_at, changed_by)
 		VALUES (?, true, now(), 'drill')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".outcome_posts
+		(tenant_id, line_id, incarnation, config_key, permit_id, decision_digest, before, after, revision, posted_at)
+		VALUES (?, 1, 7, 'heat', 1, 'd', 20, 21, 1, now())`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".outcome_offers
+		(tenant_id, token, version, review_digest, terms_digest, review, reviewers, expires_at, created_at)
+		VALUES (?, 'trial', 1, 'd', 't', '{}', '[]', now(), now())`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".intent_offers
 		(tenant_id, token, intent_token, intent_id, version, epoch, compiler_build, spec, spec_digest, approval_digest, approval_round,
 		 reviewers, terms_digest, device_count, expires_at, offered_at, reviewed)

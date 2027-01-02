@@ -1,7 +1,7 @@
 args: install local --compact
 stdin: ""
 exit: 0
--- stdout (1212 bytes) --
+-- stdout (1051 bytes) --
 compact mode: jetstream 3Gi, postgres 2Gi, timescale 4Gi, streams 64/16 MiB, requests 25m/64Mi
 
 🧰 Tooling
@@ -15,10 +15,9 @@ compact mode: jetstream 3Gi, postgres 2Gi, timescale 4Gi, streams 64/16 MiB, req
 🐳 Docker engine
   ✅ docker daemon reachable
   ✅ docker context = default (native engine)
-  ⚠️ engine CPUs: 2
-     ↳ give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset
+  ✅ engine CPUs: 2
   ⚠️ engine memory: 4.0Gi
-     ↳ give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset
+     ↳ give Docker >= 2 CPUs and >= 8Gi for --compact
   ✅ storage driver: overlay2
 
 🔌 Ports & registry
@@ -36,11 +35,11 @@ compact mode: jetstream 3Gi, postgres 2Gi, timescale 4Gi, streams 64/16 MiB, req
 🧩 Kubernetes server version
   • no reachable cluster — skipping (requires Kubernetes 1.29 or newer)
 
-Preflight: ready, with 2 warning(s) — review above.
+Preflight: ready, with 1 warning(s) — review above.
 
 -- stderr (0 bytes) --
 
--- engine (1724 bytes) --
+-- engine (1751 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -61,6 +60,7 @@ Preflight: ready, with 2 warning(s) — review above.
     "EnableAreas": null,
     "MqttFailClosed": null,
     "MqttDeviceUplinks": null,
+    "MQTTWebSocket": null,
     "Size": "",
     "Sharding": "",
     "MQTTExposure": "",

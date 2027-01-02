@@ -103,7 +103,7 @@ if (typeof Element !== 'undefined') {
 // install above (static imports are hoisted above it).
 {
   const { default: i18n, DEFAULT_LOCALE, SUPPORTED_LOCALES } = await import('@/i18n/config');
-  const { LOADERS } = await import('@/i18n/catalogLoaders');
+  const { DEFERRED, LOADERS } = await import('@/i18n/catalogLoaders');
   for (const { code } of SUPPORTED_LOCALES) {
     if (code === DEFAULT_LOCALE) continue;
     const catalogs = await LOADERS[code]();
@@ -111,5 +111,6 @@ if (typeof Element !== 'undefined') {
     for (const [ns, catalog] of Object.entries(catalogs.default)) {
       i18n.addResourceBundle(code, ns, catalog, true, true);
     }
+    for (const [ns, load] of Object.entries(DEFERRED)) i18n.addResourceBundle(code, ns, (await load[code]())!.default, true, true);
   }
 }

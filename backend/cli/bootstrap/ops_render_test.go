@@ -18,6 +18,9 @@ import (
 // public port names. Ingress backends already use names.
 func publicBackendPort(name string, port interface{}, services map[string]map[string]string) bool {
 	p := fmt.Sprint(port)
+	if p == "8083" {
+		return name == "dc-nats-mqtt-ws"
+	}
 	if p == fmt.Sprint(core.OpsPort) {
 		return false
 	}
@@ -45,6 +48,7 @@ func TestPublicBackendPortRejectsOps(t *testing.T) {
 	services := map[string]map[string]string{"area": {"8080": "graphql", "8083": "ops"}}
 	require.False(t, publicBackendPort("area", "ops", services))
 	require.False(t, publicBackendPort("area", 8083, services))
+	require.True(t, publicBackendPort("dc-nats-mqtt-ws", 8083, services))
 	require.True(t, publicBackendPort("area", "graphql", services))
 	require.True(t, publicBackendPort("area", 8080, services))
 }

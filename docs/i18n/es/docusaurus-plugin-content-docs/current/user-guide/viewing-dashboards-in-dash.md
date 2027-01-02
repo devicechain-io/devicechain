@@ -41,7 +41,7 @@ varios inquilinos, el visor te pide que elijas uno.
 Cada opción muestra el nombre del inquilino y, debajo, su ID. Si dos nombres coinciden,
 usa los ID para distinguirlos. Los inquilinos sin nombre aparecen por su ID.
 
-<GuideShot id="dash-signin" alt="La tarjeta de inicio de sesión de /dash con un campo de correo que contiene sam.rivera@widgetlab.example, un campo de contraseña vacío, un botón para iniciar sesión, otro para iniciar sesión con SSO y los botones de idioma EN English y ES Español." />
+<GuideShot id="dash-signin" alt="La tarjeta de inicio de sesión de /dash con un campo de correo que contiene sam.rivera@widgetlab.example, un campo de contraseña vacío, un botón para iniciar sesión, otro para iniciar sesión con SSO y los botones de idioma English, Español, Deutsch y chino simplificado." />
 
 El visor guarda su sesión solo en la memoria de la página. No comparte la sesión de la consola: haber
 iniciado sesión en la consola no te da acceso aquí, y cerrar sesión en uno no afecta al otro. Si
@@ -49,20 +49,17 @@ recargas la página, o abres `/dash/` en otra pestaña, tendrás que iniciar ses
 
 ## Cargar un panel
 
-Después de iniciar sesión, **Cargar un panel** lista **Tus paneles**: los paneles publicados que
-puedes abrir. Elige uno para abrirlo. Si tu acceso está limitado a algunos de los clientes del
-inquilino o a grupos de dispositivos, la lista contiene los paneles publicados compartidos con esos
-clientes o grupos; si no, contiene todos los paneles publicados del inquilino. La lista muestra los 200 primeros, y lo indica cuando
-hay más.
+Después de iniciar sesión, elige un panel publicado en **Tus paneles**, dentro de **Cargar un panel**.
+Si tu acceso se limita a clientes o grupos de dispositivos, solo ves los paneles compartidos con ellos.
+El visor muestra los paneles publicados entre los primeros 200 a los que tienes acceso.
+Si te avisa de que hay más, ese recuento incluye los paneles que aún no se han publicado.
 
-{/* TODO(screenshot): dash-list, the Your dashboards list above the token field. */}
-
-Debajo de la lista, también puedes abrir un panel por su **Token del panel**, que puedes copiar de su
+Debajo de la lista, también puedes abrir un panel por su **ID del panel**, que puedes copiar de su
 página en la consola: escríbelo y elige **Cargar publicado**. El visor obtiene la versión que se
 publicó por última vez. Un panel que nunca se ha publicado no se puede abrir aquí; el
 visor te pide que un autor lo publique.
 
-<GuideShot id="dash-load" alt="La página Cargar un panel. El campo del token del panel contiene wl-gallery, con la pista de que obtiene la versión publicada por última vez, y un botón Cargar publicado. Debajo, bajo la opción de pegar una definición exportada, hay un cuadro para la definición en JSON, otro opcional para el manifiesto de vinculación con un ejemplo de su forma, y un botón Renderizar. La cabecera tiene los botones de idioma y el de cerrar sesión." />
+<GuideShot id="dash-load" alt="La página Cargar un panel. La lista de tus paneles muestra Widget Lab y Widget Lab — Stress, cada uno con su descripción. El campo ID del panel contiene wl-gallery, con la pista de que obtiene la versión publicada por última vez, y un botón Cargar publicado. Debajo, bajo la opción de pegar una definición exportada, hay un cuadro para la definición en JSON, otro opcional para el manifiesto de vinculación con un ejemplo de su forma, y un botón Renderizar. La cabecera tiene los botones de idioma y el de cerrar sesión." />
 
 La mitad inferior acepta en su lugar un panel que exportaste desde la consola: pega la definición y,
 si quieres, un manifiesto de vinculación que apunte sus slots a dispositivos concretos, y elige
@@ -72,26 +69,26 @@ si quieres, un manifiesto de vinculación que apunte sus slots a dispositivos co
 ## El panel
 
 El panel cargado ocupa la página bajo una cabecera estrecha. La cabecera muestra el título del
-panel, el intervalo de tiempo y **Pausar** (consulta [Intervalo de tiempo y pausa](#time-range-and-pause))
-y un indicador de conexión, y ofrece el selector de idioma, **Tema oscuro** (o **Tema claro**),
+panel, el intervalo de tiempo con **Intervalo personalizado** y **Pausar** (consulta [Intervalo de tiempo y pausa](#time-range-and-pause)),
+un indicador de conexión y la hora de la última actualización. Tiene **Actualizar datos** y **Descargar datos del
+panel**, y ofrece el selector de idioma, **Tema oscuro** (o **Tema claro**),
 **Cambiar**, que vuelve al formulario de carga, y **Cerrar sesión**.
 
-<GuideShot id="dash-view" alt="El panel Widget Lab en el visor /dash, con tema claro. La cabecera muestra Widget Lab, los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, un botón Pausar, un indicador En vivo y los botones de idioma, Tema oscuro, Cambiar y Cerrar sesión. Debajo: una tarjeta de título, una lectura de temperatura, un indicador de temperatura, un recuento de alarmas activas, una imagen, un gráfico de líneas de temperatura y humedad marcado 15m y una tabla de últimos valores." />
+<GuideShot id="dash-view" alt="El panel Widget Lab en el visor /dash, con tema claro. La cabecera muestra Widget Lab, los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, Intervalo personalizado, un botón Pausar, un indicador En vivo, la hora de la última actualización, los botones para actualizar y para descargar los datos del panel, los de idioma, Tema oscuro, Cambiar y Cerrar sesión. Debajo: una tarjeta de título, una lectura de temperatura, un indicador de temperatura, un recuento de alarmas activas, una imagen, un gráfico de líneas de temperatura y humedad marcado 15m y una tabla de últimos valores." />
 
 Los widgets están en vivo: los valores, los gráficos y las alarmas se actualizan a medida que llegan
 datos. El indicador de conexión muestra **En vivo** mientras la conexión en vivo del panel está
 activa; un dispositivo que simplemente no envía datos no lo cambia. Si se corta la conexión muestra
 **Reconectando**, y **Sin conexión** cuando lleva 20 segundos caída, o de inmediato si el propio
 navegador se queda sin conexión; los widgets se reanudan solos cuando vuelve. El visor no puede cambiar el panel, pero las acciones de los widgets siguen funcionando para
-quien tiene permiso para usarlas. Quien tenga un rol con `alarm:write` puede reconocer y borrar
+quien tiene permiso para usarlas. Quien tenga un rol con `alarm:write` puede reconocer y resolver
 alarmas desde el panel, y quien tenga `command:write` puede enviar comandos a dispositivos reales. El
 servidor comprueba esos permisos en cada acción. Consulta
 [Acciones y permisos](../concepts/dashboards.md#acciones-y-permisos).
 
 Los títulos del panel y de los widgets son texto que escribió el autor del panel, así que se quedan
 tal como se escribieron, en el idioma que sea, aunque cambies el idioma del visor. En estas capturas
-están en inglés. Algunos textos propios de los widgets, como los encabezados de las tablas o los
-estados de las alarmas, también aparecen en inglés en el visor en español.
+están en inglés.
 
 ### Claro y oscuro
 
@@ -184,7 +181,7 @@ aplicando.
 Un par `from` y `to` que no se puede usar (solo uno de los dos, sin zona, el inicio no anterior al
 fin, un intervalo fuera del rango de un minuto a 31 días o un fin en el futuro) se ignora, y una
 nota bajo los controles del intervalo de tiempo indica los valores y el motivo, así que el panel
-nunca muestra algo distinto en silencio. El panel se abre en vivo.
+nunca muestra algo distinto en silencio. El panel se abre en vivo salvo que también indiques `paused=1`.
 
 En modo quiosco el panel ocupa toda la página. El indicador de conexión está en la esquina superior
 izquierda. Con los controles del quiosco visibles, puedes **Descargar datos del panel** y, en los paneles
@@ -195,7 +192,7 @@ pantalla mural se queda en su panel. El modo quiosco tampoco tiene controles de 
 pero un panel abierto con `paused=1` muestra igualmente su insignia **En pausa** junto al indicador de
 conexión, de modo que una pantalla mural congelada lo dice.
 
-<GuideShot id="dash-kiosk" alt="El panel Widget Lab en modo quiosco: sin cabecera, un indicador En vivo en la esquina superior izquierda, un botón de pantalla completa en la esquina superior derecha, y debajo la tarjeta de título y los mismos widgets en vivo." />
+<GuideShot id="dash-kiosk" alt="El panel Widget Lab en modo quiosco: sin cabecera. En la esquina superior izquierda hay un indicador En vivo, la hora de la última actualización y los botones para actualizar y para descargar los datos del panel; en la esquina superior derecha, un botón de pantalla completa. Debajo están la tarjeta de título y los mismos widgets en vivo." />
 
 ### Reproducir un pase de escenas {#broadcast-kiosk}
 
@@ -217,7 +214,7 @@ siguiente**; `chrome=0` oculta la franja y conserva la barra.
 
 - El siguiente panel se lee en los últimos diez segundos del actual, de modo que el cambio es a un
   panel ya cargado. La versión en vivo de cada panel se vuelve a leer en cada pasada: un panel que
-  publique aparece la próxima vez que la lista llegue a él.
+  publiques aparece la próxima vez que la lista llegue a él.
 - Usar el panel pausa la rotación. Un clic, una pulsación de tecla, un desplazamiento o un toque
   detienen la lista, para que nadie sea apartado de un widget que está leyendo, y se reanuda tras 30
   segundos sin ninguno de ellos. **Pausar la rotación** la mantiene detenida hasta que elijas

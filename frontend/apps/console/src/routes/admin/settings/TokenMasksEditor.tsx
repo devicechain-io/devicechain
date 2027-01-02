@@ -30,6 +30,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ENTITY_TYPES, DEFAULT_MASK_KEY } from '@/lib/entity-types';
+import { useBuildingsHere } from '@/lib/buildings-here';
 import { defineSetting, parseJson, type SettingIssue, type SettingEditorProps } from './registry';
 
 // The mask key that applies to every entity type without one of its own, plus the
@@ -106,6 +107,7 @@ function validate(json: string): SettingIssue | null {
 
 function TokenMasksEditor({ value, onChange }: SettingEditorProps<MasksForm>) {
   const { t } = useTranslation('adminSettings');
+  const buildings = useBuildingsHere();
 
   const setRow = (index: number, next: Partial<MaskRow>) =>
     onChange({ rows: value.rows.map((r, i) => (i === index ? { ...r, ...next } : r)) });
@@ -114,18 +116,19 @@ function TokenMasksEditor({ value, onChange }: SettingEditorProps<MasksForm>) {
   // A new row starts on the first unused key so it is immediately valid to edit;
   // when every known key is taken there is nothing left to add, and the button is
   // disabled rather than adding an empty row that cannot be filled.
-  const unusedKeys = MASK_KEYS.filter((k) => !value.rows.some((r) => r.key === k));
+  // Buildings are a new choice only where they are switched on; a stored row stays.
+  const unusedKeys = MASK_KEYS.filter((k) => (k !== 'building' || buildings === 'on') && !value.rows.some((r) => r.key === k));
   const addRow = () =>
     onChange({ rows: [...value.rows, { key: unusedKeys[0], mask: '{slug}' }] });
 
   return (
-    <div className="space-y-4">
+    <div className="@container space-y-4">
       <p className="text-xs text-muted-foreground">{t('masksPlaceholderHelp')}</p>
 
       {value.rows.length === 0 ? (
         <EmptyState description={t('masksEmpty')} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-4 @2xl:space-y-2">
           {value.rows.map((row, i) => (
             <MaskRowFields
               key={i}
@@ -170,8 +173,10 @@ function MaskRowFields({
 
   return (
     <li className="space-y-1">
-      <div className="flex items-start gap-2">
-        <div className="w-56 shrink-0">
+      {/* One line where the editor has room for it; otherwise the type and the mask each take a
+          full line, so the mask stays readable on a phone or beside the sidebar. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 @2xl:flex">
+        <div className="col-span-2 @2xl:w-56 @2xl:shrink-0">
           <Combobox
             options={options}
             value={row.key}
@@ -184,12 +189,12 @@ function MaskRowFields({
           value={row.mask}
           onChange={(e) => onMaskChange(e.target.value)}
           aria-label={t('masksMaskColumn')}
-          className="font-mono"
+          className="col-span-2 font-mono"
         />
         {/* The sample is the point of the row: it is what an operator would
             otherwise have to save-and-go-look-for. A mask with a problem shows no
             sample — showing "dev-" beside an error would read as a result. */}
-        <div className="flex h-10 w-48 shrink-0 items-center overflow-hidden">
+        <div className="flex h-10 min-w-0 items-center overflow-hidden @2xl:w-48 @2xl:shrink-0">
           {problem ? (
             <span className="truncate text-xs text-destructive">{t('masksRowInvalid')}</span>
           ) : (

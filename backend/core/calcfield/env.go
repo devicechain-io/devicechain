@@ -174,6 +174,8 @@ var baseEnv = sync.OnceValues(func() (*cel.Env, error) {
 		// The device's constants (constants.go). Typed double, so `device.k` needs no conversion
 		// and nothing dynamic reaches a result through it.
 		cel.Variable(VarDevice, cel.MapType(cel.StringType, cel.DoubleType)),
+		// The allowlist resolves the metric (including dynamic m reads) and duration.
+		cel.Function("window.avg", cel.Overload("window_avg", []*cel.Type{cel.DynType, cel.StringType}, cel.DoubleType)),
 	}
 	opts = append(opts, arithmetic()...)
 	opts = append(opts, mathFunctions()...)

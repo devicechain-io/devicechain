@@ -15,13 +15,15 @@ It is for anyone new to the console. Read it once, and the later chapters will m
 
 ## The home page
 
-After you sign in, you land on the home page. It welcomes you by name and shows how many
-**Devices** and **Device types** your tenant has. Select either count to open that list.
-With `state:read`, it also shows **Devices online** and **Devices offline**; devices that have
-never reported count in neither. With `alarm:read`, **Active alarms by severity** shows a count
-per severity; select one to open the alarm list filtered to that severity and the active state.
+After you sign in, the home page welcomes you by name. With tenant-wide `device:read`, it shows
+how many **Devices** your tenant has. With tenant-wide `state:read`, it shows how many are **Online** and
+**Offline**; devices that have never reported count in neither. With `alarm:read`, it shows the
+number of active alarms for each severity. Select a count to open the list behind it.
 
-<GuideShot id="console-home" alt="The console home page. The sidebar is on the left. The header reads Home, with the tenant chip 'acme (sim)' at the top right. The page is titled 'Welcome, Dana Okafor' and shows two cards: 13 Devices and 1 Device types." />
+Below the counts are the panels **Active alarms**, **Recent disconnects**, **Dashboards**, **Bulk
+changes in progress** and **Update rollouts**. You see the ones your role can read.
+
+<GuideShot id="console-home" alt="The console home page. The sidebar is on the left. The header reads Home, with the tenant chip 'Acme Properties' at the top right. The page is titled 'Welcome, Dana Okafor'. A row of counts shows 13 devices, 12 online, 0 offline and the active alarms per severity. Below are the panels Active alarms, Recent disconnects, Dashboards, Bulk changes in progress and Update rollouts." />
 
 The **Home** entry at the top of the sidebar always brings you back here. It is not the
 same as **Dashboards**, which holds the dashboards your team builds.
@@ -47,7 +49,7 @@ On a phone, use the list filters button to see the active filters and the dashbo
 The sidebar on the left is how you move around the console. It lists the areas of your tenant
 in a fixed order.
 
-<GuideShot id="console-sidebar" alt="The console sidebar. Under the DeviceChain logo and the words Management Console it lists Home, then six collapsible sections: Monitor, Devices, Connect, Organization, Access and Settings. Each section heading has an arrow showing that it opens and closes. The signed-in user's name and email are at the bottom." />
+<GuideShot id="console-sidebar" alt="The console sidebar. Under the DeviceChain logo and the words Management Console it lists Home and Favourites, then seven collapsible sections: Monitor, Devices, Operate, Connect, Organization, Access and Settings. Monitor, Devices and Operate are open. Each section heading has an arrow showing that it opens and closes. The signed-in user's name and email are at the bottom." />
 
 **Home** is a single page, and **Favourites** opens your own list. Every other entry is a **collapsible section** that groups related
 pages. Select a section's heading to open or close it, and select a page inside it to go there.
@@ -94,17 +96,19 @@ The list is yours alone and belongs to the tenant you are signed in to. It is th
 A device or dashboard shows its current name. When it was deleted, or your access no longer includes it,
 the entry reads **Unavailable** and can only be removed; it comes back if your access does.
 
+<GuideShot id="favourites-list" alt="The home page with the Favourites list open beside the sidebar. It holds the dashboard Lobby climate, the device Lobby thermostat with its ID, and the Alarms page, each with an icon for its kind and a cross to remove it." />
+
 ## The page header and the tenant chip
 
 Every page has a header bar. On the left it says where you are: the section, the list and, on a
 detail page, the record that is open. The name of the list takes you back to it.
 
-At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
+At the far right, the tenant chip shows the tenant name. On larger screens, select the ID below it to copy it. If the tenant has no name, you see its ID instead.
 
-<GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the ID 'sim-acme' in a monospace font." />
+<GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'Acme Properties' and, below it, the ID 'sim-acme' in a monospace font with a copy icon." />
 
 If your tenant has uploaded a logo, the chip shows the logo in place of the building icon.
-If your access is limited to some of the tenant's customers, the chip also shows those customers and your role, for example **Acme · viewer**.
+If your access is limited to customers or device groups, the chip also shows those customers or groups and your roles, for example **Acme · viewer**.
 Everything you see and change in the console belongs to this tenant. To work in a different
 tenant, sign out and choose it when you sign in again.
 

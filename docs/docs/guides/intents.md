@@ -2,9 +2,13 @@
 title: Read and change intents
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Read and change intents
 
-Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change. A Preview, off by default, lets a tenant administrator allow [one approved intent to act](#acting-intents). A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Configuration intents are managed through GraphQL and `dcctl`, command line only. Outcome intents (Preview) have their own Console page, **Operate > Outcome intents**. The trial of an outcome intent counts only readings the device sends as itself, signed in to the platform with its own login, certificate or credential; readings that arrive through a gateway, an integration, Sparkplug or LwM2M do not count, and after a device's physical unit is replaced its readings over an ordinary MQTT login do not count either. These commands require the automation area to be enabled. Intents observe and report what they would change. A Preview, off by default, lets a tenant administrator allow [one approved intent to act](#acting-intents). A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+
+<GuideShot id="outcome-intent-trial" alt="The page of the outcome intent ahu-201-supply-air, marked Trial, changes nothing. Where it stands lists what is still missing before a review can be asked for. What it may do states the wanted range of the supply air temperature, the setting it would change and its limits. Trial shows how many minutes have usable readings and what the platform decided, and why." />
 
 ## What an intent is, and is not {#what-an-intent-is}
 
@@ -117,7 +121,7 @@ A refusal is printed with the server's code and message, unchanged, and nothing 
 
 The GraphQL query `previewIntent` takes an intent document and answers what its target holds now: how many devices it has, those devices by the value type their profile declares for the key, and how many hold a value. Devices whose profile does not declare the key are counted in the row whose `declaredValueType` is null. It stores nothing, and needs `intent:write` and `device:read` together; agents, service tokens and members limited to part of the tenant are refused.
 
-Its `eligibility` is `ELIGIBLE` or the refusal code publishing would give about the target, the declarations or an overlap with another intent. Eligible does not mean the document will be published: the answer is a snapshot, and publishing also checks the tenant's observed-devices quota, which a preview does not read, so it may still be refused. One preview runs per tenant at a time; a second is refused `CONFLICT` and can be retried. Every count in the answer is from the desired record.
+Its `eligibility` is `ELIGIBLE` or the refusal code publishing would give about the target, the declarations or an overlap with another intent. Eligible does not mean the document will be published: the answer is a snapshot, and publishing also checks the tenant's observed-devices quota, which a preview does not read, so it may still be refused. Each `automation` pod runs one preview per tenant at a time. A second preview for the same tenant on that pod returns `CONFLICT`. You can retry it. Every count in the answer is from the desired record.
 
 ```bash
 dcctl intent preview -f harbor-mode.yaml --server localhost --tenant harbor --email author@example.invalid --password "$PASSWORD"
@@ -270,6 +274,8 @@ Wait for automation and user-management to finish upgrading before granting the 
 
 Acting intents are a Preview and off by default. An acting intent changes its configuration key on the devices that differ from it, through ordinary [bulk changes](./bulk-changes.md), a few devices at a time.
 
+Only an intent whose `class` is `OPTIMIZATION` and which sets a configuration value, not one that clears it, can act. The review accepts other intents too, but `prepareIntentExecution` then refuses them. Check the class before you publish: to change it you edit the draft and publish a new version, and the 24 hours in `SHADOW` start again.
+
 **Limit: this works only in a tenant that does not [enforce control holds and claims](./enforcing-control-holds.md).** While a tenant enforces them, its desired configuration is closed to intents. Starting one is refused with `DESIRED_CONFIGURATION_CLOSED`, a started one makes no further bulk change, and the remaining lines of an open one are skipped with the same code.
 
 ### Turn it on {#acting-intents-on}
@@ -283,7 +289,7 @@ Acting intents are a Preview and off by default. An acting intent changes its co
 
 ### What limits it {#acting-intents-limits}
 
-- One bulk change at a time per intent, at least 15 minutes apart, for at most 50 devices, at one device per second.
+- One bulk change at a time per intent, for at most 50 devices, at one device per second. They are at least 15 minutes apart, or `reconcile.minIntervalSeconds` of the approved spec when that is longer.
 - No device is changed more often than the intent's own daily limit. All intents of a tenant together use at most half of its daily bulk changes.
 - It stops by itself when one device in ten fails in a bulk change, or one in ten does not report within an hour. One is enough in a bulk change of fewer than 20 devices.
 - Only reviewed devices are changed. A new device in the group, a new published version, a revoked or expired approval, an owner who lost access, or a reviewer who lost a required permission or whose identity was reset or deleted stops it and needs a new review.
@@ -306,13 +312,14 @@ Stopping keeps the values already sent. To put them back, stop the intent first,
 
 | `waitingCode` or `stopCode` | Meaning |
 | --- | --- |
-| `WAVE_OPEN`, `WAVE_INTERVAL` | The last bulk change is still collecting answers, or was less than 15 minutes ago. |
+| `WAVE_OPEN`, `WAVE_INTERVAL` | The last bulk change is still collecting answers, or the next one is not due yet: 15 minutes, or the approved interval when that is longer, have not passed. |
 | `NOTHING_ELIGIBLE` | No device needs the change and may have it now. |
 | `TENANT_WAVE_LIMIT` | The tenant's intents used their half of the daily bulk changes. |
 | `DESIRED_CONFIGURATION_CLOSED` | The tenant enforces control holds and claims. |
 | `AWAITING_CONFIRMATION` | Just started: the first confirmation of the approval is due within a minute. |
 | `WAVE_FAILED` | A bulk change could not be made or started, for example because the tenant has too many running. It is tried again. |
-| `UNREVIEWED_MEMBER` | Stopped: the group holds a device nobody reviewed. |
+| `UNREVIEWED_MEMBER`, `TARGET_TOO_LARGE` | Stopped: the group holds a device nobody reviewed, or more devices than the approved ceiling. |
+| `AUTHORITY_REVOKED` | Stopped: the person who started the intent lost a permission that starting it needs. |
 | `PLAN_CHANGED` | Stopped before its first bulk change: the reviewed plan is no longer the latest. |
 | `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Stopped: too many devices failed, or did not answer. |
 | `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `REVIEWER_LOST` | Stopped: the approval no longer covers the intent, or a reviewer no longer qualifies. |

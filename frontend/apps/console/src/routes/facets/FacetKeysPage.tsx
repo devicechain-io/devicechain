@@ -197,7 +197,7 @@ export default function FacetKeysPage() {
                   <DataTableCell className="font-mono text-xs text-muted-foreground">
                     {fk.valueType}
                   </DataTableCell>
-                  <DataTableCell className="max-w-xs truncate text-muted-foreground">
+                  <DataTableCell long className="text-muted-foreground">
                     {fk.values && fk.values.length > 0 ? fk.values.join(', ') : '—'}
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{fk.label || '—'}</DataTableCell>

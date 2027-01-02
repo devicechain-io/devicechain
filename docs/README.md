@@ -32,6 +32,8 @@ into `version-1.1` and prepends `1.1` to `versions.json`. `docusaurus.config.ts`
 `lastVersion` and the per-version labels from that file, so there is no config edit; commit
 the result. The copy of each locale's `current.json` still names the version "Next" in that language:
 set `version.label` to `1.1` in `i18n/<locale>/docusaurus-plugin-content-docs/version-1.1.json`.
+Add the commit in the release's `guide-assets.lock` to `guide-assets.versions.json` under `1.1`,
+so that the snapshot keeps its own console pictures; the build fails without it.
 Add the `version-1.1/reference/dcctl.md` entries to the structure-parity
 allowlist, and check that every locale got its copy (the locale-parity guard fails
 otherwise).

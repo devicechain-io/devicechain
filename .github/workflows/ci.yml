@@ -737,9 +737,18 @@ jobs:
       - name: sharelink-rig self-test
         run: hack/sharelink-rig.sh selftest
 
+      # The console check's judges against recorded evidence. Needs node, no browser and no instance.
+      - name: ui-check self-test
+        run: bash hack/ui-check.sh selftest
+
       # The failed-event replay rig's judges against recorded evidence. Needs no cluster.
       - name: replay-rig self-test
         run: hack/replay-rig.sh selftest
+
+      # The provider upgrade rig judges the migration ledger exactly, so its list has to be the one
+      # dcctl qualifies the upgrade with. Needs no cluster.
+      - name: provider-upgrade-rig self-test
+        run: python3 hack/provider-upgrade-rig.py selftest
 
       # The device replacement rig's judges against recorded evidence, plus a check that its switch-on
       # and each planted source defect still apply exactly once to this tree. Needs no cluster.
@@ -2720,6 +2729,11 @@ jobs:
       - name: Translation freshness self-tests
         run: node --test docs/scripts/translation-freshness.test.mjs
 
+      # A released docs version keeps the console pictures it was cut with. The site build
+      # downloads and checks the real ones; this proves that a wrong commit is refused.
+      - name: guide pictures per docs version
+        run: node --test docs/scripts/fetch-guide-assets.test.mjs
+
       # What the docs search bar reports to PostHog: the query sanitizer (a query that
       # looks like an email, token or key must never leave the browser) and when events
       # fire (debounced, once per query, nothing when PostHog is absent or opted out).
@@ -2748,6 +2762,9 @@ jobs:
       # github-slugger. Self-test first, so a green check is known to be able to fail.
       - name: Structure-parity guard self-test
         run: node --test docs/scripts/structure-parity.test.mjs
+
+      - name: Docs version window and redirects
+        run: node --test docs/scripts/version-window.test.mjs
 
       - name: Translated docs keep English's anchors and structure
         run: node docs/scripts/check-structure-parity.mjs
@@ -2996,6 +3013,13 @@ jobs:
       - name: Console layout gate
         run: npm run test:layout -w @devicechain/console
 
+      # Building file reader gate (apps/console/e2e/import-frame): a production build of the
+      # console, its reader frame served with the headers of its nginx location, in Chromium.
+      # Fails when the frame or its worker reaches the console's origin or the network, when
+      # anything of it is downloaded before a file is chosen, or when a stop leaves it running.
+      - name: Building file reader gate
+        run: npm run test:import -w @devicechain/console
+
       # Share viewer gate (apps/dashboard/e2e): the built anonymous viewer, served with the headers
       # its location in frontend/deploy/nginx.conf sends, in Chromium. Fails when the credential
       # reaches a URL or a Referer or stays in the address bar, author text renders as markup, the
@@ -3043,7 +3067,12 @@ jobs:
           python-version: '3.10'
       - name: Install and construct a TLS client without connecting
         run: |
-          python -m pip install .
+          python -m pip install --require-hashes -r requirements-ci.txt
+          # Build the wheel users would get and install that, so every dependency
+          # comes from the hashed file above and nothing is fetched unpinned.
+          python -m pip wheel --no-deps --no-build-isolation -w "$RUNNER_TEMP/dist" .
+          python -m pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
+          python -m pip check
           python - <<'PY'
           from importlib.resources import files
           from devicechain import DeviceClient, Outcome

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 	"github.com/devicechain-io/dc-microservice/lwm2mpath"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
@@ -184,7 +185,7 @@ func (c preparedCommand) execute(ctx context.Context, exchange func(context.Cont
 	if c.op != labelRead {
 		return OpResult{Op: c.op, Success: true}
 	}
-	body, err := resp.ReadBody()
+	body, err := session.PreviewBodyLimit.ReadBody(resp)
 	if err != nil {
 		return OpResult{Op: labelRead, Err: strptr("read succeeded but its response body was unreadable")}
 	}

@@ -28,8 +28,9 @@ var bootstrapMqttDeviceUplinks bool
 
 // bootstrapMQTTExposure and bootstrapMQTTHost are --mqtt-exposure and --mqtt-host. See mqttExposureUsage.
 var (
-	bootstrapMQTTExposure string
-	bootstrapMQTTHost     string
+	bootstrapMQTTExposure  string
+	bootstrapMQTTWebSocket bool
+	bootstrapMQTTHost      string
 	// bootstrapDevAllowEgress is --dev-allow-egress, bootstrapDevAllowEgressList its parsed form.
 	bootstrapDevAllowEgress     []string
 	bootstrapDevAllowEgressList []string
@@ -200,6 +201,7 @@ func bootstrapOptions(instance string, enableAreas []string, mqttFailClosed, mqt
 		Size:                 bootstrapSize,
 		Sharding:             bootstrapSharding,
 		TrustedProxies:       bootstrapTrustedProxies,
+
 		MQTTExposure:         bootstrapMQTTExposure,
 		BrokerMaxConnections: bootstrap.BrokerMaxConnectionsFromFlag(bootstrapBrokerMaxConnectionsGiven, bootstrapBrokerMaxConnections),
 		MQTTHost:             bootstrapMQTTHost,
@@ -244,6 +246,7 @@ func bootstrapStateFor(opts bootstrap.Options, binding bootstrap.ClusterBinding,
 		MqttDeviceUplinks:         opts.MqttDeviceUplinks,
 		Size:                      bootstrap.StateSizeFrom(opts.Size),
 		Sharding:                  opts.Sharding,
+		MQTTWebSocket:             opts.MQTTWebSocket,
 		MQTTExposureGiven:         opts.MQTTExposure,
 		BrokerMaxConnectionsGiven: opts.BrokerMaxConnections,
 		MQTTHostGiven:             opts.MQTTHost,
@@ -512,6 +515,7 @@ func bootstrapRun(cmd *cobra.Command, args []string, observe func(*bootstrap.Sta
 			}
 
 			opts = bootstrapOptions(args[1], enableAreas, mqttFailClosed, mqttDeviceUplinksFlag(cmd.Flags().Changed, bootstrapMqttDeviceUplinks))
+			opts.MQTTWebSocket = mqttGatewayFlag(cmd.Flags().Changed("mqtt-websocket"), bootstrapMQTTWebSocket)
 
 			// WHAT CAN BE SETTLED FROM THE ARGUMENTS ALONE IS SETTLED HERE, BEFORE THE RUN
 			// TOUCHES ANYTHING.
@@ -922,6 +926,7 @@ func init() {
 	bootstrapCmd.Flags().StringSliceVar(&bootstrapTrustedProxies, "trusted-proxies", nil, trustedProxiesUsage)
 	bootstrapCmd.Flags().IntVar(&bootstrapBrokerMaxConnections, "broker-max-connections", 0, brokerMaxConnectionsUsage)
 	bootstrapCmd.Flags().StringVar(&bootstrapMQTTExposure, "mqtt-exposure", "", mqttExposureUsage)
+	bootstrapCmd.Flags().BoolVar(&bootstrapMQTTWebSocket, "mqtt-websocket", false, mqttWebSocketUsage)
 	bootstrapCmd.Flags().StringVar(&bootstrapMQTTHost, "mqtt-host", "", mqttHostUsage)
 	bootstrapCmd.Flags().StringSliceVar(&bootstrapDevAllowEgress, "dev-allow-egress", nil, devAllowEgressUsage)
 	bootstrapCmd.Flags().StringVar(&bootstrapSparkplugSource, "sparkplug-source", "", sparkplugSourceUsage)
@@ -1005,10 +1010,12 @@ func finishClaim(ctx context.Context, st *bootstrap.State, runErr error) error {
 // devAllowEgressUsage is the help for --dev-allow-egress on bootstrap and upgrade.
 const devAllowEgressUsage = "DEVELOPMENT ONLY, local clusters only (kind, minikube, k3d, docker-desktop, rancher-desktop): let tenant webhooks and connectors reach these private destinations (IP addresses or CIDRs, repeatable or comma-separated), for example a service on your own machine or LAN. Recorded on the instance so every upgrade keeps it, shown by 'dcctl instances', and logged as a warning by every service that uses it. The cloud metadata addresses, loopback, link-local and multicast stay blocked whatever you list. 'none' removes it. Refused on any other cluster"
 
+const mqttWebSocketUsage = "serve MQTT over WebSocket at wss://HOST/mqtt (Preview). Requires an HTTPS Gateway and a full DNS name. Off by default. Omit to keep the recorded choice or use =false to turn it off. Changes require infrastructure"
+
 // mqttExposureUsage and mqttHostUsage are the help for --mqtt-exposure and --mqtt-host on bootstrap and upgrade.
 const (
-	mqttExposureUsage = "how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. " +
-		"The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted"
+	mqttExposureUsage = "how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install local --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default. An upgrade keeps the recorded mode if you omit this flag. " +
+		"The broker terminates TLS itself and plaintext MQTT is never exposed. For gateway or loadbalancer, set --mqtt-host unless 'dcctl upgrade' can reuse the recorded host. Omit --mqtt-host with none"
 	mqttHostUsage = "the DNS name devices dial for --mqtt-exposure (for example mqtt.example.com): the Gateway routes by it and it is added to the broker's certificate. One per instance. Point its DNS at the ingress controller's address (gateway) or the <broker>-mqtt-lb Service's (loadbalancer)"
 )
 

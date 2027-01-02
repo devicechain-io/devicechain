@@ -595,9 +595,10 @@ type CommandDeliveryConfiguration struct {
 // DeviceStateConfiguration locates the device-state GraphQL endpoint for synchronous
 // cross-service reads (ADR-044 amendment) — the Sparkplug adapter enumerating a
 // tenant's asserted-active devices on failover to reconcile presence (ADR-067 SP4b).
-// Only that caller consumes it, and only when the service secret is also set, so it is
-// neither required by Validate nor filled by ApplyDefaults; sparkplug-ingest guards on
-// it at startup (fail-closed if unset, since reconciliation is a correctness guarantee,
+// That caller uses it only when the service secret is also set. device-management also reads
+// it, under its caller's own bearer, to place reported positions in a building (unset: that
+// read is unavailable). So it is neither required by Validate nor filled by ApplyDefaults;
+// sparkplug-ingest guards on it at startup (fail-closed if unset, since reconciliation is a correctness guarantee,
 // not a degrade). The Helm chart supplies the in-cluster coordinate for a normal deploy.
 type DeviceStateConfiguration struct {
 	Hostname string

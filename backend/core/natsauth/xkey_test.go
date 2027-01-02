@@ -153,6 +153,16 @@ func serviceConn(t *testing.T, srv *natsserver.Server) *nats.Conn {
 // an unencrypted callout.
 func startResponder(t *testing.T, srv *natsserver.Server, creds Credentials, codec *XKeyCodec) {
 	t.Helper()
+	serveCallout(t, srv, creds, codec, func(req jwt.AuthorizationRequest) (string, error) {
+		if req.ConnectOptions.Password != eavesdropPassword {
+			return "", nil
+		}
+		return SignDeviceUserJWT(creds.IssuerSeed, req.UserNkey, "inst-1", "acme", "dev-1", time.Now(), time.Hour)
+	})
+}
+
+func serveCallout(t *testing.T, srv *natsserver.Server, creds Credentials, codec *XKeyCodec, sign func(jwt.AuthorizationRequest) (string, error)) {
+	t.Helper()
 	nc := serviceConn(t, srv)
 	sub, err := nc.QueueSubscribe("$SYS.REQ.USER.AUTH", "responders", func(msg *nats.Msg) {
 		data, serverKey := msg.Data, msg.Header.Get(AuthRequestXKeyHeader)
@@ -167,13 +177,14 @@ func startResponder(t *testing.T, srv *natsserver.Server, creds Credentials, cod
 			return
 		}
 		req := rc.AuthorizationRequest
-		userJWT, errMsg := "", "device authentication failed"
-		if req.ConnectOptions.Password == eavesdropPassword {
-			userJWT, err = SignDeviceUserJWT(creds.IssuerSeed, req.UserNkey, "inst-1", "acme", "dev-1", time.Now(), time.Hour)
-			if err != nil {
-				return
-			}
-			errMsg = ""
+		userJWT, err := sign(req)
+		if err != nil {
+			t.Errorf("signing callout grant: %v", err)
+			return
+		}
+		errMsg := ""
+		if userJWT == "" {
+			errMsg = "device authentication failed"
 		}
 		resp, err := EncodeAuthResponse(creds.IssuerSeed, req.Server.ID, req.UserNkey, userJWT, errMsg)
 		if err != nil {

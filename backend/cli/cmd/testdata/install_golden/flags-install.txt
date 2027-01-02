@@ -191,7 +191,7 @@ flags: 41
   default: "false"
   no-value default: "true"
   deprecated: "kept so a cutover off ingress-nginx can be finished; it may be removed in a later major"
-  usage: remove ingress-nginx from a cluster that still runs it. An install otherwise leaves it serving and installs Traefik beside it. Refused while any Ingress object in the cluster still names its class (each instance must first be moved with 'dcctl upgrade --drop-legacy-ingress'); on a local cluster Traefik takes the node's ports 80 and 443 in the same apply
+  usage: remove only DeviceChain's own ingress-nginx. An install otherwise leaves it serving and installs Traefik beside it. Move each instance first with 'dcctl upgrade --drop-legacy-ingress'. Other Ingress objects it serves block removal except ACME solvers and cluster-managed Grafana. Required Gateway certificates must be usable. On a local cluster Traefik takes the node's ports 80 and 443 in the same apply
 
 --restore-rdb-at
   type: string

@@ -18,8 +18,12 @@ export interface PublishedSchema {
 }
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
+  'ai-inference': {
+    path: 'published-sdl/ai-inference.graphql?v=36eaf2a2dc14',
+    plane: 'tenant',
+  },
   'ai-inference/admin': {
-    path: 'published-sdl/ai-inference-admin.graphql?v=58cbc183ec6d',
+    path: 'published-sdl/ai-inference-admin.graphql?v=8c986c55aacf',
     plane: 'identity',
   },
   'command-delivery': {
@@ -31,7 +35,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'device-management': {
-    path: 'published-sdl/device-management.graphql?v=b4c02dbd96e8',
+    path: 'published-sdl/device-management.graphql?v=c9846372e536',
     plane: 'tenant',
   },
   'device-management/admin': {
@@ -39,11 +43,11 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'device-state': {
-    path: 'published-sdl/device-state.graphql?v=2172be169632',
+    path: 'published-sdl/device-state.graphql?v=3016126cd07d',
     plane: 'tenant',
   },
   'event-management': {
-    path: 'published-sdl/event-management.graphql?v=0aca6534bfa8',
+    path: 'published-sdl/event-management.graphql?v=ce1c64f776da',
     plane: 'tenant',
   },
   'event-management/admin': {
@@ -51,11 +55,11 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'event-processing': {
-    path: 'published-sdl/event-processing.graphql?v=03955af12258',
+    path: 'published-sdl/event-processing.graphql?v=95be37e1b39a',
     plane: 'tenant',
   },
   'notification-management': {
-    path: 'published-sdl/notification-management.graphql?v=edde8a77ec48',
+    path: 'published-sdl/notification-management.graphql?v=9fe740264e4c',
     plane: 'tenant',
   },
   'outbound-connectors': {
@@ -67,11 +71,11 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'user-management': {
-    path: 'published-sdl/user-management.graphql?v=cece9cf1cc7c',
+    path: 'published-sdl/user-management.graphql?v=249814131b03',
     plane: 'tenant',
   },
   'user-management/admin': {
-    path: 'published-sdl/user-management-admin.graphql?v=e9ab42456de9',
+    path: 'published-sdl/user-management-admin.graphql?v=a05ef9c0e540',
     plane: 'identity',
   },
   'user-management/settings': {

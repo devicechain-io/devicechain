@@ -63,7 +63,7 @@ Intent evaluations keep losing their claim before they complete
 
 Intent evaluations are failing more often than they complete
 
-**What it means and what to do.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
+**What it means and what to do.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. With execution enabled, approved intents can start bulk changes. Check their permits and any changes in progress. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
 
 ### IntentReconcilerBacklogged {#intentreconcilerbacklogged}
 
@@ -195,17 +195,17 @@ The delivery-machinery reserve is refusing fleet writes the tenant's ceiling wou
 
 **Severity:** `critical` · **Rule group:** `devicechain.command-delivery`
 
-Commands are stranded in SENT and may time out against innocent devices
+Commands may be stuck in SENT and time out through no fault of the device
 
-**What it means and what to do.** At least one command was left reading SENT after both its publish and its release failed. It was never delivered. What happens next depends on the device's transport, and only one of the two answers is safe. On LwM2M the stranded reconciler re-arms it within about ten minutes, so it is delivered when the device next wakes — check devicechain_commanddelivery_command_delivery_stranded_recovered_total\{disposition="PARKED"\} to confirm that happened. A disposition of CANCELLED there means the opposite: the command's batch had been called off, so the row was cleaned up rather than delivered. On MQTT nothing retries it and it expires as TIMEOUT, which records the failure against the DEVICE. So treat every MQTT TIMEOUT reported in this window as unattributed until this is resolved, and do not send engineers to inspect the devices named. Look for a broker outage overlapping a database outage: it takes BOTH to strand a claim, which is why this counter is normally flat at zero.
+**What it means and what to do.** A failed release or deferral can leave a command in SENT. A lost publish acknowledgement can hide delivery. Check device responses and dispatch logs before resending. LwM2M recovery requires at least ten minutes in SENT. The reconciler scans up to 500 rows every five minutes. Check devicechain_commanddelivery_command_delivery_stranded_recovered_total\{disposition="PARKED"\} for commands ready to retry when the device next wakes. They may run twice. CANCELLED means the batch was called off and the row cleaned up. MQTT gets no such retry and can expire as TIMEOUT against the device. Treat every MQTT TIMEOUT in this window as unattributed until resolved. Do not send engineers to inspect the named devices. Check command-delivery logs for envelope, handoff, publish, release or deferral errors and look for overlapping broker and database outages. This counter is normally flat at zero.
 
 ### CommandPresenceReadErrors {#commandpresencereaderrors}
 
 **Severity:** `warning` · **Rule group:** `devicechain.command-delivery`
 
-The command presence gate is failing open
+Command delivery is failing to read device presence
 
-**What it means and what to do.** The dispatch sweep cannot read the presence projection, and the gate fails OPEN by design — so commands are being dispatched WITHOUT the absence check, to devices nobody confirmed were there. Nothing else reports this: dispatch looks healthy and the holds-placed counter goes to zero, which reads as "no devices are absent" rather than "nothing is being checked". Check the device-state area and the presence projection's own health.
+**What it means and what to do.** Presence reads failed during dispatch, hold reconciliation or stranded command recovery. By design, the sweep can skip the absence check for devices it could not look up. It still gates devices with answers and defers commands with an undecided channel. Both reconcilers skip unresolved devices. Dispatch can look healthy and holds can stop rising even with absent devices. Check the command-delivery logs, device-state and its presence projection.
 
 ### LpwanAckReportsAnomalous {#lpwanackreportsanomalous}
 
@@ -247,17 +247,17 @@ a container in this instance was restarted
 
 **Severity:** `warning` · **Rule group:** `devicechain.control-admission`
 
-A command shard has missing or stale control admission evidence
+A command shard is waiting for its first claim-floor sync or its sync is late
 
-**What it means and what to do.** A command shard is dispatching without current claim-floor evidence: either claim floors are waiting to be applied (`devicechain_commanddelivery_control_floor_pending` above zero), or the shard's floor sync has not completed for more than twice its interval (`devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard`). Commands still dispatch; their dispatch stage records an `UNKNOWN` decision until the floor catches up. Check that device-management is publishing to the `control-claim-heads` stream and that command-delivery is consuming it, then check the command-delivery log and the named shard's database for errors or slow queries.
+**What it means and what to do.** For 10 minutes, `devicechain_commanddelivery_control_floor_pending` has been above zero (populated shards awaiting their first complete sync) or `devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard` has exceeded twice the sync interval. In `SHADOW`, dispatch can continue and record `WOULD_DEFER` for `FLOOR_UNINITIALIZED` or `FLOOR_STALE`. In `ENFORCE`, a missing or stale claim floor can defer dispatch. Check that device-management publishes to `control-claim-heads` and command-delivery consumes it. Check the command-delivery log and the named shard's database for errors or slow queries.
 
 ### ControlAdmissionAuditDropped {#controladmissionauditdropped}
 
 **Severity:** `warning` · **Rule group:** `devicechain.control-admission`
 
-Control admission journal records are being dropped
+Control admission is losing journal entries or observations
 
-**What it means and what to do.** The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`.
+**What it means and what to do.** Break down `control_admission_audit_dropped_total` in both areas by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`. For lost device-management observations or counts, check `dc_control_admission_dropped_total` by `reason`, including `error`, `queue_full` and `buffer_full`.
 
 ### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
 
@@ -271,9 +271,9 @@ Control admission repeatedly could not obtain evidence or tenant policy
 
 **Severity:** `critical` · **Rule group:** `devicechain.control-admission`
 
-A control admission adapter returned an enforcement action in shadow mode
+Control admission returned an action other than `CONTINUE`
 
-**What it means and what to do.** The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action.
+**What it means and what to do.** Check the tenant's effective mode first. `REFUSE` and `DEFER` can be expected in `ENFORCE`. Investigate either in `SHADOW`. Identify the area, build and stage that emitted the counter and review the corresponding journal entries for the actual outcome and applied action.
 
 ### ControlRoutesLeftClosed {#controlroutesleftclosed}
 
@@ -541,15 +541,15 @@ Devices are being refused for connecting too often
 
 The bucket recording devices' MQTT client ids is near its ceiling
 
-**What it means and what to do.** The dc_mqtt_session_discriminators bucket is ‹value› full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
+**What it means and what to do.** The dc_mqtt_session_discriminators bucket is ‹value› full. Each device using a suffixed client id has one entry that expires ten years after its last write. When full, the bucket rejects writes for new suffixed ids across all tenants. Plain ids bypass it. Recorded suffixes still work after a successful read unless a pending slot needs a write. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
 
 ### DeviceMqttSessionStoreUnavailable {#devicemqttsessionstoreunavailable}
 
 **Severity:** `warning` · **Rule group:** `devicechain.device-management`
 
-Devices connecting with a new client id are refused because their session bound cannot be kept
+Devices using suffixed client ids are refused because the session bound cannot be kept
 
-**What it means and what to do.** For 10m device-management has refused device connects that use a client id the device had not used before (‹value› in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error.
+**What it means and what to do.** For 10m device-management has refused connections with suffixed client ids (‹value› in the last 10m). To enforce the session bound it must read the key-value bucket even for recorded ids, write new ids or claim pending slots, and evict the least recently used session from the broker at capacity. Any step can fail or time out. Plain ids bypass the bucket. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket. The device-management log names the error.
 
 ### DeviceTrustAnchorsExpiringSoon {#devicetrustanchorsexpiringsoon}
 
@@ -563,9 +563,9 @@ A trust anchor expires within 30 days
 
 **Severity:** `warning` · **Rule group:** `devicechain.device-management`
 
-Devices with registered certificates are being refused because their certificate chain does not verify, steadily
+Device certificate chains keep failing verification
 
-**What it means and what to do.** For 15m device-management has refused more than one certificate connect a second (‹value›/s now) because a registered certificate's chain does not build to its trust anchor, or has expired. Only certificates that are pinned to a credential count: certificates nothing pins and malformed presentations are separate results, so a client outside the tenant cannot raise this alert. Either the devices stopped sending the intermediate certificates that link them to the anchor, the chain or the anchor has expired, or a CA was replaced without the devices being re-registered. The answer on the wire is the same for every cause: check what the device presents with openssl s_client against the broker, and the expiry of the certificate, its intermediates and the trust anchor.
+**What it means and what to do.** For 15m device-management has refused more than one certificate connection per second (‹value›/s now) with chain_invalid. This includes expired credentials, pinned certificates with invalid chains and first-connect registrations where no profile trust anchor validates the chain. Even an outside client can trigger this. Malformed presentations and unknown_pin count separately. Check for missing intermediates, expired chains or anchors, and CA changes without device re-registration. The refusal on the wire is the same for every cause. Use openssl s_client against the broker to check what the device presents and check the expiry of the certificate, its intermediates and the trust anchor.
 
 ### DeviceX509IssuerPinUnavailable {#devicex509issuerpinunavailable}
 
@@ -587,9 +587,9 @@ A certificate provisioning profile cannot register devices because it is misconf
 
 **Severity:** `warning` · **Rule group:** `devicechain.device-management`
 
-Devices are being refused registration on first connect because registration is over its limit
+Certificate registration on first connect keeps hitting limits or lock contention
 
-**What it means and what to do.** For 15m device-management has refused certificate registrations at ‹value›/s, from the ‹result› limit. jit_rate_limited means the tenant's registrations per second are at its governance ceiling; jit_busy means the registration slots of every replica are taken, usually by a factory run on one provisioning profile, whose registrations take turns. Devices back off and retry on their own; raise the tenant's provisioning ceiling or spread the run out. Retries with a replacement certificate use the same allowance. Every registration attempt that passes chain verification is charged to the tenant, including attempts refused afterward.
+**What it means and what to do.** For 15m device-management has refused certificate registrations at ‹value›/s (‹result›). For jit_rate_limited check the tenant's per-second registration ceiling and, if callout.jitSourceTrusted is enabled, the source limit. For jit_busy check each replica's callout.jitMaxInFlight slots and database locks. Registrations in a factory run on one provisioning profile take turns under its lock. Devices back off and retry. Spread the run out or raise the tenant's provisioning ceiling if reached. Retries with replacement certificates use the same allowance. Source and slot checks come first. Attempts that pass the tenant check consume quota even if registration then fails.
 
 ### MqttStoreBackoffEngaged {#mqttstorebackoffengaged}
 
@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 Device-state affinity relay found missing source work on ‹value›
 
-**What it means and what to do.** Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**What it means and what to do.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
 
 ## `devicechain.edge`
 
@@ -798,6 +798,14 @@ the failed-event replay resolver probe was denied
 **What it means and what to do.** The broker refuses the login that failed-event replay uses, so replays wait and none is written. Live events are not affected. Run dcctl upgrade for this instance without --skip-infrastructure, which writes the grants again, or switch replay off with --failed-event-replay=false.
 
 ## `devicechain.event-processing`
+
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**Severity:** `warning` · **Rule group:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**What it means and what to do.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
@@ -1299,7 +1307,7 @@ Fail-open MQTT capture accounting is uncovered
 
 MQTT capture sequence gap suspected
 
-**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
+**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 
@@ -1435,9 +1443,9 @@ MQTT password connects are being checked without their per-username backoff
 
 **Severity:** `critical` · **Rule group:** `devicechain.sign-in`
 
-An account's password is in use by someone failing its second factor
+Repeated failed checks have locked an account's authenticator
 
-**What it means and what to do.** A second-factor lock armed on an account: twenty wrong authenticator codes were evaluated, each after a CORRECT password. Someone has this account's password and is guessing its code. The authenticator stays locked for at most fifteen minutes at a time (the person can still sign in with a recovery code), and a password holder can renew the lock. Find the account in the audit journal (operation mfa_locked, preceded by mfa_failed rows and mfa_challenged rows) and RESET ITS PASSWORD with setPassword: that rotates the account's session epoch, which also voids every outstanding sign-in challenge. Do not reset the second factor first -- while the password is known to someone else that would give them the account (the reset refuses without a new password for this reason). The source addresses are in the ingress logs.
+**What it means and what to do.** Twenty failed authenticator checks trigger a lock. Replayed codes count. Sign-in and step-up in an existing session share this count. Investigate possible password or session misuse. The lock lasts at most fifteen minutes at a time. Recovery codes still work for sign-in, and someone with the password or an active session can renew the lock. Find the account by mfa_locked in the audit journal. Check mfa_failed and any earlier mfa_challenged rows. Check ingress logs for source addresses. RESET THE PASSWORD with setPassword to rotate the session epoch and void outstanding sign-in challenges. Do not reset the second factor first. Anyone with the password could take over the account, so the reset requires a new password.
 
 ### MfaVerificationFailuresSustained {#mfaverificationfailuressustained}
 

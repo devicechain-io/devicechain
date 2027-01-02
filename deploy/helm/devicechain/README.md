@@ -727,8 +727,17 @@ generated from the schema; do not edit it by hand.
 | `claimReadinessCensus` | object | - | Opt-in writer census for control-admission readiness. Uses a dedicated user-management ServiceAccount. |
 | `claimReadinessCensus.enabled` | boolean | `false` | Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and their leases in kube-node-lease, and create TokenReviews. Needs Kubernetes 1.30 or newer. |
 | `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
+| `zones3dPreview` | object | - | Preview opt-in for prism and corridor zones. |
+| `zones3dPreview.enabled` | boolean | `false` | Accept prism and corridor zones. Turn it on in an upgrade of its own, after every device-management and event-processing pod runs a release that has it. |
+| `outcomeIntentsPreview` | object | - | Preview opt-in for outcome intents. |
+| `outcomeIntentsPreview.enabled` | boolean | `false` | Enable outcome intents after upgrading automation and device-management. Requires acting intents. |
 | `areas3dPreview` | object | - | Preview opt-in for three-dimensional areas. |
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
+| `buildingsPreview` | object | - | Preview opt-in for building models: floor plans, placed devices and floor pictures. |
+| `buildingsPreview.enabled` | boolean | `false` | Serve buildings and floor pictures. Grants device-management permission to list pods in the instance namespace to check writers before changes. Snapshot bulk changes have a separate switch. Requires the instance object store, which device-management then mounts too. Before you turn it off, delete the drafts you do not want, which also removes their pictures; to clean up later, turn it on again. |
+| `buildingsPreview.v2Writes` | boolean | `false` | Allow multi-floor plan writes. Requires buildingsPreview.enabled. Enable in a separate upgrade after every reader and recovery tool supports v2. |
+| `buildingsPreview.v3Writes` | boolean | `false` | Allow writes of plans with equipment. Requires buildingsPreview.v2Writes. Enable in a separate upgrade after every reader and recovery tool supports v3. |
+| `buildingsPreview.roomFences` | boolean | `false` | Let alarm rules use rooms of a published plan. Requires buildingsPreview.v3Writes and zones3dPreview.enabled. Enable in a separate upgrade after every device-management and event-processing pod and every recovery tool runs a release that has it. |
 | `intentExecutionPreview` | object | - | Preview opt-in for intents that act on devices. |
 | `intentExecutionPreview.enabled` | boolean | `false` | Let approved intents change the reviewed devices, in tenants that also allow it. Turn it on in an upgrade of its own, after every device-management and automation pod runs v2.1 or later. If device-management's extraEnv already sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry takes precedence. |
 | `fleetMembershipPreview` | object | - | Preview opt-in for bulk changes of device group membership. |
@@ -737,6 +746,12 @@ generated from the schema; do not edit it by hand.
 | `delegatedAlarmAckPreview.enabled` | boolean | `false` | Let a customer's members propose alarm acknowledgements for a second person to approve. Turn it on in an upgrade of its own, after every user-management and device-management pod runs v2.0 or later. If user-management's extraEnv already sets DC_DELEGATED_ALARM_ACK_ENABLED, that entry takes precedence. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
+| `automationPackagesPreview` | object | - | Preview opt-in for automation packages. |
+| `automationPackagesPreview.enabled` | boolean | `false` | Let people export alarm rules as a file and apply such a file to another profile. Turn it on after every device-management and event-processing pod runs a release that has it. |
+| `gatewayConfigPreview` | object | - | Preview opt-in for device configuration through a gateway. |
+| `gatewayConfigPreview.enabled` | boolean | `false` | Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent. |
+| `liveAveragesPreview` | object | - | Preview opt-in for publishing averages over a time window. |
+| `liveAveragesPreview.enabled` | boolean | `false` | Let people publish profiles whose calculated metrics average over a time window. Turn it on in an upgrade of its own, after every pod runs v2.2 or later. Turning it off refuses the next publish; averages that are already published keep running. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |
 | `usageReports.enabled` | boolean | `false` | Run event-management under a dedicated ServiceAccount that may get and patch the 62 usage ConfigMaps, and create the reader Role for the provider. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |
@@ -770,6 +785,8 @@ generated from the schema; do not edit it by hand.
 | `mqttExposure.loadBalancer` | object | - | Settings for loadbalancer mode. |
 | `mqttExposure.loadBalancer.annotations` | object | `{}` | Annotations on the LoadBalancer Service (cloud-specific, for example an internal balancer). |
 | `mqttExposure.loadBalancer.sourceRanges` | array | `[]` | CIDRs allowed to reach the balancer. Empty allows any source. |
+| `mqttWebSocket` | object | - | MQTT over WebSocket on the instance Gateway. Preview: may change in a minor release. |
+| `mqttWebSocket.enabled` | boolean | `false` | Route WSS on the exact path /mqtt to the private broker Service. Enable the broker listener first and set its origin to the instance HTTPS origin. |
 | `ingress` | object | - | Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager. |
 | `ingress.enabled` | boolean | `false` | Render the routing objects: the API, the well-known discovery route and the web console. Each enabled area is reachable at https://&lt;host&gt;/api/&lt;area&gt;/graphql and the console at https://&lt;host&gt;/. |
 | `ingress.removeLegacyRoutes` | boolean | `false` | Acknowledge that this release can delete old Ingress objects. When false, an upgrade with live cluster access stops if it finds legacy Ingress objects. Renders without a cluster lookup, such as `helm template` and client-side dry runs, skip this check. A tool that prunes can still delete the old routes. Move traffic to the Gateway before applying with pruning. `dcctl upgrade --drop-legacy-ingress` sets this value after checking the Gateway. |
@@ -822,6 +839,10 @@ generated from the schema; do not edit it by hand.
 | `functionalAreas.<area>.serviceTokenCeilingMode` | string | - | user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing. |
 | `functionalAreas.<area>.unscopedClientCredentials` | string | - | Bridge setting for v1.18 user-management pods. Set enforce and finish the v1.18 rollout before upgrading to v2.0. v2.0 pods always refuse resource-bound client_credentials requests without a scope with invalid_scope. |
 | `functionalAreas.<area>.evidenceSpoolMiB` | integer | - | device-management only. Size, in MiB, of the disk-backed emptyDir that a signed bulk-change evidence download is staged in before its first byte is sent (the root filesystem stays read-only). The 288 MiB minimum covers two 128 MiB downloads plus 32 MiB for filesystem overhead. Quota accounting counts unlinked files while they are open, and exceeding the emptyDir size limit can evict the pod. |
+| `functionalAreas.<area>.smsPreview` | object | - | notification-management only. Preview settings for alarm text messages. |
+| `functionalAreas.<area>.smsPreview.tenants` | object | - | Map of tenant tokens to an HTTPS provider origin and dailyLimit for the UTC day. Empty disables SMS. |
+| `functionalAreas.<area>.smsPreview.tenants.<area>.origin` | string | - | Approved HTTPS provider address for this tenant, without a path or credentials. |
+| `functionalAreas.<area>.smsPreview.tenants.<area>.dailyLimit` | integer | - | Maximum texts the tenant may reserve in one UTC day. |
 | `functionalAreas.<area>.boardReports` | object | - | notification-management only. Opt-in settings for board reports (Preview): a published dashboard sent by email on a schedule. |
 | `functionalAreas.<area>.boardReports.tenants` | array | - | Tenant tokens allowed to save board reports. An empty list leaves them off. notification-management and user-management both read the list. A tenant taken off it keeps its reports, and can still pause and delete them. |
 | `functionalAreas.<area>.shareLinks` | object | - | dashboard-management only. Opt-in settings for public dashboard share links. |

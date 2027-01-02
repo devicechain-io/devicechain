@@ -99,8 +99,17 @@ func newEdgeMetrics(a *Agent) *edgeMetrics {
 		spoolOldestAgeSeconds: gauge("spool_oldest_age_seconds", "Age in seconds of the oldest buffered event; the primary backlog signal."),
 	}
 
+	if a.uplink != nil && a.uplink.bridge != nil {
+		counterFunc("child_configuration_refused_total", "Child configuration reports refused at admission.", func() float64 {
+			b := a.uplink.bridge
+			return float64(b.refused.Load() + b.dropped.Load())
+		})
+	}
 	if a.cmd != nil {
 		m.registerCommandMetrics(auto, a.cmd)
+	}
+	if a.reads != nil {
+		registerIndustrialMetrics(auto, a.reads)
 	}
 
 	m.refused = auto.NewCounterVec(prometheus.CounterOpts{
@@ -127,6 +136,19 @@ func newEdgeMetrics(a *Agent) *edgeMetrics {
 	for _, reason := range knownRefusalReasons {
 		m.refused.WithLabelValues(reason)
 	}
+
+	counterFunc("capture_failed_total", "Events not saved during capture write failures.", func() float64 {
+		return float64(a.captureFailed.Load())
+	})
+	auto.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: metricsNamespace, Subsystem: metricsSubsystem, Name: "store_unwritable",
+		Help: "1 while recovering from a write failure in the local store.",
+	}, func() float64 {
+		if a.writeFault.Load() != nil {
+			return 1
+		}
+		return 0
+	})
 
 	// Counters over the existing atomics.
 	counterFunc("received_total", "Events read from the capture spool for forwarding.", func() float64 { return float64(a.received.Load()) })

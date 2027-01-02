@@ -40,6 +40,7 @@ import (
 	dtlsserver "github.com/plgd-dev/go-coap/v3/dtls/server"
 	"github.com/plgd-dev/go-coap/v3/message"
 	"github.com/plgd-dev/go-coap/v3/message/codes"
+	"github.com/plgd-dev/go-coap/v3/message/pool"
 	"github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
 	"github.com/plgd-dev/go-coap/v3/net/monitor/inactivity"
@@ -84,6 +85,9 @@ type Metrics struct {
 // Connection ID. MaxSessions is the live-session ceiling (must be >= 1). IdleTimeout
 // of 0 disables idle-session reaping.
 type Config struct {
+	// BodyLimit selects the representation bound before blockwise processing.
+	BodyLimit func(mux.Conn) session.BodyLimit
+
 	Addr        string
 	Credentials map[string][]byte
 	// Certificates maps a client certificate's SHA-256 to its identity, and ServerCertificate is
@@ -124,10 +128,10 @@ type RouteMount func(*mux.Router) error
 // that. A bad bind address, listener construction, or mount fails here so a
 // misconfiguration crashes startup rather than a silent non-serving pod.
 func New(cfg Config, metrics Metrics, mounts ...RouteMount) (*Server, error) {
-	return newServer(cfg, metrics, control.Enforced, mounts...)
+	return newServer(cfg, metrics, control.Enforced, session.PreviewBodyLimit, mounts...)
 }
 
-func newServer(cfg Config, metrics Metrics, fenceCommands bool, mounts ...RouteMount) (*Server, error) {
+func newServer(cfg Config, metrics Metrics, fenceCommands bool, limit session.BodyLimit, mounts ...RouteMount) (*Server, error) {
 	if cfg.MaxSessions < 1 {
 		return nil, fmt.Errorf("server: MaxSessions must be >= 1 (got %d)", cfg.MaxSessions)
 	}
@@ -162,6 +166,13 @@ func newServer(cfg Config, metrics Metrics, fenceCommands bool, mounts ...RouteM
 		options.WithErrors(func(err error) {
 			log.Debug().Err(err).Msg("LwM2M CoAP/DTLS transport error (a handshake refusal or a transport-level error).")
 		}),
+	}
+	if limit > 0 {
+		opts = append(opts, options.WithRequestMonitor(limit.Monitor))
+	} else if cfg.BodyLimit != nil {
+		opts = append(opts, options.WithRequestMonitor(func(c *udpclient.Conn, m *pool.Message) (bool, error) {
+			return cfg.BodyLimit(c).Monitor(c, m)
+		}))
 	}
 	if fenceCommands {
 		opts = append(opts, options.WithProcessReceivedMessageFunc(session.RouteReplies))

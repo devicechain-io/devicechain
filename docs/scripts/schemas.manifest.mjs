@@ -86,9 +86,10 @@ export const SCHEMAS = [
   {
     source: 'backend/services/ai-inference/graphql/schema.graphql',
     area: 'ai-inference',
-    plane: 'service',
-    note: 'Called by event-processing under its own service token when compiling a '
-      + 'natural-language rule description. Not reachable with a tenant access token.',
+    note: 'The Console assistant operations (Preview) take the tenant access token of a '
+      + 'signed-in person. inferRuleCandidate and inferSolutionCandidate are called by '
+      + 'event-processing under its own service token; an application uses the drafting '
+      + 'operations of event-processing instead.',
   },
   { source: 'backend/services/command-delivery/graphql/schema.graphql', area: 'command-delivery' },
   { source: 'backend/services/dashboard-management/graphql/schema.graphql', area: 'dashboard-management' },

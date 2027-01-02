@@ -611,6 +611,20 @@ def listeners():
             if (cols := row.split())[3] == "0A" and cols[1].startswith("0100007F:")}
 
 
+def enrollment_port(before):
+    # Other programs on this host open ports too. dcctl makes itself non-dumpable before its
+    # first prompt, so /proc cannot say which sockets it holds. Its forward is the one new
+    # port that answers TLS with this rig's own identity leaf.
+    leaf = ssl.PEM_cert_to_DER_cert(Path("provider-pki/fleet-identity-tls.crt").read_text())
+    found = []
+    for port in listeners()-before:
+        with contextlib.suppress(OSError), tls(port, LOGIN) as sock:
+            if sock.getpeercert(True) == leaf:
+                found.append(port)
+    require(len(found) == 1)
+    return found[0]
+
+
 def enroll(interrupt):
     import fcntl
     import pty
@@ -647,9 +661,7 @@ def enroll(interrupt):
                 prompt(label+b" (hidden):")
                 os.write(master, Path("password").read_bytes()+b"\n")
             prompt(b"Current six-digit code (hidden):")
-            port, = listeners()-before
-            with tls(port, LOGIN) as sock:
-                require(sock.getpeercert(True) == ssl.PEM_cert_to_DER_cert(Path("provider-pki/fleet-identity-tls.crt").read_text()))
+            port = enrollment_port(before)
             if interrupt:
                 os.write(master, b"\x03")
                 require(proc.wait(timeout=5) == 1)

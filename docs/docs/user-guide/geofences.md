@@ -17,7 +17,7 @@ Geofences are under **Organization → Areas → Geofences** in the sidebar.
 
 ## The geofence list
 
-The list shows each fence's name and ID, number of corners and creation date. Click a row to open
+The list shows each fence's name and ID, number of corners, height limit and creation date. Click a row to open
 the fence.
 
 <GuideShot id="geofences-list" alt="The Geofences list with one fence, acme-campus, named Acme campus perimeter, with 4 corners. A New geofence button is at the top right." />
@@ -30,9 +30,12 @@ Click **New geofence**. The drawer asks for:
   The button beside it generates one from your instance's pattern. The ID cannot change
   after you create the fence.
 - **Name** and **Description**: free text you can change at any time.
+- **How to describe the fence**, when local frames are turned on: **Draw on the map**, or
+  **Box in a local frame** (see [Box fences](../concepts/geofencing.md#box-fence)).
 - **Boundary**: the shape, drawn on the map.
+- **Limit by height**, optional: the lowest and the highest height the fence covers.
 
-<GuideShot id="geofences-new" alt="The New geofence drawer: ID, Name and Description fields above a Boundary map of Europe and Africa. Under the map, a counter reads 0 of 511 corners, with Undo last point and Clear all points buttons, and a collapsed Basemap section." />
+<GuideShot id="geofences-new" alt="The New geofence drawer: Name, ID and Description fields, a choice between Draw on the map (selected) and Box in a local frame, and a Boundary map of Europe and Africa. Under the map, a counter reads 0 of 511 corners, with Undo last point and Clear all points buttons. Below are a Limit by height checkbox and a collapsed Basemap section." />
 
 To draw the boundary:
 
@@ -76,7 +79,8 @@ On the map, you can:
 - Alt-click a corner to remove it, or
 - click the small handle in the middle of an edge to add a corner there.
 
-Click **Save changes** to apply your edits. **Delete** at the top right removes the fence after you
+Click **Save changes** to apply your edits. If any area uses this fence as its boundary, unlink it
+from each area before deleting it. **Delete** at the top right removes the fence after you
 confirm. A deletion cannot be undone. A rule that still names the deleted fence's ID can no
 longer evaluate it and reports evaluation errors; see
 [unknown or missing fences](/concepts/geofencing#unknown-fence).
@@ -98,7 +102,7 @@ The **History** tab shows this fence at any version. Use **Older** and **Newer**
 number. **Current** appears when you are looking at the latest version. The shape stored at the chosen version is drawn solid,
 and the fence's current shape is drawn dashed behind it, so you can compare them.
 
-<GuideShot id="geofence-history" alt="The History tab of the Acme campus perimeter fence. The Fence set version control shows 1, with Older and Newer buttons and the Current label. The square boundary is drawn on the built-in world map, solid at version 1 and dashed for the current shape, with the legend below." />
+<GuideShot id="geofence-history" alt="The History tab of the Acme campus perimeter fence. The Fence set version control shows 1, with Older and Newer buttons and the Current label. The square boundary is drawn on a street map of downtown Chicago, solid at version 1 and dashed for the current shape, with the legend below." />
 
 The History map uses the same basemap as the Basic tab (your browser override, then the tenant basemap, and the built-in world map without tiles when neither supplies one), so the past is not shown on a different map.
 

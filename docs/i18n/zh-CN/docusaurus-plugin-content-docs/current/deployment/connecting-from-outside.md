@@ -135,7 +135,8 @@ kubectl -n dci-acme get secret dc-nats-tls -o jsonpath='{.data.ca\.crt}' | base6
 ```bash
 # 1. 应答的是正确的证书，并且能用实例 CA 验证通过
 openssl s_client -connect mqtt.acme.example.com:8883 \
-  -servername mqtt.acme.example.com -CAfile instance-ca.crt </dev/null \
+    -servername mqtt.acme.example.com -CAfile instance-ca.crt \
+  -verify_hostname mqtt.acme.example.com </dev/null \
   | grep -E 'subject=|Verify return code'
 ```
 

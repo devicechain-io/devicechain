@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,9 +44,10 @@ type ReportSender interface {
 
 // ReportOccasion is why a report is composed.
 type ReportOccasion struct {
-	End  time.Time // of the period it covers
-	Test bool      // sent to its owner by hand
-	Late bool      // sent well after it was due
+	End       time.Time // of the period it covers
+	Test      bool      // sent to its owner by hand
+	Late      bool      // sent well after it was due
+	AttachCSV bool
 }
 
 // ReportEmail is a composed report, the same content as text and as HTML. MessageID is the local
@@ -55,6 +57,25 @@ type ReportEmail struct {
 	// PDF is the report with its charts, to be attached under PDFName. Empty for none.
 	PDF     []byte
 	PDFName string
+	CSV     []ReportCSVFile
+}
+
+// ReportCSVFile holds one generated widget attachment.
+type ReportCSVFile struct {
+	Name string
+	Data []byte
+}
+
+// OmitCSV explains an all-or-nothing refusal in both forms of the rendered mail.
+func (email *ReportEmail) OmitCSV(reason string) {
+	email.CSV = nil
+	note := "No CSV files are attached because " + reason + "."
+	email.Text += "\n" + note + "\n"
+	body, rest, closed := strings.Cut(email.HTML, "</body>")
+	email.HTML = body + "<p>" + html.EscapeString(note) + "</p>\n"
+	if closed {
+		email.HTML += "</body>" + rest
+	}
 }
 
 // PublishedBoards reads a dashboard's published version with a member's own token. A dashboard the
@@ -175,6 +196,9 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 		DashboardID: board.ID, DashboardToken: request.DashboardToken, ChannelID: channel.ID,
 		Owner: caller.email, Permission: permission.ID, PermissionExpiresAt: permission.ExpiresAt,
 		Cron: request.Cron, TimeZone: request.TimeZone, WindowDays: int16(request.WindowDays)}
+	if request.AttachCSV != nil && *request.AttachCSV {
+		report.CSVPermission = &report.Permission
+	}
 	// From now on: a firing between an earlier save, or a pause, and this one is not caught up.
 	next, err := nextFire(report, time.Now())
 	if err != nil {
@@ -205,6 +229,7 @@ func (api *Api) SaveBoardReport(ctx context.Context, request *BoardReportSaveReq
 				if err := rdb.UpdateIfUnmoved(tx, existing, existing.UpdatedAt, map[string]any{
 					"name": report.Name, "dashboard_id": report.DashboardID, "dashboard_token": report.DashboardToken,
 					"channel_id": report.ChannelID, "owner": report.Owner, "permission": report.Permission,
+					"csv_permission":        report.CSVPermission,
 					"permission_expires_at": report.PermissionExpiresAt, "cron": report.Cron, "time_zone": report.TimeZone,
 					"window_days": report.WindowDays, "next_fire_at": next, "paused_at": nil, "pause_reason": nil,
 				}, ErrBoardReportMoved); err != nil {

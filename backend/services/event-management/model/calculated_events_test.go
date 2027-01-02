@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -54,6 +55,126 @@ func powerRequest() CalculatedEventsRequest {
 }
 
 func acme() context.Context { return core.WithTenant(context.Background(), "acme") }
+
+func averageRequest() CalculatedEventsRequest {
+	req := powerRequest()
+	req.Expression = `window.avg(voltage, "15m")`
+	req.From = calcAt
+	return req
+}
+
+func TestWindowOnlyHistory(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	seedReading(t, api, "acme", "meter-1", "a", calcAt, "voltage", 20)
+	seedReading(t, api, "acme", "meter-1", "b", calcAt, "voltage", 40)
+	seedReading(t, api, "acme", "meter-1", "b", calcAt, "current", 99)
+	res, err := api.CalculatedEvents(acme(), averageRequest())
+	require.NoError(t, err)
+	require.Len(t, res.Samples, 2)
+	require.Equal(t, 2, res.Computed)
+	assert.Equal(t, "20", *res.Samples[0].Value)
+	assert.Equal(t, "30", *res.Samples[1].Value)
+	assert.Equal(t, []CalculatedInputValue{{"voltage", "40"}}, res.Samples[1].Inputs)
+}
+
+func TestWindowReadsLeadIn(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	req := averageRequest()
+	req.Expression += " + current"
+	seedReading(t, api, "acme", "meter-1", "batch", calcAt, "voltage", 40)
+	seedReading(t, api, "acme", "meter-1", "batch", calcAt, "current", 2)
+	seedReading(t, api, "acme", "meter-1", "batch", calcAt.Add(-time.Minute), "voltage", 20)
+	res, err := api.CalculatedEvents(acme(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Computed)
+	assert.Equal(t, "32", *res.Samples[0].Value)
+	assert.Len(t, res.Samples[0].Inputs, 2)
+	assert.Empty(t, res.Skipped)
+}
+
+func TestWindowHidesLeadIn(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	seedReading(t, api, "acme", "meter-1", "prior", calcAt.Add(-time.Minute), "voltage", 20)
+	res, err := api.CalculatedEvents(acme(), averageRequest())
+	require.NoError(t, err)
+	assert.Empty(t, res.Samples)
+	assert.Zero(t, res.Computed)
+	assert.Empty(t, res.Skipped)
+}
+
+func TestWindowRequiresFullCoverage(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	req := averageRequest()
+	req.To = req.From.Add(MaxCalculatedSpan)
+	seedReading(t, api, "acme", "meter-1", "early", calcAt, "voltage", 20)
+	seedReading(t, api, "acme", "meter-1", "warm", calcAt.Add(time.Minute), "voltage", 10)
+	seedReading(t, api, "acme", "meter-1", "full", calcAt.Add(15*time.Minute), "voltage", 40)
+	res, err := api.CalculatedEvents(acme(), req)
+	require.NoError(t, err)
+	require.Len(t, res.Samples, 1)
+	require.Equal(t, 1, res.Computed)
+	assert.Equal(t, "full", string(res.Samples[0].EventId))
+	assert.Equal(t, "25", *res.Samples[0].Value)
+}
+
+func TestWindowCountsWarmupAgainstCaps(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	seedReading(t, api, "acme", "meter-1", "prior", calcAt.Add(-time.Minute), "voltage", 20)
+	seedReading(t, api, "acme", "meter-1", "now", calcAt, "voltage", 40)
+	for _, cap := range []*int{&calculatedSampleCap, &calculatedInputValueCap} {
+		old := *cap
+		*cap = 1
+		_, err := api.CalculatedEvents(acme(), averageRequest())
+		*cap = old
+		require.ErrorAs(t, err, new(*limit.Error))
+	}
+}
+
+// The average needs only its own metric before the range, so the formula's other readings there
+// must not use up the caps.
+func TestWindowLeadInReadsOnlyTheWindowMetric(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	req := averageRequest()
+	req.Expression += " + current"
+	for i := 1; i <= 3; i++ {
+		seedReading(t, api, "acme", "meter-1", fmt.Sprint("unused", i), calcAt.Add(-time.Duration(i)*time.Minute), "current", 9)
+	}
+	seedReading(t, api, "acme", "meter-1", "prior", calcAt.Add(-time.Minute), "voltage", 20)
+	seedReading(t, api, "acme", "meter-1", "now", calcAt, "voltage", 40)
+	seedReading(t, api, "acme", "meter-1", "now", calcAt, "current", 2)
+	for name, limit := range map[string]struct {
+		cap  *int
+		used int
+	}{
+		"samples": {&calculatedSampleCap, 2}, "values": {&calculatedInputValueCap, 3},
+	} {
+		old := *limit.cap
+		*limit.cap = limit.used
+		res, err := api.CalculatedEvents(acme(), req)
+		*limit.cap = old
+		require.NoError(t, err, name)
+		require.Len(t, res.Samples, 1, name)
+		assert.Equal(t, "32", *res.Samples[0].Value, name)
+	}
+}
+
+func TestWindowOmitsCapacityLoss(t *testing.T) {
+	f, env, types, err := compileDraftFormula(averageRequest())
+	require.NoError(t, err)
+	ev := newSampleEvaluator(f, env, types, nil)
+	defer ev.release()
+	require.NotContains(t, *ev.result.WindowEstimate, "1024")
+	for i := 0; i <= calcfield.MaxWindowSamples; i++ {
+		ev.begin([]byte("event"), calcAt.Add(time.Duration(i)*time.Millisecond))
+		ev.add("voltage", sql.NullFloat64{Float64: 1, Valid: true})
+		ev.finish()
+	}
+	res := ev.done()
+	assert.Contains(t, *res.WindowEstimate, "more than 1024 readings", "a point left out for space must be explained")
+	assert.Len(t, res.Samples, calcfield.MaxWindowSamples)
+	assert.Equal(t, calcfield.MaxWindowSamples, res.Computed)
+	assert.Empty(t, res.Skipped)
+}
 
 // A sample is the readings of one event at one instant: two readings of one event at the same
 // time are one sample, a batch's readings at two times are two, and readings the formula does

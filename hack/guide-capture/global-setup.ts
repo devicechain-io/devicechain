@@ -9,7 +9,7 @@ import { resolveAdminPassword } from './superuser';
 export const AUTH_DIR = '.auth';
 export const OUT_DIR = process.env.GUIDE_OUT ?? 'out';
 
-// Two sessions, both minted over GraphQL (no sign-in form):
+// The sessions, all minted over GraphQL (no sign-in form):
 //   tenant     the sim's tenant admin (~/.devicechain/sims/<name>.json)
 //   superuser  the bootstrap admin: $DC_ADMIN_PASSWORD, else the instance's own Secret on the
 //              cluster, as dcctl reads it (superuser.ts). Unreadable => superuser recipes are
@@ -33,14 +33,21 @@ export default async function globalSetup() {
   writeFileSync(`${AUTH_DIR}/tenant.json`, JSON.stringify(tenant), { mode: 0o600 });
   console.log('tenant session minted');
 
-  // The widgetlab tenant (dashboards chapter). Absent handshake = no sim created yet; the
-  // dashboards recipes then fail loudly (capture.spec) instead of shooting the wrong tenant.
-  const widgetsName = process.env.GUIDE_WIDGETS_SIM ?? 'widgets';
-  rmSync(`${AUTH_DIR}/widgets.json`, { force: true });
-  if (existsSync(simHandshakePath(widgetsName))) {
-    const w = readSimHandshake(widgetsName);
-    writeFileSync(`${AUTH_DIR}/widgets.json`, JSON.stringify(await signIn(BASE_URL, w.email, w.password, w.tenant)), { mode: 0o600 });
-    console.log('widgets session minted');
+  // The dashboards chapter's tenants: widgetlab, and the two demos whose boards carry the widgets
+  // it lacks; and the tenant that seed-features.ts fills. Absent handshake = no sim created yet; the recipes that need it then fail loudly
+  // (capture.spec) instead of shooting the wrong tenant.
+  const others = {
+    widgets: process.env.GUIDE_WIDGETS_SIM ?? 'widgets',
+    campus: process.env.GUIDE_CAMPUS_SIM ?? 'campus',
+    site: process.env.GUIDE_SITE_SIM ?? 'site',
+    hq: process.env.GUIDE_FEATURES_SIM ?? 'hq',
+  };
+  for (const [session, name] of Object.entries(others)) {
+    rmSync(`${AUTH_DIR}/${session}.json`, { force: true });
+    if (!existsSync(simHandshakePath(name))) continue;
+    const s = readSimHandshake(name);
+    writeFileSync(`${AUTH_DIR}/${session}.json`, JSON.stringify(await signIn(BASE_URL, s.email, s.password, s.tenant)), { mode: 0o600 });
+    console.log(`${session} session minted`);
   }
 
   rmSync(`${AUTH_DIR}/superuser.json`, { force: true });

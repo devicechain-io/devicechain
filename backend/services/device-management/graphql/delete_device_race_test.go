@@ -19,7 +19,7 @@ func TestDeleteDeviceGatewayLockMissAnswersFalse(t *testing.T) {
 	for _, wrapped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wrapped=%t", wrapped), func(t *testing.T) {
 			f := newIntegrationWireFixture(t)
-			require.NoError(t, f.db.AutoMigrate(&model.EntityGroupMembership{}))
+			require.NoError(t, f.db.AutoMigrate(&model.EntityGroupMembership{}, &model.Placement{}))
 			ctx := f.operator()
 			hits := 0
 			require.NoError(t, f.db.Callback().Query().Before("gorm:query").Register("test:gateway-lock-miss", func(tx *gorm.DB) {

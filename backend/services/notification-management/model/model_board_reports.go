@@ -66,6 +66,8 @@ type BoardReport struct {
 	Owner               string    `gorm:"not null;size:320"`
 	Permission          string    `gorm:"not null;size:36" json:"-"`
 	PermissionExpiresAt time.Time `gorm:"not null"`
+	// An older writer renews Permission without knowing about this column.
+	CSVPermission *string `gorm:"size:36" json:"-"`
 
 	Cron       string `gorm:"not null;size:128"`
 	TimeZone   string `gorm:"not null;size:64"`
@@ -85,6 +87,11 @@ type BoardReport struct {
 
 	Channel    *NotificationChannel   `gorm:"foreignKey:ChannelID"`
 	Recipients []BoardReportRecipient `gorm:"foreignKey:ReportID"`
+}
+
+// AttachCSV reports whether the owner opted in on this save.
+func (r *BoardReport) AttachCSV() bool {
+	return r.Permission != "" && r.CSVPermission != nil && *r.CSVPermission == r.Permission
 }
 
 // DefaultOrder implements rdb.Sortable: newest first, tiebroken on the row id.
@@ -114,6 +121,7 @@ type BoardReportSaveRequest struct {
 	Cron              string
 	TimeZone          string
 	WindowDays        int32
+	AttachCSV         *bool
 }
 
 // BoardReportSearchCriteria pages and filters the reports a member may see.

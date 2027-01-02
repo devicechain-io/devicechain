@@ -184,7 +184,8 @@ func NewNotifyMetrics(ms *core.Microservice) NotifyMetrics {
 			"Channel deliveries refused on the first attempt and not retried, by reason: egress "+
 				"(the channel points at a destination outbound traffic may not reach), credential "+
 				"(a declared credential is missing, or a secret is stored that the channel never presents) "+
-				"or no_adapter (the channel's type has no delivery adapter in this build, so the channel was skipped).",
+				"no_adapter (the channel's type has no delivery adapter in this build, so the channel was skipped) "+
+				"or daily_limit (the tenant's text messages for the day are used up).",
 			[]string{"reason"}),
 		quietHours: ms.NewCounterVec("quiet_hours_total",
 			"Notifications affected by a policy's quiet hours, by outcome: held (deferred to the "+

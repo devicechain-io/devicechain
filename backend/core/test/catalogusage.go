@@ -52,6 +52,7 @@ var useMethods = map[string]useCall{
 	"NewOrderedWriter":               {role: useWrite},
 	"NewAsyncWriter":                 {role: useWrite},
 	"NewReader":                      {role: useRead},
+	"RunOptionalConsumer":            {role: useRead, arg: 1},
 	"NewReplayReader":                {role: useReplay},
 	"NewReplayReaderFromTime":        {role: useReplay},
 	"NewRangeReader":                 {role: useReplay},

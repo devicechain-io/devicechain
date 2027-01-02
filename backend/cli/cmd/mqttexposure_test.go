@@ -80,6 +80,33 @@ func TestInstallCarriesMQTTGateway(t *testing.T) {
 	}
 }
 
+func TestMQTTWebSocketFlags(t *testing.T) {
+	for _, c := range []*cobra.Command{bootstrapCmd, upgradeCmd} {
+		f := c.Flags().Lookup("mqtt-websocket")
+		if f == nil {
+			t.Fatalf("%s lacks --mqtt-websocket", c.Name())
+		}
+		t.Cleanup(func() {
+			_ = f.Value.Set("false")
+			f.Changed = false
+		})
+		for _, arg := range []string{"--mqtt-websocket", "--mqtt-websocket=false"} {
+			if err := c.ParseFlags([]string{arg}); err != nil {
+				t.Fatal(err)
+			}
+			got := mqttGatewayFlag(c.Flags().Changed("mqtt-websocket"), upgradeMQTTWebSocket)
+			if c == bootstrapCmd {
+				opts := bootstrapOptions("prod", nil, nil, nil)
+				opts.MQTTWebSocket = mqttGatewayFlag(c.Flags().Changed("mqtt-websocket"), bootstrapMQTTWebSocket)
+				got = bootstrapStateFor(opts, bootstrap.ClusterBinding{}, "uid", "local", nil, nil, nil, nil, false, bootstrap.EscrowPlan{}).MQTTWebSocket
+			}
+			if got == nil || *got != (arg == "--mqtt-websocket") {
+				t.Errorf("%s dropped %s", c.Name(), arg)
+			}
+		}
+	}
+}
+
 // The up-front check fails closed on every unsafe combination, before a cluster exists.
 func TestMQTTExposureFlagsFailClosedUpFront(t *testing.T) {
 	cases := []struct {

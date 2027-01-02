@@ -35,6 +35,7 @@ const config: CodegenConfig = {
         'src/lib/api/browse.ts',
         'src/lib/api/geofences.ts',
         'src/lib/api/local-frames.ts',
+        'src/lib/api/zones.ts',
         'src/lib/api/replacements.ts',
         'src/lib/api/device-configuration.ts',
         'src/lib/api/maintenance-windows.ts',
@@ -42,6 +43,7 @@ const config: CodegenConfig = {
         'src/lib/api/edge-agents.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
+        'src/lib/api/buildings-on.ts',
       ],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
@@ -60,6 +62,20 @@ const config: CodegenConfig = {
     './src/gql/solution-devices/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
       documents: ['src/lib/api/solution-devices.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/automation-packages/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/automation-packages.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/buildings/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/buildings.ts', 'src/lib/api/room-fences.ts', 'src/lib/api/reported-positions.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },
@@ -117,7 +133,7 @@ const config: CodegenConfig = {
     },
     './src/gql/event-management/': {
       schema: '../../../backend/services/event-management/graphql/schema.graphql',
-      documents: ['src/lib/api/event-management.ts', 'src/lib/api/ingest-failures.ts'],
+      documents: ['src/lib/api/event-management.ts', 'src/lib/api/ingest-failures.ts', 'src/lib/api/local-dwell.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
@@ -203,6 +219,22 @@ const config: CodegenConfig = {
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
+    },
+    // Outcome intents (Preview): the publications and their reviews, read only by the lazy pages.
+    './src/gql/outcome-intents/': {
+      schema: '../../../backend/services/automation/graphql/schema.graphql',
+      documents: ['src/lib/api/outcome-intents.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    // What outcome intents run on devices, and their Stop: device-management answers these on its own.
+    './src/gql/outcome-runs/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/outcome-runs.ts', 'src/lib/api/outcome-equipment.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
     },
     // The instance-scoped admin API (ADR-033), served by user-management at
     // /admin/graphql. Its own schema + client so the admin console's typed

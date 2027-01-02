@@ -86,8 +86,8 @@ func TestInferRuleCandidateWire(t *testing.T) {
 	}{
 		{name: "facts error", factsErr: factsErr, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable, factsCalls: 1},
 		{name: "provider error", providerErr: providerErr, wantErr: inference.ErrUnavailable, outcome: outcomeProviderError, factsCalls: 1, providerCalls: 1},
-		{name: "no grant", noGrant: true, wantErr: inference.ErrUnavailable, outcome: outcomeUnavailable},
-		{name: "consent denied", denyConsent: true, wantErr: inference.ErrConsentRequired, outcome: outcomeConsentRequired, factsCalls: 1},
+		{name: "no grant", noGrant: true, wantErr: inference.ErrNoModel, code: aiwire.CodeNotAllowed, outcome: outcomeUnavailable},
+		{name: "consent denied", denyConsent: true, wantErr: inference.ErrConsentRequired, code: aiwire.CodeNotAllowed, outcome: outcomeConsentRequired, factsCalls: 1},
 		{name: "rate limited", rateLimited: true, wantErr: inference.ErrRateLimited, code: aiwire.CodeRateLimited, outcome: outcomeRateLimited},
 		// A receipt that cannot be written never changes the call: it is served exactly as it
 		// would be without receipts, and the receipt is counted as lost by reason.

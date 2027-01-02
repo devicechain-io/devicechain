@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/devicechain-io/dc-fleet/provider"
@@ -52,12 +53,12 @@ type providerUpgradeSchema struct {
 	grants []rdb.Grant
 }
 
-// providerSchemasFromV20 is what this release changed in the two databases since v2.0: identity,
-// then fleet. The v2.0.0 to v2.1.0 entry of qualifiedProviderPairs uses it. Until v2.1.0 is
-// released, a migration added to either database joins it.
-var providerSchemasFromV20 = [2]providerUpgradeSchema{{added: []string{"20270601000151", "20270601000201"}}, {
-	added:  []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111", "20270701000001", "20270701000002"},
-	grants: provider.RuntimeGrantsV20(),
+// providerSchemasFromV22 is what this release changed in the two databases since v2.2: identity,
+// then fleet. The v2.2.0 to v2.3.0 entry of qualifiedProviderPairs uses it. Until v2.3.0 is
+// released, a migration added to either database joins it, here and in hack/provider-upgrade-rig.py.
+var providerSchemasFromV22 = [2]providerUpgradeSchema{{added: []string{}}, {
+	added:  []string{"20270701000001", "20270701000002"},
+	grants: provider.RuntimeGrantsV22(),
 }}
 
 func (r *providerRollout) upgradePreflightDB(ctx context.Context, run *providerRun, key string) (provider.DatabaseReport, error) {
@@ -100,6 +101,9 @@ func (r *providerRollout) upgradeContract(ctx context.Context, d *providerConnec
 		ready, err = r.upgradeLedger(m, index, matches)
 		return err
 	})
+	if errors.Is(err, errProviderDB) && r.source != nil {
+		return false, fmt.Errorf("%w. Check that %s has exactly the migrations and runtime grants required by %s", err, d.area, r.source.img.operator.Tag)
+	}
 	if err != nil {
 		return false, errProviderDB
 	}
@@ -120,8 +124,11 @@ func (r *providerRollout) upgradeLedger(m *rdb.RdbManager, index int, matches fu
 		op.Phase != completedPhase && (op.Upgrade == nil || op.Upgrade.Migrated > index) {
 		return false, errProviderDB
 	}
-	old := &rdb.RdbManager{RuntimeGrants: m.RuntimeGrants}
 	source := r.upgradeSchemas[index]
+	if len(source.added) == 0 && source.grants == nil {
+		return false, errProviderDB // The only eligible ledger already failed the exact check.
+	}
+	old := &rdb.RdbManager{RuntimeGrants: m.RuntimeGrants}
 	for _, step := range m.Migrations {
 		if !slices.Contains(source.added, step.ID) {
 			old.Migrations = append(old.Migrations, step)

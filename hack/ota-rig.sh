@@ -1281,6 +1281,9 @@ image_tag() {
 # offline_controls proves, with no cluster, that the overlap check can fail, and fails for the
 # right reason, before its green answer on the real rollout is believed.
 offline_controls() {
+  m8_look_in_time 99 100 || fail "M8: a look before the opening was refused"
+  if m8_look_in_time 100 100 || m8_look_in_time 130 100; then fail "M8: a look after the opening was accepted as one before it"; fi
+  red "M8: a look that ended after the window opened -> not evidence"
   say "OFFLINE CONTROLS: the rollout-overlap check, on fabricated timelines"
   local good bad naive nulls p
   good='[{"device":"d1","dispatchedAt":"2026-10-27T10:00:00Z","lastReportAt":"2026-10-27T10:00:04.9Z"},
@@ -1992,6 +1995,10 @@ window_slot() {
 }
 sleep_until() { local s=$(($1 - $(date +%s))); ((s <= 0)) || sleep "$s"; }
 
+# m8_look_in_time <second the look ended> <opening>: a look that ended after the opening says nothing about the
+# time before it.
+m8_look_in_time() { (($1 < $2)); }
+
 # m8_group <group> <n...>: a static group of those devices, in that order.
 m8_group() {
   local g="$1" reqs
@@ -2050,6 +2057,7 @@ m8_evidence() {
 m8_maintenance_window() {
   say "M8: two devices, maxInFlight=1, a maintenance window with two openings; device 3 loses its network in the first"
   local file="$images/ota-device-1.2.0" size r=rollout-m120-window c=rollout-m120-anytime j t a st
+  local targets looked
   local open1 close1 open2 close2 openings window pid3 version3 version4 evidence
   enter_tenant
   size="$(wc -c <"$file" | tr -d ' ')"
@@ -2059,9 +2067,10 @@ m8_maintenance_window() {
   for st in 1 3 4; do wait_payload "$st" >/dev/null; done
   pid3="$(payload_pid 3)"
   version3="$(describe_running "$pid3" | jq -r .version)"; version4="$(describe_running "$(payload_pid 4)" | jq -r .version)"
-  # Slots start on a whole minute. The first opens two to three minutes from now and stays open two;
+  # Slots start on a whole minute. The first opens four to five minutes from now, so that the rollout without a
+  # window is over well before, and stays open two;
   # the second opens four minutes after it closes and stays open six.
-  open1=$((($(date +%s) / 60 + 3) * 60)); close1=$((open1 + 120))
+  open1=$((($(date +%s) / 60 + 5) * 60)); close1=$((open1 + 120))
   open2=$((close1 + 240)); close2=$((open2 + 360))
   openings="$(jq -n -c --arg a "$(iso $open1)" --arg b "$(iso $close1)" --arg c "$(iso $open2)" --arg d "$(iso $close2)" '[{opens:$a,closes:$b},{opens:$c,closes:$d}]')"
   window="$(jq -n -c --argjson a "$(window_slot $open1 2)" --argjson b "$(window_slot $open2 6)" '{timezone:"UTC",slots:[$a,$b]}')"
@@ -2070,16 +2079,19 @@ m8_maintenance_window() {
 
   # NEGATIVE CONTROL, live: the same image to device 1 in a rollout with no window, now, while it is closed.
   m8_rollout "$c" ota-rig-anytime null
-  m8_wait_completed "$c" "$open1"
+  m8_wait_completed "$c" $((open1 - 30))
   evidence="$(m8_evidence "$c")"
   note "rollout without a window: $evidence"
   expect_red "M8 negative control (no window)" "told installed" "*" "while the window was closed" check_window "$openings" "$evidence"
 
   sleep_until $((open1 - 20))
   j="$(m8_rollout_json "$r")"
+  targets="$(m8_targets "$r")"
+  looked="$(date +%s)"
+  m8_look_in_time "$looked" "$open1" || fail "M8 looked too late (at $(iso "$looked"), the window opened at $(iso "$open1")): the rig was slow, and this run says nothing about an early start"
   [[ "$(jq -r '"\(.state) \(.progress.pending) \(.progress.inFlight)"' <<<"$j")" == "RUNNING 2 0" ]] || fail "before the window opened the rollout is $j"
   [[ "$(jq -r '.waitingUntil | fromdateiso8601' <<<"$j")" == "$open1" ]] || fail "the rollout waits until $(jq -r .waitingUntil <<<"$j"), the window opens at $(iso $open1)"
-  [[ "$(m8_targets "$r" | jq '[.[] | select(.dispatchedAt != null)] | length')" == 0 ]] || fail "a device was told before the window opened: $(m8_targets "$r")"
+  [[ "$(jq '[.[] | select(.dispatchedAt != null)] | length' <<<"$targets")" == 0 ]] || fail "a device was told before the window opened: $targets"
   note "platform: 20 s before the opening: $j; no device told"
 
   arm_outage 3 "$size" 50

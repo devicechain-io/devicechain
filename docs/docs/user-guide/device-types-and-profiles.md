@@ -43,7 +43,7 @@ send them straight away. Maintenance windows are explained in
 
 **Identity** records the **Manufacturer** and **Model** of the physical device.
 
-<GuideShot id="device-type-identity" alt="The device type page for Building Pulse Thermostat, ID bp-thermostat, with the tabs Basic, Identity, Appearance and Profile. The Identity tab is open. Its explanation says manufacturer and model are discovery facets used to filter and group. Below are empty Manufacturer and Model fields showing the example values Acme Corp and TS-100, and a disabled Save identity button." />
+<GuideShot id="device-type-identity" alt="The device type page for Building Pulse Thermostat, ID bp-thermostat, with the tabs Basic, Identity, Appearance and Profile. The Identity tab is open. Its explanation says manufacturer and model are discovery facets used to filter and group. Below are a Manufacturer and a Model field, both filled in, and a Save identity button that is disabled because nothing has changed." />
 
 Both are used to filter and group devices, so the fields suggest values already in use. Pick an
 existing value where you can, to keep them consistent, or type a new one. Then choose
@@ -64,7 +64,7 @@ done.
 
 **Profile** shows which device profile the type uses.
 
-<GuideShot id="device-type-profile" alt="The Profile tab. Its explanation reads 'A profile is the reusable capability contract — metrics, commands, and alarm rules — that this device type adopts. Authoring lives on the profile; here you choose which one this type uses.' A card shows the attached profile, Building Pulse Thermostat Profile, ID bp-thermostat-profile, Category: sensor, with Change and Detach buttons and an 'Author this profile' link." />
+<GuideShot id="device-type-profile" alt="The Profile tab. Its explanation says a profile is the reusable capability contract (metrics, commands, detection rules, and configuration and position declarations) that this device type adopts, and that you choose here which one it uses. A card shows the attached profile, Building Pulse Thermostat Profile, ID bp-thermostat-profile, Category: sensor, with Change and Detach buttons, an 'Author this profile' link and a Create dashboard button." />
 
 - **Author this profile** opens the profile, where you edit it.
 - **Change** lets you attach a different profile.
@@ -85,21 +85,21 @@ with an ID, a name, a **Category** (a functional class such as thermostat or met
 description.
 
 Select a profile to open it. Its tabs are **Basic**, **Metrics**, **Commands**,
-**Configuration**, **Decoder**, **Detection rules**, **Rule health** and **Versions**. Detection rules and
-rule health are covered in their own chapter.
+**Configuration**, **Decoder**, **Outcome limits**, **Detection rules**, **Rule health**, **Versions**
+and **Change review**. Detection rules and rule health are covered in their own chapter.
 
 ### Drafts and versions
 
-A profile is versioned. Everything you change on its tabs changes a **draft**. Devices do not see
-the draft. They use the profile's **active version**, a frozen copy made when you **publish**. So
-an edit to a metric, a command or a configuration key takes effect on devices only when you
-publish the profile. See [Publishing a version](#publishing-a-version).
+The profile's name and description change as soon as you save them. Edits to metrics, commands
+and configuration keys go into a **draft**. Devices use the profile's **active version**, a frozen
+copy made when you **publish**. Only then do those edits take effect on devices.
+See [Publishing a version](#publishing-a-version).
 
 ### Metrics
 
 **Metrics** lists the typed measurements a device of this profile reports.
 
-<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Detection rules, Rule health and Versions. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
+<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Decoder, Outcome limits, Detection rules, Rule health, Versions and Change review. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
 
 Choose **New metric** to add one, or **Edit** on a row to change it. A metric has:
 
@@ -117,18 +117,19 @@ device. See [Calculated metrics](calculated-metrics.md).
 **Commands** lists the commands a device of this profile accepts. These are the commands offered
 on a device's [Commands tab](/user-guide/devices#commands).
 
-<GuideShot id="profile-commands" alt="The Commands tab. A box at the top offers 'Add LwM2M standard commands' for LwM2M devices. Below, the text 'The commands a device accepts, with their optional parameter schema.' and a New command button. A table with the columns Key, Name, Impact, Parameters and Actions lists identify (Flash the display, Normal, declared) and set-setpoint (Set temperature setpoint, Normal, declared)." />
+<GuideShot id="profile-commands" alt="The Commands tab. Two boxes at the top offer 'Add LwM2M standard commands' for LwM2M devices and 'Add Sparkplug standard commands' for Sparkplug devices. Below, the text 'The commands a device accepts, with their optional parameter schema.' and a New command button. A table with the columns Key, Name, Impact, Parameters and Actions lists identify (Flash the display, Normal, declared) and set-setpoint (Set temperature setpoint, Normal, declared)." />
 
 Choose **New command** to add one.
 
-<GuideShot id="profile-command-new" alt="The New command panel. It has a Command key field with the example set_point, an ID field with a regenerate button, Name and Description fields, an Impact picker set to Normal with the hint 'Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.', a Parameter schema box with an example JSON array, and a Create command button." />
+<GuideShot id="profile-command-new" alt="The New command panel. It has a Command key field with the example set_point, a Name field, an ID field with a regenerate button, a Description field, an Impact picker set to Normal with the hint 'Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.', a Parameter schema box with an example JSON array, and a Create command button." />
 
 - **Command key**: the command the device accepts, such as `set_point`.
 - **ID**, **Name** and **Description**.
 - **Impact**: **Normal**, **Disruptive** or **Destructive**. Disruptive and destructive commands
   wait for the device type's maintenance window. Normal commands are never held.
 - **Parameter schema** (optional): a JSON array describing the command's parameters, each with
-  a `name` and a `dataType`. Leave it blank to declare no parameters; the platform then does not check the parameters a command is sent with. The console builds
+  a `name` and a `dataType`. Leave it blank to declare no parameters. You can then send any valid
+  JSON object as the command payload. The console builds
   the parameter form on a device's Commands tab from this schema.
 
 For LwM2M devices, **Add LwM2M standard commands** declares **Reboot** and
@@ -165,7 +166,7 @@ and **Save decoder** to save it. The decoder takes effect only when you publish 
 **Versions** lists every published version of the profile, newest first, and says which one is
 active.
 
-<GuideShot id="profile-versions" alt="The Versions tab. It reads 'Active version: 2' and explains that publishing snapshots the current draft into a new version, and that devices resolve the active version. A Publish button is at the top right. A table with the columns Version, Label, Published, By and Actions lists version 2 (active, 'Remote setpoint') and version 1 ('Building Pulse Thermostat Profile'), both published by dana.okafor@acme-properties.example. Each row has a WoT Thing Model download button and a Roll back button; the active version's Roll back is greyed out." />
+<GuideShot id="profile-versions" alt="The Versions tab. It reads 'Active version: 2' and explains that publishing snapshots the current draft into a new version, and that devices resolve the active version. A Publish button is at the top right. A table with the columns Version, Label, Published, By and Actions lists version 2 (active, 'Remote setpoint') and version 1 ('Building Pulse Thermostat Profile'), all published by dana.okafor@acme-properties.example. Each row has a WoT Thing Model download button and a Roll back button; the active version's Roll back is greyed out. Below the table, Backfilling history says this version has no calculated metrics to fill." />
 
 To publish your draft, choose **Publish**.
 

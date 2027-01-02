@@ -8,6 +8,7 @@ run again, and only the tests in claims-enforced-tests.txt may fail. A listed te
 or no longer exists, fails the check too, so the list can only shrink. While the constant is
 off the two builds are the same one, and tests run once as before.
 """
+from collections import defaultdict, deque
 import json
 import re
 import sys
@@ -87,6 +88,7 @@ def judge(module, output, listed):
     """Problems with one `go test -json` run of the shipped build."""
     want = {(p, t) for m, p, t in listed if m == module}
     results, packages, problems = {}, {}, []
+    tails = defaultdict(lambda: deque(maxlen=200))
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -96,12 +98,17 @@ def judge(module, output, listed):
         name = event.get("Package", "")
         if action == "output" and event.get("Output", "").startswith("panic:"):
             problems.append(f"{name}: panic; the tests after it did not run")
+        # The list judges top-level tests. Include their subtests' assertions in the same budget.
+        if action == "output" and test:
+            tails[name, test.split("/", 1)[0]].extend(event["Output"].splitlines())
         if action not in ("pass", "fail", "skip"):
             continue
         if not test:
             packages[name] = action
         elif "/" not in test:
             results[(name, test)] = action
+            if action != "fail":
+                tails.pop((name, test), None)
     if not packages:
         return ["no package result: examined nothing"]
 
@@ -112,7 +119,8 @@ def judge(module, output, listed):
     for (package, test), action in sorted(results.items()):
         entry = listed_as(package, test)
         if action == "fail" and not entry:
-            problems.append(f"{package} {test}: fails on the shipped build and is not listed")
+            summary = f"{package} {test}: fails on the shipped build and is not listed"
+            problems.append("\n".join([summary, *tails[package, test]]))
         if action == "pass" and entry:
             problems.append(f"{package} {test}: listed but passes; remove it from the list")
     for package, action in sorted(packages.items()):
@@ -123,7 +131,7 @@ def judge(module, output, listed):
 
 def self_test():
     def run(*events):
-        return "\n".join(json.dumps(dict(zip(("Package", "Test", "Action"), e))) for e in events)
+        return "\n".join(json.dumps(dict(zip(("Package", "Test", "Action", "Output"), e))) for e in events)
 
     listed = entries("backend/core control TestA off-build # why\n")
     listed = {("backend/core", "control", "TestA"): "off-build"} if listed else {}
@@ -133,6 +141,17 @@ def self_test():
     assert judge("backend/core", run(("x/control", "TestA", "pass"), ("x/control", None, "pass")), listed)
     assert judge("backend/core", run(("x/control", None, "fail")), listed)
     assert judge("backend/core", "", listed)
+    failed = run(("x/control", "TestB", "output", "discard\n"),
+                 ("x/control", "TestB/child", "output", "detail\n" * 199),
+                 ("x/control", "TestA", "output", "listed\n"),
+                 ("y/control", "TestB", "output", "other package\n"),
+                 ("x/control", "TestB/child", "fail"),
+                 ("x/control", "TestB", "output", "--- FAIL: TestB\n"),
+                 ("x/control", "TestB", "fail"), ("x/control", None, "fail"),
+                 ("y/control", "TestB", "fail"), ("y/control", None, "fail"))
+    first, second = judge("backend/core", failed, listed)
+    assert first.splitlines()[1:] == ["detail"] * 199 + ["--- FAIL: TestB"]
+    assert second.splitlines()[1:] == ["other package"]
     assert list_problems(listed, ROOT), "a test that does not exist must be refused"
     print("claims-enforced self-test passed")
 

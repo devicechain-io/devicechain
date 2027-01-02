@@ -35,9 +35,23 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- end }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
 {{- $census := .Values.claimReadinessCensus | default dict }}
+{{- $outcomes := (.Values.outcomeIntentsPreview | default dict).enabled }}
+{{- if $outcomes }}
+{{- $device := get (.Values.functionalAreas | default dict) "device-management" | default dict }}
+{{- /* An extraEnv entry of the same name wins over the named value, as in $typedEnv below. */}}
+{{- $acting := (.Values.intentExecutionPreview | default dict).enabled }}
+{{- range $entry := $device.extraEnv }}
+{{- if eq $entry.name "DC_INTENT_EXECUTION_PREVIEW_ENABLED" }}
+{{- $acting = eq (default "" $entry.value) "true" }}
+{{- end }}
+{{- end }}
+{{- if not $acting }}
+{{- fail "outcomeIntentsPreview.enabled requires intentExecutionPreview.enabled. If device-management extraEnv sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry wins and must be \"true\"." }}
+{{- end }}
+{{- end }}
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
-{{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
+{{- $writerCensus := and (eq $area "device-management") (include "devicechain.writerCensus" $root) }}
 {{- $usageReports := and (eq $area "event-management") (($root.Values.usageReports | default dict).enabled) }}
 {{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
 {{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
@@ -332,7 +346,7 @@ spec:
       {{- else if $owner }}
       serviceAccountName: {{ include "devicechain.ownerAccount" (dict "root" $root "area" $area) }}
       automountServiceAccountToken: false
-      {{- else if $snapshotScale }}
+      {{- else if $writerCensus }}
       serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
       automountServiceAccountToken: false
       {{- else if $usageReports }}
@@ -375,13 +389,49 @@ spec:
             - name: DC_FLEET_COMMANDS_PEER_URL
               value: {{ printf "http://command-delivery:%v/graphql" $root.Values.service.port | quote }}
             {{- end }}
-            {{- if $snapshotScale }}
+            {{- if and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.zones3dPreview | default dict).enabled) }}
+            - name: DC_ZONES_3D_PREVIEW
               value: "true"
             {{- end }}
             {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.areas3dPreview | default dict).enabled) }}
             - name: DC_AREAS_3D_PREVIEW
               value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.automationPackagesPreview | default dict).enabled) }}
+            - name: DC_AUTOMATION_PACKAGES_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and $outcomes (has $area (list "automation" "device-management")) }}
+            - name: DC_OUTCOME_INTENTS_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.gatewayConfigPreview | default dict).enabled) }}
+            - name: DC_GATEWAY_DESIRED_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.liveAveragesPreview | default dict).enabled) }}
+            - name: DC_LIVE_AVERAGES_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (include "devicechain.buildingsPreview" $root) }}
+            - name: DC_BUILDINGS_PREVIEW
+              value: "true"
+            {{- if $root.Values.buildingsPreview.v2Writes }}
+            - name: DC_BUILDINGS_V2_WRITES
+              value: "true"
+            {{- end }}
+            {{- if $root.Values.buildingsPreview.v3Writes }}
+            - name: DC_BUILDINGS_V3_WRITES
+              value: "true"
+            {{- end }}
+            {{- if $root.Values.buildingsPreview.roomFences }}
+            - name: DC_BUILDINGS_ROOM_FENCES
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if $usageReports }}
             - name: DC_USAGE_REPORTS
@@ -628,6 +678,12 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
+            {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
+            {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
             {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL" "DC_FLEET_COMMANDS_PEER_URL")) }}
             {{- fail "device-management extraEnv cannot replace the bulk change peer wiring" }}
             {{- end }}
@@ -639,6 +695,9 @@ spec:
             {{- end }}
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
+            {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_SMS_PREVIEW_TENANTS" }}
+            {{- fail "Set functionalAreas.notification-management.smsPreview.tenants instead of DC_SMS_PREVIEW_TENANTS in extraEnv" }}
             {{- end }}
             {{- if eq (toString (get $e "name")) "DC_BOARD_REPORT_TENANTS" }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets DC_BOARD_REPORT_TENANTS, which two services must agree on. Set functionalAreas.notification-management.boardReports.tenants instead, and remove the entry." $area) }}
@@ -697,6 +756,12 @@ spec:
             {{- range $name, $value := $typedEnv }}
             - name: {{ $name }}
               value: {{ $value | quote }}
+            {{- end }}
+            {{- if eq $area "notification-management" }}
+            {{- with ($areaCfg.smsPreview | default dict).tenants }}
+            - name: DC_SMS_PREVIEW_TENANTS
+              value: {{ mustToJson . | quote }}
+            {{- end }}
             {{- end }}
             {{- /* Both services check the list for themselves, so both get the one value,
             and neither does in a profile that cannot send a report. */}}
@@ -809,7 +874,7 @@ spec:
               mountPath: /var/run/devicechain/claim-readiness
               readOnly: true
             {{- end }}
-            {{- if $snapshotScale }}
+            {{- if $writerCensus }}
             - name: snapshot-scale-census
               mountPath: /var/run/devicechain/snapshot-scale
               readOnly: true
@@ -930,8 +995,8 @@ spec:
                       path: release.json
               {{- end }}
         {{- end }}
-        {{- if or $snapshotScale $usageReports }}
-        - name: {{ ternary "usage-reports" "snapshot-scale-census" (not $snapshotScale) }}
+        {{- if or $writerCensus $usageReports }}
+        - name: {{ ternary "usage-reports" "snapshot-scale-census" (not $writerCensus) }}
           projected:
             sources:
               - serviceAccountToken:

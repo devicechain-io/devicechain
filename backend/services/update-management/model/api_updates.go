@@ -635,7 +635,7 @@ func (api *Api) AssignArtifact(ctx context.Context, deviceToken, artifactToken s
 		}
 		return nil, err
 	}
-	api.publishCurrentAssignment(ctx, view, scope)
+	api.offerCommitted(ctx, view, scope)
 	return view, nil
 }
 
@@ -1001,9 +1001,18 @@ func (api *Api) AbandonUnknown(ctx context.Context, assignmentToken, reason stri
 	return nil, fmt.Errorf("update %q changed too often to abandon; try again", assignmentToken)
 }
 
+// offerCommitted is publishCurrentAssignment for a caller whose write already committed and that has
+// no error to return. A send refused on a lock is logged; nothing else would show it.
+func (api *Api) offerCommitted(ctx context.Context, saved *UpdateAssignmentView, scope issuerScope) {
+	if err := api.publishCurrentAssignment(ctx, saved, scope); rdb.IsLockNotAvailable(err) {
+		log.Warn().Err(err).Str("assignment", saved.Assignment.Token).Str("device", saved.Assignment.DeviceToken).
+			Msg("An update assignment was not sent: a database lock stayed unavailable.")
+	}
+}
+
 // publishCurrentAssignment revalidates a committed write before its best-effort publication.
-// A failed check must never fail the write that already committed, so most callers drop the error. It
-// is nil only when the message was sent.
+// A failed check must never fail the write that already committed, so most callers go through
+// offerCommitted. It is nil only when the message was sent.
 func (api *Api) publishCurrentAssignment(ctx context.Context, saved *UpdateAssignmentView, scope issuerScope) error {
 	facts, found, err := api.freshDeviceGate(ctx, saved.Assignment.DeviceToken)
 	if err != nil || !found {
@@ -1146,7 +1155,7 @@ func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attempt
 		log.Error().Err(err).Str("assignment", asg.Token).Msg("An update cancel could not be framed; it is not delivered.")
 		return err
 	}
-	_, err = api.runPublication(ctx, scope, asg, func() error {
+	started, err := api.runPublication(ctx, scope, asg, func() error {
 		if api.Desired == nil {
 			return notIssued(refuse(CodeDeviceChannelUnwired, "the device channel is not available"))
 		}
@@ -1155,6 +1164,10 @@ func (api *Api) publishCancel(ctx context.Context, asg UpdateAssignment, attempt
 		}
 		return api.publish(ctx, asg.DeviceToken, body, "update.cancel", nil)
 	})
+	if !started && rdb.IsLockNotAvailable(err) {
+		log.Warn().Err(err).Str("assignment", asg.Token).Str("device", asg.DeviceToken).
+			Msg("Could not send update.cancel because the database lock remained unavailable.")
+	}
 	return err
 }
 

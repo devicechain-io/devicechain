@@ -195,6 +195,8 @@ func TestEveryRegisteredKindIsCountable(t *testing.T) {
 	samples := map[string][]byte{
 		KindPolygon2D:  polygonDocument(square(0, 0, 1, 1)),
 		KindBox3D:      []byte(gateDocument),
+		KindPrism3D:    []byte(prismDocument),
+		kindCorridor3D: []byte(corridorDocument),
 		KindPolygon25D: []byte(`{"kind":"POLYGON_2_5D","altitude":{"minMeters":0,"maxMeters":10},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}`),
 	}
 	for kind := range containment {

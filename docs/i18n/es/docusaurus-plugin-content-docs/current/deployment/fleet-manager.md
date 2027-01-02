@@ -7,8 +7,14 @@ title: Gestor de flota
 El gestor de flota se ejecuta en un **clúster de gestión**, distinto de los clústeres que ejecutan
 tus instancias de DeviceChain. En esta versión es **solo de observación**: registra que existe un
 gestor de flota en el clúster y ejecuta un observador de ese registro. No guarda credenciales, no
-escribe nada y no crea, cambia ni elimina ninguna instancia. La inscripción de clústeres de
-instancias y la ejecución de operaciones sobre ellos llegarán en versiones posteriores.
+escribe nada y no crea, cambia ni elimina ninguna instancia.
+
+Para cambiar instancias hacen falta otras piezas en vista previa que esta instalación no activa.
+Inscribes un clúster de instancias con el
+[ejecutor dentro del clúster](./kubernetes-operator.md#in-cluster-executor). Después, la consola
+del proveedor de flota opcional puede
+[actualizar una instancia o cambiar sus áreas](./kubernetes-operator.md#provider-changes), cuando
+el propietario de la instancia lo permite. El proveedor no puede crear instancias.
 
 El observador, sus valores del chart y los comandos `dcctl fleet-manager install` y `uninstall`
 están cubiertos por la [política de versiones](./versioning-policy.md#compatibility-surfaces).
@@ -104,12 +110,14 @@ dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fl
 ```
 
 El inicio de sesión se suspende mientras dcctl cierra ambas rutas, migra primero la base de identidad
-y luego la de Fleet con sus respectivos propietarios y comprueba las migraciones y los permisos.
-Espera a que las cargas privadas estén listas y verifica cada punto de acceso antes de publicar el emisor y,
-después, la consola. El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
+y luego la de Fleet con sus respectivos propietarios y comprueba las migraciones y los permisos de ejecución. Espera a que las cargas privadas
+estén listas y verifica cada punto de acceso antes de publicar el emisor y, después, la consola.
+El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
 
 Puedes reconciliar la misma versión. Un parche posterior o el paso a la siguiente versión menor requiere
-una combinación validada por la versión de destino. v2.1.0 acepta v2.0.0. No hay versiones de origen anteriores compatibles con v2.0.0.
+una combinación validada por la versión de destino. **v2.3.0 solo acepta actualizaciones desde v2.2.0.**
+Antes de actualizar, ambas bases de datos deben tener exactamente las migraciones y los permisos de v2.2.0.
+Si usas una versión anterior, actualiza primero a v2.2.0, de versión menor en versión menor, cada una con su propio dcctl.
 Se rechazan las compilaciones desconocidas, los retrocesos y los saltos de versiones menores antes de escribir.
 El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway. Tras una interrupción o el código 1,
 comprueba el registro y las rutas. Repite con **el mismo identificador y los mismos datos**.
@@ -157,7 +165,7 @@ de error de la página de inicio de sesión para revisar el ID del cliente y la 
 
 Después de actualizar, usa solo la nueva versión de dcctl para la consola del proveedor.
 
-Usa el dcctl v2.0 correspondiente a la instalación publicada con dcctl. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
+Si instalaste el proveedor con dcctl, usa la versión de dcctl que coincida con la que tiene instalada ahora el proveedor. Para un proveedor v1.18 instalado con Helm, [sigue usando Helm](#rerun). Suspende la automatización y otras escrituras. Usa el plan, el archivo de custodia y los archivos de confianza originales, incluidos `--external-ca` y `--external-pins` si están configurados. Permite eliminar los recursos propios del chart y las dos rutas, y leer todos los pods, ReplicaSets y la PVC del broker. Permite también listar los objetos BackendTLSPolicy del namespace y leer el ConfigMap de la CA del emisor al que apunta la política.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

@@ -1107,7 +1107,8 @@ func TestAFenceConflictNeverStopsAnotherTenantsWrites(t *testing.T) {
 	r.finishWithin(t, done)
 	require.EqualValues(t, 4, tenantEvents(t, r.db, fenceCostTenant), "the healthy tenant was stored")
 	require.Equal(t, map[int]int{12: 1, 13: 1, 14: 1, 15: 1}, r.acks.acked())
-	require.EqualValues(t, 12, r.gauge(t, metricFenceHeld))
+	// A held event under retry is counted twice for a moment, so wait for the value.
+	waitUntil(t, "all twelve of tenant A to be held", func() bool { return r.gauge(t, metricFenceHeld) == 12 })
 	require.Zero(t, r.gauge(t, metricHeld))
 }
 
@@ -1140,7 +1141,7 @@ func TestAnEventPastTheFenceCapIsReportedThenAcknowledged(t *testing.T) {
 	r.lookup = func(context.Context, string) error { return nil }
 	plantFence(t, r.db, fenceCostTenant)
 	r.run(r.messages(t, 5, fenceCostTenant, true))
-	require.EqualValues(t, 2, r.gauge(t, metricFenceHeld))
+	waitUntil(t, "two events to be held", func() bool { return r.gauge(t, metricFenceHeld) == 2 })
 	require.Len(t, r.reported(), 3, "the three past the cap are recorded")
 	require.Len(t, r.acks.acked(), 3, "and acknowledged after their report")
 }
@@ -1165,7 +1166,7 @@ func TestStoppingDuringAFenceRetryTriesNoMoreHeldEvents(t *testing.T) {
 	}
 	plantFence(t, r.db, fenceCostTenant)
 	r.run(r.messages(t, 5, fenceCostTenant, true))
-	require.EqualValues(t, 5, r.gauge(t, metricFenceHeld))
+	waitUntil(t, "all five to be held", func() bool { return r.gauge(t, metricFenceHeld) == 5 })
 	blocking.Store(true)
 	waitUntil(t, "the holder to be inside a retry", func() bool { return calls.Load() >= 1 })
 	r.stop()
@@ -1230,7 +1231,7 @@ func TestTheFenceCapIsPerTenant(t *testing.T) {
 		msgs = append(msgs, consumed(t, r.acks, i, fenceCostTenant, 1, batchEvent(i, true, batchT0)))
 	}
 	r.run(msgs)
-	require.EqualValues(t, 4, r.gauge(t, metricFenceHeld), "both tenants hold their two")
+	waitUntil(t, "both tenants to hold their two", func() bool { return r.gauge(t, metricFenceHeld) == 4 })
 	require.Empty(t, r.reported())
 	require.Empty(t, r.acks.acked())
 }
@@ -1260,6 +1261,6 @@ func TestAHeldEventWhoseRetryMeetsAnOutageIsNeverRefusedItsPlace(t *testing.T) {
 	require.True(t, r.ep.held[0].fenceConflict, "and it still remembers the fence")
 	r.api.storeDown.Store(false)
 	r.ep.settleHeld(context.Background()) // the store is back; the fence still stands
-	require.EqualValues(t, 2, r.gauge(t, metricFenceHeld))
+	waitUntil(t, "two events to be held", func() bool { return r.gauge(t, metricFenceHeld) == 2 })
 	require.Empty(t, r.reported(), "a held event is never refused its place")
 }

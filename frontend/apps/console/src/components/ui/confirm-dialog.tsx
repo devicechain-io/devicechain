@@ -49,6 +49,8 @@ export interface ConfirmOptions {
   destructive?: boolean;
   /** Focus destination when the opener itself closes, for example a menu item. */
   returnFocusTo?: HTMLElement | null;
+  /** Answers no and closes the dialog, for a question whose page is gone. */
+  signal?: AbortSignal;
 }
 
 type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
@@ -64,40 +66,44 @@ export function useConfirm(): ConfirmFn {
 }
 
 interface PendingRequest {
-  options: ConfirmOptions;
   resolve: (confirmed: boolean) => void;
 }
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [pending, setPending] = React.useState<PendingRequest | null>(null);
+  const [open, setOpen] = React.useState(false);
+  // Kept after the answer: the closing animation still shows the question and its labels.
+  const [options, setOptions] = React.useState<ConfirmOptions>({ title: '' });
   // Mirror the pending request in a ref so confirm()/settle() resolve the promise
   // OUTSIDE a state updater (updaters must stay pure — a resolve inside one is
   // double-invoked under StrictMode) and without stale closures.
   const pendingRef = React.useRef<PendingRequest | null>(null);
   const returnFocus = React.useRef<HTMLElement | null>(null);
 
-  const confirm = React.useCallback<ConfirmFn>(
-    (options) =>
-      new Promise<boolean>((resolve) => {
-        // A second confirm() while one is still open supersedes it — resolve the
-        // superseded request false so its awaiter never hangs.
-        pendingRef.current?.resolve(false);
-        const request: PendingRequest = { options, resolve };
-        pendingRef.current = request;
-        returnFocus.current = options.returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-        setPending(request);
-      }),
-    [],
-  );
-
   // settle resolves the outstanding promise once and clears the dialog.
   const settle = React.useCallback((confirmed: boolean) => {
     const request = pendingRef.current;
     if (!request) return;
     pendingRef.current = null;
-    setPending(null);
+    setOpen(false);
     request.resolve(confirmed);
   }, []);
+
+  const confirm = React.useCallback<ConfirmFn>(
+    (options) =>
+      new Promise<boolean>((resolve) => {
+        if (options.signal?.aborted) return resolve(false);
+        // A second confirm() while one is still open supersedes it — resolve the
+        // superseded request false so its awaiter never hangs.
+        pendingRef.current?.resolve(false);
+        const request: PendingRequest = { resolve };
+        pendingRef.current = request;
+        returnFocus.current = options.returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+        setOptions(options);
+        setOpen(true);
+        options.signal?.addEventListener('abort', () => { if (pendingRef.current === request) settle(false); }, { once: true });
+      }),
+    [settle],
+  );
 
   // The dialog sits above the router and outlives a tenant switch, but the answer would then act
   // in the new tenant: a change of tenant or session answers no.
@@ -108,7 +114,6 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   }, [settle]);
 
   const { t } = useTranslation('common');
-  const options = pending?.options;
   // The confirm/cancel labels default to the shared `common` atoms so a caller
   // that omits them (most delete flows pass only their own destructive verb, or
   // nothing) gets a localized button rather than a hardcoded English one. A
@@ -119,16 +124,16 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     confirmLabel = t('delete'),
     cancelLabel = t('cancel'),
     destructive = true,
-  } = options ?? { title: '' };
+  } = options;
 
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
       <DialogPrimitive.Root
-        open={pending != null}
-        onOpenChange={(open) => {
+        open={open}
+        onOpenChange={(next) => {
           // Any dismissal (Esc, outside click, close) counts as a cancel.
-          if (!open) settle(false);
+          if (!next) settle(false);
         }}
       >
         <DialogPrimitive.Portal>
@@ -156,7 +161,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             className={cn(
               'fixed left-1/2 top-1/2 z-50 grid w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4',
               'rounded-lg border bg-background p-6 shadow-lg',
-              'max-sm:max-h-[calc(100dvh-2rem)] max-sm:overflow-y-auto max-sm:overscroll-y-contain max-sm:wrap-anywhere',
+              'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-y-contain wrap-anywhere',
               'data-[state=open]:animate-in data-[state=closed]:animate-out',
               'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
               'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',

@@ -4,7 +4,7 @@
 import '@/i18n/lazy/approvalsInbox';
 import { lazy, type ComponentType } from 'react';
 import { proposalPath, type ProposalArea } from '@/lib/api/agent-proposals';
-import { parseChangeId, type ApprovalKind } from './model';
+import { parseChangeId, parseIntentId, type ApprovalKind } from './model';
 
 interface Review {
   /** The review and its decision, drawn in the inbox: the same component as on the item's own page. */
@@ -55,4 +55,8 @@ export const REVIEWS: Record<ApprovalKind, Review> = {
     path: id => `/updates/rollouts/${encodeURIComponent(id)}`,
   },
   'intent-review': { Component: lazy(() => import('./IntentReview')) },
+  'outcome-review': {
+    Component: lazy(() => import('./OutcomeReview')),
+    path: id => { const ref = parseIntentId(id); return ref ? `/outcome-intents/${encodeURIComponent(ref.token)}?version=${ref.version}` : '/outcome-intents'; },
+  },
 };

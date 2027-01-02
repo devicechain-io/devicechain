@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -1866,14 +1867,9 @@ func TestBatchReservesDeadlineForBusinessWork(t *testing.T) {
 		t.Run(fmt.Sprintf("evidence=%t", withEvidence), func(t *testing.T) {
 			api := newBatchTestApi(t)
 			tenant := core.WithTenant(context.Background(), "A")
-			base := time.Now()
-			clock := &steppedClock{now: base}
+			clock := &steppedClock{}
 			api.controlEvidenceNow = clock.read
 			require.NoError(t, api.RDB.DB(core.WithSystemContext(tenant)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
-			api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
-			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
-			ctx, cancel := context.WithDeadline(tenant, base.Add(400*time.Millisecond))
-			defer cancel()
 			if withEvidence {
 				api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
 					clock.advance(100 * time.Millisecond)
@@ -1889,10 +1885,19 @@ func TestBatchReservesDeadlineForBusinessWork(t *testing.T) {
 					}
 				}
 			}))
-			batch, err := api.CreateCommandBatch(ctx, batchRequest("tight", []string{"a"}))
-			require.NoError(t, err)
-			require.Equal(t, 1, batch.Accepted)
-			require.NoError(t, api.ControlJournal.Close(context.Background()))
+			// The caller's 400 ms start after the set-up, on a clock that only the work under
+			// test moves: the bubble's clock stands still while nothing is blocked. The journal's
+			// writer is in the bubble too, so that it stamps and writes on the same clock.
+			synctest.Test(t, func(t *testing.T) {
+				api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+				defer func() { require.NoError(t, api.ControlJournal.Close(context.Background())) }()
+				clock.now = time.Now()
+				ctx, cancel := context.WithDeadline(tenant, clock.now.Add(400*time.Millisecond))
+				defer cancel()
+				batch, err := api.CreateCommandBatch(ctx, batchRequest("tight", []string{"a"}))
+				require.NoError(t, err)
+				require.Equal(t, 1, batch.Accepted)
+			})
 			if withEvidence {
 				var row controljournal.Row
 				require.NoError(t, api.RDB.DB(tenant).Where("stage = ?", controljournal.StageCommandEnqueue).Take(&row).Error)

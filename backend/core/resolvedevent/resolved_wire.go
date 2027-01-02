@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventtime"
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 // The resolved event is written straight onto the wire rather than through proto.Marshal.
@@ -78,6 +79,8 @@ const (
 	resolvedSenderPrincipalId    = protowire.Number(23)
 	resolvedRecoverySource       = protowire.Number(24)
 	resolvedUnitGeneration       = protowire.Number(25)
+	resolvedAverages             = protowire.Number(26)
+	resolvedAverageOf            = protowire.Number(27)
 
 	anchorType           = protowire.Number(1)
 	anchorToken          = protowire.Number(2)
@@ -292,6 +295,20 @@ func marshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFormat) ([]
 		out = protowire.AppendVarint(out, *event.UnitGeneration)
 	}
 
+	// Only events with window metadata pay for the generated submessage writer.
+	for _, avg := range event.Averages {
+		out, err = appendResolvedMessage(out, resolvedAverages, avg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if event.AverageOf != nil {
+		out, err = appendResolvedMessage(out, resolvedAverageOf, event.AverageOf)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// The sizing and writing passes read the same event, so they agree unless it changed
 	// between them, which only a caller mutating it concurrently could do. That is a
 	// defect, and a message whose length prefixes disagree with its contents must not be
@@ -349,7 +366,19 @@ func sizeResolvedEnvelope(event *ResolvedEvent, occurred, processed wireInstant)
 	if event.UnitGeneration != nil {
 		size += protowire.SizeTag(resolvedUnitGeneration) + protowire.SizeVarint(*event.UnitGeneration)
 	}
+	for _, avg := range event.Averages {
+		size += protowire.SizeTag(resolvedAverages) + protowire.SizeBytes(proto.Size(avg))
+	}
+	if event.AverageOf != nil {
+		size += protowire.SizeTag(resolvedAverageOf) + protowire.SizeBytes(proto.Size(event.AverageOf))
+	}
 	return size, nil
+}
+
+func appendResolvedMessage(out []byte, field protowire.Number, msg proto.Message) ([]byte, error) {
+	out = protowire.AppendTag(out, field, protowire.BytesType)
+	out = protowire.AppendVarint(out, uint64(proto.Size(msg)))
+	return proto.MarshalOptions{}.MarshalAppend(out, msg)
 }
 
 // anchorSize is the encoded size of one PResolvedAnchor's body.

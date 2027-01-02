@@ -317,12 +317,11 @@ func TestDeletionClearsTheStoredFallFloorsWithThePayload(t *testing.T) {
 	t.Run("reset", func(t *testing.T) {
 		r := newFloorRig(t)
 		row := r.row()
-		if err := r.store.Reset(context.Background(), "singleton", row.StreamSeq, row.Watermark); err != nil {
+		if err := r.store.Reset(context.Background(), &model.DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, row.StreamSeq, row.Watermark); err != nil {
 			t.Fatal(err)
 		}
-		var n int64
-		if err := r.db.Model(&model.DetectSnapshot{}).Count(&n).Error; err != nil || n != 0 {
-			t.Fatalf("a reset checkpoint leaves no row, and so no record: rows=%d err=%v", n, err)
+		if floors := r.row().FallFloors; floors != nil {
+			t.Fatalf("a reset checkpoint still holds the record: %s", floors)
 		}
 	})
 }

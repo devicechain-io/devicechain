@@ -4,9 +4,9 @@ title: Guía del usuario
 
 # Guía del usuario
 
-Esta guía recorre la consola web de DeviceChain, pantalla por pantalla, en el orden en que la
-presenta la propia navegación de la consola. Cada capítulo explica para qué sirve una pantalla,
-cuándo usarla y qué esperar, y se ilustra con capturas de la consola tal como se distribuye.
+Esta guía recorre la consola web de DeviceChain, pantalla por pantalla. Cada capítulo explica
+para qué sirve una pantalla, cuándo usarla y qué esperar, y se ilustra con capturas de la
+consola tal como se distribuye.
 
 Esta es la guía para trabajar **en la consola**. Para las tareas que se hacen mediante la API o
 del lado del dispositivo, como conectar un dispositivo o enviar un comando desde código, consulta
@@ -49,12 +49,13 @@ Los capítulos se publican a medida que se completan.
 | 18 | [Explorador de API](./api-explorer.md) | Ejecutar una consulta o mutación GraphQL contra un área con tu propia sesión, con sugerencias y comprobaciones del esquema publicado. |
 | 19 | [Activos, clientes y áreas](./assets-customers-areas.md) | Las familias del registro: listas, jerarquía, esquemas de propiedades y miembros. |
 | 20 | [Geocercas](./geofences.md) | Dibujar y editar geocercas, y su historial. |
-| 21 | [Grupos, facetas y Explorar](./groups-facets-browse.md) | Claves de faceta, el generador de consultas de Explorar y guardar un resultado como grupo dinámico. |
-| 22 | [Miembros, roles y usuarios de cliente](./members-roles-and-customer-users.md) | Invitar a miembros y cambiar su acceso, los roles propios del inquilino y los accesos limitados a tus clientes: qué ven y cómo compartir paneles con ellos. |
-| 23 | [Cuentas de servicio](./service-accounts.md) | Identidades de máquina para scripts e integraciones: qué puede hacer una cuenta, crearla, obtener un token, rotar un secreto y deshabilitarla o eliminarla. |
-| 24 | [Auditoría](./audit.md) | El diario de auditoría del inquilino, los filtros y la exportación. |
-| 25 | [Ajustes del inquilino](./tenant-settings.md) | Marca, mapa e idioma. |
-| 26 | [Administración de la instancia](./administering-the-instance.md) | Inquilinos, eliminaciones, niveles, identidades, roles, proveedores de identidad, proveedores de IA, auditoría de la instancia y ajustes. |
+| 21 | [Edificios](./buildings.md) | Un plano de planta con tus dispositivos (Preview): dibujar salas sobre una imagen, publicar el plano y colocar dispositivos. |
+| 22 | [Grupos, facetas y Explorar](./groups-facets-browse.md) | Claves de faceta, el generador de consultas de Explorar y guardar un resultado como grupo dinámico. |
+| 23 | [Miembros, roles y usuarios de cliente](./members-roles-and-customer-users.md) | Invitar a miembros y cambiar su acceso, los roles propios del inquilino y los accesos limitados a tus clientes: qué ven y cómo compartir paneles con ellos. |
+| 24 | [Cuentas de servicio](./service-accounts.md) | Identidades de máquina para scripts e integraciones: qué puede hacer una cuenta, crearla, obtener un token, rotar un secreto y deshabilitarla o eliminarla. |
+| 25 | [Auditoría](./audit.md) | El diario de auditoría del inquilino, los filtros y la exportación. |
+| 26 | [Ajustes del inquilino](./tenant-settings.md) | Marca, mapa e idioma. |
+| 27 | [Administración de la instancia](./administering-the-instance.md) | Inquilinos, eliminaciones, niveles, identidades, roles, proveedores de identidad, proveedores de IA, auditoría de la instancia y ajustes. |
 
 :::tip Pruébalo
 

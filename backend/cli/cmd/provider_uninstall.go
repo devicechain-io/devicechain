@@ -56,7 +56,7 @@ func init() {
 Retira ambas rutas, elimina las cargas propias del proveedor y comprueba su ausencia.
 Conserva las dos bases de datos, el volumen del broker, el archivo de custodia, los Secrets generados y los comprobantes.
 Tras una interrupción, repite la misma solicitud. La retirada completa es manual.`, `使用新的请求 ID 和原来的计划、密钥托管文件及信任文件。
-撤下两条路由，移除所属的提供商工作负载并确认它们均已停止。
+撤下两条路由，移除所属的提供商工作负载，并确认这些工作负载均已删除。
 保留两个数据库、消息代理卷、密钥托管文件、生成的 Secret 和回执。
 中断后使用同一请求重试。彻底移除需手动操作。`},
 		{attachProviderHelp, `Después de provider uninstall, usa un ID nuevo y los archivos originales de custodia y confianza.

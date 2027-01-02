@@ -141,6 +141,17 @@ describe('the preset picker', () => {
     expect(input('dr-cond-metric').value).toBe('temp');
   });
 
+  it('is never handed a metric that only works on stored readings: a rule on it could not fire', async () => {
+    vi.mocked(listMetricDefinitions).mockResolvedValue([
+      { metricKey: 'mean', dataType: 'DOUBLE', calculated: true, historyOnly: true },
+      { metricKey: 'temp', dataType: 'DOUBLE', historyOnly: null },
+    ] as never);
+    await openNew();
+    fireEvent.click(await screen.findByRole('button', { name: 'Above threshold for a duration' }));
+    await waitFor(() => expect(input('dr-hold').value).toBe('10m'));
+    expect(input('dr-cond-metric').value).toBe('temp'); // the one candidate left
+  });
+
   it('is not offered when editing an existing rule', () => {
     const entity = {
       token: 'r',
@@ -172,7 +183,7 @@ describe('severity coverage', () => {
 
   it('says "covered" when an enabled policy routes it through a working channel', async () => {
     vi.mocked(listNotificationPolicies).mockResolvedValue([
-      { token: 'p1', name: null, enabled: true, rules: [{ severity: 'MAJOR', channel: { token: 'c', enabled: true, channelType: 'webhook' }, recipients: null }], deviceTypeToken: null },
+      { token: 'p1', name: null, enabled: true, rules: [{ severity: 'MAJOR', channel: { token: 'c', enabled: true, channelType: 'webhook' }, recipients: null }],},
     ]);
     await silent();
     expect((await screen.findByTestId('coverage-covered')).textContent).toMatch(/Covered/);
@@ -188,7 +199,7 @@ describe('severity coverage', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: /Create major policy/ }) as HTMLButtonElement).disabled).toBe(false));
     // The re-check after the create sees the new policy.
     vi.mocked(listNotificationPolicies).mockResolvedValue([
-      { token: 'n', name: null, enabled: true, rules: [{ severity: 'MAJOR', channel: { token: 'ops-hook', enabled: true, channelType: 'webhook' }, recipients: null }], deviceTypeToken: null },
+      { token: 'n', name: null, enabled: true, rules: [{ severity: 'MAJOR', channel: { token: 'ops-hook', enabled: true, channelType: 'webhook' }, recipients: null }],},
     ]);
     fireEvent.click(screen.getByRole('button', { name: /Create major policy/ }));
 

@@ -11,6 +11,35 @@ import (
 	"github.com/devicechain-io/dc-notification-management/model"
 )
 
+type SMSPreviewResolver struct {
+	limit int64
+	used  int64
+}
+
+func (r *SMSPreviewResolver) Available() bool { return r.used < r.limit }
+func (r *SMSPreviewResolver) DailyLimit() (int32, error) {
+	return util.StoredInt32("dailyLimit", r.limit)
+}
+func (r *SMSPreviewResolver) UsedToday() (int32, error) {
+	return util.StoredInt32("usedToday", r.used)
+}
+
+func (r *SchemaResolver) SmsPreview(ctx context.Context) (*SMSPreviewResolver, error) {
+	if err := auth.Authorize(ctx, auth.NotificationRead); err != nil {
+		return nil, err
+	}
+	api := r.GetApi(ctx)
+	tenant, ok := api.SMSAllowance(ctx)
+	if !ok {
+		return nil, nil
+	}
+	limit, used, err := api.SMSUsage(ctx, tenant.DailyLimit)
+	if err != nil {
+		return nil, err
+	}
+	return &SMSPreviewResolver{limit: limit, used: used}, nil
+}
+
 // NotificationChannelsById finds delivery channels by numeric id.
 func (r *SchemaResolver) NotificationChannelsById(ctx context.Context, args struct {
 	Ids []string

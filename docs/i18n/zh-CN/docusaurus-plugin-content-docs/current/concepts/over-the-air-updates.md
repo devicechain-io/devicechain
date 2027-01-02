@@ -72,7 +72,7 @@ title: 空中（OTA）更新
 
 ## 分配更新 {#assigning}
 
-`assignArtifact(deviceToken, artifactToken)` 让一台设备安装一个 `AVAILABLE` 制品。设备的配置文件必须在制品的兼容列表中，除非制品已由处于活动状态的签名者[签名](#signers)，或 `allowUnverifiedArtifacts` 已开启，否则分配会被拒绝（`UNVERIFIED_ARTIFACT_REFUSED`）。对[已停用的设备](../guides/device-credentials.md#disabling-a-device)分配会以 `DEVICE_DISABLED` 被拒绝；设备被停用期间，它的更新报告和下载请求会被丢弃，它已获得的下载链接也会失效，直到它重新启用，届时会重新向它提供其当前的分配。停用不会取消正在进行的更新：[截止期](#deadlines)照常计时，可能把更新转为 `TIMED_OUT` 或 `UNKNOWN`；如果设备在该阶段截止期之前重新启用，它的下一次报告会继续该更新，它已获得的下载链接也会重新生效。设备**每个部件只有一个目标**：
+`assignArtifact(deviceToken, artifactToken)` 让一台设备安装一个 `AVAILABLE` 制品。设备的配置文件必须在制品的兼容列表中，除非制品已由处于活动状态的签名者[签名](#signers)，或 `allowUnverifiedArtifacts` 已开启，否则分配会被拒绝（`UNVERIFIED_ARTIFACT_REFUSED`）。对[已停用的设备](../guides/device-credentials.md#disabling-a-device)分配会以 `DEVICE_DISABLED` 被拒绝。服务在发放下载链接前和每次下载时都会检查设备的最新状态，使用已有链接时也一样。设备停用期间，它的更新报告会被丢弃，下载会被拒绝。更新报告和同步请求最多可能延迟 5 秒才反映状态变化。停用设备不会取消正在进行的更新。[截止期](#deadlines)照常计时，可能使更新进入 `TIMED_OUT` 或 `UNKNOWN` 状态。如果你在该阶段截止前重新启用设备，设备可以继续当前分配的更新，并复用仍然有效的链接。重新启用设备后，平台会再次向它下发当前分配的更新。设备**每个部件只有一个目标**：
 
 - 该部件的上一次更新仍在进行时，新的分配会被拒绝，直到上一次更新被取消；
 - 在该更新仍在进行时再次分配同一个制品，会返回已有的分配；
@@ -104,7 +104,7 @@ title: 空中（OTA）更新
 | --- | --- | --- |
 | `pauseUpdateRollout` | 不再通知更多设备更新。 | 已在更新的设备会继续。 |
 | `resumeUpdateRollout` | 继续派发。 | 不会清零失败计数：因阈值暂停后，除非传入更高的 `failureThreshold`，否则会被拒绝（`ROLLOUT_FAILURE_THRESHOLD_REACHED`）。 |
-| `abortUpdateRollout` | 尚未通知的设备变为 `CANCELLED`，发布永久结束。正在等待[窗口](#rollout-windows)且设备尚未回应的更新也会被取消。 | 已在更新的设备会被留下完成更新，并继续显示。可用 `cancelUpdate` 取消其中任意一台。 |
+| `abortUpdateRollout` | 尚未通知的设备变为 `CANCELLED`，发布永久结束。正在等待[窗口](#rollout-windows)且设备尚未回应的更新也会被取消，除非另一个运行中或已暂停的发布需要同一更新。 | 已在更新的设备会被留下完成更新，并继续显示。可用 `cancelUpdate` 取消其中任意一台。 |
 
 当失败和未知设备的数量达到 `failureThreshold` 时，发布会以原因 `FAILURE_THRESHOLD` 自行暂停。如果在运行期间制品被停用，或失去本实例要求的签名，发布也会以 `ARTIFACT_NOT_ASSIGNABLE` 暂停。
 
@@ -118,7 +118,7 @@ title: 空中（OTA）更新
 
 金丝雀批次在最前，百分比递增，最后一个批次为 `100`。一个计划最多包含 20 个批次。
 
-当前批次的所有设备都无失败地完成后，下一个批次才会开始（被跳过或已取消的设备不会阻止推进）。设置 `manualPromotion` 后，发布会在此时暂停，等待有人调用 `promoteUpdateRollout`。失败或结果未知的设备会以原因 `COHORT_FAILED` 停住该批次；仍要继续则是一个明确的决定（`overrideFailure`）。
+当前批次的所有设备都无失败地完成后，下一个批次才会开始（被跳过或已取消的设备不会阻止推进）。设置 `manualPromotion` 后，发布会在此时暂停，等待有人调用 `promoteUpdateRollout`。有设备失败或结果未知时，该批次的其余设备仍会更新（除非结果未知的设备占满 `maxInFlight`），随后发布以原因 `COHORT_FAILED` 停在下一个批次之前；仍要继续则是一个明确的决定（`overrideFailure`）。要在出现第一台这样的设备后就停止，请把 `failureThreshold` 设为 `1`。
 
 `failureRate` 是第二种自动停止。在最近 `windowSeconds` 内的结果达到 `minimumSamples` 个之后，如果失败或未知的结果超过 `percentage` 百分比，发布就会暂停。`resumeHaltedUpdateRollout` 只覆盖这一次停止。
 
@@ -143,7 +143,7 @@ title: 空中（OTA）更新
 
 等待中的设备继续占用同时更新设备数上限中的名额。窗口关闭的时间不计入安装之前各阶段的[截止期](#deadlines)。
 
-发布暂停期间，不会向尚未回应的设备提供更新。中止发布会取消这类设备的更新。已在进行更新的设备会在自己的窗口内继续，与没有窗口时一样。
+发布暂停期间，不会向尚未回应的设备提供更新。中止发布会取消这类设备的更新，除非另一个运行中或已暂停的发布需要同一更新：此时设备仍可能收到该更新。已在进行更新的设备会在自己的窗口内继续，与没有窗口时一样。
 
 **窗口由设备遵守，因此设备必须支持它。**分配消息带有打开和关闭时间，设备只在两者之间开始安装。窗口打开后，设备会询问平台，只有得到对该问题的答复才安装，因此设备离线期间被取消的更新不会被安装；一直离线的设备会继续等待。参见[设备如何处理](../guides/connecting-a-device.md#update-window)。设备需要准确的时钟。
 
@@ -189,7 +189,7 @@ title: 空中（OTA）更新
 
 安装或重启期间的沉默是 **`UNKNOWN`**，既不是失败也不是成功：设备可能处于任一版本。`UNKNOWN` 尝试只有凭证据才能离开该状态。设备的下一次清单报告会说明它在运行什么，尝试随之变为 `UPDATED`，或者在设备已重启但不在目标版本时变为 `FAILED`。在此之前，该部件的新分配会被拒绝。如果设备永远不会报告，`abandonUnknownUpdate(assignmentToken, reason)` 会将更新以 `CANCELLED` 结束，保存你的原因，以你的名义记录变更，通知设备并释放该部件。它不会查明设备实际运行什么，因此在依赖任一版本之前请先确认。
 
-对于带有[维护窗口](#rollout-windows)的更新，如果窗口在截止期之前关闭，截止期会从下一次打开时重新开始计算。
+对于带有[维护窗口](#rollout-windows)的更新，如果窗口在截止期之前关闭，截止期会从下一次打开时重新开始计算，但最晚到那次开放时段结束为止。
 
 ## 签名者 {#signers}
 
@@ -241,7 +241,7 @@ title: 空中（OTA）更新
 
 ## 监控 {#monitoring}
 
-该服务的指标（包括报告结论、下载授权以及被截止期移动的尝试）列在[指标参考](../deployment/metrics-reference.md#update-management)中。
+该服务的指标（包括报告结论、下载授权、被截止期移动的尝试以及发布分发的内容）列在[指标参考](../deployment/metrics-reference.md#update-management)中。
 
 ## 相关内容 {#related}
 

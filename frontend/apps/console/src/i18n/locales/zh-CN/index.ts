@@ -9,16 +9,19 @@ import adminSettings from './adminSettings.json';
 import aiPackaging from './aiPackaging.json';
 import aiProviders from './aiProviders.json';
 import alarmMaintenance from './alarmMaintenance.json';
+import zones from './zones.json';
 import alarms from './alarms.json';
 import approvals from './approvals.json';
 import approvalsInbox from './approvalsInbox.json';
 import audit from './audit.json';
+import automationPackages from './automationPackages.json';
 import automationReview from './automationReview.json';
 import basemap from './basemap.json';
 import branding from './branding.json';
 import browse from './browse.json';
 import commandBatches from './commandBatches.json';
 import bulkChanges from './bulkChanges.json';
+import outcomeIntents from './outcomeIntents.json';
 import common from './common.json';
 import consoleSearch from './consoleSearch.json';
 import connectors from './connectors.json';
@@ -61,16 +64,19 @@ export default {
   aiPackaging,
   aiProviders,
   alarmMaintenance,
+  zones,
   alarms,
   approvals,
   approvalsInbox,
   audit,
+  automationPackages,
   automationReview,
   basemap,
   branding,
   browse,
   commandBatches,
   bulkChanges,
+  outcomeIntents,
   common,
   consoleSearch,
   connectors,

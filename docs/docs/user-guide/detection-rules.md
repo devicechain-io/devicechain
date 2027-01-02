@@ -52,7 +52,8 @@ The parts of the form, from top to bottom:
 
 - **Start from a preset** fills the form with a common alert. It is described in the next section.
 - **Rule type** decides what the rule detects: Threshold, Duration, Absence, Connectivity, Windowed
-  aggregate, Rate of change, Repeating or Area correlation. Each type shows its own fields. The
+  aggregate, Rate of change, Repeating, Area correlation or **Gate crossing (Preview)**. Gate crossing
+  requires 3D areas. Each type shows its own fields. The
   [condition types](/concepts/event-processing#condition-types) section explains each one.
 - **Severity** is optional unless the rule raises an alarm, in which case the alarm carries it.
 - **Enabled** turns the rule on or off without deleting it.
@@ -67,8 +68,8 @@ The parts of the form, from top to bottom:
   rules cannot carry actions. A **Send command** action also takes an optional **Expires after**
   (for example `15m` or `2h`, from one minute to seven days). It bounds how long the command may
   wait for the device, counted from the moment the rule fires; leave it empty to keep the platform
-  default of seven days. A value outside that range, or one that is not a duration, is refused when
-  you save the rule.
+  default of seven days. You can save an invalid duration in a draft. If the rule is enabled,
+  you must correct it before you can publish the profile.
 
 As you type, the form asks the compiler whether the rule is valid and shows the answer under the
 fields, for example **The rule compiles. ✓** or the compiler's error. Below that sit a **Preview
@@ -89,6 +90,10 @@ Picking a preset fills the form. Nothing is saved until you create the rule, and
 editable. For the two presets that watch a metric, the form asks you to check the metric before
 you create the rule. The [preset table](/concepts/event-processing#start-from-a-preset) lists the exact
 values each one fills in.
+
+Where your operator has turned on averages over a time window, the row also offers **Unlike its own
+past (Preview)**, which raises an alarm when a reading is far from this device's own recent average.
+It saves a calculated metric and then a rule: see [Unlike its own past](calculated-metrics.md#unlike-its-own-past).
 
 ### Will anyone be notified?
 
@@ -133,7 +138,7 @@ stays above 28 degrees for ten minutes*, and choose **Draft rule**. An AI model 
 the compiler checks it, and the draft opens in the form for you to review and save. Nothing is saved
 until you do.
 
-<GuideShot id="rule-describe" alt="The New detection rule drawer in Describe mode. A description has been typed into the text box and Draft rule has been pressed. A yellow notice below reads: NL rule drafting is not enabled on this deployment." />
+<GuideShot id="rule-describe" alt="The New detection rule drawer in Describe mode. A description has been typed into the text box and Draft rule has been pressed. A yellow notice below reads: Natural-language drafting is not available — no inference provider is enabled for this tenant." />
 
 Describe needs the instance's AI service, and the tenant must be allowed to use it. When it is not
 available, as on the instance in the screenshot, the drawer shows a notice and you can still use the
@@ -147,7 +152,7 @@ Before you publish a rule, you can see what it would have done. **Preview agains
 the profile's recorded telemetry through the rule and lists the alarms it would have raised and
 resolved. Nothing is published, and no alarm is created.
 
-<GuideShot id="rule-replay-preview" alt="The Preview against history panel under the canvas, with the Last 24h window selected. It reports 157 firings in the last 24 hours, 1620 events scanned and 75 ms, a notice that history before the earliest retained event is unavailable, and a list of RAISE and RESOLVE rows for thermostats bp-therm-003 to bp-therm-007 with their times." />
+<GuideShot id="rule-replay-preview" alt="The Preview against history panel under the canvas, with the Last 24h window selected. It reports the number of firings in the last 24 hours, the events scanned and the time taken, a notice that history before the earliest retained event is unavailable, and a list of RAISE and RESOLVE rows for the building's thermostats with their times." />
 
 1. Choose a window: **Last 1h**, **Last 6h** or **Last 24h**.
 2. Choose **Run preview**.
@@ -169,7 +174,7 @@ To check a rule against events you describe instead of history, including a rule
 
 The **Rule health** tab answers "is my rule working?" for the profile's active published version.
 
-<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rule Building Pulse over-temperature with status Active, no last-fired time and 0 fires. Below, a Live detections section marked live reads: Waiting for detections… firings appear here as rules trigger." />
+<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rule Building Pulse over-temperature with status Active, when it last fired and how many times it has fired. Below is a Live detections section marked live, where firings appear as rules trigger." />
 
 - The table lists each enabled rule of the active published version with its **Status**, when it **Last fired** and
   how many times it **Fires**. The count is approximate: it is written asynchronously, so a crash, overload or a failed write can lose counts, and a replay can count a republished detection again. **Active** means the rule is running. **Compile error** means the

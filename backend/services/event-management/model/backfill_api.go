@@ -173,6 +173,28 @@ func (a *Api) StartBackfill(ctx context.Context, req StartBackfillRequest, creat
 	if err != nil {
 		return nil, invalid("the plan of %s cannot be compiled: %v", doc.VersionToken, err)
 	}
+	// Closure checks dependencies, but a valid window still needs arrival
+	// history that backfill cannot reconstruct. Freeze only runnable keys.
+	var omitted []string
+	eligible := keys[:0]
+	for _, key := range keys {
+		var windowed bool
+		if i, ok := plan.StepIndex(key); ok && plan.Step(i).Formula != nil {
+			_, windowed = plan.Step(i).Formula.Window()
+		}
+		if !windowed {
+			eligible = append(eligible, key)
+			continue
+		}
+		if len(req.MetricKeys) > 0 {
+			return nil, invalid("cannot backfill %q because it uses a window average", key)
+		}
+		omitted = append(omitted, key)
+	}
+	keys = eligible
+	if len(keys) == 0 {
+		return nil, invalid("all new metrics use window averages and cannot be backfilled: %s", strings.Join(omitted, ", "))
+	}
 	// 🔴 A key whose formula, or any formula it reads, cannot run is refused here: the job would
 	// otherwise be accepted and fail at its first batch.
 	if _, err := plan.Closure(keys); err != nil {
@@ -181,6 +203,9 @@ func (a *Api) StartBackfill(ctx context.Context, req StartBackfillRequest, creat
 	warnings, err := backfillWarnings(doc, plan, keys)
 	if err != nil {
 		return nil, err
+	}
+	if len(omitted) > 0 {
+		warnings = append(warnings, "Backfill skipped metrics that use window averages: "+strings.Join(omitted, ", "))
 	}
 	if len(devices) > 0 {
 		if err := rt.Plans.CheckDevices(ctx, tenant, req.ProfileToken, devices); err != nil {

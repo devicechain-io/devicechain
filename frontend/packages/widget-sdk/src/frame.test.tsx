@@ -4,8 +4,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { WidgetDensityProvider, WidgetSubjectProvider } from './context';
-import { FRAME_SUBTITLE_MIN_HEIGHT, FRAME_TITLE_MIN_HEIGHT, WidgetFrame } from './frame';
+import { WidgetDensityProvider, WidgetFreshnessProvider, WidgetSubjectProvider } from './context';
+import { FRAME_AGE_ROOM, FRAME_SUBTITLE_MIN_HEIGHT, FRAME_TITLE_MIN_HEIGHT, WidgetFrame } from './frame';
 import { useWidgetScale } from './scale';
 
 afterEach(cleanup);
@@ -114,6 +114,23 @@ describe('WidgetFrame size awareness', () => {
     );
     expect(screen.getByText('Fuel')).toBeTruthy();
     expect(screen.queryByText('sp-fuel-01')).toBeNull();
+  });
+
+  // The frame heights a two-row card gets on a 360 and a 390 px phone, and on a desktop board.
+  it.each([
+    ['360 px phone', 124, false],
+    ['390 px phone', 136, false],
+    ['the last height without', FRAME_SUBTITLE_MIN_HEIGHT + FRAME_AGE_ROOM - 1, false],
+    ['desktop', 158, true],
+  ])('a frame that shows an age gives its subtitle up sooner (%s)', (_name, height, kept) => {
+    stubSizes({ root: [300, height], column: [276, 60] });
+    const frame = <WidgetFrame title="Fuel" subtitle="sp-fuel-01">x</WidgetFrame>;
+    const { rerender } = render(<WidgetFreshnessProvider freshness={{ at: Date.now(), staleAfterSeconds: undefined }}>{frame}</WidgetFreshnessProvider>);
+    expect(screen.getByText('Fuel')).toBeTruthy();
+    expect(screen.queryByText('sp-fuel-01') !== null).toBe(kept);
+    // Without an age the same frame keeps it.
+    rerender(frame);
+    expect(screen.getByText('sp-fuel-01')).toBeTruthy();
   });
 
   it('then the title, below the lower threshold, keeping it as the accessible name', () => {

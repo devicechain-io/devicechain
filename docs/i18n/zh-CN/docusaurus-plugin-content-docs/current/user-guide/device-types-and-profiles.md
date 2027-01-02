@@ -30,7 +30,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Identity**（标识）记录实体设备的 **Manufacturer**（制造商）和 **Model**（型号）。
 
-<GuideShot id="device-type-identity" alt="设备类型 Building Pulse Thermostat 的页面，ID bp-thermostat，选项卡为 Basic、Identity、Appearance 和 Profile。Identity 选项卡已打开。说明文字指出制造商和型号是用于筛选和分组的发现分面。下方是空的 Manufacturer 和 Model 输入框，示例值分别为 Acme Corp 和 TS-100，以及不可用的 Save identity 按钮。" />
+<GuideShot id="device-type-identity" alt="设备类型 Building Pulse Thermostat 的页面，ID bp-thermostat，选项卡为 Basic、Identity、Appearance 和 Profile。Identity 选项卡已打开。说明文字指出制造商和型号是用于筛选和分组的发现分面。下方是已填写的 Manufacturer 和 Model 输入框，以及因没有更改而不可用的 Save identity 按钮。" />
 
 两者都用于筛选和分组设备，因此输入框会建议已经在用的值。请尽量选择已有的值以保持一致，也可以输入新值。然后选择 **Save identity**（保存标识）。
 
@@ -46,7 +46,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Profile**（配置文件）显示该类型使用的设备配置文件。
 
-<GuideShot id="device-type-profile" alt="Profile 选项卡。说明文字为“A profile is the reusable capability contract — metrics, commands, and alarm rules — that this device type adopts. Authoring lives on the profile; here you choose which one this type uses.”。一张卡片显示已关联的配置文件 Building Pulse Thermostat Profile，ID bp-thermostat-profile，Category: sensor，带 Change 和 Detach 按钮以及“Author this profile”链接。" />
+<GuideShot id="device-type-profile" alt="Profile 选项卡。说明文字指出配置文件是此设备类型采用的可复用能力契约（指标、命令、检测规则以及配置和位置声明），并可在此选择要使用的配置文件。一张卡片显示已关联的配置文件 Building Pulse Thermostat Profile，ID bp-thermostat-profile，Category: sensor，带 Change 和 Detach 按钮、“Author this profile”链接和 Create dashboard 按钮。" />
 
 - **Author this profile**（编写此配置文件）会打开配置文件，在其中进行编辑。
 - **Change**（更换）用于关联另一个配置文件。
@@ -60,17 +60,17 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中打开 **Devices**，再打开 **Device Profiles**（设备配置文件）。列表显示每个配置文件的名称和 ID、类别、使用它的设备类型数量、描述和创建日期。**New device profile**（新建设备配置文件）用于创建配置文件，需要填写 ID、名称、**Category**（类别，即功能分类，如恒温器或电表）和描述。
 
-选择某个配置文件即可打开它。它的选项卡为 **Basic**、**Metrics**、**Commands**、**Configuration**、**Decoder**（解码器）、**Detection Rules**（检测规则）、**Rule Health**（规则健康状况）和 **Versions**。检测规则和规则健康状况见其单独的章节。
+选择配置文件即可打开它。它有以下选项卡：**Basic**、**Metrics**、**Commands**、**Configuration**、**Decoder**（解码器）、**Outcome limits**（结果意图限制）、**Detection rules**（检测规则）、**Rule health**（规则健康状况）、**Versions** 和 **Change review**（变更审阅）。检测规则和规则健康状况见单独的章节。
 
 ### 草稿与版本 {#drafts-and-versions}
 
-配置文件带有版本。你在各选项卡中所做的一切更改，改变的都是**草稿**。设备看不到草稿，它们使用配置文件的**生效版本**，即你**发布**时生成的冻结副本。因此，对指标、命令或配置键的编辑，只有在发布配置文件之后才会对设备生效。参见[发布版本](#publishing-a-version)。
+配置文件的名称和描述在保存后立即更新。指标、命令和配置键的改动会存入**草稿**。设备使用配置文件的**生效版本**，即你**发布**时生成的冻结副本。因此，对指标、命令或配置键的编辑，只有在发布配置文件之后才会对设备生效。参见[发布版本](#publishing-a-version)。
 
 ### Metrics {#metrics}
 
 **Metrics**（指标）列出该配置文件的设备上报的带类型的测量值。
 
-<GuideShot id="profile-metrics" alt="设备配置文件 Building Pulse Thermostat Profile 的页面，ID bp-thermostat-profile，选项卡为 Basic、Metrics、Commands、Configuration、Detection Rules、Rule Health 和 Versions。Metrics 选项卡已打开，带有 New metric 按钮。表格的列为 Key、Type、Unit、Range 和 Actions，列出 co2（DOUBLE，ppm）、setpoint（DOUBLE，C）、humidity（DOUBLE，%）和 temperature（DOUBLE，C），每行都有 Edit 和删除按钮。" />
+<GuideShot id="profile-metrics" alt="设备配置文件 Building Pulse Thermostat Profile 的页面，ID bp-thermostat-profile，选项卡为 Basic、Metrics、Commands、Configuration、Decoder、Outcome limits、Detection rules、Rule health、Versions 和 Change review。Metrics 选项卡已打开，带有 New metric 按钮。表格的列为 Key、Type、Unit、Range 和 Actions，列出 co2（DOUBLE，ppm）、setpoint（DOUBLE，C）、humidity（DOUBLE，%）和 temperature（DOUBLE，C），每行都有 Edit 和删除按钮。" />
 
 选择 **New metric**（新建指标）添加指标，或选择某一行的 **Edit**（编辑）进行修改。一个指标包含：
 
@@ -86,16 +86,16 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Commands**（命令）列出该配置文件的设备接受的命令。这些命令会出现在设备的 [Commands 选项卡](/user-guide/devices#commands)中。
 
-<GuideShot id="profile-commands" alt="Commands 选项卡。顶部的一个框为 LwM2M 设备提供“Add LwM2M standard commands”。下方是文字“The commands a device accepts, with their optional parameter schema.”和 New command 按钮。表格的列为 Key、Name、Impact、Parameters 和 Actions，列出 identify（Flash the display，Normal，declared）和 set-setpoint（Set temperature setpoint，Normal，declared）。" />
+<GuideShot id="profile-commands" alt="Commands 选项卡。顶部的两个框分别为 LwM2M 设备提供“Add LwM2M standard commands”，为 Sparkplug 设备提供“Add Sparkplug standard commands”。下方是文字“The commands a device accepts, with their optional parameter schema.”和 New command 按钮。表格的列为 Key、Name、Impact、Parameters 和 Actions，列出 identify（Flash the display，Normal，declared）和 set-setpoint（Set temperature setpoint，Normal，declared）。" />
 
 选择 **New command**（新建命令）添加命令。
 
-<GuideShot id="profile-command-new" alt="New command 面板。包含示例为 set_point 的 Command key 输入框、带重新生成按钮的 ID 输入框、Name 和 Description 输入框、设为 Normal 的 Impact 选择器（提示“Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.”）、带示例 JSON 数组的 Parameter schema 框，以及 Create command 按钮。" />
+<GuideShot id="profile-command-new" alt="New command 面板。包含示例为 set_point 的 Command key 输入框、Name 输入框、带重新生成按钮的 ID 输入框、Description 输入框、设为 Normal 的 Impact 选择器（提示“Disruptive and destructive commands wait for the device type's maintenance window; normal commands are never held.”）、带示例 JSON 数组的 Parameter schema 框，以及 Create command 按钮。" />
 
 - **Command key**（命令键）：设备接受的命令，例如 `set_point`。
 - **ID**、**Name** 和 **Description**。
 - **Impact**（影响级别）：**Normal**（普通）、**Disruptive**（有中断）或 **Destructive**（破坏性）。有中断和破坏性的命令要等待设备类型的维护窗口。普通命令永远不会被暂扣。
-- **Parameter schema**（参数模式，可选）：描述命令参数的 JSON 数组，每个参数带有 `name` 和 `dataType`。不声明参数时可留空；此时平台不会检查命令携带的参数。控制台会据此模式为设备的 Commands 选项卡构建参数表单。
+- **Parameter schema**（参数模式，可选）：描述命令参数的 JSON 数组，每个参数带有 `name` 和 `dataType`。不声明参数时可留空；命令载荷仍须是有效的 JSON 对象，键名不限。控制台会据此模式为设备的 Commands 选项卡构建参数表单。
 
 对于 LwM2M 设备，**Add LwM2M standard commands**（添加 LwM2M 标准命令）会把 **Reboot**（重启）和 **Read device information**（读取设备信息）声明为具名命令，这样发送时无需输入对象路径。已声明的命令保持不变。
 
@@ -119,7 +119,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Versions**（版本）按从新到旧的顺序列出配置文件的每个已发布版本，并标明哪个是生效版本。
 
-<GuideShot id="profile-versions" alt="Versions 选项卡。内容为“Active version: 2”，并说明发布会把当前草稿快照为新版本，设备解析的是生效版本。右上角是 Publish 按钮。表格的列为 Version、Label、Published、By 和 Actions，列出版本 2（生效，“Remote setpoint”）和版本 1（“Building Pulse Thermostat Profile”），均由 dana.okafor@acme-properties.example 发布。每行都有 WoT Thing Model 下载按钮和 Roll back 按钮；生效版本的 Roll back 为灰色。" />
+<GuideShot id="profile-versions" alt="Versions 选项卡。内容为“Active version: 2”，并说明发布会把当前草稿快照为新版本，设备解析的是生效版本。右上角是 Publish 按钮。表格的列为 Version、Label、Published、By 和 Actions，列出版本 2（生效，“Remote setpoint”）和版本 1（“Building Pulse Thermostat Profile”），均由 dana.okafor@acme-properties.example 发布。每行都有 WoT Thing Model 下载按钮和 Roll back 按钮；生效版本的 Roll back 为灰色。表格下方的 Backfilling history 部分说明此版本没有可回填的计算指标。" />
 
 要发布草稿，请选择 **Publish**（发布）。
 

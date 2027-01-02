@@ -58,6 +58,16 @@ export type AlarmAnchor = {
   type: string;
 };
 
+/** Preview: may change in a minor release. Select one active-cycle owner condition. */
+export type AlarmOwnerFilter = {
+  /** Preview: may change in a minor release. Membership reference from user-management. Requires member:read. */
+  member?: string | null | undefined;
+  /** Preview: may change in a minor release. True selects your assignments. */
+  mine?: boolean | null | undefined;
+  /** Preview: may change in a minor release. True selects prepared cycles without an owner. */
+  nobody?: boolean | null | undefined;
+};
+
 /**
  * Criteria for searching alarms. Every facet is optional and they AND together. originatorType and
  * originatorToken restrict to one entity.
@@ -86,6 +96,8 @@ export type AlarmSearchCriteria = {
   originatorToken?: string | null | undefined;
   /** Entity type of the originator, for example device. Required when originatorToken is set. */
   originatorType?: string | null | undefined;
+  /** Preview: may change in a minor release. Only active cycles matching this owner. */
+  owner?: AlarmOwnerFilter | null | undefined;
   /** Page to return when after is omitted, starting at 1. Values below 1 are read as 1. */
   pageNumber: number;
   /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */
@@ -483,6 +495,8 @@ export type AutomationReviewProfileChangeArea =
   | 'LOCATION'
   /** (Preview: may change in a minor release.) Metric. */
   | 'METRIC'
+  /** (Preview: may change in a minor release.) Outcome equipment limits. */
+  | 'OUTCOME'
   /** (Preview: may change in a minor release.) Rule. */
   | 'RULE'
   /** (Preview: may change in a minor release.) Semantics. */
@@ -2383,6 +2397,22 @@ export type X509RenewalPolicyInput = {
   retireOnFirstUse?: boolean | null | undefined;
 };
 
+/** A person's approval of one prism or corridor write, with a second factor verified within five minutes. */
+export type ZoneConfirmation = {
+  /** Reviewed currentFenceSetVersion, zero before the first fence. */
+  fenceSetVersion: number;
+  /** Exact token of the fence being created or edited. */
+  fenceToken: string;
+  /** LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement. */
+  frameId: string;
+  /** Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone. */
+  frameRevision: number;
+  /** Local frame token from the reviewed zone. */
+  frameToken: string;
+  /** Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting. */
+  geometryDigest: string;
+};
+
 export type AgentProposalsQueryVariables = Exact<{
   criteria: AgentProposalSearchCriteria;
 }>;
@@ -2805,6 +2835,11 @@ export type GroupMembersQueryVariables = Exact<{
 
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, memberType: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+
+export type BuildingsOnQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type BuildingsOnQuery = { buildingsByToken: Array<{ token: string }> };
 
 export type BulkChangeProposalQueryVariables = Exact<{
   token: string;
@@ -3316,7 +3351,19 @@ export type MetricDefinitionsQueryVariables = Exact<{
 }>;
 
 
-export type MetricDefinitionsQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type MetricDefinitionsQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean, historyOnly: boolean | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type MetricDefinitionsLegacyQueryVariables = Exact<{
+  criteria: MetricDefinitionSearchCriteria;
+}>;
+
+
+export type MetricDefinitionsLegacyQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type LiveAveragesEnabledQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type LiveAveragesEnabledQuery = { liveAveragesEnabled: boolean | null };
 
 export type CreateMetricDefinitionMutationVariables = Exact<{
   request?: MetricDefinitionCreateRequest | null | undefined;
@@ -3968,6 +4015,31 @@ export type DeleteDeviceTrustAnchorMutationVariables = Exact<{
 
 
 export type DeleteDeviceTrustAnchorMutation = { deleteDeviceTrustAnchor: boolean };
+
+export type ReviewZoneQueryVariables = Exact<{
+  fenceToken: string;
+  geometry?: string | null | undefined;
+}>;
+
+
+export type ReviewZoneQuery = { reviewZone: { geometry: string, geometryDigest: string, frameToken: string, frameId: string | null, frameRevision: number, fenceSetVersion: number } };
+
+export type CreateZoneMutationVariables = Exact<{
+  request: GeoFenceCreateRequest;
+  zoneConfirmation: ZoneConfirmation;
+}>;
+
+
+export type CreateZoneMutation = { createGeoFence: { token: string } };
+
+export type UpdateZoneMutationVariables = Exact<{
+  token: string;
+  request: GeoFenceUpdateRequest;
+  zoneConfirmation: ZoneConfirmation;
+}>;
+
+
+export type UpdateZoneMutation = { updateGeoFence: { token: string } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -5118,6 +5190,13 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BuildingsOnDocument = new TypedDocumentString(`
+    query BuildingsOn {
+  buildingsByToken(tokens: []) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<BuildingsOnQuery, BuildingsOnQueryVariables>;
 export const BulkChangeProposalDocument = new TypedDocumentString(`
     query BulkChangeProposal($token: String!) {
   agentProposal(token: $token) {
@@ -6246,6 +6325,7 @@ export const MetricDefinitionsDocument = new TypedDocumentString(`
       metadata
       expression
       calculated
+      historyOnly
     }
     pagination {
       pageStart
@@ -6255,6 +6335,38 @@ export const MetricDefinitionsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<MetricDefinitionsQuery, MetricDefinitionsQueryVariables>;
+export const MetricDefinitionsLegacyDocument = new TypedDocumentString(`
+    query MetricDefinitionsLegacy($criteria: MetricDefinitionSearchCriteria!) {
+  metricDefinitions(criteria: $criteria) {
+    results {
+      id
+      token
+      name
+      description
+      metricKey
+      dataType
+      unit
+      minValue
+      maxValue
+      enum
+      descriptor
+      metadata
+      expression
+      calculated
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<MetricDefinitionsLegacyQuery, MetricDefinitionsLegacyQueryVariables>;
+export const LiveAveragesEnabledDocument = new TypedDocumentString(`
+    query LiveAveragesEnabled {
+  liveAveragesEnabled
+}
+    `) as unknown as TypedDocumentString<LiveAveragesEnabledQuery, LiveAveragesEnabledQueryVariables>;
 export const CreateMetricDefinitionDocument = new TypedDocumentString(`
     mutation CreateMetricDefinition($request: MetricDefinitionCreateRequest) {
   createMetricDefinition(request: $request) {
@@ -7609,3 +7721,33 @@ export const DeleteDeviceTrustAnchorDocument = new TypedDocumentString(`
   deleteDeviceTrustAnchor(token: $token)
 }
     `) as unknown as TypedDocumentString<DeleteDeviceTrustAnchorMutation, DeleteDeviceTrustAnchorMutationVariables>;
+export const ReviewZoneDocument = new TypedDocumentString(`
+    query ReviewZone($fenceToken: String!, $geometry: String) {
+  reviewZone(fenceToken: $fenceToken, geometry: $geometry) {
+    geometry
+    geometryDigest
+    frameToken
+    frameId
+    frameRevision
+    fenceSetVersion
+  }
+}
+    `) as unknown as TypedDocumentString<ReviewZoneQuery, ReviewZoneQueryVariables>;
+export const CreateZoneDocument = new TypedDocumentString(`
+    mutation CreateZone($request: GeoFenceCreateRequest!, $zoneConfirmation: ZoneConfirmation!) {
+  createGeoFence(request: $request, zoneConfirmation: $zoneConfirmation) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<CreateZoneMutation, CreateZoneMutationVariables>;
+export const UpdateZoneDocument = new TypedDocumentString(`
+    mutation UpdateZone($token: String!, $request: GeoFenceUpdateRequest!, $zoneConfirmation: ZoneConfirmation!) {
+  updateGeoFence(
+    token: $token
+    request: $request
+    zoneConfirmation: $zoneConfirmation
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateZoneMutation, UpdateZoneMutationVariables>;

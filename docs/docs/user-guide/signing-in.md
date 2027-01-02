@@ -21,7 +21,7 @@ create one from the sign-in page.
 
 The sign-in page asks for your email address first, and only then for anything else.
 
-<GuideShot id="signin-identify" alt="The console sign-in page. Below the DeviceChain logo and the line 'Sign in to the management console' is a card with an Email field, a Continue button and a Sign in with SSO button. A language switcher with English and Español sits under the card." />
+<GuideShot id="signin-identify" alt="The console sign-in page. Below the DeviceChain logo and the line 'Sign in to the management console' is a card with an Email field, a Continue button and a Sign in with SSO button. A language switcher with English, Español, Deutsch and Simplified Chinese sits under the card." />
 
 1. Enter your email address and choose **Continue**.
 2. The console checks whether your organization has set up single sign-on for your email
@@ -78,15 +78,15 @@ If the step times out (five minutes, five attempts), you are returned to the pas
 A tenant is the workspace that holds your organization's devices, rules and dashboards. Your
 account can belong to more than one.
 
-- If you belong to **one** tenant, you go straight into it.
-- If you belong to **several**, the console shows "Choose a tenant to continue" with one button
-  per tenant. Choose the one you want to work in. **Back** returns you to the sign-in form.
-- A tenant that requires single sign-on is still listed, marked "Requires single sign-on", but
-  you cannot enter it after a password sign-in. Sign in with SSO instead.
+- If **all** your tenants require single sign-on, password sign-in skips the picker. Choose **Sign in with SSO**.
+- If you belong to **one** tenant that allows password sign-in, you go straight into it.
+- If you belong to **several** tenants and at least one allows password sign-in, you see
+  "Choose a tenant to continue". Select one or use **Back** to return to sign-in.
+  Tenants marked "Requires single sign-on" are disabled. Use SSO to enter one.
 - If your account belongs to no tenant yet, the console says so. Ask an administrator to add you
   to one.
 
-The tenant picker shows names with copyable IDs underneath. Use the IDs to tell tenants with the same name apart. A tenant without a name appears by ID.
+The picker shows a copyable ID for each tenant. Use it to tell tenants with the same name apart. A tenant appears by ID alone if it has no name or requires another sign-in step.
 
 Instance operators (superusers) do not choose a tenant at sign-in. They land in the admin
 console, which is covered in
@@ -108,7 +108,7 @@ signed in with a password, the notice says so instead, and asks you to use **Sig
 
 Your name and email address sit at the bottom of the sidebar. Select them to open the user menu.
 
-<GuideShot id="user-menu" alt="The console home page with the user menu open at the bottom left. The menu shows the user's name and email, a three-way theme control with sun, moon and monitor icons, a language control with English selected and Español, and the items Edit profile, Link single sign-on account and Sign out." />
+<GuideShot id="user-menu" alt="The console home page with the user menu open at the bottom left. The menu shows the user's name and email, a three-way theme control with sun, moon and monitor icons, a language control with English, Español, Deutsch and 简体中文, English selected, and the items Edit profile, Account security, Link single sign-on account and Sign out." />
 
 From the user menu you can:
 
@@ -116,6 +116,7 @@ From the user menu you can:
   your computer's setting.
 - **Change the language**, as on the sign-in page.
 - **Edit your profile** (see below).
+- **Open Account security** to turn on [two-factor authentication](#two-factor).
 - **Link your account to single sign-on.** **Link single sign-on account** connects your
   existing account to your organization's identity provider, so you can sign in through it from
   then on. It needs a recent password sign-in, so it is not offered when you signed in through

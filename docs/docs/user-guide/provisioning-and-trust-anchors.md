@@ -47,10 +47,10 @@ Choose **New provisioning profile**, then fill in:
   [Certificate provisioning profiles](#certificate-profiles)). It is chosen when you create the profile.
 - **Provision key** (shared secret only): the public name devices register under. It is unique within
   the tenant and is stored exactly as typed. It is not secret.
-- **Device type**: the type of every device the profile creates, and the only type it will adopt.
-- **Strategy**: **Allow new devices** creates a device the platform has never heard of, and also adopts
-  one you expected for this profile. **Only pre-registered devices** registers only devices you created
-  beforehand and expected for this profile; an unknown device is refused.
+- **Device type**: the type of every device the profile creates or adopts.
+- **Strategy**: choose **Allow new devices** to let unknown devices register or **Only pre-registered devices**
+  to reject them. A shared-secret profile can also adopt a device you created for it. If you already
+  created the device and it uses a certificate, add the certificate manually.
 - **Device limit**: the most devices this profile may register. Leave it empty for no limit. Lowering it
   only refuses further registrations; it removes nothing.
 - **Expires**: after this time the profile refuses new registrations. Devices already registered are
@@ -83,7 +83,7 @@ From the profile page you can also:
 
 ### Expecting a device {#expecting-a-device}
 
-A profile adopts an existing device only when you expected it for that profile. Set **Expected
+A shared-secret profile can adopt an existing device only if you marked it for that profile. Set **Expected
 provisioning profile** when you create the device, in the device form; the choice lists the profiles for
 the device's type. It can only be set when the device is created. The reasons, and the CSV and API
 equivalents, are in [Earmarking](/guides/device-self-registration#earmarking).
@@ -128,7 +128,7 @@ Select an anchor to see its SHA-256 fingerprint, subject, issuer, the dates it i
 ## Certificate credentials on a device {#certificate-credentials}
 
 A device can hold a credential that is a certificate. Open the device, then its **Credentials** section
-(see [Credentials](/user-guide/devices#credentials)). Under **Type** choose **X509_CERTIFICATE** and:
+(see [Credentials](/user-guide/devices#credentials)). Under **Type** choose **X.509 certificate** and:
 
 1. Paste the **Device certificate (PEM)**. It is the device's own certificate, optionally followed by
    the intermediate certificates that link it to the trust anchor. Certificates only, never a private
@@ -151,10 +151,11 @@ trust anchor cannot authenticate; remove it and add it again.
 
 A profile whose **Authenticates by** is **Certificate** names a trust anchor instead of holding a
 secret. There is nothing to issue, show or rotate. The device's ID is derived from its certificate:
-`pv-` followed by the certificate's common name, which is the device's external id.
+`pv-`, a readable form of the certificate's common name, and a short hash of that name.
+[The client id](../guides/device-x509.md#client-id) shows how to compute it. The common name is the device's external id.
 
 That rule shows where you expect a device for such a profile. In the device form, set the **External
-id** to the certificate's common name and the ID to the derived value. A device expected for a certificate profile cannot change its external id afterwards. A tenant
+id** to the certificate's common name and the ID to the derived value; any other ID is refused. Over the API you can leave the ID out. A device expected for a certificate profile cannot change its external id afterwards. A tenant
 may hold up to eight certificate profiles.
 
 Open a certificate profile and find **Certificate renewal**. Members with `device:write`
@@ -164,7 +165,8 @@ can change the policy using **Save renewal settings**.
 - **Grace period** is zero by default. Enter it in hours or days, up to seven days; it is stored as
   whole seconds. It allows renewal for that long after the old certificate expires. The grace period never extends authentication.
 - **Retire the old certificate when the replacement first connects successfully** is off by
-  default. When off, the old certificate expires on schedule.
+  default. With this setting off, the old certificate expires on schedule if you keep the same key.
+  If you change keys, the first successful connection with the new certificate always retires the old one.
 
 For replacement requirements and the restriction on OCSP-enabled anchors, see
 [Renew a certificate in place](../guides/device-x509.md#renewal).

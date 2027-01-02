@@ -99,7 +99,19 @@ async function open(page: Page, query: string, width: number, height: number) {
 }
 
 async function shot(page: Page, name: string, polish = false) {
-  await page.screenshot({ path: path.join(test.info().project.outputDir, 'layout', `${name}.png`) });
+  // The headless browser now and then never answers one capture of a page that is already drawn.
+  // Ask once more, then go on without it: the picture is for a reviewer, the measurements decide,
+  // and a page that hangs itself stops those too.
+  const picture = { path: path.join(test.info().project.outputDir, 'layout', `${name}.png`), timeout: 10_000 };
+  for (const attempt of ['first', 'second']) {
+    try {
+      await page.screenshot(picture);
+      break;
+    } catch (err) {
+      if ((err as Error).name !== 'TimeoutError') throw err;
+      console.warn(`${name}: the ${attempt} capture did not finish`);
+    }
+  }
   const evidence = process.env.CONSOLE_POLISH_SHOTS;
   if (evidence && polish) await page.screenshot({ path: path.join(evidence, `${name}.png`) });
 }
@@ -390,8 +402,11 @@ for (const [route, slug] of [['/alarms', 'alarms'], ['/dashboards/:token', 'dash
       const header = heading.locator('xpath=ancestor::div[contains(@class, "border-b")][1]');
       // The four filters stand under the header, above the list.
       const filters = page.locator('main [data-shot="combobox"]');
-      if (slug === 'alarms') await expect(filters).toHaveCount(4);
-      else await expect(header.locator('[data-shot="dashboard-edit"]')).toBeVisible();
+      // This wait covers the whole first load. The default of five seconds is too short for the
+      // dashboard editor on a slow CI runner, and running out says nothing about the layout.
+      const firstLoad = { timeout: 20_000 };
+      if (slug === 'alarms') await expect(filters).toHaveCount(4, firstLoad);
+      else await expect(header.locator('[data-shot="dashboard-edit"]')).toBeVisible(firstLoad);
       await expect.poll(session.quiet).toBe(true);
       await page.evaluate(() => document.fonts.ready);
       await shot(page, `${slug}-1024-${lang}-${theme}`, true);

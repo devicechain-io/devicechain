@@ -24,6 +24,7 @@ import '@/i18n/lazy/solutionSetup';
 import {
   approve, createSolution, DashboardDiffersError, IdTakenError, idInUse, loadSetup, saveSetup, setupKey, SetupReplacedError, type ApprovedPlan, type SavedSetup,
 } from './attempt';
+import { PackageImportCard } from '@/routes/automation-packages/PackageImportCard';
 import { DescribeSolution } from './DescribeSolution';
 import { Diagnostics } from './Diagnostics';
 import { PlanReview } from './PlanReview';
@@ -53,7 +54,12 @@ export default function SolutionSetupPage() {
   return (
     <PageShell title={t('title')} description={t('intro')} banner="devices">
       {/* Keyed by who is signed in and where, so one tenant's setup is never shown in another. */}
-      {refusal ? <EmptyState description={refusal} /> : <Setup key={key} storageKey={key} />}
+      {refusal ? (
+        <div className="space-y-4">
+          <EmptyState description={refusal} />
+          <PackageImportCard key={key} />
+        </div>
+      ) : <Setup key={key} storageKey={key} />}
     </PageShell>
   );
 }
@@ -140,6 +146,7 @@ function Setup({ storageKey }: { storageKey: string }) {
       <div ref={top} tabIndex={-1} className={body}>
         <TemplateChoice onChoose={(recipe) => { setDrafted(false); edit(recipe); }} />
         {offersAi && <DescribeSolution onDraft={(recipe) => { setDrafted(true); edit(recipe); }} />}
+        <PackageImportCard />
       </div>
     );
   }

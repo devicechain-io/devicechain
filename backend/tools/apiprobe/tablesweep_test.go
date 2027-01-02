@@ -365,10 +365,40 @@ func TestDeviceManagementSecretsExemptionBothDirections(t *testing.T) {
 	assertTableExemptionBothDirections(t, "device-management", "secrets")
 }
 
-// The probe never opts in or publishes a draft. A seed that starts writing
-// either table must retire the corresponding exemption.
+// Once the tenant has a building, every building table except the separate fence workflow and
+// deletion queue must hold a row. With the Preview off they are all empty, and that is no finding.
+func TestBuildingTableCoverage(t *testing.T) {
+	seeds, err := os.ReadFile(filepath.Join("..", "migrationdiff", "purge_coverage_area_device_management_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, line := range strings.Split(string(seeds), "\n") {
+		name, _, ok := strings.Cut(strings.TrimSpace(line), `",`)
+		if !ok || !strings.HasPrefix(name, `{"device-management.`) {
+			continue
+		}
+		table := strings.TrimPrefix(name, `{"device-management.`)
+		if strings.HasPrefix(table, "building") || table == "placements" || table == "room_fences" {
+			switch table {
+			case "room_fences", "building_picture_deletions":
+				assertTableExemptionBothDirections(t, "device-management", table)
+			default:
+				testUsageExemptionIsConditional(t, "device-management", table)
+			}
+			found++
+		}
+	}
+	if found < 7 {
+		t.Fatalf("found only %d building tables in the purge drill", found)
+	}
+}
+
+// The probe never opts in or publishes a draft. Retire each exemption as
+// soon as the probe starts writing the corresponding table.
 func TestIntentReviewTableExemptions(t *testing.T) {
-	for _, name := range []string{"intent_actuation_policies", "intent_promotions"} {
+	for _, name := range []string{"intent_actuation_policies", "intent_promotions",
+		"outcome_runtime", "outcome_versions", "outcome_decisions", "outcome_approvals"} {
 		assertTableExemptionBothDirections(t, "automation", name)
 	}
 }

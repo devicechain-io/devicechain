@@ -402,6 +402,16 @@ type Request struct {
 	SuppressBody bool
 }
 
+// StatusError is Send's error for an answer that is not a 2xx. It proves the endpoint answered,
+// which a transport error does not: a caller that must not repeat a request tells "refused" from
+// "no answer" with errors.As. Its text holds the response body only where Send may show one.
+type StatusError struct {
+	Code   int
+	detail string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("returned %d%s", e.Code, e.detail) }
+
 // Send delivers req using client (nil ⇒ DefaultClient), bounded by ctx. It validates
 // the target is http/https and the auth mode against the credential, drops reserved
 // headers, sets the content type, applies the auth header, and stamps the idempotency
@@ -507,9 +517,9 @@ func Send(ctx context.Context, client *http.Client, req Request) error {
 		if req.Secret != "" || req.SuppressBody {
 			// Never surface the body of a secret-bearing call (it could reflect the
 			// Authorization header).
-			return fmt.Errorf("returned %d", resp.StatusCode)
+			return &StatusError{Code: resp.StatusCode}
 		}
-		return fmt.Errorf("returned %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+		return &StatusError{Code: resp.StatusCode, detail: ": " + strings.TrimSpace(string(snippet))}
 	}
 	return nil
 }

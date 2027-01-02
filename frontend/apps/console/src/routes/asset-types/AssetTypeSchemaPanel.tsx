@@ -26,6 +26,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { errMessage } from '@/routes/common';
 import { updateAssetType, type AssetType } from '@/lib/api/assets';
+import '@/i18n/lazy/entities';
 
 // The placeholder is an example of the JSON shape, not user-facing prose, so it is
 // hoisted out of the JSX tree to keep it clear of the i18n literal-string lint — the

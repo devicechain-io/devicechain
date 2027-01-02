@@ -35,6 +35,10 @@ type RangeStats struct {
 	Present    uint64
 	Absent     uint64
 	Incomplete bool
+	// Evicted is the highest absent sequence that lies before everything the stream holds, 0 for
+	// none. Retention removes messages only there. A purge of one tenant leaves such a hole only
+	// when nothing older than it remains.
+	Evicted uint64
 }
 
 // RangeStatser is implemented by the reader NewRangeReader returns.
@@ -114,6 +118,7 @@ type rangeSource struct {
 	// leaderConfirmsAbsent); deleted is the set of purged sequences between the two.
 	lastSeq uint64
 	deleted map[uint64]struct{}
+	evicted uint64 // see RangeStats.Evicted
 	// noDirect is set when the leader's configuration (as of the last refresh) says the stream
 	// does not answer direct gets. A state read without a configuration (a test's) leaves it unset.
 	noDirect bool
@@ -157,8 +162,8 @@ func (s *rangeSource) getOrAbsent(ctx context.Context, seq uint64) (*nats.RawStr
 		return raw, nil
 	case !errors.Is(err, nats.ErrMsgNotFound):
 		return nil, fmt.Errorf("range read of stream %s seq %d: %w", s.stream, seq, err)
-	case seq < s.firstSeq:
-		return nil, nil // evicted before this read began
+	case s.knownAbsent(seq):
+		return nil, nil
 	}
 	absent, err := s.leaderConfirmsAbsent(ctx, seq)
 	if err != nil {
@@ -176,9 +181,6 @@ func (s *rangeSource) getOrAbsent(ctx context.Context, seq uint64) (*nats.RawStr
 // it is asked for again only when a sequence is not in the set already held, which covers a
 // purge or an eviction that happened after the last ask.
 func (s *rangeSource) leaderConfirmsAbsent(ctx context.Context, seq uint64) (bool, error) {
-	if _, ok := s.deleted[seq]; ok {
-		return true, nil
-	}
 	if err := s.refresh(ctx); err != nil {
 		return false, fmt.Errorf("range read of stream %s: confirming seq %d with the stream leader: %w", s.stream, seq, err)
 	}
@@ -227,6 +229,7 @@ func (s *rangeSource) allKnownAbsent(lo, hi uint64) bool {
 // the first retained sequence, or in the deleted set.
 func (s *rangeSource) knownAbsent(seq uint64) bool {
 	if seq < s.firstSeq {
+		s.evicted = max(s.evicted, seq)
 		return true
 	}
 	_, ok := s.deleted[seq]
@@ -287,7 +290,7 @@ func (r *seqRangeReader) read(ctx context.Context) (Message, error) {
 }
 
 func (r *seqRangeReader) RangeStats() RangeStats {
-	return RangeStats{Present: r.present, Absent: r.absent, Incomplete: r.failed}
+	return RangeStats{Present: r.present, Absent: r.absent, Incomplete: r.failed, Evicted: r.src.evicted}
 }
 
 func (r *seqRangeReader) Close() error { return nil }

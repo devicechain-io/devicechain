@@ -123,6 +123,10 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 			Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): one keyset page of the rows the digest covers, from the same builder",
 		},
 		{
+			Path: "backend/services/device-management/internal/intentseam/target.go", Func: "SoleMember", Count: 1,
+			Why: "reads at most two members of one frozen group version, to prove an outcome names exactly one device. The text is membersSQL, the builder the seam's own reads use: the outer devices row names tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and deleted_at IS NULL, and the lowered selector fragment is AND-ed inside it; TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the observation text, which embeds this one. Read-only",
+		},
+		{
 			Path: "backend/services/device-management/internal/intentseam/target.go", Func: "intersectTargets", Count: 1,
 			Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): whether one live device satisfies two frozen selectors, and how many do up to MaxOverlapCount",
 		},
@@ -260,8 +264,20 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 				"same tenant_id, so one tenant's list can never archive another's serials. The caller holds the " +
 				"CRL-writer lock.",
 		},
+		{
+			Path: "backend/services/device-management/model/building_pictures.go", Func: "releaseBuildingPictures", Count: 1,
+			Why: "INSERT ... SELECT copying the object keys of one building's pictures into building_picture_deletions " +
+				"before the picture rows are deleted. The source is filtered by tenant_id = ? and building_id = ?, both " +
+				"bound from the building row the caller read under the tenant scope and holds locked, and the copied " +
+				"rows carry the source row's tenant_id, so no other tenant's picture is read or queued.",
+		},
 	},
 	joins: []siteEntry{
+		{
+			Path: "backend/services/device-management/model/building_pictures.go", Func: "unnamedPictures", Count: 2,
+			Why: "SQLite only: json_each over the draft or document column of the outer row, whose tenant_id is bound " +
+				"in the WHERE clause. It is a function of that one row, so there is no second table that could cross tenants.",
+		},
 		{
 			Path: "backend/services/device-management/model/api_delegated_alarm_proposals.go", Func: "visibleDelegatedAlarmChunk", Count: 1,
 			Why: "joins a SUBQUERY over devices that the device scope callbacks have already filtered to the " +
@@ -294,6 +310,16 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 			Why: "joins a DERIVED table built through gorm (Model(&Device{}), alarmDevices), so the tenant " +
 				"and scope callbacks filter it as its own statement; the ON clause also equates " +
 				"d.tenant_id with alarms.tenant_id, which this guard cannot read through the subquery",
+		},
+		{
+			Path: "backend/services/device-management/model/alarm_assignment.go", Func: "withAlarmAssignment", Count: 2,
+			Why: "the joined tables are bound as identifiers, which this guard cannot read; each ON clause equates " +
+				"tenant_id with the table before it, starting at alarms, and the inner select repeats it",
+		},
+		{
+			Path: "backend/services/device-management/model/alarm_owner.go", Func: "Api.AlarmAssignmentHistory", Count: 1,
+			Why: "the joined table is bound as an identifier, which this guard cannot read; the ON clause equates " +
+				"c.tenant_id with alarm_cycles.tenant_id, which the callback filters",
 		},
 	},
 }

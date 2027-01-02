@@ -13,7 +13,7 @@ Los ejemplos usan la instalación local en kind (tenant `acme`, instancia `devic
 | --- | --- | --- | --- |
 | [MQTT](#mqtt) | telemetría de entrada, comandos de salida | id y secreto de credencial, por conexión | [Conectar un dispositivo](../guides/connecting-a-device.md#mqtt) |
 | [HTTP](#http) | telemetría de entrada, recepción de comandos por consulta opcional | credencial en el cuerpo para eventos; token de acceso bearer para consultar comandos | [Conectar un dispositivo](../guides/connecting-a-device.md#http) |
-| [LwM2M](#lwm2m) | telemetría de entrada, escrituras de salida | clave precompartida DTLS | [LwM2M](../concepts/lwm2m.md) |
+| [LwM2M](#lwm2m) | telemetría de entrada, escrituras de salida | clave precompartida DTLS o certificado de cliente X.509 (vista previa) | [LwM2M](../concepts/lwm2m.md) |
 | [Sparkplug B](#sparkplug) | telemetría de entrada, comandos de salida | la credencial del broker de la fuente | [Sparkplug B](../concepts/sparkplug.md) |
 | [Certificado X.509](#x509) | como MQTT | certificado de cliente | [Dispositivos con certificado](../guides/device-x509.md) |
 | [Autorregistro](#self-registration) | obtener un dispositivo y una credencial | clave y secreto de aprovisionamiento | [Autorregistro](../guides/device-self-registration.md) |
@@ -51,13 +51,13 @@ Para la [recepción de comandos por consulta HTTP](../concepts/commands.md#http-
 
 ## LwM2M {#lwm2m}
 
-Un cliente LwM2M se registra por CoAP sobre DTLS, **UDP 5684**, presentando una identidad de clave precompartida que la plataforma resuelve a un tenant y un dispositivo. Sirve cualquier cliente LwM2M con soporte PSK; por ejemplo, con el cliente de demostración de Leshan:
+Un cliente LwM2M se registra por CoAP sobre DTLS, **UDP 5684**, presentando una identidad de clave precompartida que la plataforma resuelve a un tenant y un dispositivo. Si el servidor admite certificados, también puedes usar un certificado de cliente X.509 registrado (vista previa). Para PSK, sirve cualquier cliente LwM2M con soporte PSK; por ejemplo, con el cliente de demostración de Leshan:
 
 ```bash
 ./leshan-client-demo -u coaps://<lwm2m-host>:5684 -n sensor-001 -i <pskIdentity> -p <pskKeyHex>
 ```
 
-La plataforma observa entonces los objetos de sensor del dispositivo y almacena cada notificación como una medición. Consulta [LwM2M](../concepts/lwm2m.md) para la presencia, las escrituras y lo que no se admite.
+La plataforma observa entonces los objetos de sensor del dispositivo y almacena como mediciones cada notificación en **SenML-JSON**. No almacena otros formatos de sensor. Un cliente que solo implemente LwM2M 1.0 no puede enviar SenML-JSON, así que se registra y acepta comandos, pero no almacena ninguna medición. Consulta [LwM2M](../concepts/lwm2m.md) para la presencia, las escrituras y lo que no se admite.
 
 ## Sparkplug B {#sparkplug}
 
@@ -71,7 +71,7 @@ Cada `{group}/{node}` pasa a ser el id externo de un dispositivo en el tenant de
 
 ## Certificado X.509 {#x509}
 
-Un dispositivo con un certificado emitido por una CA de confianza se conecta con el usuario `{tenant}:@x509` y sin contraseña.
+Un dispositivo con un certificado emitido por una CA de confianza se conecta con el usuario `{tenant}:@x509` y normalmente sin contraseña. Para cambiar de clave al renovar, habilita el cambio en el perfil y envía como contraseña MQTT la prueba firmada con la clave actual.
 
 ```bash
 mosquitto_pub --cafile instance-ca.crt --cert device.crt --key device.key \

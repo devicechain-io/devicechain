@@ -91,7 +91,7 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 - **Choose another context** 从 kubeconfig 中的名称里选择一个现有集群。
 - 只要有任何检查失败，**Continue 就不可用**，屏幕上也没有绕过的办法。命令行上的 `--skip-preflight` 仍然是跳过检查的唯一方式。
 
-![有两项失败的预检屏幕：引擎内存 6.0Gi 及其修复方法 "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact"，以及端口 1883 被占用。Continue 显示为不可用。](/img/install-terminal-ui/preflight-fail.svg)
+![有两项失败的预检屏幕：引擎内存 6.0Gi 及其修复方法 "give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact"，以及端口 1883 被占用。Continue 显示为不可用。](/img/install-terminal-ui/preflight-fail.svg)
 
 修复方法是供你执行的文字：终端界面从不替你安装软件、更改 Docker 设置或停止进程。请在另一个窗口中修复问题，然后选择 **Recheck**。
 
@@ -125,7 +125,7 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 
 等效命令会按你所用的 shell 加引号：Windows 上为 PowerShell，其他系统上为 POSIX shell。它从不包含 `--ui`。其中包含你给出的参数和你在屏幕上做出的选择，每一项都写明取值，例如 `--compact=true`，并用 `--yes` 代替你的批准；保留默认值的设置不会出现。运行模板之前，请先把每个 `<...>` 占位符替换为实际值；请以私密方式提供凭据，例如从文件或密钥管理器读取，而不要在会被 shell 历史记录保存的地方直接输入。
 
-审核页面打开时焦点位于 **Back**，页面稳定之前按下的键会被忽略。随后 **Approve and install** 会再询问一次：*Install this plan now?* 只有 `y` 表示同意，而且只在该问题显示片刻之后才有效；`n`、Esc 或 Enter 会返回审核页面。`y` 在之前的任何屏幕上都不是操作键，因此多按一次 Enter，或在终端仍显示之前屏幕时按下的键，永远不会批准安装。
+审核页面打开时焦点位于 **Back**，页面稳定之前按下的键会被忽略。随后 **Approve and install** 会再询问一次：*Install this plan now?* `y` 和 `Y` 都表示同意，而且只在该问题显示片刻之后才有效；`n`、`N`、Esc 或 Enter 会返回审核页面。`y` 在之前的任何屏幕上都不是操作键，因此多按一次 Enter，或在终端仍显示之前屏幕时按下的键，永远不会批准安装。
 
 ![审核屏幕的确认："Install this plan now? Press y to install it. n, Esc or Enter returns to the review; nothing is installed."](/img/install-terminal-ui/review-confirm.svg)
 
@@ -202,7 +202,7 @@ dcctl 退出时会恢复终端并输出简短摘要，其中包括运行结果�
 dcctl install local --ui=plain --yes
 ```
 
-使用安装命令的默认设置时，只要通过管道或其他方式重定向 stdin、stdout 或 stderr，就会自动使用纯文本输出。`--ui=tui` 与 `--yes` 一起使用时会显示无需回答提示的进度屏幕，适合手动观察无人值守的安装。要通过脚本执行 `dcctl setup local` 的两个步骤，请分别运行 `dcctl install` 和 `dcctl bootstrap`。
+使用安装命令的默认设置时，只要通过管道或其他方式重定向 stdin、stdout 或 stderr，就会自动使用纯文本输出。`--ui=tui` 与 `--yes` 一起使用时会显示无需回答提示的进度屏幕，适合手动观察无人值守的安装。`dcctl setup local` 不提供纯文本模式。要通过脚本执行 `dcctl setup local` 的两个步骤，请分别运行 `dcctl install` 和 `dcctl bootstrap`。
 
 ## 实例：`dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
@@ -248,7 +248,7 @@ dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 
 实例的任何部分都不会在没有其自身批准的情况下运行，集群的批准也不会回答实例运行提出的任何问题。每个会继续往下走的屏幕（交接屏幕和两个审核屏幕）在显示片刻之前不接受按键，因此提前输入的按键无法批准任何操作；每次批准还需按 `y` 确认，而 `y` 在之前的任何屏幕上都不是操作键。
 
-`dcctl setup local` 只能以引导方式使用。它要求 stdin、stdout 和 stderr 都是交互式终端（不是 CI，也不是 `TERM=dumb`），并且没有 `--yes`。没有终端时它不做任何更改，以 2 退出，并给出应改为运行的两个命令。它的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--no-splash`）只决定屏幕的起始值，每一项都可以在屏幕上更改。`--expose-lan` 不在屏幕上：它把本地集群的端口发布到主机的所有网络接口上，而不只是 127.0.0.1；由于 kind 在创建集群时就固定了端口，该标志仅在 setup 创建集群时生效。
+`dcctl setup local` 只能以引导方式使用。它要求 stdin、stdout 和 stderr 都是交互式终端（不是 CI，也不是 `TERM=dumb`），并且没有 `--yes`。没有终端时它不做任何更改，以 2 退出，并给出应改为运行的两个命令。它的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`）设置的初始值都可以在屏幕上更改。`--no-splash` 会跳过启动徽标。`--expose-lan` 不在屏幕上：它把本地集群的端口发布到主机的所有网络接口上，而不只是 127.0.0.1；由于 kind 在创建集群时就固定了端口，该标志仅在 setup 创建集群时生效。
 
 如果在集群阶段之后退出或实例创建失败，集群仍保持已安装状态。setup 会说明这一点，并打印在同样的屏幕上创建该实例的确切 `dcctl bootstrap … --ui=tui` 命令：如果已经做出选择，则包含你所做的选择。
 
@@ -270,7 +270,7 @@ dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 
 **在 Windows 上得到的是纯文本输出。** 终端界面需要能处理虚拟终端序列的 Windows 控制台。请使用 Windows Terminal，或在 Windows 10 或 11 的控制台主机中使用 PowerShell 或 `cmd`。通过管道而不是控制台与程序连接的终端无法为 dcctl 提供可绘制的控制台，因此会使用纯文本输出。
 
-**按下的键没有反应。** 每个屏幕的底部都列出了在该屏幕上可用的按键，按 `?` 或 F1 可打开其帮助。会启动操作的屏幕（例如审核屏幕）会忽略在它稳定之前按下的键；请稍等片刻再按一次。批准只能用 `y` 确认。
+**按下的键没有反应。** 每个屏幕的底部都列出了在该屏幕上可用的按键，按 `?` 或 F1 可打开其帮助。会启动操作的屏幕（例如审核屏幕）会忽略在它稳定之前按下的键；请稍等片刻再按一次。批准可用 `y` 或 `Y` 确认。
 
 **dcctl 退出后终端显示异常。** dcctl 在每次退出时（包括按 Ctrl+C 和出错时）都会恢复终端。如果终端仍处于异常状态（例如 dcctl 进程被外部终止之后），请运行 `reset`（Linux 和 macOS）或打开一个新窗口。
 

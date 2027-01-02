@@ -20,7 +20,7 @@ Device types are covered in the [next chapter](/user-guide/device-types-and-prof
 
 Open **Devices** in the sidebar, then **Devices** under it.
 
-<GuideShot id="devices-list" alt="The Devices page. Buttons along the top right read Export CSV, Import, Bulk create and New device. Below is a table with the columns Status, Name, Type, Description and Created. Twelve rows show Online, and the first row, Boiler room thermostat, shows a dash for its status. Every row's type is Building Pulse Thermostat. The footer reads 'Showing 1–13 of 13 results' with Prev and Next buttons." />
+<GuideShot id="devices-list" alt="The Devices page. Buttons along the top right read Export CSV, Import, Bulk create and New device. Below are a search field, Status and Device type filters and a More filters button, then a table with the columns Status, Name, Type, Description, Provisioning and Created. The first row, Boiler room thermostat, shows a dash for its status; the rows below show Online. Every row's type is Building Pulse Thermostat." />
 
 The list shows 20 devices per page. Select a row to open that device's page. The columns are:
 
@@ -32,6 +32,7 @@ The list shows 20 devices per page. Select a row to open that device's page. The
   and cannot change. The API and `dcctl` call it the `token`; it is the same value. A disabled
   device has a **Disabled** badge next to its name.
 - **Type**: the device type, in the colors and icon the type was given.
+- **Provisioning**: the profile the device registered itself through, if it did.
 - **Description** and **Created**.
 
 How DeviceChain decides whether a device is online is explained in
@@ -51,7 +52,7 @@ After every user-management replica has upgraded, grant `device:esim:identifiers
 
 Choose **New device**.
 
-<GuideShot id="devices-new" alt="The New device panel open over the device list. It has a Device type picker reading 'Select a device type…', an ID field with a regenerate button, a Name field, a Description field and a Create device button." />
+<GuideShot id="devices-new" alt="The New device panel open over the device list. It has a Name field, a Device type picker reading 'Select a device type…', an ID field with a regenerate button, a Description field, an Expected provisioning profile picker set to None, an Aliases section with an Add alias button, and a Create device button." />
 
 1. Choose the **Device type**.
 2. Enter a **Name** and, if you like, a **Description**.
@@ -127,9 +128,9 @@ spreadsheet, or a file your manufacturer supplied.
    **Download failed rows** saves just the rows to fix. Fix them and import that file. Devices
    that were already created are reported as existing and left alone.
 
-With **Factory credentials**, the file carries secrets. They are sent once, are never shown or
-written to the results, and are cleared from the page when the import ends. The file itself is
-your responsibility.
+With **Factory credentials**, the file carries secrets. The console sends them when you check
+the file and again when you import it. It never displays them or includes them in the results.
+It clears them from the page when the import ends. The file itself is your responsibility.
 
 The columns, the credential modes and every outcome are described in full in
 [Importing devices from CSV](/guides/importing-devices).
@@ -178,8 +179,8 @@ The full list of what disabling does, including configuration and alarms, is in
 ## What deleting a device does {#deleting-a-device}
 
 Deleting a device cannot be undone. The device, its credentials, aliases, attributes, group
-memberships and relationships are removed at once, and its ID becomes free: you can create a
-new device with the same ID. The new device starts with none of the old device's records:
+memberships and relationships are removed at once. Its ID stays reserved for a while; see
+[when the device ID can be used again](#reusing-a-deleted-device-token). A new device with the same ID starts with none of the old device's records:
 
 - **Live state, latest readings and position** are removed. Members of the new device's owner do
   not see the old device's last position or readings.
@@ -242,8 +243,9 @@ For a deleted certificate device, see [certificate recovery](../concepts/device-
 ## The device page
 
 Select a device in the list to open its page. The header shows the device's name, its ID
-(with a copy button), its type and, when it is disabled, a **Disabled** badge. On the right are
-**Disable** (or **Enable**) and **Delete**. Deleting a device cannot be undone.
+(with a copy button), its type and, when it is disabled, a **Disabled** badge. It also shows whether the device is online and
+since when, its last report, and its customer and area. The star adds the device to your favourites. On the
+right are **Start maintenance**, **Disable** (or **Enable**) and **Delete**. Deleting a device cannot be undone.
 
 The page has six tabs. A tab with several sections shows them one below the other: select a section's title to open or
 close it. A section loads when you first open it, and keeps what you typed while it is closed.
@@ -268,6 +270,8 @@ Open a device with `device:read`. **Overview** shows its connection state, lates
 
 The summary starts with four readings and shows up to six recent activity items. Each part links to its tab for more detail. With `alarm:read` you can see the active alarms. With `alarm:write` you can also choose **Acknowledge** on an unacknowledged alarm.
 
+<GuideShot id="device-detail-overview" alt="The Overview tab of Lobby thermostat. Current readings shows cards for co2, humidity, setpoint and temperature, each with its value, its age and a trend line of the last 6 hours. Beside it, Active alarms reads No active alarms, and Pending work lists a configuration awaiting confirmation and a queued firmware update. Below are the Location, Building 1, and Recent activity with the latest measurements." />
+
 #### Why is this device silent? {#device-silence}
 
 While a device is offline or has never reported, **Overview** starts with **Why is this device silent?** It follows a reading from the device to the stored value and stops at the first problem, with a link to the place that solves it:
@@ -280,11 +284,13 @@ While a device is offline or has never reported, **Overview** starts with **Why 
 
 A connected device shows the section only when no reading of it was stored for ten minutes and its events are rejected. A device that was active in the last ten minutes and has never had a stored reading, such as a tracker that sends only positions, does not show it. A missing or expired credential is only a possible reason, because an integration may send for the device, so the later checks still run. A check the console cannot make says **Not checked** and why. A device behind a gateway uses the gateway's credential, for example, and a connection that does not signal its end cannot be called lost. The checks of the credential and of rejected events need `device:write`. When it finds no problem in the checks it could make, it names the ones it could not, and offers **Retry** for those that failed. Then look on the device's side: its power, its network or the address it sends to.
 
+<GuideShot id="device-silence" alt="The Overview tab of Boiler room thermostat, which has never reported. Why is this device silent? lists five checks: it is enabled, it has a valid credential, its connection could not be checked, no event of it was rejected in the last 24 hours, and its metric keys could not be checked. The conclusion suggests checking the device's power, network and the address it sends to, and links to How to send data." />
+
 ### Basic
 
 **Basic** holds the device's type, ID, name and description.
 
-<GuideShot id="device-detail-basic" alt="The device page for Lobby thermostat, ID bp-therm-001, of type Building Pulse Thermostat. Disable and Delete buttons are at the top right. The tabs are Overview, Readings and events, Alarms, Commands, Connection and Details. In Details the Basic section is open, with the Device type, a greyed-out ID field noting 'The device id; it cannot change.', Name and Description, and a Save changes button." />
+<GuideShot id="device-detail-basic" alt="The device page for Lobby thermostat, ID bp-therm-001, of type Building Pulse Thermostat. The header shows that it is Online and since when, its last report, its customer and its area. A filled star, Start maintenance, Disable and Delete are at the top right. The tabs are Overview, Readings and events, Alarms, Commands, Connection and Details. In Details the Basic section is open, with Name, the Device type, a greyed-out ID field, Description, Aliases and a Save changes button." />
 
 You can change the type, name and description, then choose **Save changes**. The ID cannot
 change.
@@ -331,7 +337,7 @@ Facets and Browse have their own chapter.
 
 **Connectivity** shows whether the device is connected, and its most recent readings.
 
-<GuideShot id="device-detail-connectivity" alt="The Connectivity section. The Connectivity section shows an Online badge, Presence source 'Inferred from activity', and the rows Last connect, Last activity and Last disconnect, whose times are hidden in this screenshot. The Latest readings section lists the measurements co2, humidity, setpoint and temperature, with their values and update times hidden." />
+<GuideShot id="device-detail-connectivity" alt="The Connectivity section. It shows an Online badge, Presence source 'Inferred from activity', and the rows Last presence report, Last connect, Last activity and Last disconnect, whose times are hidden in this screenshot. The Presence timeline reads 'No connect or disconnect has been reported for this device.' Latest readings lists the measurements co2, humidity, setpoint and temperature, with their values and update times hidden." />
 
 - The badge says **Online**, **Disconnected** or **Offline**.
 - **Presence source** says how that is known. **Reported by the transport** means the
@@ -365,7 +371,7 @@ Pages are read up to the moment you chose the range, so new events do not shift 
 page through them. Select **Refresh** to include events that arrived since. Changing any filter
 returns to the first page.
 
-<GuideShot id="device-detail-events" alt="The Events tab: a table with the columns Occurred, Type and Source. Ten rows each show the type Measurement and the source http1, with the times hidden in this screenshot. Below it reads 'Showing the 10 most recent events.'" />
+<GuideShot id="device-detail-events" alt="The Readings and events tab. At the top are the time range, with All time selected, and a Refresh button, then the event types, with All types selected, and the Recorded against filter, set to Anything. Below, a table with the columns Occurred, Type and Source. Each row shows the type Measurement and the source http1, with the times hidden in this screenshot." />
 
 Each row shows when the event occurred, its type (such as **Measurement**) and the source it
 arrived through. **Monitor → Event history** searches the same way across every device you
@@ -382,20 +388,20 @@ the table opens the tenant alarm list for the other alarm actions.
 **Commands** is where you send a command to this one device, and follow the commands already
 sent to it.
 
-<GuideShot id="device-detail-commands" alt="The Commands tab. A Command picker reads 'Select a command', with the hint 'The commands this device's published profile declares.', and an Issue command button that is disabled. Below, a table with the columns Queued, Name, Status and Result shows one command, set-setpoint, with status SENT and no result yet." />
+<GuideShot id="device-detail-commands" alt="The Commands section of the Commands tab, with Configuration and Updates closed below it. A Command picker reads 'Select a command', with the hint 'The commands this device's published profile declares.', and an Issue command button that is disabled. Below, a table with the columns Queued, Name, Status and Result shows one command, set-setpoint, with status Sent and no result yet." />
 
 The **Command** picker offers the commands the device's profile declares. Pick one, and the
 console shows a form for its parameters.
 
-<GuideShot id="device-commands-parameter-form" alt="The Commands tab with 'Set temperature setpoint (set-setpoint)' chosen. Two parameter fields appear: setpoint, marked required, with the hint 'Target temperature · in Cel · 10–30', and mode, a picker reading 'Select a value' with the hint 'Operating mode'. The Issue command button is now enabled." />
+<GuideShot id="device-commands-parameter-form" alt="The Commands section with 'Set temperature setpoint (set-setpoint)' chosen. Two parameter fields appear: setpoint, marked required, with the hint 'Target temperature · in °C · 10–30', and mode, a picker reading 'Select a value' with the hint 'Operating mode'. The Issue command button is now enabled." />
 
 Fill in the parameters and choose **Issue command**. The form checks each value against the
 profile, for example the allowed range, before anything is sent. If the profile declares no
 commands, you can type any command name and an optional payload instead.
 
-The table below lists the device's commands with their status, such as **QUEUED**, **SENT**
-or **SUCCESSFUL**, and the result the device reported. A command that has not reached the device
-yet (**QUEUED**, **HELD** or **PARKED**) has a **Cancel** button. A command that has been sent
+The table below lists the device's commands with their status, such as **Queued**, **Sent**
+or **Successful**, and the result the device reported. A command that has not reached the device
+yet (**Queued**, **Held** or **Parked**) has a **Cancel** button. A command that has been sent
 cannot be cancelled.
 
 What each status means is explained in [Commands](/concepts/commands#command-lifecycle),
@@ -407,7 +413,7 @@ a command to many devices at once, use a command batch.
 **Configuration** shows the settings DeviceChain keeps for the device to apply, and whether
 the device has applied them.
 
-<GuideShot id="device-detail-configuration" alt="The Configuration section. A Pending badge and the text 'Revision #3 is waiting to be applied; the device has not reported a revision.' Below are Desired revision #3 with its sha256 digest, Reported revision 'Never reported', and dashes for Report status, Reported and Last synchronized. A Declared keys table lists setpoint (DOUBLE), schedule (STRING) and reportIntervalSeconds (LONG) with descriptions. 'Undeclared shared attributes' shows floor and zone. At the bottom is the Desired document, a line of JSON with schedule and setpoint." />
+<GuideShot id="device-detail-configuration" alt="The Configuration section. A Pending badge and the text 'Revision #3 is waiting to be applied; the device has not reported a revision.' Below are Desired revision #3 with its sha256 digest, Reported revision 'Never reported', and dashes for Report status, Reported and Last synchronized. A Declared keys table lists setpoint (DOUBLE), schedule (STRING) and reportIntervalSeconds (LONG) with descriptions. 'Undeclared shared attributes' shows floor and zone. Then come the Desired document, a line of JSON with schedule and setpoint, the Copy from another device picker and the Revision history." />
 
 A device's configuration is a small document built from its shared attributes. Only the keys
 its profile declares are included. Each change makes a new numbered **revision**, which is sent
@@ -457,13 +463,14 @@ covered in the over-the-air updates chapter.
 
 **Credentials** holds what the device uses to prove who it is when it connects.
 
-<GuideShot id="device-detail-credentials" alt="The Credentials section for Rooftop AHU 2 return air. At the top, a form with a Type picker set to ACCESS_TOKEN, an Access token field with a Generate button, and an Add credential button. Below, a table lists two credentials: MQTT_BASIC with the id rooftop-ahu-2 and the note 'Password is set. It cannot be shown.', enabled, with Set new password and Delete buttons; and ACCESS_TOKEN, whose id is hidden in this screenshot, enabled, with a Delete button." />
+<GuideShot id="device-detail-credentials" alt="The Credentials section for Rooftop AHU 2 return air. At the top, a form with a Type picker set to Access token, an Access token field with a Generate button, and an Add credential button. Below, a table lists two credentials, both enabled: MQTT password with the id rooftop-ahu-2 and the note 'Password is set. It cannot be shown.', with Set new password and Delete buttons; and Access token with the note 'Access token is set. It cannot be shown.', with Set new token and Delete buttons." />
 
 There are three types:
 
-- **ACCESS_TOKEN**: the device presents a token. Paste your own or choose **Generate**.
-- **MQTT_BASIC**: the device connects with a username and password.
-- **X509_CERTIFICATE**: the device presents a client certificate. You register the certificate and name the trust anchor it must chain to (see [Provisioning and trust anchors](./provisioning-and-trust-anchors.md)).
+- **Access token** (`ACCESS_TOKEN` in the API): the device presents a token. Paste your own or choose
+  **Generate**. **Set new token** replaces it later.
+- **MQTT password** (`MQTT_BASIC`): the device connects with a username and password.
+- **X.509 certificate** (`X509_CERTIFICATE`): the device presents a client certificate. You register the certificate and name the trust anchor it must chain to (see [Provisioning and trust anchors](./provisioning-and-trust-anchors.md)).
 
 Choose the **Type**, fill in the fields and choose **Add credential**. A device can hold more
 than one credential. **Delete** removes one, after which the device can no longer authenticate
@@ -473,7 +480,7 @@ An MQTT password is shown only once: right after you add the credential, or afte
 **Set new password** to change it. The platform keeps only a one-way digest, so it can never
 show the password again.
 
-<GuideShot id="device-credentials-shown-once" alt="The Credentials section with a highlighted box titled 'New password set'. It reads 'Copy it now. You won't see this password again; the old one no longer works.', then shows the username rooftop-ahu-2 and the new password with a copy button, and a Done button." />
+<GuideShot id="device-credentials-shown-once" alt="The Credentials section with a highlighted box titled 'New password set'. It reads 'Copy it now. You won't see this password again; the old one no longer works.', then shows the username rooftop-ahu-2 and the new password, hidden in this screenshot, with a copy button, and a Done button." />
 
 Copy the password and give it to the device, then choose **Done**. When you set a new password,
 the old one stops working as soon as you save.
@@ -508,8 +515,8 @@ The console cannot know some values, so the command leaves a placeholder for eac
 The section offers no command when the command could not work, and says what to fix instead:
 
 - The device is **disabled**. A disabled device's events are discarded when they arrive.
-- The device has no enabled, unexpired credential. By default the platform requires a credential
-  on every connection and every event. Add one in the **Credentials** section first.
+- The device has no enabled, unexpired **Access token** or **MQTT password**. Add one under
+  **Credentials**. The sample commands cannot use an X.509 certificate.
 
 A device that is not assigned to anything can send data; its events are stored.
 
@@ -557,8 +564,8 @@ This can take a few minutes.
 Do not put new hardware behind an existing device by issuing it new credentials yourself. That
 skips the closure a replacement performs: commands and updates meant for the old unit can still
 reach the new one, and the old unit's eSIM inventory stays on the device. To contain a failed or
-lost unit, disable its credentials in the **Credentials** section. That stops it from connecting and
-does nothing else.
+lost unit, choose **Disable** on its device page and confirm. The platform blocks new connections and discards
+incoming events. It holds queued commands, which can still go out when you enable the device again.
 
 After a replacement, a reading that the old device sent with QoS 2, or that your own broker held back,
 can still start a rule for the new device.

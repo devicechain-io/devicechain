@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 func f64(v float64) *float64 { return &v }
@@ -271,6 +273,7 @@ func planText(p *Plan) string {
 func TestAChangeIsPlannedAppliedAndPublishedOnce(t *testing.T) {
 	f, dir := seeded(t)
 	editBundle(t, dir, func(b *Bundle) {
+		b.Profiles[1].Outcome = Doc(`{"measurement":"temp","scale":10}`)
 		b.Profiles[0].Metrics[0].Unit = "MW.h"             // meter / kwh
 		b.DeviceTypes[0].Name = "Thermo v1 renamed"        // meter-v1? sorted: meter-v1 first
 		b.Dashboards[0].Definition = Doc(`{"widgets":[]}`) // draft changes, then a publish
@@ -290,6 +293,9 @@ func TestAChangeIsPlannedAppliedAndPublishedOnce(t *testing.T) {
 		}
 	}
 	apply(t, f, dir, env(defaultEnv))
+	out := filepath.Join(t.TempDir(), "export")
+	export(t, f, out)
+	sameTree(t, tree(t, dir), tree(t, out))
 	if p2 := plan(t, f, dir, env(defaultEnv)); !p2.Empty() {
 		t.Fatalf("after apply the plan is not empty:\n%s", planText(p2))
 	}
@@ -782,5 +788,120 @@ func TestEnvNameIsAValidVariable(t *testing.T) {
 	}
 	if _, err := parseHandle("env:" + envName("a b")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// beforeOutcome is an instance of the release before outcome limits.
+type beforeOutcome struct{ *fakeTenant }
+
+func (b beforeOutcome) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if strings.Contains(query, " outcome ") {
+		return &userclient.GraphQLError{Messages: []string{
+			`Cannot query field "outcome" on type "DeviceProfile".`, `Cannot query field "outcome" on type "DeviceProfileVersion".`}}
+	}
+	// It does not return what a newer pod stored either.
+	for _, p := range b.profiles {
+		if limits, ok := p["outcome"]; ok {
+			delete(p, "outcome")
+			defer func() { p["outcome"] = limits }()
+		}
+	}
+	return b.fakeTenant.Query(ctx, endpoint, query, vars, out)
+}
+
+func TestAnInstanceWithoutOutcomeLimitsIsStillRead(t *testing.T) {
+	f, dir := seeded(t)
+	old := beforeOutcome{f}
+	b, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanBundle(context.Background(), old, ep(), b, env(defaultEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Empty() {
+		t.Fatalf("the plan is not empty:\n%s", planText(p))
+	}
+	b.Profiles[1].Outcome = Doc(`{"measurement":"temp"}`)
+	if _, err = PlanBundle(context.Background(), old, ep(), b, env(defaultEnv)); err == nil || !strings.Contains(err.Error(), "does not serve") {
+		t.Fatalf("a bundle with limits must be refused, got %v", err)
+	}
+}
+
+// outcomeOff is an instance with the outcome Preview switched off.
+type outcomeOff struct{ *fakeTenant }
+
+func (o outcomeOff) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if query == mSetOutcome || query == mClearOutcome {
+		return &userclient.GraphQLError{Messages: []string{"off"}, Codes: []string{"FEATURE_SWITCHED_OFF"}}
+	}
+	return o.fakeTenant.Query(ctx, endpoint, query, vars, out)
+}
+
+// With the Preview off a bundle that changes the limits stops before the profile is published, and
+// names them. No section, or null with nothing stored, asks for nothing and applies.
+func TestABundleThatChangesOutcomeLimitsNeedsThePreview(t *testing.T) {
+	f, dir := seeded(t)
+	try := func(limits Doc) error {
+		editBundle(t, dir, func(b *Bundle) { b.Profiles[1].Outcome, b.Profiles[1].Name = limits, "n"+string(limits) })
+		return planWith(t, outcomeOff{f}, dir, env(defaultEnv)).Apply(context.Background(), &bytes.Buffer{})
+	}
+	for _, none := range []Doc{nil, clearDoc} {
+		if err := try(none); err != nil {
+			t.Fatalf("limits %q: %v", none, err)
+		}
+	}
+	f.log = nil
+	err := try(Doc(`{"measurement":"temp"}`))
+	if err == nil || !strings.Contains(err.Error(), "outcome declaration of profile") || !strings.Contains(err.Error(), "switched off") {
+		t.Fatalf("the refusal must name the limits and the switch, got %v", err)
+	}
+	if log := strings.Join(f.log, "\n"); strings.Contains(log, "ProductPublishProfile") {
+		t.Fatalf("the profile was published without its limits:\n%s", log)
+	}
+}
+
+// A bundle made before outcome limits, or exported from a pod that does not serve them, has no
+// outcome section. It must not remove what the tenant stores. Only an explicit null does.
+func TestABundleWithoutOutcomeLimitsKeepsTheStoredOnes(t *testing.T) {
+	f, dir := seeded(t)
+	limits := Doc(`{"measurement":"temp"}`)
+	editBundle(t, dir, func(b *Bundle) { b.Profiles[1].Outcome = limits })
+	apply(t, f, dir, env(defaultEnv))
+	token := ""
+	stored := func() any { return f.profiles[token]["outcome"] }
+
+	// Exported while an old pod answers: the section is missing.
+	old := filepath.Join(t.TempDir(), "old")
+	if _, err := Export(context.Background(), beforeOutcome{f}, ep(), mustKinds(t, "profiles"), false, old, ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Read(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token = b.Profiles[1].Token
+	if stored() != string(limits) || b.Profiles[1].Outcome != nil {
+		t.Fatalf("set-up: stored %v, exported %s", stored(), b.Profiles[1].Outcome)
+	}
+	p := plan(t, f, old, env(defaultEnv))
+	if !p.Empty() || strings.Count(planText(p), "the stored outcome limits are kept") != 1 {
+		t.Fatalf("the plan must change nothing and say so once:\n%s", planText(p))
+	}
+	// Another change of the same profile publishes it and still keeps them.
+	editBundle(t, old, func(b *Bundle) { b.Profiles[1].Name = "renamed" })
+	apply(t, f, old, env(defaultEnv))
+	if stored() != string(limits) {
+		t.Fatalf("the stored limits are gone: %v", stored())
+	}
+
+	editBundle(t, old, func(b *Bundle) { b.Profiles[1].Outcome = clearDoc })
+	apply(t, f, old, env(defaultEnv))
+	if stored() != nil {
+		t.Fatalf("an explicit null must remove the limits, got %v", stored())
+	}
+	if p := plan(t, f, old, env(defaultEnv)); !p.Empty() {
+		t.Fatalf("after the removal the plan is not empty:\n%s", planText(p))
 	}
 }

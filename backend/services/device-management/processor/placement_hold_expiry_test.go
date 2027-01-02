@@ -182,12 +182,13 @@ func TestAReleasedHoldIsCounted(t *testing.T) {
 		ResolveMetrics{placementHeld: gauge, placementFallback: fallback})
 	ack := &beatAck{}
 	iproc.OnResolvedEvent(holdSource(5, messaging.MaxDeliver, ack), holdTenant, []EventResolutionResults{gateEvent(0)})
+	// The release counts before it drops the gauge: wait for both, not for the first.
 	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(fallback.WithLabelValues(placementFallbackReleased)) == 1
+		return testutil.ToFloat64(fallback.WithLabelValues(placementFallbackReleased)) == 1 &&
+			testutil.ToFloat64(gauge) == 0
 	}, 2*time.Second, time.Millisecond)
-	require.Zero(t, testutil.ToFloat64(gauge))
-	require.Zero(t, ack.acks.Load())
 	stopWithin(t, iproc, 5*time.Second)
+	require.Zero(t, ack.acks.Load())
 }
 
 // A stop counts every source it abandons while held.

@@ -33,6 +33,8 @@ En una **actualización**, el campo `secret` se comporta así:
 
 Si tu cliente enlaza una variable por campo, una variable no suministrada llega como un `null` explícito y **borra el secreto**. En un canal webhook que declara `bearer` o `header`, ese mismo `null` hace fallar la actualización entera, incluso una que solo pretendía renombrar el canal. Envía la solicitud completa como una sola variable y deja fuera la clave `secret`.
 
+Si hay una credencial almacenada y cambias el tipo de canal, el host/puerto/seguridad SMTP o la región de PagerDuty, también debes incluir `secret` en la misma solicitud. Vuelve a enviar la credencial o bórrala con `secret: null`. Si la omites, se devuelve `SECRET_RESUPPLY_REQUIRED` antes de escribir nada.
+
 ### Crear un canal SMTP
 
 ```graphql
@@ -66,6 +68,8 @@ Un canal webhook realiza un POST de la notificación renderizada a una URL. Cré
 | `header` | El secreto en el encabezado indicado por `authHeader`, precedido por `authScheme` y un espacio si lo configuras. Por ejemplo, `"authHeader":"X-API-Key"` envía el token tal cual, y `"authHeader":"Authorization","authScheme":"Token"` envía `Authorization: Token <secret>`. | Obligatorio |
 
 `authHeader` y `authScheme` solo se leen con `header`. Con `none` o `bearer`, omítelos: un canal que los configura se rechaza en lugar de ignorarlos en silencio.
+
+Si hay una credencial almacenada y cambias cualquier parte de la `url` de un webhook, o `auth`, `authHeader` o `authScheme`, debes incluir `secret` en la misma actualización. Si la omites, se devuelve `SECRET_RESUPPLY_REQUIRED`. Los cambios de nombre, cabeceras personalizadas (`headers`) y URL base de enlaces (`linkBaseUrl`) conservan la credencial.
 
 Un canal cuyo `auth` y `secret` no concuerdan se rechaza al guardarlo, no cuando se dispara una alarma. Eso incluye que falte `auth`, `bearer` o `header` sin secreto, y `none` con secreto. Para convertir un canal `bearer` en anónimo, envía `auth` `none` y `secret: null` en la misma actualización. Una actualización que solo renombra, describe o desactiva un canal no se comprueba, así que siempre puedes desactivar un canal mal configurado; activarlo sí se comprueba.
 
@@ -160,6 +164,73 @@ mutation {
   }) { token channelType hasSecret enabled }
 }
 ```
+
+### Mensajes de texto (vista previa) {#alarm-text-messages}
+
+En la versión 2.3 puedes usar una política de notificación para enviar avisos de alarma por SMS.
+El adaptador usa la API Messages de Twilio.
+El proveedor cobra por los mensajes.
+La vista previa está desactivada de forma predeterminada.
+
+**Activa los SMS para un inquilino.** Termina de actualizar todos los pods de notification-management a la versión 2.3 antes de activar los SMS.
+Una versión anterior del servicio puede confirmar que procesó la alarma sin enviar el mensaje.
+
+Si administras la instancia, añade el token del inquilino en `functionalAreas.notification-management.smsPreview.tenants` en tu archivo de valores.
+En `origin`, indica la dirección HTTPS del proveedor, por ejemplo `https://sms.example.com`.
+Incluye solo el esquema, el host y el puerto opcional.
+Asigna un número entero positivo a `dailyLimit`.
+En este ejemplo, `acme` puede reservar 25 mensajes por día UTC.
+
+```yaml
+functionalAreas:
+  notification-management:
+    smsPreview:
+      tenants:
+        acme:
+          origin: https://sms.example.com
+          dailyLimit: 25
+```
+
+Conserva los demás ajustes en el archivo porque `--values` sustituye la configuración personalizada que guardaste.
+Ejecuta `dcctl upgrade --values values.yaml local devicechain`.
+Sustituye `local` y `devicechain` por los nombres de tu proveedor de infraestructura y de tu instancia.
+
+**Configura el canal.** Primero pide permiso al destinatario para enviarle avisos de alarma por SMS.
+
+1. En la consola, crea un canal de **Mensajes de texto (vista previa)**.
+2. Introduce el identificador de la cuenta y el token de autenticación del proveedor.
+3. Introduce el número de origen y el de un solo destinatario. Escribe cada número con `+` seguido de entre 8 y 15 dígitos. El primer dígito debe ser distinto de cero.
+4. Elige inglés, español, alemán o chino simplificado.
+5. Confirma que el destinatario dio su consentimiento y guarda el canal.
+6. Activa el canal.
+7. Selecciona el canal en una política de notificación. Deja vacía la lista de destinatarios de la regla.
+
+Crea un canal nuevo para cada número de destino adicional.
+Si el destinatario retira su permiso, elige **Retirar el consentimiento** en el canal.
+Esto borra las credenciales y desactiva el canal.
+Para reanudar los envíos, vuelve a pedir permiso y a introducir las credenciales.
+
+**Contenido del mensaje.** Cada SMS indica la severidad y lo que ocurrió.
+Incluye la parte de la clave de la alarma que quepa.
+DeviceChain excluye el texto libre para que el mensaje ocupe un solo segmento facturable.
+DeviceChain también omite los nombres de los dispositivos y las lecturas.
+
+**Límite diario.** Todos los canales SMS del inquilino comparten el mismo límite.
+Cada reserva cuenta para el día UTC aunque el proveedor nunca confirme el envío.
+Si subes el límite tras la primera reserva del día, el aumento entra en vigor a la siguiente medianoche UTC.
+DeviceChain omite los mensajes que superan el límite.
+Tampoco los envía al día siguiente.
+
+**Entrega.** En el [registro de entregas](#delivery-ledger), `UNKNOWN` indica que DeviceChain no pudo confirmar si el proveedor aceptó el SMS.
+Para evitar duplicados, DeviceChain envía cada aviso al proveedor como máximo una vez por canal.
+Nunca reenvía un SMS sin confirmar.
+El destinatario podría quedarse sin recibir el aviso.
+Mantén un segundo canal para las alarmas críticas.
+
+**Desactiva la vista previa.** Elimina al inquilino de la lista.
+Antes de volver a una versión anterior, desactiva los SMS para todos con `tenants: {}`.
+Aplica el archivo actualizado con el mismo comando `dcctl upgrade --values`.
+Espera a que todos los pods de notification-management apliquen el cambio antes de iniciar procesos de la versión anterior.
 
 ### En la consola {#channels-in-the-console}
 
@@ -335,7 +406,7 @@ En la consola, las horas de silencio se editan en la página **Supervisión → 
 
 ## Registro de entregas {#delivery-ledger}
 
-Cada intento de enviar la notificación de una alarma por un canal queda registrado en el **registro de entregas** del inquilino, de modo que «¿se avisó realmente de esta alarma, a quién y, si no, por qué?» tiene respuesta. Consúltalo con `notificationAttempts` (requiere `notification:read`):
+El **registro de entregas** del inquilino muestra los destinatarios y el resultado de cada intento de notificación de alarma registrado. Pueden faltar entradas si se llena la cola o falla la escritura. Consúltalo con `notificationAttempts` (requiere `notification:read`):
 
 ```graphql
 query {
@@ -348,7 +419,7 @@ query {
 }
 ```
 
-Cada registro es un intento, del más reciente al más antiguo. Un canal con tres intentos permitidos que falla dos veces y luego entrega deja tres registros: `FAILED` (intento 1), `FAILED` (intento 2) y `SENT` (intento 3). Filtra por `alarmToken`, `channelToken` o `status`, y por tiempo con `since` y `until` (RFC 3339).
+Cada registro es un intento, del más reciente al más antiguo. Un canal con tres intentos permitidos que falla dos veces y luego entrega suele dejar tres registros: `FAILED` (intento 1), `FAILED` (intento 2) y `SENT` (intento 3). Filtra por `alarmToken`, `channelToken` o `status`, y por tiempo con `since` y `until` (RFC 3339).
 
 | `status` | Significado |
 | --- | --- |
@@ -375,8 +446,6 @@ Tres propiedades a tener en cuenta:
 2. **Crea una política** cuyas reglas mapeen las severidades que te interesan a ese canal.
 3. **Levanta una alarma real.** Dispara una regla de detección en un dispositivo de prueba (consulta [Procesamiento de Eventos y Alarmas](../concepts/event-processing.md)) y confirma que llega el correo o la llamada al webhook.
 4. **Inspecciona el estado de entrega.** El servicio mantiene un registro de solo lectura por alarma de lo que ha hecho. Consulta `notificationStatesByAlarmToken(alarmTokens: [...])`, o busca con `notificationStates`. Revisa `firstNotifiedAt` y `notifyCount` y, una vez que la alarma ha permanecido sin reconocer más allá de la ventana de escalado, `escalationLevel`.
-5. **Lee el registro de entregas.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` lista cada intento de la alarma con su resultado. Un registro `FAILED` o `REFUSED` lleva `errorCode` y el `errorMessage` del proveedor; consulta [Registro de entregas](#delivery-ledger).
+5. **Lee el registro de entregas.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` muestra hasta 20 intentos registrados de la alarma, del más reciente al más antiguo. Aumenta `pageNumber` para ver los anteriores. Un registro `FAILED` o `REFUSED` lleva `errorCode` y el `errorMessage` del proveedor; consulta [Registro de entregas](#delivery-ledger).
 
 Reconocer o despejar la alarma detiene el escalado adicional. El registro de estado guarda `acknowledgedAt`/`clearedAt` junto con el historial de notificaciones. Si la alarma se despeja y su condición vuelve a darse, la plataforma reabre la misma alarma y su registro de estado empieza de nuevo para el nuevo ciclo: el escalado vuelve a funcionar hasta que ese ciclo se reconozca o se despeje.
-
-Cambiar el tipo de canal, la URL o autenticación del webhook, el host/puerto/seguridad SMTP o la región de PagerDuty requiere `secret` en la misma solicitud si hay una credencial almacenada. Omitirlo devuelve `SECRET_RESUPPLY_REQUIRED` sin escribir nada: vuelve a enviar la credencial o bórrala con `secret: null`. Los cambios de nombre, cabeceras personalizadas y URL base de enlaces conservan la credencial.

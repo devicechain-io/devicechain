@@ -64,9 +64,8 @@ type Event struct {
 // (tenant_id, device_token, occurred_time DESC): the fail-closed tenant predicate and the
 // device token are both index conditions, so the COUNT that ListOf issues before the page, and
 // the type-filtered read, visit only this tenant's rows of this device, never another tenant's
-// reuse of the token. The unfiltered page may instead be planned on events_pkey (a statistics
-// choice), checking the device per row: that visits other devices of this tenant, still never
-// another tenant's rows, because that key leads with tenant_id too.
+// reuse of the token. The page itself is kept off events_pkey, which would check the device per
+// row, by the shape seekDeviceEvents gives it.
 // An event_type filter is still checked per row, against this device's rows only; the event_id
 // tiebreak sorts within one timestamp. Compressed chunks are segmented by (tenant_id,
 // device_token) and read per device and tenant either way. Neither column is nullable, so no
@@ -223,6 +222,8 @@ type MeasurementEvent struct {
 	// default, so rows written before the column existed, and by pods that predate it,
 	// read NULL (see NewMeasurementTextValueSchema).
 	TextValue *string `gorm:"type:text"`
+	// Capture owns the tag. Keep it out of the ordinary column-array insert.
+	BatchID *int64 `gorm:"->" json:"-"`
 }
 
 // DefaultOrder implements rdb.Sortable. Time-then-identity, tiebroken on payload_id

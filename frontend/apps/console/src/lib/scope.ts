@@ -13,7 +13,8 @@ import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client'
 // a bookmark reaches a route the nav never offered. Each one renders only reads the server
 // admits for a scoped caller: devices, their live state, events (one device's, and the
 // event history across them) and commands, alarms, and
-// the published dashboards shared with the member's customers.
+// the published dashboards shared with the member's customers, and the rooms of a building with
+// their devices in them.
 //
 // 🔴 A route added to App.tsx is NOT here, so a scoped member is sent home from it. That is
 // the safe default: a new page has to be shown to work for a scoped caller before it is
@@ -22,6 +23,8 @@ export const SCOPED_ROUTES: readonly RegExp[] = [
   /^\/$/,
   /^\/devices$/,
   /^\/devices\/[^/]+$/,
+  // One building by its address. Not the list, and not its editor: the server refuses both.
+  /^\/buildings\/[^/]+$/,
   /^\/alarms$/,
   /^\/events$/,
   /^\/alarm-maintenance(?:\/[^/]+)?$/,

@@ -41,8 +41,8 @@ npm 7 及更高版本会自动安装这些依赖，因此只需运行上面的�
 | 包 | 入口 |
 | --- | --- |
 | `@devicechain/client`, `@devicechain/dashboards` | 根 API 和 `/package.json` |
-| `@devicechain/widget-sdk` | 根 API、`/echarts`、`/empty-state`、`/strict-csp`、`/package.json` |
-| `@devicechain/widgets` | 根 API、`/host-context`、`/vite`、`/package.json` |
+| `@devicechain/widget-sdk` | 根 API、`/echarts`、`/empty-state`、`/strict-csp`、`/thresholds`（预览）、`/package.json` |
+| `@devicechain/widgets` | 根 API、`/host-context`、`/distribution`、`/vite`、`/scada`（预览）、`/package.json` |
 | `@devicechain/brand` | `/tokens.json`、`/tokens`、`/css/brand.css`、`/css/shadcn.css`、`/css/infima.css`；无根 API |
 
 组件 SDK 的根入口不包含图表。其 `/echarts` 入口导出 `EChart`、
@@ -84,7 +84,7 @@ npm 7 及更高版本会自动安装这些依赖，因此只需运行上面的�
 import { DashboardRenderer } from '@devicechain/widgets';
 import { DashboardHub, parseDashboardDefinition } from '@devicechain/dashboards';
 
-const hub = new DashboardHub({ resolver, authorities: user.scopes });
+const hub = new DashboardHub({ resolver, authorities: user.authorities });
 const definition = parseDashboardDefinition(json);
 
 <DashboardRenderer definition={definition} hub={hub} actions={hub} />;
@@ -96,12 +96,16 @@ const definition = parseDashboardDefinition(json);
 import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
 
-const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
-const connection = useHubConnectionState(hub);
+function BoardWithControls() {
+  const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
+  const connection = useHubConnectionState(hub);
 
+  return (<>
 <TimeRangeBar state={range} controls={controls} />
 <HubConnectionBadge state={connection} labels={{ live: '实时', reconnecting: '正在重连', offline: '离线' }} />
-<DashboardRenderer definition={definition} hub={hub} actions={hub} timeRange={range} />;
+<DashboardRenderer definition={definition} hub={hub} actions={hub} timeRange={range} />
+  </>);
+}
 ```
 
 严格只读的挂载方式可以省略 `actions`；具备操作能力的组件此时不会执行操作：

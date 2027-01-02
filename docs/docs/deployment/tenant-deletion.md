@@ -131,8 +131,8 @@ The kept entries are filed under their deletion. The deletion record's
 `retainedAuditTenant` field is the value they are filed under: pass it as the `tenant` filter of the
 admin API's `auditEvents` query to read that deletion's entries in the administrative journal.
 
-In the console, open **Admin → Audit** and use the tenant filter. It lists each completed deletion as
-`<token> (deleted <date>)`, and choosing one shows the entries kept for that deletion.
+In the console, open **Admin → Audit**. The tenant filter loads the first page of up to 1,000
+completed deletions. Choose `<token> (deleted <date>)` to see the entries kept for that deletion.
 
 For tokens reused before the upgrade, refresh tokens issued in a second before the current
 tenant was created are refused.
@@ -232,8 +232,8 @@ coordinator visits the tenant on every pass, finds nothing it can report as an e
 succeeds. The [scheduled-task metrics](./observability.md#maintenance-passes) that would tell you
 the coordinator had stopped therefore stay healthy throughout; they answer a different question.
 
-`TenantPurgeStalled` answers this one. It fires when the oldest open deletion has been open for more
-than twice the configured token hold, well past the point where every mandatory wait has elapsed.
+`TenantPurgeStalled` fires when the oldest open deletion exceeds twice the configured token hold
+and stays above that threshold for 15 minutes.
 The admin API's `tenantDeletions` query then names the tenant and the storage system still
 outstanding. It is paged like the admin API's other lists; to read the open deletions:
 
@@ -439,14 +439,14 @@ answers the question an operator actually has, *is it done, and if not, why not*
 - a row per storage system showing whether that system is clean, still holding data, or retrying
   after a failure.
 
-Those three row states are kept apart on purpose. Data still held will not clear until someone
-changes something, while a failure clears itself on the next sweep.
+Each sweep retries both deferred erasures and failures. Held data can clear as deletion progresses.
+A storage failure can persist across several sweeps.
 
 Some systems add a short note to a clean line, saying what they *declined* to look at: a telemetry
 database that does not exist on this instance, for example, or the internal caches a deletion
 deliberately exempts. A note is a footnote to "clean", not a problem to act on.
 
-Completed deletions live at **Admin → Deletions**, not on a tenant page. Finishing a deletion removes
+Completed deletions live at **Admin → Tenants → Tenant deletions**, not on a tenant page. Finishing a deletion removes
 the tenant, so a finished deletion has no tenant page left to appear on. That instance-wide list is
 the durable record: token, when it was requested, when it completed, how much was erased, and what
 each storage system reported. Open it when someone asks you to show that a customer's data was

@@ -16,7 +16,7 @@ alarmas: leer la lista, filtrarla, reconocer y despejar alarmas y exportar la li
 
 Elige **Supervisión → Alarmas** en la barra lateral. Cada fila es una alarma.
 
-<GuideShot id="alarms-list" alt="La página Alarmas con los filtros Todos los estados, Todas las severidades y Cualquier reconocimiento y un botón Exportar CSV. Junto a la descripción hay un indicador verde En vivo. La tabla muestra alarmas bp-over-temp de severidad Mayor sobre la métrica temperature para los termostatos bp-therm-001 a bp-therm-012: tres están Activas con los botones Reconocer y Despejar, y el resto están Despejadas." />
+<GuideShot id="alarms-list" alt="La página Alarmas con los filtros Todos los estados, Todas las severidades, Cualquier reconocimiento y Cualquier historial de mantenimiento, y un botón Exportar CSV. Junto a la descripción hay un indicador verde En vivo. La tabla muestra alarmas Early heat warning de severidad Advertencia y alarmas Building Pulse over-temperature de severidad Mayor, todas sobre la métrica temperature, cada una con su termostato, su valor y la hora en que se generó. Las más recientes están Activas con los botones Reconocer y Resolver, y el resto están Despejadas." />
 
 Las columnas:
 
@@ -25,10 +25,10 @@ Las columnas:
   alguien la ha despejado, y **Reconocida** para una alarma activa de la que alguien se ha hecho
   cargo.
 - **Originador**: el dispositivo que generó la alarma.
-- **Alarma**: la clave de la alarma, con la métrica debajo.
+- **Alarma**: el nombre de la alarma o, si no tiene nombre, su clave. Debajo aparece la métrica.
 - **Valor**: la última lectura que vio la alarma.
 - **Generada**: cuándo se generó la alarma.
-- **Acciones**: **Reconocer** y **Despejar**, para una alarma activa.
+- **Acciones**: **Reconocer** y **Resolver**, para una alarma activa.
 
 El indicador **En vivo** junto a la descripción muestra que la página recibe los cambios a medida que
 ocurren. Si la conexión se corta, indica que se está reconectando, y la página se pone al día cuando
@@ -47,8 +47,8 @@ En el GraphQL de device-management, añade `alarmName`, `originatorName`, `lastV
 
 ## Filtrar
 
-Sobre la tabla hay tres filtros: estado (**Activa** o **Despejada**), severidad y reconocimiento
-(**No reconocida** o **Reconocida**). Cada uno abre una lista corta en la que puedes buscar.
+Sobre la tabla hay cuatro filtros: estado (**Activa** o **Despejada**), severidad, reconocimiento
+(**No reconocida** o **Reconocida**) e historial de mantenimiento. Cada uno abre una lista corta en la que puedes buscar.
 
 <GuideShot id="alarms-filter" alt="La página Alarmas con el filtro de estado abierto, que ofrece Activa y Despejada, sobre la lista de alarmas." />
 
@@ -61,15 +61,15 @@ atendido todavía. Quita un filtro con la × que tiene dentro.
 plataforma registra quién la reconoció y cuándo. Reconocer también detiene las notificaciones
 repetidas de esa alarma.
 
-**Despejar** cierra la alarma a mano. La mayoría de las alarmas se despejan solas cuando la condición
+**Resolver** cierra la alarma a mano. La mayoría de las alarmas se despejan solas cuando la condición
 de la regla deja de cumplirse, así que rara vez lo necesitarás, pero está ahí para una alarma que
 sabes que está resuelta.
 
-<GuideShot id="alarms-acknowledged" alt="La página Alarmas filtrada por Reconocida, con una sola alarma Mayor, bp-over-temp en bp-therm-011, en estado Reconocida y con un botón Despejar. Mostrando 1–1 de 1 resultado." />
+<GuideShot id="alarms-acknowledged" alt="La página Alarmas filtrada por Reconocida, con una sola alarma Mayor, Building Pulse over-temperature en un termostato, en estado Reconocida y con un botón Resolver. Mostrando 1–1 de 1 resultado." />
 
 Qué esperar:
 
-- Una alarma reconocida conserva el botón **Despejar** pero pierde **Reconocer**.
+- Una alarma reconocida conserva el botón **Resolver** pero pierde **Reconocer**.
 - Si una alarma reconocida se despeja y su condición vuelve a cumplirse, la plataforma reabre la
   misma alarma sin su reconocimiento, así que hay que volver a reconocerla.
 - Los botones solo aparecen si tu rol te permite modificar alarmas. Sin ese permiso, la página es de

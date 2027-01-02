@@ -278,11 +278,9 @@ func TestIntegrationDeviceReadIsSeekedByTenant(t *testing.T) {
 	sys := systemDB(mgr)
 	seedStart := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 
-	// 500 devices of 200 events a tenant, so no one token is a large share of the table: the
-	// planner here prefers the device index for the page too. (With a token
-	// that is a quarter of the table it expects to meet five of its rows within the first
-	// twenty of the key and walks the tenant's rows instead; that is the planner's estimate,
-	// not this index.)
+	// 500 devices of 200 events a tenant. gateway-1's 2,000 rows for globex make its token the
+	// commonest in the table, so the planner expects many of acme's too: that is what tempts
+	// the plain page onto events_pkey (see the negative control below).
 	require.NoError(t, sys.Exec(`INSERT INTO "event-management".events
 		(tenant_id, event_id, device_token, event_type, occurred_time, source)
 		SELECT tn, sha256(convert_to(tn || ':' || d::text || ':' || g::text, 'UTF8')), 'dev-' || d::text, ?::bigint,
@@ -316,7 +314,7 @@ func TestIntegrationDeviceReadIsSeekedByTenant(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Results, 5)
 	assert.EqualValues(t, 5, res.Pagination.TotalRecords, "acme's gateway-1 only")
-	_ = capture(t, counter, "ORDER BY") // exactly one data statement
+	pageData := capture(t, counter, "ORDER BY") // exactly one data statement
 	count := capture(t, counter, "count(*)")
 
 	counter.Reset()
@@ -342,13 +340,21 @@ func TestIntegrationDeviceReadIsSeekedByTenant(t *testing.T) {
 		assert.Equalf(t, wantRemoved, removed, "%s: rows read and then discarded by a filter", what)
 		assert.EqualValuesf(t, 5, removed+rows, "%s: rows visited are acme's rows of gateway-1, no one else's", what)
 	}
-	// The device PAGE (no type filter) is deliberately not asserted here: it has an ORDER BY
-	// the events key already gives, and the planner walks that key with the device as a
-	// filter, in this test's seed, as on the old index shape (a statistics estimate, not an
-	// index choice; the reads test's seed plans it on the new index). What this change fixes is the COUNT and the type-filtered
-	// read, which the tenant-less index could only answer by visiting other tenants' rows.
 	seek("device COUNT", count, 0)
+	seek("device page", pageData, 0)
 	seek("device + type page", typedData, 4)
+
+	// Negative control for the two pages: the same filters, order and LIMIT without
+	// seekDeviceEvents. Which of the two walks acme's newer events depends on the TimescaleDB
+	// version (the untyped one on 2.28, the type-filtered one on 2.32), so the check is that
+	// at least one does.
+	var plainVisited int64
+	for _, types := range [][]eventtype.EventType{nil, {eventtype.Alert}} {
+		removed, rows := sumRemoved(explainAnalyzeEvents(t, sys, nil, plainDevicePage(t, mgr, counter, ctx,
+			EventSearchCriteria{Pagination: page, DeviceToken: &device, EventTypes: types})))
+		plainVisited = max(plainVisited, removed+rows)
+	}
+	assert.Greater(t, plainVisited, int64(1000), "control: the plain page visits the tenant's newer events")
 
 	// Negative control: with the OLD index shape the same measurement sees globex's rows
 	// discarded by the filter and no node seeking on tenant and device together — so the zero above is
@@ -374,7 +380,8 @@ func TestIntegrationDeviceReadIsSeekedByTenant(t *testing.T) {
 		_, err := generic.Exec(context.Background(), s)
 		require.NoError(t, err)
 	}
-	for what, sql := range map[string]string{"device + type read (generic)": typedData, "device COUNT (generic)": count} {
+	for what, sql := range map[string]string{"device page (generic)": pageData, "device + type read (generic)": typedData,
+		"device COUNT (generic)": count} {
 		scans := explainGenericScans(t, generic, sql, device, "acme")
 		requireServedBy(t, sys, scans, "events", tenantDeviceIndex.name, what)
 		for _, s := range scansOf(t, sys, scans, "events") {

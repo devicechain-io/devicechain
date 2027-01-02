@@ -176,7 +176,11 @@ func TestProposalIsRecordedNotExecuted(t *testing.T) {
 
 	p := r.stored(t, out.Proposal.Token)
 	require.Equal(t, string(actiongate.StateProposed), p.State)
-	require.Equal(t, `{"action":"CLEAR","alarms":["a1","a2"]}`, string(p.Payload))
+	var payload alarmProposalPayload
+	require.NoError(t, json.Unmarshal(p.Payload, &payload))
+	require.Equal(t, AlarmProposalClear, payload.Action)
+	require.Equal(t, []string{"a1", "a2"}, payload.Alarms)
+	require.Len(t, payload.Occurrences, 2)
 	require.Equal(t, `["a1","a2"]`, string(p.TargetSet))
 	require.Equal(t, actiongate.Digest(actiongate.KindAlarmClear, p.Payload, p.TargetSet), p.Digest)
 	require.Equal(t, out.Digest, p.Digest)
@@ -189,6 +193,9 @@ func TestProposalIsRecordedNotExecuted(t *testing.T) {
 
 	var alarms []Alarm
 	require.NoError(t, r.db.WithContext(tenantCtx(rigTenant)).Order("token").Find(&alarms).Error)
+	for _, alarm := range alarms {
+		require.Equal(t, occurrenceOfAlarm(&alarm), payload.Occurrences[alarm.Token])
+	}
 	require.Equal(t, string(AlarmStateActive), alarms[0].State, "a proposal changes no alarm")
 }
 
@@ -672,4 +679,30 @@ func TestExpectedDigestBindsTheSubmissionToTheDryRun(t *testing.T) {
 	same.ExpectedDigest = &digest
 	require.Equal(t, ProposalStatusPending, r.propose(t, rigAgent, same).Status)
 	require.Equal(t, ProposalStatusExisting, r.propose(t, rigAgent, same).Status)
+}
+
+func TestAlarmRetryAfterTargetChange(t *testing.T) {
+	r := newProposalRig(t)
+	req := clearReq("lost", "a1")
+	req.DryRun = true
+	digest := r.propose(t, rigAgent, req).Digest
+	req.DryRun, req.ExpectedDigest = false, &digest
+	first := r.propose(t, rigAgent, req)
+	require.NoError(t, r.db.WithContext(tenantCtx(rigTenant)).Model(&Alarm{}).Where("token = ?", "a1").Update("contributor_version", 1).Error)
+	retry := r.propose(t, rigAgent, req)
+	require.Equal(t, ProposalStatusExisting, retry.Status)
+	require.Equal(t, first.Proposal.Token, retry.Proposal.Token)
+	require.Equal(t, digest, retry.Digest)
+
+	// The changed alarm opens nothing: another action or target set is still another request.
+	for name, change := range map[string]func(*AlarmProposalRequest){
+		"action":  func(q *AlarmProposalRequest) { q.Action = AlarmProposalAck },
+		"targets": func(q *AlarmProposalRequest) { q.AlarmTokens = []string{"a1", "a2"} },
+		"digest":  func(q *AlarmProposalRequest) { other := digest + "0"; q.ExpectedDigest = &other },
+	} {
+		other := clearReq("lost", "a1")
+		change(&other)
+		_, err := r.api.ProposeAlarmAction(tenantCtx(rigTenant), rigAgent, other)
+		require.True(t, conflict.Is(err), "%s: %v", name, err)
+	}
 }

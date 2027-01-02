@@ -8,7 +8,7 @@
 // Enter or Space chooses the tab, because choosing one reads that tab's rows and walking past five
 // tabs should not read five tabs' worth of alarms. A tab keeps its whole name; when the names are
 // wider than the board (a phone's column, a wide face) the strip wraps them onto a further row
-// rather than cut the last one off at the edge.
+// rather than cut the last one off at the edge, and past a part of the board's height it scrolls.
 //
 // The badge follows the platform rule that colour is for the abnormal: it appears only for a tab
 // with an ACTIVE alarm, its dot takes the colour of the worst severity, and an INDETERMINATE worst
@@ -80,8 +80,9 @@ export function AlarmTypeTabsStrip({ tabs, selected, onSelect, idBase }: AlarmTy
         display: 'flex',
         flexWrap: 'wrap',
         flexShrink: 0,
-        overflowX: 'auto',
-        overflowY: 'hidden',
+        // Many wrapped rows scroll in the strip, so they never take the whole board from the alarms.
+        maxHeight: '40%',
+        overflow: 'auto',
         borderBottom: `1px solid ${css('border')}`,
       }}
     >

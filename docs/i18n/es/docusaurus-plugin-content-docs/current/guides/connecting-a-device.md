@@ -8,12 +8,12 @@ title: Conexión de un dispositivo
 Los dispositivos envían eventos a DeviceChain por **MQTT** o por **HTTP**. MQTT lo sirve directamente el servidor MQTT integrado de NATS en el puerto 1883, sin broker independiente. Ambos transportes alimentan el mismo pipeline de decodificación → resolución → persistencia, así que el cuerpo JSON del evento es idéntico en los dos.
 
 :::note Estado
-La ingesta por MQTT y por HTTP está disponible. Los dispositivos restringidos pueden conectarse en su lugar sobre CoAP/UDP con DTLS mediante la [ingesta LwM2M](../concepts/lwm2m.md), y las flotas heredadas (brownfield) mediante [Sparkplug B](../concepts/sparkplug.md). El [autorregistro de dispositivos](./device-self-registration.md) está disponible, al igual que la reclamación de posesión mediante las mutaciones `initiateDeviceClaim` y `claimDevice` de la [API GraphQL de device-management](../reference/graphql-api.md). Un transporte WebSocket sigue planificado.
+La ingesta por MQTT y por HTTP está disponible. Los dispositivos restringidos pueden conectarse en su lugar sobre CoAP/UDP con DTLS mediante la [ingesta LwM2M](../concepts/lwm2m.md), y las flotas heredadas (brownfield) mediante [Sparkplug B](../concepts/sparkplug.md). El [autorregistro de dispositivos](./device-self-registration.md) está disponible, al igual que la reclamación de posesión mediante las mutaciones `initiateDeviceClaim` y `claimDevice` de la [API GraphQL de device-management](../reference/graphql-api.md). Para clientes web, consulta [MQTT sobre WebSocket](#mqtt-over-websocket).
 :::
 
 Un dispositivo que informa a través de un servidor de red LoRaWAN (ChirpStack, The Things Stack) o del webhook de otro sistema no se conecta por sí mismo; consulta [Integraciones de entrada](./inbound-integrations.md).
 
-Las conexiones se protegen en el broker. Los listeners de MQTT/NATS son TLS, y un auth-callout de NATS autentica cada conexión y la vincula a los subjects de ese único dispositivo, de modo que un dispositivo solo puede publicar sus propios eventos y leer sus propios comandos. Por HTTP, la credencial de cada evento es lo que autentica al dispositivo. Por el broker MQTT de la plataforma, la conexión autenticada es la identidad: el cuerpo del evento no lleva credencial, y un evento que la incluya se rechaza. El modo de autenticación de dispositivo predeterminado es `required`, así que se espera una credencial en cada evento HTTP y en cada conexión MQTT. Consulta [Credenciales de dispositivo](./device-credentials.md). LwM2M y Sparkplug B autentican en el handshake del transporte en lugar de por evento.
+Las conexiones se protegen en el broker. Los listeners de MQTT/NATS son TLS, y un auth-callout de NATS autentica cada conexión y da acceso a los topics propios del dispositivo. Por HTTP, la credencial de cada evento es lo que autentica al dispositivo. Por el broker MQTT de la plataforma, la conexión autenticada es la identidad: el cuerpo del evento no lleva credencial, y un evento que la incluya se rechaza. El modo de autenticación de dispositivo predeterminado es `required`, así que se espera una credencial en cada evento HTTP y en cada conexión MQTT. Consulta [Credenciales de dispositivo](./device-credentials.md). LwM2M y Sparkplug B autentican en el handshake del transporte en lugar de por evento.
 
 ## Tres identificadores {#three-identifiers}
 
@@ -23,7 +23,7 @@ Conectar un dispositivo por MQTT significa acertar con tres identificadores dist
 | --- | --- | --- |
 | **ID del dispositivo** | La identidad del dispositivo en el registro, p. ej. `sensor-001`. Lo eliges tú. | El campo `device` del cuerpo del evento y el segmento `{token}` del topic. Ambos deben coincidir: un evento que dice venir de un dispositivo distinto al de su topic se rechaza. |
 | **Id de credencial** | Lo que el dispositivo presenta para demostrar que es él mismo. La consola lo etiqueta **Token de acceso** en una credencial `ACCESS_TOKEN` y **Usuario** en `MQTT_BASIC`. | Por MQTT autentica la conexión, y el cuerpo del evento no lleva ninguna. Por HTTP autentica cada evento, desde el cuerpo. El nombre de usuario MQTT es `{tenant}:{credentialId}`. Un token de acceso se muestra una sola vez, al establecerlo, y no puede volver a leerse. |
-| **Client id de MQTT** | `{instanceId}:{tenant}:{deviceToken}`. Es una clave de sesión, no una etiqueta. | La conexión MQTT. No aparece en ninguna parte de la consola. |
+| **Client id de MQTT** | `{instanceId}:{tenant}:{deviceToken}`. Es una clave de sesión, no una etiqueta. | La conexión MQTT. **Enviar datos** lo muestra en el comando MQTT con un marcador para el id de instancia. |
 
 :::warning El nombre de usuario MQTT no es el id de credencial por sí solo
 Es **`{tenant}:{credentialId}`**. Copiar el valor «Usuario» de la consola directamente en tu cliente es el fallo de conexión más común.
@@ -35,7 +35,7 @@ Los tres errores se ven idénticos desde el dispositivo. Una conexión rechazada
 
 Si un dispositivo no consigue conectar, revisa en este orden:
 
-1. El client id. Es el único valor que la consola nunca te muestra, así que es el que has tenido que construir tú.
+1. El client id. En **Enviar datos**, sustituye `<instance-id>` en el argumento `-i` de MQTT por el id de instancia elegido durante la instalación.
 2. El prefijo `{tenant}:` del nombre de usuario.
 3. La credencial en sí.
 
@@ -149,6 +149,7 @@ Consulta la [referencia de métricas](../deployment/metrics-reference.md#device-
       "longitude": "-84.38800000",
       "elevation": "320.5",
       "accuracy":  "4.2",
+      "verticalAccuracy": "1.5",
       "speed":     "0.0",
       "heading":   "271.5"
     }
@@ -163,14 +164,17 @@ Consulta la [referencia de métricas](../deployment/metrics-reference.md#device-
 | `latitude` / `longitude` | grados decimales WGS84 (EPSG:4326) | ±90 / ±180 |
 | `elevation` | metros sobre el **elipsoide** WGS84 — no sobre el nivel medio del mar | — |
 | `accuracy` | precisión horizontal, metros | 0 o mayor |
+| `verticalAccuracy` | margen de error de `elevation`, metros | 0 o mayor |
 | `speed` | metros por segundo | 0 o mayor |
 | `heading` | grados en sentido horario desde el norte verdadero | de 0 hasta 360 sin incluirlo |
+
+`verticalAccuracy` se guarda con la última posición conocida del dispositivo, no en su historial de ubicaciones. Un plano de edificio lo necesita, junto con `elevation` y `accuracy`, para mostrar un dispositivo en una planta. Un valor no válido, como el negativo que envían algunos teléfonos cuando no conocen la altitud, cuenta como no enviado y la posición se conserva.
 
 :::caution La elevación es sobre el elipsoide, no sobre el nivel del mar
 Un receptor que reporta altura sobre el nivel medio del mar debe convertirla antes de enviarla. Las dos difieren en decenas de metros en terreno real, suficiente para situar una máquina al lado equivocado de una geocerca. Ambos valores parecen igual de plausibles, así que equivocarse produce una posición incorrecta que parece fiable en lugar de un error visible.
 :::
 
-Un valor fuera de su rango se rechaza como dato inválido en la primera entrega en lugar de reintentarse. El error más común es enviar grados escalados por 10⁷ (la convención que usan algunas pilas GPS y LwM2M), y `337490000` no es una latitud en ninguna escala.
+Cualquier otro valor fuera de su rango se rechaza como dato inválido en la primera entrega en lugar de reintentarse. El error más común es enviar grados escalados por 10⁷ (la convención que usan algunas pilas GPS y LwM2M), y `337490000` no es una latitud en ninguna escala.
 
 ### Alert {#alert}
 
@@ -190,7 +194,7 @@ Las alertas enviadas por dispositivos **se almacenan y se pueden consultar** med
 
 Un topic de MQTT se asigna directamente a un subject de NATS. Una publicación en `{instanceId}/{tenant}/devices/{token}/events` la consume `event-sources` como el subject `{instanceId}.{tenant}.devices.{token}.events`.
 
-- Un dispositivo está autorizado a publicar en **su propio** topic de eventos y en ningún otro.
+- Publica los eventos en el topic de eventos del **propio dispositivo**. Las respuestas a comandos y los informes del dispositivo usan otros topics.
 - El `{token}` del topic debe coincidir con el `device` del cuerpo. Un evento que dice provenir de un dispositivo distinto se rechaza.
 - El primer segmento es el **id de instancia** (el `instance.id` que desplegaste, p. ej. `devicechain`). Aísla el plano de dispositivos en su propio espacio de nombres para que las instancias que comparten un broker nunca se crucen, y una credencial de dispositivo solo está autorizada para el árbol de subjects de su propia instancia.
 
@@ -209,6 +213,36 @@ Si un dispositivo necesita más de una conexión, da a cada una un sufijo: `{ins
 :::tip Diagnóstico de un client id rechazado
 Un client id incorrecto, un prefijo `{tenant}:` ausente y una credencial incorrecta producen el mismo código de retorno 5 del CONNACK, así que si un dispositivo que antes se conectaba deja de hacerlo, revisa su client id antes que su credencial (consulta [Tres identificadores](#three-identifiers)). Un dispositivo que insiste con una contraseña MQTT incorrecta además se ralentiza: tras 10 fallos seguidos sus conexiones se rechazan, incluso con la contraseña correcta, durante hasta 30 segundos cada vez (consulta [Las conexiones fallidas repetidas se ralentizan](./device-credentials.md#connect-backoff)). Cuando hayas corregido su contraseña, espera medio minuto antes de concluir que la corrección no ha funcionado.
 :::
+
+### MQTT sobre WebSocket (vista previa) {#mqtt-over-websocket}
+
+Usa `wss://HOST/mqtt` desde un navegador o un dispositivo que solo pueda acceder a la instancia por HTTPS. La ruta debe ser exactamente `/mqtt`. El broker solo acepta páginas servidas desde `https://HOST`, la dirección de la propia instancia. Un dispositivo que se conecte sin navegador puede omitir la cabecera `Origin`. Usa un token de acceso del dispositivo o su nombre de usuario y contraseña MQTT. La conexión TLS termina en la puerta de enlace, por lo que los dispositivos con certificado de cliente deben seguir usando [MQTT sobre TLS](./device-x509.md).
+
+Esta función de la v2.3 está en vista previa y desactivada de forma predeterminada. El operador necesita una puerta de enlace HTTPS y un nombre DNS completo para la instancia. Para activarla, ejecuta `dcctl upgrade <provider> <instance> --mqtt-websocket`. Todos los servicios deben ejecutar ya la v2.3: actualiza primero y actívala en una segunda ejecución. Para desactivarla, usa `--mqtt-websocket=false`. Si omites la opción, se conserva la elección guardada. Al cambiarla se reinician todos los pods del broker, uno a uno.
+
+En la página del dispositivo, abre **Enviar datos → MQTT** y copia la URL WSS. En una aplicación web servida desde la instancia, instala [MQTT.js](https://github.com/mqttjs/MQTT.js) con `npm install mqtt`. Sustituye la dirección, el id de instancia (`lab`), el inquilino (`acme`) y el token del dispositivo (`sensor-001`) por los tuyos. Llama a `sendReading` con el **token de acceso** del dispositivo. El ejemplo envía una lectura al conectarse por primera vez y, si se pierde la conexión, intenta restablecerla cada cinco segundos. Quien pueda abrir la página puede leer el token de acceso, así que usa uno que pertenezca solo a este dispositivo.
+
+```js
+import { connect } from 'mqtt';
+
+export function sendReading(accessToken) {
+  const client = connect('wss://devices.example.org/mqtt', {
+    protocolVersion: 4,
+    clientId: 'lab:acme:sensor-001:browser',
+    username: `acme:${accessToken}`,
+    reconnectPeriod: 5000,
+  });
+
+  client.once('connect', () => {
+    client.publish('lab/acme/devices/sensor-001/events', JSON.stringify({
+      device: 'sensor-001',
+      eventType: 'Measurement',
+      payload: { entries: [{ measurements: { temperature: '21.5' } }] },
+    }));
+  });
+  return client;
+}
+```
 
 ### Publicación de un evento {#publishing-an-event}
 
@@ -289,7 +323,7 @@ Si usas QoS 1, **establece `altId` y `occurredTime` en tus eventos**. QoS 1 es *
 
 Un evento reenviado que lleva un `altId` y un `occurredTime` ya vistos se detecta y se omite. Sin `altId`, se inserta de nuevo. Un sobre con `altId` pero sin `occurredTime` propio se fecha al llegar, así que una copia que el dispositivo vuelve a enviar recibe una hora distinta, no coincide con la primera y también se almacena de nuevo. Esto se aplica a cualquier ruta de al menos una vez, no solo a MQTT QoS 1; es lo único que hace que un reintento sea seguro.
 
-**QoS 2 se rechaza por defecto.** No aporta nada aquí que `altId` no te dé de forma más económica, y cuesta más: el broker retiene cada publicación QoS 2 hasta que llega su PUBREL, así que un dispositivo que inicia el handshake y nunca lo termina acumula estado en el servidor que nada recupera. En lugar de dejar eso abierto, el broker rechaza directamente las publicaciones QoS 2.
+**QoS 2 se rechaza por defecto.** No aporta nada aquí que `altId` no te dé de forma más económica, y cuesta más: el broker retiene cada publicación QoS 2 hasta que llega su PUBREL, así que un dispositivo que inicia el handshake y nunca lo termina acumula en el servidor información de estado que nunca se elimina. En lugar de dejar eso abierto, el broker rechaza directamente las publicaciones QoS 2.
 
 El rechazo no es sutil. El broker cierra la **conexión** en lugar de rechazar el mensaje individual, así que un firmware que publica con QoS 2 en bucle se reconectará en bucle. Un Will con QoS 2 se rechaza antes, en el CONNECT. Si un dispositivo se reconecta sin motivo aparente, revisa primero con qué QoS publica.
 
@@ -348,7 +382,7 @@ El remitente es un servidor de red operado por un tercero, así que debe confiar
 
 El listener de ingesta limita cuánto puede tardar una petición. Un dispositivo dispone de **5 segundos** para enviar las cabeceras de la petición y de **60 segundos** para enviar la petición completa, cabeceras y cuerpo. Ambos son configurables por instancia, en los ajustes `httpIngest` del área `event-sources`.
 
-Una petición que supera cualquiera de los dos límites ve su **conexión cerrada**. El servidor la cierra antes de que el evento exista, así que no hay respuesta, ni evento, ni nada en el pipeline con lo que rastrearla. El síntoma parece una inestabilidad intermitente del lado del dispositivo que solo afecta a los dispositivos más lentos. En un enlace restringido (NB-IoT, 2G, satélite), donde tardar varios segundos en completar una petición es lo normal, eleva los límites en lugar de dejar que esos dispositivos fallen en silencio. La métrica `total_http_connections_closed_before_request` cuenta las conexiones que nunca llegaron a entregar una petición, que es lo que deja tras de sí un dispositivo así.
+Si se agota el tiempo para recibir las cabeceras, el servidor puede cerrar la conexión sin responder. La métrica `total_http_connections_closed_before_request` cuenta las conexiones que nunca llegaron a entregar una petición. Si se agota el tiempo al leer el cuerpo, el servidor intenta devolver `400` y la conexión queda fuera de ese recuento. En un enlace lento (NB-IoT, 2G, satélite), aumenta el límite que supera el dispositivo.
 
 ## Recepción de comandos {#receiving-commands}
 
@@ -358,7 +392,7 @@ Un dispositivo recibe comandos en **su propio** topic:
 {instanceId}/{tenant}/device-commands/{deviceToken}
 ```
 
-Un dispositivo está autorizado a suscribirse a ese topic y a ningún otro. No puede ver comandos dirigidos a ningún otro dispositivo, y no necesita filtrarlos. Suscríbete con la misma credencial que usas para publicar eventos:
+Tu dispositivo recibe sus comandos en este topic. También puedes suscribirte a su estado deseado. Las pasarelas tienen topics aparte para los dispositivos que tienen asignados. Usa la misma credencial que para publicar eventos:
 
 ```bash
 mosquitto_sub \

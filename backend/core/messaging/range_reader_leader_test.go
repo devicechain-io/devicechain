@@ -136,7 +136,7 @@ func TestRangeReaderASequenceEvictedDuringTheReadIsAbsent(t *testing.T) {
 	got, err := readAll(rd)
 	require.Equal(t, io.EOF, err)
 	require.Equal(t, []uint64{12, 13}, got)
-	require.Equal(t, RangeStats{Present: 2, Absent: 2}, rd.RangeStats())
+	require.Equal(t, RangeStats{Present: 2, Absent: 2, Evicted: 11}, rd.RangeStats())
 }
 
 // The boundary: a not-found at exactly the first retained sequence that was current when the

@@ -56,7 +56,7 @@ cuatro campos para todas las familias:
   letras, dígitos, guiones y guiones bajos, y debe empezar por una letra o un dígito.
 - **Nombre** y **Descripción**: texto libre.
 
-<GuideShot id="assets-new" alt="El panel Nuevo activo, con un selector de tipo de activo, un campo ID con un botón para generarlo, los campos Nombre y Descripción, y un botón Crear activo." />
+<GuideShot id="assets-new" alt="El panel Nuevo activo, con un campo Nombre, un selector de tipo de activo, un campo ID con un botón para generarlo, un campo Descripción y un botón Crear activo." />
 
 Haz clic en **Crear activo** para guardar. El botón sigue desactivado hasta que eliges un tipo y
 escribes un ID.
@@ -77,7 +77,7 @@ La pestaña **Básico** contiene el mismo formulario que usaste para crear la in
 el tipo, el nombre y la descripción y hacer clic en **Guardar cambios**. El ID se muestra, pero no
 se puede editar.
 
-<GuideShot id="asset-detail-basic" alt="La página de detalle de HVAC Unit 1, en la pestaña Básico: tipo de activo HVAC Unit, el ID de solo lectura con la nota de que el id del activo no puede cambiar, Nombre, Descripción y el botón Guardar cambios. Junto a Básico están las pestañas Facetas, Jerarquía, Propiedades y Dispositivos." />
+<GuideShot id="asset-detail-basic" alt="La página de detalle de HVAC Unit 1, en la pestaña Básico: tipo de activo HVAC Unit, el ID de solo lectura con la nota de que se fijó al crearlo y no se puede cambiar, Nombre, Descripción y el botón Guardar cambios. Junto a Básico están las pestañas Facetas, Jerarquía, Propiedades y Dispositivos." />
 
 Todos los activos, clientes y áreas tienen además una pestaña **Facetas**, que se describe
 [más abajo](#facets). Los activos tienen tres pestañas más: Jerarquía, Propiedades y Dispositivos.
@@ -111,7 +111,7 @@ La pestaña **Dispositivos** lista los dispositivos asignados a este activo: es 
 asignación de un dispositivo. Haz clic en un dispositivo para abrirlo. Para asignar un
 dispositivo a un activo, consulta [gestión de asignaciones](../guides/managing-assignments.md).
 
-<GuideShot id="asset-detail-devices" alt="La pestaña Dispositivos de HVAC Unit 1, con un único dispositivo, bp-therm-001." />
+<GuideShot id="asset-detail-devices" alt="La pestaña Dispositivos de HVAC Unit 1, con un único dispositivo, Lobby thermostat, con ID bp-therm-001." />
 
 ### Dispositivos y Usuarios (clientes) {#customer-devices-and-users}
 
@@ -149,8 +149,8 @@ facetas, Explorar y los grupos dinámicos se tratan en
 
 ## Tipos
 
-Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra la columna Apariencia
-(la insignia con la que se dibuja el tipo), el ID, una descripción y la fecha de creación.
+Los tipos son plantillas que clasifican instancias. Cada lista de tipos muestra el nombre
+(en la insignia con la que se representa el tipo), el ID debajo, una descripción y la fecha de creación.
 
 <GuideShot id="area-types-list" alt="La lista Tipos de área con un tipo, Building, de ID bp-building. Arriba a la derecha está el botón Nuevo tipo de área." />
 
@@ -171,8 +171,8 @@ o una obligatoria ausente se rechazan.
 
 Dos cosas que conviene saber:
 
-- Dejar el campo vacío **retira** el contrato. No es lo mismo que una lista vacía `[]`, que declara
-  que los activos de este tipo no llevan nada.
+- Dejar el campo vacío **borra el contrato del borrador**. No puedes publicar el campo en blanco.
+  Para indicar que los activos de este tipo no tienen propiedades, guarda y publica `[]`.
 - Guardar solo cambia el borrador. Los activos se validan contra la versión **publicada** hasta que
   vuelvas a publicar.
 

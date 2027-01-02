@@ -66,7 +66,7 @@ Compara las dos huellas después de crear el cambio. Usa `bulkChange` para consu
 
 Un cambio masivo de tipo `commands.send` envía un comando, con los mismos parámetros, a un máximo de 10 000 dispositivos de una lista y registra el resultado de cada uno. **Un comando enviado no se puede revertir**, por lo que este tipo no admite reversión.
 
-1. En **Dispositivos → Cambios masivos**, elige **Iniciar un cambio → Enviar un comando**. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `command:read` y `command:write`.
+1. En **Operar → Cambios masivos**, elige **Iniciar un cambio → Enviar un comando**. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `command:read` y `command:write`.
 2. Introduce los dispositivos, elige el comando y completa sus parámetros. El formulario sigue el primer dispositivo de la lista. La vista previa comprueba todos los dispositivos: se rechaza, con el motivo, un dispositivo deshabilitado o cuyo perfil publicado no acepta el comando o sus parámetros.
 3. Define la tasa, los umbrales de pausa y el plazo de respuesta. Ese plazo es también el tiempo que un comando espera a su dispositivo.
 4. Crea el cambio, revisa el contrato sellado e inícialo.
@@ -199,14 +199,14 @@ La política de compatibilidad cubre la evidencia firmada desde v1.16.
 
 La evidencia de un cambio masivo se puede exportar como un único archivo firmado: su contrato y aprobaciones, cada destino con su resultado de envío y de liquidación, y su diario, capturados de una vista coherente de lo que registró la instancia. Un auditor verifica el archivo sin conexión, sin acceso a la instancia. Un cambio `DISPATCHED` o `ABORTED` se puede exportar mientras se conserve su evidencia; una evidencia `OPEN` significa que algunos resultados aún pueden liquidarse, y una exportación posterior los recoge. El archivo contiene los valores de configuración aprobados y los nombres de las personas que propusieron y aprobaron el cambio, así que guárdelo como guardaría esos registros.
 
-**El operador de la instancia configura el emisor una vez y entrega su confianza.** Inicie sesión con una identidad que tenga `settings:write` (inicialización) o `settings:read` (confianza); no se selecciona ningún tenant:
+**El operador de la instancia configura el emisor una vez y entrega su confianza.** Inicia sesión con una identidad que tenga `settings:write` (inicialización) o `settings:read` (confianza); no se selecciona ningún tenant:
 
 ```bash
 dcctl bulk-change evidence initialize --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
 dcctl bulk-change evidence trust --out trust.json --server dc.example.com --tls --email operator@example.com --password "$DC_PASSWORD"
 ```
 
-Hasta que se ejecute `initialize`, toda exportación se rechaza con `EVIDENCE_UNAVAILABLE`. `trust` imprime el ID del emisor y escribe el documento de confianza público: las claves de evidencia de la instancia, con cuándo se activó, retiró o revocó cada una. Entregue el documento y el ID del emisor a los auditores por un canal propio, no a través de la instancia que están comprobando. Vuelva a obtenerlo y a entregarlo después de cualquier cambio de clave y después de una restauración: una clave revocada solo falla la verificación para un verificador cuyo documento de confianza indique que está revocada. Restaurar una copia de seguridad antigua puede devolver un registro de claves antiguo; compare el documento de confianza de la instancia restaurada con el último que entregó antes de reanudar las exportaciones. Las mismas operaciones están en la API de administración de device-management, `/api/device-management/admin/graphql`, que solo acepta tokens de identidad.
+Hasta que se ejecute `initialize`, toda exportación se rechaza con `EVIDENCE_UNAVAILABLE`. `trust` imprime el ID del emisor y escribe el documento de confianza público: las claves de evidencia de la instancia, con cuándo se activó, retiró o revocó cada una. Entrega el documento y el ID del emisor a los auditores por un canal propio, no a través de la instancia que están comprobando. Vuelve a obtenerlo y a entregarlo después de cualquier cambio de clave y después de una restauración: una clave revocada solo falla la verificación para un verificador cuyo documento de confianza indique que está revocada. Restaurar una copia de seguridad antigua puede devolver un registro de claves antiguo; compara el documento de confianza de la instancia restaurada con el último que entregaste antes de reanudar las exportaciones. Las mismas operaciones están en la API de administración de device-management, `/api/device-management/admin/graphql`, que solo acepta tokens de identidad.
 
 **Un miembro del tenant exporta.** Necesita `device:read` y `fleet:export-evidence`, una membresía en todo el tenant y HTTPS:
 
@@ -214,7 +214,7 @@ Hasta que se ejecute `initialize`, toda exportación se rechaza con `EVIDENCE_UN
 dcctl bulk-change evidence export CHANGE --out change.dcevidence --tenant TENANT --server dc.example.com --tls --email you@example.com --password "$DC_PASSWORD"
 ```
 
-El archivo se escribe en `--out` solo cuando ha llegado completo y nombra su tenant y ese cambio; una descarga fallida o interrumpida deja `--out` como estaba. `EVIDENCE_BUSY` significa que la instancia ya está preparando otras exportaciones; vuelva a intentarlo en breve. **still upgrading; retry** significa que la solicitud llegó a una réplica que todavía no sirve evidencia.
+El archivo se escribe en `--out` solo cuando ha llegado completo y nombra tu tenant y ese cambio; una descarga fallida o interrumpida deja `--out` como estaba. `EVIDENCE_BUSY` significa que la instancia ya está preparando otras exportaciones; vuelve a intentarlo en breve. **still upgrading; retry** significa que la solicitud llegó a una réplica que todavía no sirve evidencia.
 
 La comprobación de la exportación y la descarga exigen que el inicio de sesión del que procede tu token siga abierto, y la descarga lo comprueba de nuevo antes de enviar el archivo. En cuanto cierras la sesión, o se terminan las sesiones de tu cuenta, se rechaza toda comprobación o descarga hecha con un token de ese inicio de sesión, aunque el token aún no haya caducado. Vuelve a iniciar sesión con una membresía y unos permisos que cumplan los requisitos.
 
@@ -250,7 +250,7 @@ La tabla recoge los rechazos de exportación más comunes. Estas respuestas no i
 | 409 | `EVIDENCE_NOT_READY` | El cambio sigue en curso o se abortó antes de que quedara registrado un plan. |
 | 410 | `EVIDENCE_PURGED` | Terminó el período de retención o se purgó parte de la evidencia. Reintentar da la misma respuesta. |
 | 413 | `EVIDENCE_TOO_LARGE` | La evidencia del cambio está completa, pero supera un límite de la tabla. Reintentar da la misma respuesta: el cambio no se puede exportar como un único archivo firmado. |
-| 429 | `EVIDENCE_BUSY` | La réplica ya está preparando dos exportaciones, o una para su tenant. Vuelva a intentarlo después del intervalo de `Retry-After`. |
+| 429 | `EVIDENCE_BUSY` | La réplica ya está preparando dos exportaciones, o una para tu tenant. Vuelve a intentarlo después del intervalo de `Retry-After`. |
 | 503 | `EVIDENCE_UNAVAILABLE` | No se pudo preparar la exportación. Comprueba que el emisor esté inicializado y el disco de preparación esté disponible. Una captura que supera los 30 segundos también devuelve este código y descarta el contenido preparado. |
 
 ## Dimensionamiento {#sizing}

@@ -28,7 +28,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 分面 {#facets}
 
-**分面**是你为某一类别声明的分类轴属性键，例如设备的 `zone`。声明分面有两个作用：使该键可作为 Browse 界面上的筛选条件，并在每个实体的 **Facets**（分面）选项卡上为该键提供一个取值字段。
+**分面**是你为某一类别声明的分类轴属性键，例如设备的 `zone`。声明分面有两个作用：你可以在 Browse 页面用这个键筛选，也可以在每个实体的 **Facets**（分面）部分为它设置值。
 
 值本身保存在实体上，而不在此界面。已声明但没有任何实体设置值的分面不会匹配任何内容。
 
@@ -56,9 +56,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 设置分面值 {#setting-facet-values}
 
-要为实体设置分面值，请打开该实体并进入其 **Facets** 选项卡。为该类别声明的每个分面都会列出，显示其当前值，或显示 **Not set**（未设置）。输入值并点击 **Save**（保存），或点击 **Clear**（清除）将其移除。如果有动态分组依赖该分面，选项卡会告知这次修改会使该实体进入或离开哪些分组。该选项卡在[资产、客户与区域](/user-guide/assets-customers-areas#facets)中有说明；设备也有相同的选项卡。
+要为设备设置分面值，请打开 **Details**（详细信息）中的 **Facets**（分面）。对于其他实体，请打开 **Facets** 选项卡。这里会列出为该类别声明的每个分面及其当前值，没有值时会显示 **Not set**（未设置）。输入值并点击 **Save**（保存），或点击 **Clear**（清除）将其移除。如果有动态分组依赖该分面，面板会告知你这次修改会使该实体进入或离开哪些分组。参见[资产、客户与区域](/user-guide/assets-customers-areas#facets)。
 
-如需通过脚本设置分面值，请使用 `dcctl attr`。它按类别（`device`、`asset`、`area` 或 `customer`）和 ID 定位实体，以你提供的身份登录，并写入与 Facets 选项卡相同的值：
+如需通过脚本设置分面值，请使用 `dcctl attr`。它按类别（`device`、`asset`、`area` 或 `customer`）和 ID 定位实体，以你提供的身份登录，并写入与 Facets 部分相同的值：
 
 ```bash
 dcctl attr set device meter-0042 floor 3 --tenant acme --email you@example.com --password <password>
@@ -79,7 +79,7 @@ dcctl attr unset device meter-0042 floor --tenant acme --email you@example.com -
 
 设置条件时，**Matches**（匹配结果）面板会显示控制台生成的 **Selector**（选择器）、匹配的成员数量以及部分样本。停止输入片刻后，数量会更新。
 
-<GuideShot id="browse-filter" alt="选择了 Device 类别的 Browse 界面。在 Facet axes 下，Zone 设为 is rooftop，Floor 被忽略。Matches 面板显示选择器 attr zone equals rooftop，匹配 2 个成员，列出 bp-therm-002 和 bp-therm-003，并有“Save as group”按钮。下方的 Saved dynamic groups 列出 rooftop-units，带有 dynamic 徽章、其选择器和 Members 按钮。" />
+<GuideShot id="browse-filter" alt="选择了 Device 类别的 Browse 界面。在 Facets 下，Zone 设为 is rooftop，Floor 被忽略。Matches 面板显示选择器 attr zone equals rooftop，匹配 2 个成员，列出 Rooftop AHU 1 return air 和 Rooftop AHU 2 return air（名称下方显示各自的 ID），并有“Save as group”按钮。下方的 Saved dynamic groups 列出 Rooftop units，带有 dynamic 徽章、其选择器和 Members 按钮。" />
 
 选择器按其实际存储的形式显示。它使用 CEL 编写，与检测规则使用的表达式语言相同。
 
@@ -87,11 +87,11 @@ dcctl attr unset device meter-0042 floor --tenant acme --email you@example.com -
 
 当筛选条件匹配了你想要的内容，点击 **Save as group**（另存为分组）。抽屉再次显示选择器，并要求填写 **ID**（旁边的按钮可生成一个）和可选的 **Name**（名称）。点击 **Save group**（保存分组）。
 
-<GuideShot id="browse-save-group" alt="Save as dynamic group 抽屉，显示选择器 attr zone equals offices、带生成按钮的 ID 字段、可选的 Name 字段以及“Save group”按钮。" />
+<GuideShot id="browse-save-group" alt="Save as dynamic group 抽屉，显示选择器 attr zone equals offices、可选的 Name 字段、带生成按钮的 ID 字段以及“Save group”按钮。" />
 
 保存时平台会再次检查选择器，并拒绝它无法高效运行的选择器。保存后，该分组会出现在该类别的 **Saved dynamic groups** 下，显示其 ID、名称和选择器。点击 **Members** 可查看当前属于它的成员；每次打开时都会根据选择器重新计算该列表。
 
-否定选择器（例如 `!("retired" in attr)`）从实体创建之时起就包含没有属性的实体；当组被检测规则或访问范围启用时，这些实体也会立即加入。
+否定选择器（例如 `!("retired" in attr)`）从实体创建之时起就包含没有属性的实体；当该组正被检测规则使用或用作访问范围时，设备注册时也是如此。
 
 ## 相关内容 {#related}
 

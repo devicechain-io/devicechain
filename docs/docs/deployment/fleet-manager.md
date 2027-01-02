@@ -7,8 +7,13 @@ title: Fleet manager
 The fleet manager runs on a **management cluster**, separate from the clusters that run your
 DeviceChain instances. In this release it is **observation-only**: it records that a fleet manager
 exists on the cluster and runs an observer of that record. It holds no credentials, writes nothing,
-and does not create, change or remove any instance. Enrolling instance clusters and running
-operations on them come in later releases.
+and does not create, change or remove any instance.
+
+Changing instances takes separate Preview parts that this install does not turn on. You enroll an
+instance cluster with the [in-cluster executor](./kubernetes-operator.md#in-cluster-executor).
+The optional fleet provider's console can then
+[upgrade an instance or change its areas](./kubernetes-operator.md#provider-changes), once the
+instance's owner allows it. The provider cannot create instances.
 
 The observer, its chart values and `dcctl fleet-manager install` and `uninstall` are covered by the
 [versioning policy](./versioning-policy.md#compatibility-surfaces). The optional fleet provider and
@@ -103,12 +108,14 @@ dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fl
 Sign-in pauses while dcctl closes both routes, migrates identity then Fleet as
 their respective owners and verifies the migration records and runtime grants.
 It waits for the private workloads and checks every endpoint before publishing
-the issuer and then the console. The observer keeps running. Inventory may lag.
-Managed instances are unchanged.
+the issuer and then the console.
+The observer keeps running. Inventory may lag. Managed instances are unchanged.
 
 Use the same release to reconcile. A forward patch or move to the next minor
-requires a pair qualified by the target release. v2.1.0 accepts v2.0.0. v2.0.0 has
-no earlier eligible source. Unknown builds, downgrades and skipped minors are refused before writes.
+requires a pair qualified by the target release. **v2.3.0 accepts upgrades only from v2.2.0.**
+Before the upgrade, both databases must have exactly the v2.2.0 migrations and grants.
+If you run an earlier release, upgrade to v2.2.0 first, one minor at a time, each with
+its own dcctl. Unknown builds, downgrades and skipped minors are refused before writes.
 Exit 0 reports completion after Gateway HTTPS checks. After an interruption or
 exit 1, check the receipt and routes. Retry with the **same request ID and inputs**.
 If a route UID is uncertain, block traffic externally and verify ownership in
@@ -156,7 +163,7 @@ error code on the sign-in page to check the client ID and redirect URI.
 
 After an upgrade, use only the new dcctl for the provider console.
 
-Use the matching v2.0 dcctl for a published dcctl installation. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
+If you installed the provider with dcctl, use the dcctl release that matches the provider's currently installed version. For a v1.18 provider installed with Helm, [continue with Helm](#rerun). Pause automation and other writers. Use the original plan, escrow and trust files, including `--external-ca` and `--external-pins` when configured. Allow deletion of owned chart resources and both routes, and reads of all pods, ReplicaSets and the broker claim. List BackendTLSPolicy objects in the namespace and read the issuer CA ConfigMap referenced by the policy.
 
 ```sh
 dcctl fleet-manager provider uninstall --kube-context management --namespace dc-fleet \

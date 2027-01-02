@@ -32,6 +32,7 @@ var (
 	upgradeFailedReplayChoice *bool
 	upgradeTrustedProxies     []string
 	upgradeMQTTExposure       string
+	upgradeMQTTWebSocket      bool
 	upgradeMQTTHost           string
 	// upgradeDevAllowEgress is --dev-allow-egress; upgradeDevAllowEgressList its parsed form.
 	upgradeDevAllowEgress     []string
@@ -64,13 +65,13 @@ var (
 	upgradeAlertRequest bootstrap.AlertRoutingRequest
 )
 
-const failedReplayUsage = "let members replay failed events (Preview). Off by default. Switching it on or off stops device-management and " +
+const failedReplayUsage = "let members with device:write on the whole tenant replay failed events (Preview). Off by default. Switching it on or off stops device-management and " +
 	"event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. " +
 	"Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted"
 
 const (
 	ingressControllerUsage = "which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement"
-	dropLegacyIngressUsage = "drop the instance's Ingress objects once DNS points at Traefik and the Gateway's certificate is Ready (the upgrade refuses until it is). Run it before 'dcctl install --remove-legacy-ingress' removes ingress-nginx, which refuses while any Ingress object still names its class"
+	dropLegacyIngressUsage = "drop the instance's Ingress objects after you move DNS to Traefik. A DNS warning does not block removal. The Gateway must serve the host and any required certificate must be Ready. Run this before 'dcctl install --remove-legacy-ingress'"
 )
 
 const (
@@ -109,6 +110,7 @@ func upgradeOptions(instance string, mqttFailClosed, mqttDeviceUplinks *bool, va
 			MqttFailClosed:    mqttFailClosed,
 			MqttDeviceUplinks: mqttDeviceUplinks,
 			TrustedProxies:    upgradeTrustedProxies,
+
 			MQTTExposure:      upgradeMQTTExposure,
 			MQTTHost:          upgradeMQTTHost,
 			DevAllowEgress:    upgradeDevAllowEgressList,
@@ -187,10 +189,10 @@ as does a cluster installed by a newer dcctl; the instance version checks below 
 A dcctl built from source is not compared against the install record. From
 this release, a flag-less upgrade with a newer patch dcctl needs 'dcctl install' first.
 
-An explicit '--version' must be this dcctl's own release; the same holds for
-'dcctl install --version'. An OLDER release is refused: the chart and the infrastructure
-configuration this dcctl applies are its own release's, so they would be planned around
-images that have never seen them. There is no downgrade (see
+An explicit release tag for '--version' must match this dcctl's own release.
+The same holds for 'dcctl install --version'. An OLDER release is refused. This dcctl would
+plan its own release's chart and infrastructure configuration around images that have never
+seen them. There is no downgrade (see
 https://docs.devicechain.io/deployment/versioning-policy#upgrade-paths). An upgrade to
 a release older than the one the instance is declared at is refused, whichever dcctl
 runs it. A NEWER release is refused too, and installing it with
@@ -198,19 +200,24 @@ this dcctl would not help, because the install record names the dcctl that ran t
 install, not the --version it was given: get the dcctl of the newer release, run
 'dcctl install' with it, then upgrade. A release tag (v1.4.0, v1.4.0-rc.1) is that
 release on any registry, a mirror included, so these checks apply to it there too; any
-other tag on a registry of your own (--registry), such as a local build's, is not compared.
-This dcctl's own release is not affected. A flag-less upgrade is refused when the instance
-is declared at a release newer than this dcctl, and when it would replace images pinned by
-digest with tags: the instance's release pins images of a release other than the declared
-one (an upgrade that did not finish), or its broker is pinned and the instance's release is
-missing. Images pinned to the declared release itself are kept, so a flag-less upgrade by a
-newer dcctl can still repair an instance on an older pinned release.
+other tag on a registry of your own (--registry), such as a local build's, skips
+the release comparison. A v2 dcctl still requires its own published version and registry.
+If the instance declares an older version, pass --version with this dcctl's release.
 
-It replaces no credential. Every credential the instance is running on is read back
-and kept: the database passwords, the broker's authority and logins, the
-cross-service secret and the secret-store root key. A version change here cannot
-become a credential change. The one thing it can create is a credential that did not
-exist yet: the first upgrade of an instance built before them mints the device
+A flag-less upgrade is refused when the instance is declared at a release newer than this
+dcctl, and when it would replace images pinned by digest with tags. This happens when
+the instance's release pins images of a release other than the declared one (an upgrade
+that did not finish), or its broker is pinned and the instance's release is missing.
+Images pinned to the declared release itself are kept. To repair an older pinned release
+without changing versions, use that release's dcctl.
+
+The upgrade reads back and keeps the database passwords, the broker's authority and
+per-service logins, the cross-service secret and the secret-store root key.
+A version change here cannot become a credential change for any of them.
+
+The upgrade can replace the broker's certificate and private key. It can create missing
+credentials that areas use to obtain service tokens. When MQTT 5 Preview is active, it can
+create missing Preview logins. On older instances the first upgrade mints the device
 authentication callout's encryption key, the login of the broker's identity account
 and the per-service broker logins, once each.
 
@@ -218,13 +225,14 @@ Even with MQTT 5 Preview off, dcctl upgrade checks broker configuration, Secrets
 Helm history and workloads for Preview state. If a required read fails, the upgrade
 stops before making changes. Restore access to the resource named in the error and retry.
 
-The one thing it removes is the shared message broker login of an instance upgraded
-from a release that had one. The upgrade that gives every area a login of its own
-keeps the shared one, so pods that have not restarted yet stay connected. Run the
-upgrade once more: when every area already runs its own login, it drops the shared
-login from the broker and from the instance configuration, and its closing summary
-says which phase ran. A new instance never has the shared login. Once it is gone,
-rolling back across this release is not supported; run the newer upgrade again.
+The upgrade removes credentials you explicitly withdraw. It also retires the shared
+message broker login of an instance upgraded from a release that had one. The upgrade
+that gives every area a login of its own keeps the shared one, so pods that have not
+restarted yet stay connected. Run the upgrade once more. When every area already runs
+its own login, it drops the shared login from the broker and from the instance
+configuration. The closing summary says which phase ran. A new instance never has the
+shared login. Once it is gone, rolling back across this release is not supported.
+Run the newer upgrade again.
 
 It does not change an instance's shape. The profile, topology and functional
 areas come from the instance's own declaration, which is what 'dcctl bootstrap'
@@ -236,12 +244,15 @@ choice. A plain upgrade with no flag keeps whatever was recorded, so an instance
 with it stays on, and one told off stays off.
 
 The instance is served by a Gateway and HTTPRoutes (Traefik). This release's chart renders no
-Ingress objects for ingress-nginx, so an instance still served by them is refused before anything
-is applied, with the steps that finish its cutover on a v1.18 dcctl. '--ingress-controller nginx'
-was removed for the same reason; 'gateway' and 'auto' are what remain. '--drop-legacy-ingress'
-(DEPRECATED, kept for that cutover) drops the instance's Ingress objects once DNS points at
-Traefik, and 'dcctl install --remove-legacy-ingress' (also DEPRECATED) removes ingress-nginx once
-no instance has one. The upgrade waits for the Gateway's certificate to be Ready.
+Ingress objects for ingress-nginx. If the instance still has them and lacks a Gateway, the
+upgrade refuses before applying anything. Follow the steps it prints with a v1.18 dcctl.
+'--ingress-controller nginx' was removed for the same reason. 'gateway' and 'auto' remain.
+Move DNS to Traefik before using '--drop-legacy-ingress' (DEPRECATED) to drop the instance's
+Ingress objects. A DNS warning does not stop removal. The Gateway must serve the host and
+any required certificate must be Ready. Once every instance has moved, run
+'dcctl install --remove-legacy-ingress' (also DEPRECATED) to remove DeviceChain's ingress-nginx.
+Other Ingress objects it serves block removal except ACME solvers and cluster-managed Grafana.
+Any required Gateway certificates must be usable.
 
 LwM2M identities ('--lwm2m-identities <file>') are kept the same way. The pre-shared keys are not in the Helm
 release: dcctl writes them into a Secret of its own, dci-<instance>-lwm2m-identities, which the upgrade leaves
@@ -264,42 +275,39 @@ again by every later upgrade. '--values <file>' replaces the recorded overlay,
 The broker and event store are applied from this machine's OpenTofu state for the
 instance, in ~/.devicechain/instances/<instance>/, so the upgrade needs 'tofu' on
 PATH and runs where the instance was bootstrapped. It plans first, prints what
-changes, and REFUSES — changing nothing — when this machine has no state for the
-instance, when the plan would delete or replace anything the configuration
-manages, or when it would shorten the event store's recovery window or drop an
-analytics reader nobody declared. Volume sizes are kept. NATS servers restart one
-at a time under --ha; without it the single server restarts and the broker is
-unavailable meanwhile. The upgrade waits for both to be healthy before it moves
-the services. Values you set on the instance's OpenTofu configuration are kept
-when they are in a terraform.tfvars beside its state
-(~/.devicechain/instances/<instance>/infra/instance/), and not otherwise.
-The event store's WAL allowance is the one setting with flags of its own: an upgrade derives
+changes, and REFUSES to apply if this machine has no state for the instance or the plan
+would delete or replace a managed resource other than a terraform_data check.
+It also REFUSES to shorten the event store's recovery window or drop an analytics
+reader unless you declare the change in a setting the upgrade uses. Volume sizes are kept.
+NATS servers restart one at a time under --ha. Without it the single server restarts
+and the broker is unavailable meanwhile. The upgrade waits for both to be healthy before it moves
+the services. Set OpenTofu values in terraform.tfvars or *.auto.tfvars beside the state
+(~/.devicechain/instances/<instance>/infra/instance/). You can also use their .json
+forms or TF_VAR_<name> environment variables. Values dcctl passes with -var take priority.
+The event store has flags for WAL and checkpoint timing. An upgrade derives
 max_wal_size as a fifth of the event store volume (up from Postgres's 1 GiB on an existing
 store), says so when it rises, and warns when the volume has less free space than that.
 '--event-store-max-wal-mib 1024' keeps the previous allowance, and
 '--event-store-checkpoint-timeout' sets the checkpoint cadence; later upgrades keep both.
---skip-infrastructure moves only the services, and says what it left.
+--skip-infrastructure skips the OpenTofu apply for the broker and event store and says so.
+Renewing the broker certificate can still restart the broker. If MQTT is exposed, omit
+this flag or close the exposure first with --mqtt-exposure none.
 
-  # Move an instance onto a published release
-  dcctl upgrade local devicechain --version v1.3.0
+  # From v2.0.0, use v2.1.0 dcctl and its published registry
+  # Run 'dcctl install local' with the cluster's settings, then preview the plan
+  dcctl upgrade local devicechain --version v2.1.0 --dry-run
 
-  # Point at images you built yourself
-  dcctl upgrade local devicechain --registry localhost:5000 --version my-build
+  # Move the instance onto the published release
+  dcctl upgrade local devicechain --version v2.1.0
 
-  # See what it would do first, including the broker and event store plan
-  dcctl upgrade local devicechain --version v1.3.0 --dry-run
-
-  # Move only the services, leaving the broker and event store as they are
-  dcctl upgrade local devicechain --version v1.3.0 --skip-infrastructure
+  # With MQTT closed, skip the broker and event store apply (the broker may still restart)
+  dcctl upgrade local devicechain --version v2.1.0 --skip-infrastructure
 
   # Tune the instance; later upgrades keep applying it without --values
   dcctl upgrade local devicechain --values tuning.yaml
 
   # Keep the event store's previous 1 GiB WAL allowance (a nearly full volume)
   dcctl upgrade local devicechain --event-store-max-wal-mib 1024
-
-  # Finishing a cutover: once DNS points at Traefik, drop the instance's Ingress objects (DEPRECATED)
-  dcctl upgrade local devicechain --drop-legacy-ingress
 
   # Connect a Sparkplug broker (the file is kept: later upgrades carry it)
   dcctl upgrade local devicechain --sparkplug-source sources.yaml
@@ -370,6 +378,7 @@ store), says so when it rises, and warns when the volume has less free space tha
 		}
 		upgradeFailedReplayChoice = bootstrap.MqttDeviceUplinksFromFlag(cmd.Flags().Changed("failed-event-replay"), upgradeFailedReplay)
 		opts := upgradeOptions(args[1], mqttFailClosed, mqttDeviceUplinksFlag(cmd.Flags().Changed, upgradeMqttDeviceUplinks), valuesOverlay)
+		opts.MQTTWebSocket = mqttGatewayFlag(cmd.Flags().Changed("mqtt-websocket"), upgradeMQTTWebSocket)
 		return bootstrap.Upgrade(cmd.Context(), provider, opts)
 	},
 	SilenceUsage: true,
@@ -377,13 +386,13 @@ store), says so when it rises, and warns when the volume has less free space tha
 
 func init() {
 	upgradeCmd.Flags().StringVar(&upgradeKubeContext, "kube-context", "", "kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)")
-	upgradeCmd.Flags().StringVar(&upgradeRegistry, "registry", "", "image registry to pull from (default: "+bootstrap.DefaultImageRegistry+")")
-	upgradeCmd.Flags().StringVar(&upgradeVersion, "version", "", "release version to upgrade to; must be this dcctl's own release (default: the version the instance is declared at)")
+	upgradeCmd.Flags().StringVar(&upgradeRegistry, "registry", "", "image registry to pull from (default: the instance's declared registry)")
+	upgradeCmd.Flags().StringVar(&upgradeVersion, "version", "", "target version (default: the instance's declared version). A v2 build requires its own release tag")
 	upgradeCmd.Flags().BoolVar(&upgradeDryRun, "dry-run", false, "print what would happen without changing anything")
 	upgradeCmd.Flags().BoolVar(&upgradeAcceptMajorPause, "accept-major-pause", false, "accept the planned service pause when upgrading from v1.18 to v2.0")
-	upgradeCmd.Flags().BoolVarP(&upgradeAssumeYes, "yes", "y", false, "assume yes for prompts (an upgrade asks none, so this changes nothing; it is accepted so a script can pass the same flag to install, bootstrap and upgrade)")
+	upgradeCmd.Flags().BoolVarP(&upgradeAssumeYes, "yes", "y", false, "accepted for scripts shared with install and bootstrap. The planned pause still prompts unless you use --accept-major-pause or --dry-run")
 	upgradeCmd.Flags().StringVar(&upgradeEscrowFile, "escrow-file", "", "where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The upgrade checks it still protects the key the instance is running on")
-	upgradeCmd.Flags().BoolVar(&upgradeSkipInfra, "skip-infrastructure", false, "move only the services: leave this instance's message broker and event store on the configuration they were built with")
+	upgradeCmd.Flags().BoolVar(&upgradeSkipInfra, "skip-infrastructure", false, "skip the broker and event store OpenTofu apply (refused while MQTT is exposed)")
 	upgradeCmd.Flags().BoolVar(&upgradeAllowEnvelopeDowngrade, "allow-envelope-downgrade", false, "move to a release below the first one that reads event envelopes even though the streams may still hold one: a service on such a release dead-letters an envelope and the events in it are lost to that service")
 	upgradeCmd.Flags().BoolVar(&upgradeAllowSkippedMinor, "allow-skipped-minor", false, "UNSUPPORTED: move more than one minor release ahead of the version the instance's workloads run. Skipping a minor is untested, and this never disables a protection the database enforces")
 	upgradeCmd.Flags().StringArrayVar(&upgradeValues, "values", nil, valuesUsage)
@@ -399,6 +408,7 @@ func init() {
 	upgradeCmd.Flags().IntVar(&upgradeEventStoreMaxWAL, "event-store-max-wal-mib", 0, eventStoreMaxWALUsage)
 	upgradeCmd.Flags().StringVar(&upgradeEventStoreCheckpoint, "event-store-checkpoint-timeout", "", eventStoreCheckpointUsage)
 	upgradeCmd.Flags().StringVar(&upgradeMQTTExposure, "mqtt-exposure", "", mqttExposureUsage)
+	upgradeCmd.Flags().BoolVar(&upgradeMQTTWebSocket, "mqtt-websocket", false, mqttWebSocketUsage)
 	upgradeCmd.Flags().StringVar(&upgradeMQTTHost, "mqtt-host", "", mqttHostUsage)
 	upgradeCmd.Flags().StringSliceVar(&upgradeDevAllowEgress, "dev-allow-egress", nil, devAllowEgressUsage)
 	upgradeCmd.Flags().StringVar(&upgradeIngressController, "ingress-controller", "", ingressControllerUsage)

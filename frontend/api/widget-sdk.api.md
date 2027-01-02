@@ -244,6 +244,75 @@ export declare function plainTooltipText(text: string): string;
 export declare function strictCspEnabled(): boolean;
 ```
 
+## `./thresholds:SEVERITY_LEVELS`
+
+```ts
+export declare const SEVERITY_LEVELS: readonly [
+    'normal',
+    'warning',
+    'minor',
+    'major',
+    'critical'
+];
+```
+
+## `./thresholds:SeverityLevel`
+
+```ts
+export type SeverityLevel = (typeof SEVERITY_LEVELS)[number];
+```
+
+## `./thresholds:Threshold`
+
+```ts
+export interface Threshold {
+    value: number;
+    level: SeverityLevel;
+    label?: string;
+}
+```
+
+## `./thresholds:ThresholdBand`
+
+```ts
+export interface ThresholdBand {
+    from: number;
+    to: number;
+    level: SeverityLevel | undefined;
+    label?: string;
+}
+```
+
+## `./thresholds:bandAt`
+
+```ts
+export declare function bandAt(thresholds: readonly Threshold[], value: number | null | undefined): Threshold | undefined;
+```
+
+## `./thresholds:isSeverityLevel`
+
+```ts
+export declare function isSeverityLevel(value: unknown): value is SeverityLevel;
+```
+
+## `./thresholds:optThresholds`
+
+```ts
+export declare function optThresholds(options: Record<string, unknown> | undefined, key?: string): Threshold[];
+```
+
+## `./thresholds:parseThresholds`
+
+```ts
+export declare function parseThresholds(raw: unknown): Threshold[];
+```
+
+## `./thresholds:thresholdBands`
+
+```ts
+export declare function thresholdBands(thresholds: readonly Threshold[], min: number, max: number): ThresholdBand[];
+```
+
 ## `.:ALARM_LEVELS`
 
 ```ts
@@ -1608,6 +1677,13 @@ import: ./dist/strict-csp.js
 types: ./dist/strict-csp.d.ts
 ```
 
+## `exports:./thresholds`
+
+```ts
+import: ./dist/thresholds.js
+types: ./dist/thresholds.d.ts
+```
+
 ## `~board-export:ExportFrame`
 
 ```ts
@@ -1662,7 +1738,7 @@ export declare const ALARM_LEVELS: readonly [
 export type AlarmLevel = (typeof ALARM_LEVELS)[number];
 ```
 
-## `~severity:SEVERITY_LEVELS`
+## `~thresholds:SEVERITY_LEVELS`
 
 ```ts
 export declare const SEVERITY_LEVELS: readonly [
@@ -1674,7 +1750,7 @@ export declare const SEVERITY_LEVELS: readonly [
 ];
 ```
 
-## `~severity:SeverityLevel`
+## `~thresholds:SeverityLevel`
 
 ```ts
 export type SeverityLevel = (typeof SEVERITY_LEVELS)[number];

@@ -45,7 +45,7 @@ There are two kinds of group:
 
 A **facet** is an attribute key you declare as a classification axis for one family, such as `zone`
 for devices. Declaring a facet does two things: it makes the key available as a filter on the
-Browse screen, and it gives the key a value field on each entity's **Facets** tab.
+Browse screen, and it gives the key a value field in each entity's **Facets** section.
 
 The values themselves live on the entities, not on this screen. A facet that is declared but has
 no value on any entity matches nothing.
@@ -84,15 +84,15 @@ dynamic group that uses the facet keeps working.
 
 ### Setting facet values
 
-To give an entity a facet value, open the entity and go to its **Facets** tab. Each facet declared
+On a device, open **Facets** under **Details**. On other entities, open the **Facets** tab. Each facet declared
 for that family is listed with its current value, or **Not set**. Enter a value and click **Save**, or
-click **Clear** to remove it. If dynamic groups depend on the facet, the tab tells you which groups a
-change would move the entity into or out of. The tab is described in
-[Assets, customers and areas](/user-guide/assets-customers-areas#facets); devices have the same tab.
+click **Clear** to remove it. If dynamic groups depend on the facet, the panel tells you which groups a
+change would move the entity into or out of. See
+[Assets, customers and areas](/user-guide/assets-customers-areas#facets).
 
 To set values from a script, use `dcctl attr`. It addresses an entity by kind (`device`, `asset`,
 `area` or `customer`) and ID, signs in as the identity you give it, and writes the same value the
-Facets tab does:
+Facets section does:
 
 ```bash
 dcctl attr set device meter-0042 floor 3 --tenant acme --email you@example.com --password <password>
@@ -126,7 +126,7 @@ family, each with an operator:
 As you set conditions, the **Matches** panel shows the **Selector** the console has composed, the
 number of members that match, and a sample of them. The count updates when you pause typing.
 
-<GuideShot id="browse-filter" alt="The Browse screen with the Device family selected. Under Facet axes, Zone is set to is rooftop and Floor is ignored. The Matches panel shows the selector attr zone equals rooftop, 2 members match, and lists bp-therm-002 and bp-therm-003, with a Save as group button. Below, Saved dynamic groups lists rooftop-units with a dynamic badge, its selector and a Members button." />
+<GuideShot id="browse-filter" alt="The Browse screen with the Device family selected. Under Facets, Zone is set to is rooftop and Floor is ignored. The Matches panel shows the selector attr zone equals rooftop, 2 members match, and lists Rooftop AHU 1 return air and Rooftop AHU 2 return air, each with its ID below the name, with a Save as group button. Below, Saved dynamic groups lists Rooftop units with a dynamic badge, its selector and a Members button." />
 
 The selector is shown exactly as it will be stored. It is written in CEL, the same expression
 language detection rules use.
@@ -137,7 +137,7 @@ When the filter matches what you want, click **Save as group**. The drawer shows
 and asks for an **ID** (the button beside it generates one) and an optional **Name**. Click
 **Save group**.
 
-<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an ID field with a generate button, an optional Name field, and a Save group button." />
+<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an optional Name field, an ID field with a generate button, and a Save group button." />
 
 The platform checks the selector again when you save, and refuses one it cannot run efficiently.
 Once saved, the group appears under **Saved dynamic groups** for that family, with its ID, name and

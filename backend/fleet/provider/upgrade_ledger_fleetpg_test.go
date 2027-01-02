@@ -114,13 +114,18 @@ func TestFleetPGUpgradeLedgerCatalogChecks(t *testing.T) {
 	require.False(t, ExactRelease(ctx, runtime, "fleet", target, RuntimeGrants()))
 }
 
-// A v2.0 database is recognised, proves its adoption isolation, and becomes exactly this release.
+// A released database is recognised, proves its adoption isolation, and becomes exactly this release.
 func TestFleetPGUpgradeFromV20(t *testing.T) {
+	t.Run("v2.0", func(t *testing.T) { testUpgradeFrom(t, "20270407000001", RuntimeGrantsV20()) })
+	t.Run("v2.2", func(t *testing.T) { testUpgradeFrom(t, "20270601000111", RuntimeGrantsV22()) })
+}
+
+func testUpgradeFrom(t *testing.T, last string, released []rdb.Grant) {
 	f := newInstallFixture(t)
 	ctx := t.Context()
-	i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == "20270407000001" })
+	i := slices.IndexFunc(schema.Migrations, func(m *gormigrate.Migration) bool { return m.ID == last })
 	source, proceed := schema.Migrations[:i+1], func(context.Context) error { return nil }
-	require.NoError(t, f.migrateTo(t, source, RuntimeGrantsV20(), proceed))
+	require.NoError(t, f.migrateTo(t, source, released, proceed))
 	f.addProject(t, "a", installKey)
 	u, err := url.Parse(f.fleet.DSN)
 	require.NoError(t, err)
@@ -133,24 +138,24 @@ func TestFleetPGUpgradeFromV20(t *testing.T) {
 		defer db.Close()
 		return ExactRelease(ctx, runtime, "fleet", chain, grants)
 	}
-	require.True(t, exact(source, RuntimeGrantsV20()))
-	require.False(t, exact(source, RuntimeGrants()), "v2.0 never stamped this release's grants")
-	// Activation as v2.0 ran it: with its own manifest.
-	activated := f.run(ctx, Prepared, &adoptionCheck{project: "a", key: installKey, activate: true, offline: alwaysOffline, grants: RuntimeGrantsV20()})
+	require.True(t, exact(source, released))
+	require.False(t, exact(source, RuntimeGrants()), "the source never stamped this release's grants")
+	// Activation as the source ran it: with its own manifest.
+	activated := f.run(ctx, Prepared, &adoptionCheck{project: "a", key: installKey, activate: true, offline: alwaysOffline, grants: released})
 	require.Empty(t, activated.Problems)
-	require.Empty(t, f.VerifyUpgradeAdoption(ctx, "a", installKey, RuntimeGrantsV20()).Problems)
+	require.Empty(t, f.VerifyUpgradeAdoption(ctx, "a", installKey, released).Problems)
 
 	require.NoError(t, f.migrate(t, proceed))
 	require.True(t, exact(schema.Migrations, RuntimeGrants()))
 	require.Empty(t, f.VerifyAdoption(ctx, "a", installKey).Problems)
 
-	// A v2.0 pod that starts beside the new ones asks for its own privileges and migrations.
+	// A source pod that starts beside the new ones asks for its own privileges and migrations.
 	runtime, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, err)
 	pool, err := runtime.DB()
 	require.NoError(t, err)
 	defer pool.Close()
-	_, err = rdb.VerifyRuntimePrivileges(ctx, runtime, "fleet", RuntimeGrantsV20())
+	_, err = rdb.VerifyRuntimePrivileges(ctx, runtime, "fleet", released)
 	require.NoError(t, err)
 	require.NoError(t, rdb.VerifyMigrationChain(ctx, runtime, "fleet", source, false))
 }

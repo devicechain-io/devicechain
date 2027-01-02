@@ -44,6 +44,8 @@ type calcPlan struct {
 	// the values are appended in (and the skips reported in) an order that does not depend on
 	// declaration order.
 	metas []calcMeta
+	// Window steps travel in plan order, once per event, and never run here.
+	windows []int
 	// untyped are the calculated metrics whose data type no formula can produce: not in the
 	// plan, skipped loudly on every sample like a metric that does not compile.
 	untyped []calcMeta
@@ -59,6 +61,7 @@ type calcMeta struct {
 	classifier uint64
 	unit       *string
 	dataType   string
+	windowed   bool
 }
 
 // buildCalcPlan compiles the calculated metrics among metrics, and marks on each measured
@@ -115,6 +118,10 @@ func buildCalcPlan(scope ProfileScope, metrics []ResolvedMetric) *calcPlan {
 		st := plan.Step(i)
 		cp.metas = append(cp.metas, metaOf(byKey[st.Key]))
 		if st.Formula != nil {
+			if _, ok := st.Formula.Window(); ok {
+				cp.metas[i].windowed = true
+				cp.windows = append(cp.windows, i)
+			}
 			cp.constKeys = append(cp.constKeys, st.Formula.ConstantKeys()...)
 			continue
 		}
@@ -157,6 +164,58 @@ func buildCalcPlan(scope ProfileScope, metrics []ResolvedMetric) *calcPlan {
 		}
 	}
 	return cp
+}
+
+// WindowAverages freezes the definitions for event-processing from the same published
+// version as the readings. Another input alone cannot advance the averaged series.
+func (r ProfileResolution) WindowAverages(payload *resolvedevent.ResolvedMeasurementsPayload) []*resolvedevent.PWindowAverage {
+	if r.calc == nil || len(r.calc.windows) == 0 {
+		return nil
+	}
+	var out []*resolvedevent.PWindowAverage
+	for _, i := range r.calc.windows {
+		f := r.calc.plan.Step(i).Formula
+		avg, _ := f.Window()
+		reading := readingOf(payload, avg.Metric)
+		if reading == nil {
+			continue
+		}
+		m := r.byKey[f.Key()].m
+		a := &resolvedevent.PWindowAverage{
+			Key: f.Key(), Expression: f.Expression(), DataType: m.DataType, Classifier: uint64(m.ID),
+		}
+		if m.Unit != nil {
+			a.Unit = new(*m.Unit)
+		}
+		if m.MinValue != nil {
+			a.Min = new(*m.MinValue)
+		}
+		if m.MaxValue != nil {
+			a.Max = new(*m.MaxValue)
+		}
+		// The unit stamped on the reading from its own version. A draft does not say one.
+		if reading.Unit != nil {
+			a.MetricUnit = new(*reading.Unit)
+		}
+		for _, key := range f.InputKeys() {
+			a.Inputs = append(a.Inputs, &resolvedevent.PWindowAverage_Input{Key: key, DataType: r.byKey[key].DataType()})
+		}
+		// calcfield refuses direct device constants in a window formula.
+		out = append(out, a)
+	}
+	return out
+}
+
+// readingOf is the payload's first reading of a metric, or nil.
+func readingOf(payload *resolvedevent.ResolvedMeasurementsPayload, key string) *resolvedevent.ResolvedMeasurementEntry {
+	for i := range payload.Entries {
+		for j := range payload.Entries[i].Entries {
+			if entry := &payload.Entries[i].Entries[j]; entry.Name == key {
+				return entry
+			}
+		}
+	}
+	return nil
 }
 
 func metaOf(m *ResolvedMetric) calcMeta {
@@ -311,7 +370,7 @@ func (c Calculation) Append(dst []resolvedevent.ResolvedMeasurementEntry, obs Ca
 	}
 	for i := range c.plan.metas {
 		cf := &c.plan.metas[i]
-		if !c.plan.plan.Applicable(c.sample, i) {
+		if cf.windowed || !c.plan.plan.Applicable(c.sample, i) {
 			continue // the sample carries none of this formula's inputs: not its sample, not a skip
 		}
 		out := c.plan.plan.Eval(c.sample, i)

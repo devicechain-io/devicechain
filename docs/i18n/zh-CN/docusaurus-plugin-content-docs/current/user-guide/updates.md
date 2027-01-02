@@ -51,9 +51,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 打开制品即可看到它的页面。页眉显示名称和版本、ID，以及其信任状态、状态和类型的徽章。**Retire**（停用）在你确认后将制品从新的分配中撤下。停用无法撤销。
 
-<GuideShot id="updates-artifact-signed" alt="Thermostat firmware 2.4.0 的页面，带有 Signed、Available 和 FIRMWARE 徽章以及 Retire 按钮。Details 面板列出部件、版本、大小、媒体类型、摘要、声明时间和最后更改时间、兼容的配置文件 bp-thermostat-profile，以及记录的 notes、source 和 uploadedBy 条目。其下的 Signatures and trust 面板显示 Signed 徽章和一个来自 Acme release signing key 的签名。" />
+<GuideShot id="updates-artifact-signed" alt="Thermostat firmware 2.4.0 的页面，带有 Signed、Available 和 Firmware 徽章以及 Retire 按钮。Details 面板列出部件、版本、大小、媒体类型、摘要、声明时间和最后更改时间、兼容的配置文件 bp-thermostat-profile，以及记录的说明、来源和上传者。其下的 Signatures and trust 面板显示 Signed 徽章和一个来自 Acme release signing key 的签名。" />
 
-**Details**（详情）面板列出已声明的内容，完整摘要可通过复制按钮获取。随制品记录的任何来源信息（例如备注和来源）随后列出。这些条目按其存储时的键显示，不做翻译（例如 **UPLOADEDBY**）。
+**Details**（详情）面板列出已声明的内容，完整摘要可通过复制按钮获取。随制品记录的任何来源信息（例如备注和来源）随后列出。控制台会为常见条目显示名称，例如 **Notes**（备注）、**Source**（来源）和 **Uploaded by**（上传者）；其他条目按其存储时的键显示。
 
 仍处于 **Uploading** 状态的制品有一个 **Upload content**（上传内容）面板。选择为该制品声明的文件；控制台会在发送任何内容之前检查其大小和 SHA-256，并拒绝不是所声明的文件。
 
@@ -79,7 +79,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 未验证的制品在其页面顶部带有一条通知，说明你的实例允许什么：通常，未验证的制品在签名之前**不能分配**给设备。实例可以被设置为允许分配，这仅用于开发。如果控制台无法读取该设置，通知会告诉你应假定该制品不能分配。
 
-<GuideShot id="updates-artifact-unverified" alt="Thermostat firmware 2.5.0-rc.1 的页面，带有 Unverified、Available 和 FIRMWARE 徽章。一条通知写道：This artifact is unverified. This instance does not allow unverified artifacts to be assigned, so this one cannot be assigned to a device until it is signed. 其中链接到签名指南。" />
+<GuideShot id="updates-artifact-unverified" alt="Thermostat firmware 2.5.0-rc.1 的页面，带有 Unverified、Available 和 Firmware 徽章。一条通知写道：This artifact is unverified. This instance does not allow unverified artifacts to be assigned, so this one cannot be assigned to a device until it is signed. 其中链接到签名指南。" />
 
 ## 签名者 {#signers}
 
@@ -114,7 +114,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 更新逐台分配，在设备的页面上进行。打开设备并打开 **Commands** 选项卡中的 **Updates** 部分。只有当你的实例运行更新服务，且你有权读取更新时，该部分才会出现。
 
-<GuideShot id="updates-device-tab" alt="Lobby thermostat 设备的 Updates 部分。在 Current update 下，Thermostat firmware 2.4.0 为 Signed 和 QUEUED，附有部件、尝试 ID、进度 Not reported、上次报告时间、分配者、Needs reboot Yes，以及固定的签名者 Acme release signing key（ACTIVE）。随后是“Cancel update”按钮。下方的 Assign an update 部分有 Artifact 选择器、一条设备已有更新正在进行的说明，以及禁用的 Assign 按钮。" />
+<GuideShot id="updates-device-tab" alt="Lobby thermostat 设备的 Updates 部分。在 Current update 下，Thermostat firmware 2.4.0 为 Signed 和 Queued，附有部件、尝试 ID、进度 Not reported、上次报告时间、分配者、Needs reboot Yes，以及固定的签名者 Acme release signing key（Active）。随后是“Cancel update”按钮。下方的 Assign an update 部分有 Artifact 选择器、一条设备已有更新正在进行的说明，以及禁用的 Assign 按钮，再往下是 Assignment history 的开头。" />
 
 顶部的链接指向签名指南和签名者的工作方式。**Refresh**（刷新）重新加载该部分。
 
@@ -122,15 +122,15 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Current update**（当前更新）卡片显示设备正在处理的更新：制品及其信任状态、更新尝试的状态、部件、尝试 ID、进度、设备上次报告的时间、分配者，以及是否需要重启。**Pinned signer**（固定的签名者）显示随更新一起发给设备的签名。如果该签名者之后被吊销，卡片会提示：更新保留分配时所用的签名。
 
-状态徽章跟随设备的报告，从 **QUEUED** 经过下载、验证、安装和重启，直到 **UPDATED**。更新只有在有证据时才会到达 **UPDATED**：设备报告新版本正在运行。完整的状态列表见[尝试如何推进](/concepts/over-the-air-updates#states)。
+状态徽章跟随设备的报告，从 **Queued**（已排队） 经过下载、验证、安装和重启，直到 **Updated**（已更新）。更新只有在有证据时才会到达 **Updated**：设备报告新版本正在运行。完整的状态列表见[尝试如何推进](/concepts/over-the-air-updates#states)。
 
-**QUEUED** 表示平台已创建该更新，但设备尚未报告任何关于它的信息。在设备报告之前，进度显示 **Not reported**（未报告）。在截图中，更新一直处于 QUEUED，因为这个演示租户中的模拟温控器从不报告更新进度。接收到分配的真实设备会确认并推进它。
+**Queued** 表示平台已创建该更新，但设备尚未报告任何关于它的信息。在设备报告之前，进度显示 **Not reported**（未报告）。在截图中，更新一直处于 **Queued**，因为这个演示租户中的模拟温控器从不报告更新进度。接收到分配的真实设备会确认并推进它。
 
 如果更新失败，卡片会显示原因：失败所处的阶段，是设备报告的失败还是平台判定的失败，以及对于常见的签名和下载失败，应该怎么做。
 
 ### 取消或放弃更新 {#cancelling-or-abandoning-an-update}
 
-- 在安装开始之前都可以使用 **Cancel update**（取消更新）。处于 **QUEUED** 的更新会立即取消，之后可以分配新的更新。设备已接手更新后，取消会向它发送停止请求：只有设备确认后取消才完成，在此之前卡片显示 **Cancel pending**（取消待确认）。安装一旦开始，更新就不能再取消。
+- 在安装开始之前都可以使用 **Cancel update**（取消更新）。处于 **Queued** 的更新会立即取消，之后可以分配新的更新。设备已接手更新后，取消会向它发送停止请求：只有设备确认后取消才完成，在此之前卡片显示 **Cancel pending**（取消待确认）。安装一旦开始，更新就不能再取消。
 - 当更新处于未知状态时提供 **Abandon update**（放弃更新）：设备在安装或重启期间停止了报告，没有人知道它运行的是哪个版本。放弃会将更新以已取消结束，保留你给出的 **Reason**（原因，必填）作为该更新的原因，以你的名义记录这次更改，向设备发送取消，并释放设备以便重新分配。它不会查明设备正在运行什么，因此在依赖任一版本之前，请先检查设备的清单。
 
 ### 分配更新 {#assigning-an-update}
@@ -170,15 +170,17 @@ import GuideShot from '@site/src/components/GuideShot';
 
 之后，发布页面会显示 **Stages and safety gates**（阶段与安全闸门）：每个阶段、发布的当前进度，以及继续的按钮。在 API 中，阶段称为[批次](../concepts/over-the-air-updates.md#stages)。
 
+<GuideShot id="updates-rollout-new" alt="为 Thermostat firmware 2.4.0 和设备组 Rooftop units 打开的 New rollout 抽屉，同时更新 10 台设备。Stages 下已勾选 Roll out in stages。第一阶段覆盖 10% 的设备，并在进入下一阶段前等待批准；最后一个阶段是 All remaining devices。下方是 Add canary group 和 Add percentage 按钮，以及创建发布的按钮。" />
+
 ### 设置发布可以进行的时间 {#rollout-schedule}
 
 - **Start no earlier than**（最早开始时间）是以你的本地时间计的日期和时间。选择 **Start** 之后，发布会等到该时间。
 - **Update only in a maintenance window**（仅在维护窗口内更新）会显示其余设置：**Time zone**（时区）、每周开放时段（星期几、开始时间和以分钟计的时长），以及 **Closed dates**（不开放日期），在这些日期不会开始任何时段。
 - **Use each device's own time zone**（使用每台设备自己的时区）按每台设备或其所在区域的 `timezone` 属性所指的时区计算开放时段。两者都没有的设备使用你选择的时区。
 
-窗口之外，不会通知任何设备更新，也没有设备会开始安装。窗口关闭时正在下载的设备会完成下载，并等待下次打开。发布创建后，时间安排不能更改。细节以及设备必须支持的内容，参见[开始时间和维护窗口](../concepts/over-the-air-updates.md#rollout-windows)。
+窗口之外，不会通知任何设备更新。是否等待安装取决于设备：支持窗口的设备在窗口关闭时会完成下载，并等待下次打开；忽略窗口的设备会在校验完镜像后立即安装，即使窗口已经关闭。发布创建后，时间安排不能更改。细节以及设备必须支持的内容，参见[开始时间和维护窗口](../concepts/over-the-air-updates.md#rollout-windows)。
 
-发布页面显示 **Schedule**（时间安排），等待期间还会在状态旁显示 **Waiting until**（等待至）。使用设备时区时，等待时间改为在 **Devices** 表中按设备显示。设备自己的 [Updates 选项卡](#assigning-an-update-to-a-device)会说明其窗口何时打开或关闭。
+发布页面显示 **Schedule**（时间安排），等待期间还会在状态旁显示 **Waiting until**（等待至）。使用设备时区时，等待时间改为在 **Devices** 表中按设备显示。设备自己的 [Updates 部分](#assigning-an-update-to-a-device)会说明其窗口何时打开或关闭。
 
 ### 控制发布 {#controlling-a-rollout}
 
@@ -186,11 +188,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **Start**（开始）冻结设备组当前的成员作为本次发布的设备，并通知前几台设备更新。之后加入该组的设备不包括在内；离开该组的设备仍留在发布中。
 - **Pause**（暂停）停止通知更多设备。已在更新的设备会继续，**Resume**（恢复）从停下的地方继续。
-- **Abort**（中止）取消尚未通知的设备并结束发布。已在更新的设备会被留下完成更新；你可以在其自己的 [Updates 部分](#assigning-an-update-to-a-device)中取消其中任意一台。
+- **Abort**（中止）会结束发布并取消尚未下发的更新。如果更新仍在等待维护窗口且设备尚未应答，平台也会取消该更新，除非其他活动发布仍需要它。其他更新可以继续完成。安装开始前，你可以在设备的[Updates 部分](#assigning-an-update-to-a-device)请求取消。
 
 摘要显示待处理、进行中、成功、失败、未知、已取消和已跳过的设备数量，**Devices**（设备）表列出每台设备及其结果，并可按结果筛选。被跳过的设备是按与单台分配相同的规则被拒绝的（例如已停用的设备，或正忙于另一项更新的设备），其 **Reason**（原因）列会说明原因。结果未知的设备计为失败，并继续占用 **Devices updating at once** 中的名额。
 
-当失败和未知的设备达到 **Failure threshold** 时，发布会自行暂停。要继续，请输入更高的阈值并选择 **Resume with this threshold**（以此阈值恢复）：恢复永远不会清零计数。如果制品在运行期间被停用，发布也会自行暂停。
+当失败和未知的设备达到 **Failure threshold**（失败阈值）时，发布会自行暂停。要继续，请输入更高的阈值并选择 **Resume with this threshold**（以此阈值恢复）：恢复永远不会清零计数。如果制品被停用，发布会在下一次有空闲名额且还有待更新的设备时自动暂停。
 
 查看发布需要 `artifact:read`，创建和控制发布需要 `artifact:write`。
 

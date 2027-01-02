@@ -100,6 +100,8 @@ type DetectMetrics struct {
 	guardPrimeEventsTotal  prometheus.Counter
 	guardPrimePartialTotal prometheus.Counter
 	derivedPublished       prometheus.Counter
+	averagesTotal          *prometheus.CounterVec
+	averageCheckpoints     prometheus.Counter
 	derivedRejected        *prometheus.CounterVec
 
 	// Slice-4c idle-advance counters (ADR-051 observability thread). Bounded cardinality
@@ -266,6 +268,8 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		guardPrimePartialTotal: ms.NewCounter("detect_guard_prime_partial_total", "Term builds whose priming found the stream no longer reaching back the guard's whole retention (the oldest message is newer than the retention before the restored position and is not the first ever written). A duplicate of an event older than that is applied twice. Non-zero means stream retention is shorter than the redelivery span."),
 		lateSamplesTotal:       ms.NewCounter("detect_late_samples_total", "Samples that arrived too far behind the watermark to be used, counted once per rule that declined them: after their own trailing window had passed it (Repeating, SlidingAgg, Correlation), or, for a Duration rule, a matching reading more than the rule's hold behind it or a non-matching reading from inside the run of an alarm already raised, older than the raise. A store-and-forward device uploading buffered readings is the usual cause; a sustained non-zero rate means those rules are evaluating less than the device sent."),
 		derivedPublished:       ms.NewCounter("detect_derived_events_published_total", "Derived signal events published (ADR-037)."),
+		averagesTotal:          ms.NewCounterVec("detect_calculated_averages_total", "Events whose time window averages were published for history and live state (published), dropped because the calculated averages stream does not exist (no_stream), or dropped because they could not be encoded (unreadable). Rules use the averages in every case.", []string{"outcome"}),
+		averageCheckpoints:     ms.NewCounter("detect_calculated_averages_early_checkpoints_total", "Checkpoints made early because the averages waiting to be published reached their size limit."),
 		derivedRejected:        ms.NewCounterVec("detect_derived_events_rejected_total", "Detections dropped before publish, by reason (bounded enum).", []string{"reason"}),
 
 		idleAdvancesTotal:   ms.NewCounter("detect_idle_advances_total", "Wall-clock idle advances that produced at least one detection."),
@@ -332,6 +336,9 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		"Derived-event publishes that did not get a positive acknowledgement, by outcome: unknown (a timeout: the event may have been stored) or failed (the broker refused it). Each defers its checkpoint and is retried with the same bytes and broker dedup id, so a stored one is not stored twice.",
 		[]string{"outcome"})
 	m.publishFailuresBy = make(map[string]prometheus.Counter, len(publishFailureOutcomes))
+	for _, o := range []string{averagesPublished, averagesNoStream, averagesUnreadable} {
+		m.averagesTotal.WithLabelValues(o) // reads zero from the start, not "no data"
+	}
 	for _, o := range publishFailureOutcomes {
 		m.publishFailuresBy[o] = m.publishFailures.WithLabelValues(o)
 	}
@@ -787,6 +794,25 @@ func (m *DetectMetrics) recordLateSamples(n uint64) {
 		return
 	}
 	m.lateSamplesTotal.Add(float64(n))
+}
+
+// Outcome labels for detect_calculated_averages_total.
+const (
+	averagesPublished  = "published"
+	averagesNoStream   = "no_stream"
+	averagesUnreadable = "unreadable"
+)
+
+func (m *DetectMetrics) recordAverages(outcome string, n int) {
+	if m != nil && n > 0 {
+		m.averagesTotal.WithLabelValues(outcome).Add(float64(n))
+	}
+}
+
+func (m *DetectMetrics) recordAverageCheckpoint() {
+	if m != nil {
+		m.averageCheckpoints.Inc()
+	}
 }
 
 // RecordDerivedPublished records one published derived event (runtime.Metrics).

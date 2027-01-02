@@ -7,7 +7,7 @@ title: Revisión de cambios de automatización
 
 Una revisión de cambios de automatización compara una regla de detección publicada con su borrador usando eventos de dispositivos registrados. Eliges un incidente que el cambio debe corregir y un periodo de funcionamiento normal que no debe alterar. Un perfil protegido exige una revisión aprobada antes de publicar. Sigue [Revisar un cambio de regla](../guides/reviewing-a-rule-change.md) para probarlo.
 
-:::note Esta función está en versión preliminar
+:::note Esta función está en vista previa
 Los tipos y las operaciones de GraphQL pueden cambiar en una versión menor. La protección es opcional: ningún perfil queda protegido tras una actualización y nada cambia para los perfiles sin protección.
 :::
 
@@ -40,13 +40,13 @@ La plataforma clasifica el borrador frente a la versión activa.
 
 | `kind` | Qué cambió |
 | --- | --- |
-| `RULE_CHANGE` | Cambió exactamente la definición, el indicador de habilitación o el ámbito de grupo de una regla, sin cambiar nada que una regla lea o envíe. Esa regla se reproduce. |
-| `NO_AUTOMATION_CHANGE` | No cambió ninguna regla ni nada que una regla lea o envíe. No se reproduce nada; el resultado es `NO_AUTOMATION_CHANGE` y puede aprobarse como `PASSED`. Por ejemplo, un cambio solo de descripción o del decodificador cuando no hay reglas habilitadas. |
-| `UNREVIEWABLE` | Cambiaron dos o más reglas, o una métrica o comando que una regla lee o envía. El resultado es `INCONCLUSIVE`; `reasons` enumera cada cambio. Divide el trabajo en una regla por revisión. |
+| `RULE_CHANGE` | En una sola regla cambió la definición, el indicador de habilitación o el ámbito de grupo, sin cambiar nada que una regla lea o envíe. Esa regla se reproduce. |
+| `NO_AUTOMATION_CHANGE` | No cambió ninguna regla ni sus dependencias. Si hay alguna regla habilitada, tampoco pueden cambiar el decodificador ni la validación de métricas. No se reproduce nada; el resultado es `NO_AUTOMATION_CHANGE` y puede aprobarse como `PASSED`. Por ejemplo, un cambio solo de descripción o del decodificador cuando no hay reglas habilitadas. |
+| `UNREVIEWABLE` | Cambiaron dos o más reglas, o una métrica o comando que una regla lee o envía. Si hay alguna regla habilitada, cambiar el decodificador o la validación de métricas también impide la revisión. El resultado es `INCONCLUSIVE`; `reasons` enumera cada cambio. Revisa una regla a la vez y por separado los cambios en sus entradas. |
 
 Mientras haya alguna regla habilitada en cualquiera de las versiones, añadir o quitar cualquier métrica, cambiar cualquier cosa salvo sus etiquetas o cambiar el decodificador también cuenta como cambio de automatización, aunque ninguna regla nombre esa métrica. Un evento de medición se valida como un todo y el decodificador produce los valores que leen las reglas.
 
-Las demás ediciones aparecen en `profileChanges` con `automation: false`. Al aprobar, también las aceptas. El servidor encuentra la regla modificada si omites `ruleToken`; si lo proporcionas, debe nombrar esa regla.
+Las demás ediciones aparecen en `profileChanges` con `automation: false`. Al aprobar, también las aceptas. En `RULE_CHANGE`, el servidor identifica la regla modificada. Si indicas `ruleToken`, debe corresponder a esa regla. En `NO_AUTOMATION_CHANGE`, puedes indicar cualquier regla de la versión de referencia o del borrador.
 
 ## Resultados {#outcomes}
 
@@ -75,7 +75,7 @@ Una revisión que no puede demostrar que el borrador es seguro nunca pasa. Compr
 
 Se pueden reproducir reglas de umbral, duración y agregación con ventanas fijas consecutivas o deslizantes. Las acciones admitidas son activar alarma, enviar comando, llamada HTTP y publicar en un conector.
 
-Lo siguiente produce `fidelity.status: UNSUPPORTED`, resultado `INCONCLUSIVE` y ninguna diferencia: reglas de tasa de variación, repetición, ausencia, correlación y conectividad; agregaciones con ventanas de sesión o recuento; reglas que leen atributos de dispositivo o posición de geocerca; correlación por anclas de relación; reglas con ámbito de grupo; métricas calculadas cuyas fórmulas leen constantes de dispositivo; y cualquier otro tipo de acción.
+Lo siguiente produce `fidelity.status: UNSUPPORTED`, resultado `INCONCLUSIVE` y ninguna diferencia: reglas de tasa de variación, repetición, ausencia, correlación, conectividad y paso por una puerta; agregaciones con ventanas de sesión o recuento; reglas que leen atributos de dispositivo o posición de geocerca; correlación por anclas de relación; reglas con ámbito de grupo; métricas calculadas cuyas fórmulas leen constantes de dispositivo; y cualquier otro tipo de acción.
 
 ## Expectativas {#expectations}
 
@@ -113,7 +113,7 @@ Endurecer la protección se aplica al instante: activarla, exigir más aprobacio
 
 Si la política actual permite autoaprobación, la relajación también entra en vigor por sí sola 24 horas después, en `effectiveAt`, aplicada por la siguiente operación protegida, salvo que una segunda persona la apruebe antes. En ambos casos puedes cancelarla con `cancelAutomationReviewPolicyChange(token)`. El perfil sigue protegido mientras el cambio esté pendiente.
 
-La pestaña **Change review** incluye **Publish protection**, **Edit protection**, la aprobación de cambios pendientes, **Cancel policy change** y **Break-glass record**. La pestaña **Versions** ofrece el selector **Approved review** para el borrador actual.
+La pestaña **Revisión de cambios** incluye **Protección de publicación**, **Editar protección**, la aprobación de cambios pendientes, **Cancelar cambio de política** y **Registro de cambios de emergencia**. La pestaña **Versiones** ofrece el selector **Revisión aprobada** para el borrador actual.
 
 ### La garantía {#the-guarantee}
 
@@ -137,9 +137,9 @@ Esas entradas pueden cambiar el comportamiento sin publicar, por lo que la telem
 
 Tres operaciones exigen `breakGlassReason` en perfiles protegidos: `rollbackDeviceProfile`, `updateDeviceType` al redirigir un tipo hacia o desde el perfil, y `updateDevice` al sacar un dispositivo de un tipo vinculado.
 
-Usa la sesión propia de una persona con `device:write`, un motivo no vacío de hasta 512 caracteres y un segundo factor verificado dentro de la antigüedad máxima del perfil. La consola reintenta mediante **Change a protected profile**, solicitando el motivo y después un segundo factor si hace falta.
+Usa la sesión propia de una persona con `device:write`, un motivo no vacío de hasta 512 caracteres y un segundo factor verificado dentro de la antigüedad máxima del perfil. La consola reintenta mediante **Cambiar un perfil protegido**, solicitando el motivo y después un segundo factor si hace falta.
 
-La plataforma registra acción (`ROLLBACK`, `REPOINT_TYPE`, `MOVE_DEVICE`), destino, motivo, actor y hora en la misma transacción, y lo anota en el diario. Consulta `automationReviewBreakGlass(profileToken)` para ver hasta los 200 registros más recientes, o abre **Break-glass record**.
+La plataforma registra acción (`ROLLBACK`, `REPOINT_TYPE`, `MOVE_DEVICE`), destino, motivo, actor y hora en la misma transacción, y lo anota en el diario. Consulta `automationReviewBreakGlass(profileToken)` para ver hasta los 200 registros más recientes, o abre **Registro de cambios de emergencia**.
 
 Una reversión mueve la base. Las aprobaciones pendientes fallan con `REVIEW_STALE_BASELINE_CHANGED`; ejecuta y aprueba otra revisión. Se rechaza una reversión de emergencia a una versión con reglas no elegibles.
 

@@ -203,6 +203,11 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		return api.pauseDriven(ctx, res, op, FleetPauseDependency)
 	}
 
+	// Only the confirming pass carries freshly observed evidence.
+	if outcomeWave(op) && ctx.Value(outcomeStepKey{}) == nil {
+		// Waiting for confirmation must not reset a real dependency failure.
+		return res, api.holdForUndecidedLines(db, op, res)
+	}
 	// 1. The lease.
 	lease, hold, err := api.fleetLease(ctx, op)
 	bulkMetrics.decided(lease, hold, err)
@@ -571,18 +576,40 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 	if k, ok := fleetHandoffKinds[op.Kind]; ok {
 		required = strings.Fields(k.startAuthorities())
 	}
-	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
-	if err != nil || answer == nil {
-		return nil, FleetHoldAuthorityUnavailable, nil
+	if fleetIntentStarted(op) {
+		required = strings.Fields(intentStartAuthorities)
 	}
-	qualifies, present := answer[op.Grantee]
+	lease := &FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: sent.Add(FleetLeaseTTL)}
+	var qualifies, present bool
+	if outcomeWave(op) {
+		step, _ := ctx.Value(outcomeStepKey{}).(*outcomeStep)
+		if step == nil || !op.IntentPermitId.Valid || step.PermitId == nil || *step.PermitId != op.IntentPermitId.Int64 ||
+			step.StartedBy == nil || *step.StartedBy != op.Grantee || step.StartedSession == nil {
+			return nil, FleetHoldAuthorityUnavailable, nil
+		}
+		lease.outcomePermit, lease.outcomeSession = *step.PermitId, *step.StartedSession
+		// A retry must still refer to the sign-in that started this operation.
+		var contract FleetOperationContract
+		if err := api.RDB.DB(askCtx).Select("actor_session").Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).Take(&contract).Error; err != nil ||
+			!contract.ActorSession.Valid || contract.ActorSession.String != lease.outcomeSession {
+			return nil, FleetHoldAuthorityUnavailable, nil
+		}
+		pair := PrincipalSession{Principal: lease.Grantee, Sid: lease.outcomeSession}
+		qualifies, present = api.OutcomeStarterStanding(askCtx, pair, required)
+	} else {
+		answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
+		if err != nil {
+			return nil, FleetHoldAuthorityUnavailable, nil
+		}
+		qualifies, present = answer[op.Grantee]
+	}
 	if !present {
 		return nil, FleetHoldAuthorityUnavailable, nil
 	}
 	if !qualifies {
 		return nil, "", nil
 	}
-	return &FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: sent.Add(FleetLeaseTTL)}, "", nil
+	return lease, "", nil
 }
 
 // fleetAllowed is the most posting attempts this operation may start in a second: its own effective rate,

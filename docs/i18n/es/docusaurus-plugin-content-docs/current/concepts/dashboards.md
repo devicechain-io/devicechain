@@ -9,7 +9,7 @@ DeviceChain incluye un sistema de paneles (dashboards) embebible y con control d
 :::note Estado
 Disponible: el editor de lienzo (canvas), con deshacer y rehacer, duplicar, y copiar y pegar entre paneles; el conjunto de widgets integrado (widgets de telemetría, alarma y comando/control), un intervalo de tiempo del panel con pausa, las suscripciones en vivo que se recuperan tras una interrupción, las acciones de widget (reconocer/limpiar alarma, enviar comando — autorizadas por el servidor), el versionado (publicar / revertir), la vista previa sintética, los slots con nombre y los manifiestos de vinculación (binding manifests), la exportación, la importación, la clonación y las plantillas iniciales, el visor de referencia independiente `/dash` y los paquetes de runtime publicados en npm.
 
-Planeado: selectores de fuente de datos con recorrido del grafo de relaciones, edición del diseño por punto de quiebre y más widgets.
+Planeado: selectores de fuente de datos con recorrido del grafo de relaciones y más widgets.
 :::
 
 ## Navegar a un detalle dentro del panel {#dashboard-states}
@@ -41,11 +41,11 @@ Un panel también tiene una **densidad**: `compact`, `comfortable` (la predeterm
 
 Un panel también puede dibujarse con la **paleta de operador**, un tema de operador de alto rendimiento que sigue los principios de ISA-101: los fondos, el texto, los bordes y las líneas de los gráficos son tonos de gris, y el color se reserva para los estados anómalos. Cada severidad (`warning`, `minor`, `major`, `critical`) conserva un tono propio, de modo que los niveles siguen distinguiéndose entre sí, cada etiqueta sigue siendo legible sobre su tarjeta y lo que tiene el foco del teclado se dibuja con un contorno grueso. La paleta se aplica solo al panel, nunca a la página que lo rodea, y sigue la elección de tema claro u oscuro de la página en la que está. El autor la fija en el editor (**Paleta**: **Estándar** u **Operador**) y un espectador puede anularla (consulta el [parámetro `palette`](#session-refresh-and-kiosk-mode) de `/dash`). Es una ayuda de diseño que sigue esos principios, no una certificación de cumplimiento de la norma.
 
-El formato de definición y el renderizador incluyen una colocación por punto de quiebre (breakpoint) para cada widget, elegida según el ancho del contenedor del panel, y un diseño de punto de quiebre definido así se dibuja en lugar de la reorganización automática. Sin embargo, el editor de lienzo solo escribe el punto de quiebre base, así que hoy un panel creado en la consola tiene un solo diseño, que se reorganiza automáticamente en contenedores más estrechos.
+El formato de definición y el renderizador incluyen una colocación por punto de quiebre (breakpoint) para cada widget, elegida según el ancho del contenedor del panel, y un diseño de punto de quiebre definido así se dibuja en lugar de la reorganización automática. En el editor del lienzo, elige **Punto de quiebre** para mover los widgets o cambiar su tamaño para ese ancho. Los widgets sin posición propia en ese punto usan su posición base.
 
 ## Widgets
 
-Los widgets integrados abarcan seis canales: telemetría, estático (sin datos), alarma, control, selección y ubicación. El gráfico de series temporales, el medidor y la brújula se renderizan sobre [Apache ECharts](https://echarts.apache.org/), y el mapa sobre [MapLibre GL](https://maplibre.org/). El resto son DOM simple.
+Los widgets integrados abarcan siete canales: telemetría, agregación, estático (sin datos), alarma, control, selección y ubicación. El gráfico de series temporales, el medidor y la brújula se renderizan sobre [Apache ECharts](https://echarts.apache.org/), y el mapa sobre [MapLibre GL](https://maplibre.org/). El resto son DOM simple.
 
 Los widgets de nivel e indicadores (indicador lineal, indicador de nivel, batería, luz de estado, barras de señal) nunca suponen una escala: un indicador sin mín. ni máx., o sin datos, lo dice en lugar de dibujar un relleno verosímil. Un valor fuera de la escala fija el relleno en el extremo y marca la lectura con ▲ o ▼. Solo colorean por banda de umbral cuando el valor está en una banda anómala; una banda `normal` conserva el color neutro del widget. La brújula y el anillo de progreso siguen las mismas reglas: un rumbo fuera de 0–360 se pliega sobre el dial (370° se lee 10°), y un anillo de progreso sin mín. ni máx. lo dice. El medidor, la brújula y el anillo de progreso muestran su lectura como texto de la página, no como parte del dibujo del gráfico.
 
@@ -56,7 +56,7 @@ El control deslizante y el interruptor de comando muestran lo último que se env
 | Widget | Canal | Muestra |
 |---|---|---|
 | **Gráfico de series temporales** | telemetría | una o más series de mediciones a lo largo del intervalo de tiempo del panel, o de un intervalo propio; opcionalmente marcado con las alarmas del dispositivo (una banda desde la activación hasta el despeje, con el color de su severidad) y los comandos que se le enviaron |
-| **Medidor (gauge)** | telemetría | un único valor más reciente frente a un rango / umbrales |
+| **Indicador** | telemetría | un único valor más reciente frente a un rango / umbrales |
 | **Tarjeta de último valor** | telemetría | una sola lectura actual con su marca de tiempo |
 | **Tabla** | telemetría | la última lectura de cada medición de un dispositivo |
 | **Indicador lineal** | telemetría | un único valor más reciente como barra (horizontal o vertical) o termómetro, sobre una escala mín./máx. obligatoria |
@@ -66,14 +66,14 @@ El control deslizante y el interruptor de comando muestran lo último que se env
 | **Barras de señal** | telemetría | una barra por umbral, encendida por cada umbral que el valor más reciente ha alcanzado |
 | **Brújula** | telemetría | un rumbo (dirección del viento, demora) como aguja sobre una vuelta completa, con los grados y el más cercano de los ocho puntos cardinales |
 | **Anillo de progreso** | telemetría | un anillo lleno entre un mín. y un máx. obligatorios, leído como porcentaje o como valor |
-| **Tarjeta de estadística** | telemetría | el promedio, mínimo, máximo, suma, número de lecturas o última lectura de una medición en el intervalo de tiempo del panel (o en uno propio) |
+| **Tarjeta de estadística** | agregación | el promedio, mínimo, máximo, suma, número de lecturas o última lectura de una medición en el intervalo de tiempo del panel (o en uno propio) |
 | **Gráfico de barras** | telemetría | la última lectura de cada medición seleccionada como una barra, en el orden de la fuente de datos o por valor; columnas en un widget ancho, filas en uno alto |
 | **Gráfico circular** | telemetría | la proporción de cada medición seleccionada sobre el total de sus últimas lecturas, con una leyenda de nombres, valores y porcentajes |
 | **Tabla de flota** | telemetría | una fila por dispositivo de un grupo y una columna por medición; cada celda muestra la última lectura de ese dispositivo con su antigüedad, coloreada según los umbrales de la columna; se puede ordenar y paginar, y el nombre del dispositivo lo selecciona en los widgets enlazados. Un gráfico de barras configurado como *una barra por dispositivo* dibuja las mismas lecturas por dispositivo como barras |
 | **Etiqueta** | estático | texto estático |
 | **Imagen** | estático | una imagen estática (p. ej., un plano de planta detrás de otros widgets) |
 | **Tabla de alarmas** | alarma | alarmas en vivo de un dispositivo o ancla |
-| **Conteo de alarmas** | alarma | un recuento agregado de alarmas abiertas |
+| **Contador de alarmas** | alarma | un recuento agregado de alarmas abiertas |
 | **Severidad de alarmas** | alarma | las alarmas activas desglosadas por severidad: una barra apilada sobre una leyenda con el recuento de cada severidad, para todas las alarmas del alcance o para los dispositivos de un tipo |
 | **Comando / control** | control | un formulario de parámetros tipado que despacha un comando y muestra en vivo su ciclo de vida de entrega |
 | **Control deslizante de comando** | control | ajusta un parámetro numérico dentro del rango definido por el comando (o de los límites del propio widget cuando no los define), con confirmación opcional antes del envío |
@@ -91,17 +91,13 @@ Los widgets se tematizan con propiedades personalizadas de CSS, de modo que una 
 
 Un panel tiene un **intervalo de tiempo**: el lapso, hacia atrás desde ahora, que dibujan sus gráficos y sobre el que calculan sus tarjetas de estadística. El espectador elige 15 minutos, 1 hora, 6 horas, 24 horas o 7 días en la cabecera del panel. El autor puede guardar otro valor predeterminado en el editor; un panel que no guarda ninguno usa una hora. Un widget puede fijar un lapso propio, de un minuto a una semana, que la elección del espectador no cambia; un gráfico de series temporales fijado en cinco minutos sigue siendo una franja de cinco minutos.
 
-**Pausa** congela lo que el panel muestra en ese instante: los gráficos, las tarjetas, los medidores, las tablas, los widgets de alarma y el mapa conservan los valores en pantalla, y al reanudar vuelven los valores en vivo. Una pausa solo congela la visualización. Los comandos, y el reconocimiento y la limpieza de alarmas, se siguen enviando al momento y su estado se sigue actualizando, como indica el aviso de pausa ("los comandos se siguen enviando").
+**Pausar** congela lo que el panel muestra en ese instante: los gráficos, las tarjetas, los medidores, las tablas, los widgets de alarma y el mapa conservan los valores en pantalla, y al reanudar vuelven los valores en vivo. Una pausa solo congela la visualización. Los comandos, y el reconocimiento y la limpieza de alarmas, se siguen enviando al momento y su estado se sigue actualizando, como indica el aviso de pausa ("los comandos se siguen enviando").
 
 Un gráfico lee su historial en intervalos (buckets) que limitan una lectura a 240 puntos como máximo: un minuto para 15 minutos y una hora, 2 minutos para 6 horas, 6 minutos para 24 horas y 42 minutos para 7 días. Un gráfico conserva como máximo 2.000 muestras en vivo; cuando un lapso largo a una frecuencia alta lo supera, las más antiguas se descartan primero y el gráfico indica desde cuándo cubre.
 
 ### Teselas del mapa y acceso a la ubicación
 
-:::note Las teselas del mapa vienen del inquilino, no del widget
-Qué proveedor de teselas usar es una decisión a nivel de inquilino, no de cada widget. Consulta [Mapas base](./basemaps.md).
-:::
-
-El widget de mapa renderiza las posiciones de los dispositivos sobre el **mapa base** del inquilino. Una instancia nueva ya viene con uno configurado, así que un widget de mapa dibuja teselas sin que nadie tenga que prepararlo. Las opciones `tileUrl` y `attribution` del propio widget anulan el mapa base para ese panel concreto, lo que resulta útil para probar un proveedor antes de adoptarlo en todo el inquilino.
+El widget de mapa muestra las posiciones de los dispositivos sobre el **mapa base** del inquilino de forma predeterminada. Una instancia nueva ya trae uno configurado. Configura `tileUrl` y `attribution` para probar otro proveedor solo en ese widget. Consulta [Mapas base](./basemaps.md).
 
 Si ningún nivel tiene una fuente de teselas —un operador definió el valor por defecto de la instancia como `{}` y el inquilino no definió nada—, el widget sigue dibujando un mapa real, sobre un mapa base del mundo incorporado con continentes y fronteras de dominio público. Un panel plano con posiciones relativas queda solo para el caso en que el propio motor de mapas no pueda cargarse ni iniciarse, por ejemplo detrás de un proxy que lo bloquea o en un navegador sin WebGL utilizable.
 
@@ -121,7 +117,7 @@ Abrir un panel requiere `dashboard:read`, que posee todo miembro habilitado de u
 
 ### Notas en los gráficos {#chart-notes}
 
-Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo, y del panel completo o de un solo dispositivo. En v2.1 la API de notas es una versión preliminar:
+Una **nota** es un texto breve que una persona fija en un momento de los gráficos de un panel, como "bomba sustituida" o "empieza la ola de calor". Trata de un momento o de un intervalo de tiempo, y del panel completo o de un solo dispositivo. En v2.1 la API de notas está en vista previa:
 
 ```graphql
 mutation {
@@ -153,6 +149,7 @@ Un widget no embebe una consulta. Embebe un **selector** tipado que el runtime r
 - **`device`** — un solo dispositivo, por token.
 - **`anchor`** — telemetría con alcance a una entidad organizacional (un cliente, un área o un activo), designada mediante una relación rastreada. El runtime la expande del lado del cliente a los dispositivos relacionados en ese momento con esa entidad y transmite las muestras sin procesar de cada miembro: una suscripción por grupo de hasta 1000 tokens (el resolver lee actualmente hasta 500 miembros). Los dispositivos que ya tienen un flujo comparten ese flujo. Si un servidor anterior rechaza el argumento multidispositivo durante una actualización, el runtime usa automáticamente suscripciones por dispositivo durante el resto de la sesión del panel. La tabla de flota, el recuento de flota y la cuadrícula de estado pueden leer las mediciones de los miembros del ancla. Un gráfico de barras puede mostrar una barra por miembro y un gráfico de series temporales puede mostrar una línea por miembro. El anillo de conexión muestra el estado de conexión de los miembros. Agregar los eventos del ancla en una sola serie del lado del servidor está reservado. El campo `aggregation` de un selector se almacena y se conserva en el ida y vuelta, pero todavía no se lee.
 - **`slot`** — un marcador con nombre que el host resuelve en el momento del montaje a partir de su manifiesto de vinculación (consulta [Incrustación](#embedding-definitions-slots-and-binding-manifests) más abajo). Esto es lo que la consola escribe hoy: al cargar un panel, reescribe los selectores concretos `device` y `anchor` como slots, de modo que un panel creado es por defecto una plantilla reutilizable.
+- **`fleet`** — **Total de flota** combina las últimas lecturas de un grupo de dispositivos, un tipo de dispositivo o un cliente.
 
 Otros dos tipos, `devices` y `relatedTraversal`, están reservados para que una definición almacenada siga siendo compatible hacia adelante. El runtime los rechaza hasta que se implementen.
 
@@ -168,10 +165,11 @@ Cómo llegan los valores en vivo depende del canal:
 | Canal | Cómo llegan los valores |
 |---|---|
 | telemetría | suscripciones GraphQL compartidas entre widgets: una por dispositivo para vínculos de dispositivo, con los miembros de anclas agrupados en lotes de hasta 1000 tokens y retorno automático a suscripciones por dispositivo con servidores anteriores |
+| agregación | **Tarjeta de estadística** consulta el intervalo seleccionado. **Total de flota** consulta periódicamente las últimas lecturas y comparte solicitudes idénticas entre widgets. |
 | alarma | relee una consulta, disparada por un flujo de alarmas en vivo y respaldada por un sondeo cada 30 segundos |
 | control | solo por sondeo, porque command-delivery no expone ninguna suscripción |
 
-Los widgets de alarma y de control mantienen cada uno su propio flujo y temporizador. Solo el canal de telemetría está multiplexado.
+Los widgets de alarma y de control mantienen cada uno su propio flujo y temporizador. Los widgets de telemetría comparten las suscripciones en vivo.
 
 La conexión de una suscripción se cierra cuando caduca el token de acceso con el que se abrió (consulta
 [Suscripciones por WebSocket](../reference/graphql-api.md#subscriptions-over-websocket)). El visor
@@ -242,7 +240,7 @@ Creas los paneles en la **consola**:
   - Un widget que esta consola no puede resolver (por ejemplo, de un paquete que no está instalado aquí) se conserva como marcador con su definición guardada intacta. La importación lo lista, y la publicación sigue bloqueada mientras quede algún marcador.
   - Un dispositivo, cliente, área o activo al que la definición está vinculada pero que este tenant no tiene se muestra antes de guardar nada. Para cada uno puedes elegir un sustituto de este tenant o dejar el slot sin vincular y vincularlo después. Los vínculos que sí existen se conservan tal cual. Una plantilla, o una definición exportada con **Copiar como plantilla**, no lleva vínculos, así que te pide elegir un dispositivo para cada slot de dispositivo.
   - Cada sitio externo del que la definición carga contenido (una imagen, teselas de mapa, un fondo del lienzo) se lista antes de guardar nada, porque el navegador contacta con esos sitios cada vez que se abre el panel.
-  - La [guía de paneles](../user-guide/dashboards.md#crear-un-panel) enumera los dispositivos y las claves de medición de ejemplo de cada plantilla.
+  - La [guía de paneles](../user-guide/dashboards.md#crear-un-panel) enumera los dispositivos y las claves de medición de ejemplo de cada plantilla. Cambia las claves en el editor por las que reportan tus dispositivos.
 
 El borrador es para los autores. Leer la definición de un borrador, o la de una versión publicada, requiere `dashboard:write`. Un miembro que solo tiene `dashboard:read` ve el nombre y la descripción del panel y qué versión está activa, y recibe la definición de la versión activa mediante la consulta `publishedDashboard`. Un panel que nunca se ha publicado no sirve nada a ese miembro, y la respuesta lo dice en lugar de devolver un panel en blanco.
 

@@ -284,6 +284,8 @@ READERS = [
         "deploy/opentofu/modules/nats/main.tf",
     ], [], "messaging/rebalanceable_streams_test.go:32, dedup_window_test.go:443"),
     ("backend/core", "semantic", ["NOTICE"], [], "semantic/semantic_test.go:487"),
+    # examples_test.go runs every ready decoder in examples/decoders through this engine.
+    ("backend/core", "payloaddecode", ["examples/decoders/**"], [], "payloaddecode/examples_test.go"),
     # core/core: the production-hardening page (hardening_docs_test.go:19); functionalareas*.go
     # name ".." only in a comment about os.ReadDir.
     ("backend/core", "core", ["docs/docs/deployment/production-hardening.md"], [], "core/hardening_docs_test.go:19"),
@@ -335,6 +337,7 @@ READERS = [
     ], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59, model/control_claims_paths_test.go"),
     ("backend/services/command-delivery", "verify", ["backend/services/device-management/graphql/schema.graphql"], [], "verify/proposal_target_test.go:143"),
     ("backend/services/device-management", "automationreview", ["backend/services/user-management/graphql/schema.graphql"], [], "automationreview/standing_sdl_test.go:19"),
+    ("backend/services/device-management", "alarmowners", ["backend/services/user-management/graphql/schema.graphql"], [], "alarmowners/client_test.go: the served user-management SDL"),
     ("backend/services/device-management", "config", ["deploy/helm/devicechain/values.yaml"], [], "config/chart_floor_test.go:25"),
     ("backend/services/device-management", "model", [
         "backend/testdata/authored-rules/**",
@@ -347,6 +350,7 @@ READERS = [
     ("backend/services/device-management", "evidencekeys", ["backend/core/bulkevidence/golden_test.go"], [], "evidencekeys/keyring_test.go (pinnedSummary)"),
     ("backend/services/device-management", "evidenceexport", ["backend/core/bulkevidence/golden_test.go"], [], "evidenceexport/fixture_test.go (pinnedBody)"),
     ("backend/services/device-management", ".", ["backend/core/bulkevidence/golden_test.go"], [], "evidence_served_test.go (newServedInstance)"),
+    ("backend/services/device-management", ".", ["backend/core/graphql/testdata/previous-release/device-state/**"], [], "reported_positions_test.go (TestReportedPositionsFromThePreviousRelease)"),
     # graphql: the console picker documents (console_picker_documents_test.go:27); its other
     # escaping file only names "../x" as a refused-key fixture.
     ("backend/services/device-management", "graphql", ["frontend/apps/console/src/lib/api/**"], [], "graphql/console_picker_documents_test.go:27"),
@@ -371,6 +375,9 @@ READERS = [
     # Each peer client's recorded documents, validated against the SDL its target serves
     # (documents_test.go validateDocuments: ../../<target>/graphql).
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
+    ("backend/services/ai-inference", "consoleread", ["backend/services/device-management/graphql/**"], [], "consoleread/rules_test.go"),
+    # The assistant's operations against the schema a pod of the previous release serves.
+    ("backend/services/ai-inference", "graphql", ["backend/core/graphql/testdata/previous-release/ai-inference/**"], [], "graphql/assistant_test.go"),
     # The open-broker refusal outlasts a scrape but not the startup probe the chart sets.
     ("backend/services/automation", ".", ["deploy/helm/devicechain/values.yaml"], [], "boundary_test.go:447"),
     ("backend/services/automation", ".", ["backend/services/user-management/graphql/**"], [], "main_seam_test.go: served user-management SDL for promotion approval"),
@@ -480,6 +487,7 @@ IN_MODULE = {
     ("backend/tools/patterns", "."): "walks the repository root it is given and reads nothing outside it; \"..\" is a refused example-path check and fixture",
     ("backend/services/automation", "model"): "walks ../ (the automation area's own sources) to prove no code writes an acting intent; feed_roll_integration_test.go checks the PREVIOUS release tag out with git (a frozen tree, not this one) to run it as the old pod",
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
+    ("backend/services/ai-inference", "assistantplan"): "\"../admin\" is a refused-input fixture (a device token), not a file read",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",
     ("deploy", "charttest"): "loads ../helm/devicechain and ../helm/devicechain-fleet, the charts inside the deploy module",
@@ -494,7 +502,9 @@ IN_MODULE = {
     ("backend/core", "ruletest"): "\"../x\" is a refused-input fixture",
     ("backend/edge/dc-edge-agent", "agent"): "reads ../dashboards inside its own module",
     ("backend/edge/dc-edge-agent", "."): "reads its own dashboards dir",
+    ("backend/edge/dc-edge-agent", "industrial"): "reads the imports of ../agent and ../config inside its own module",
     ("backend/services/event-management", "processor"): "\"../../model\" is inside its own module",
+    ("backend/services/event-management", "internal/parquetmanifest"): "\"../\" is a refused object-key fixture; it reads no files",
     ("backend/services/event-processing", "internal/nldraft"): "reads inside its own module",
     ("backend/services/event-processing", "internal/nightshift"): "runtime.Caller root is its own module",
     ("backend/services/event-processing", "internal/rules"): "\"../../etc/passwd\" and ../replayinput are fixtures/in-module",
@@ -845,7 +855,10 @@ FRONTEND_INPUTS = [
     "backend/core/resolvedevent/replay.go",
     "backend/services/*/processor/*replay*.go",
     "backend/services/event-management/model/failed_replay.go",
+    # routes/buildings/ifc/{preview,storeys}.test.ts share the imported plans with building_ifc_test.go
+    "backend/services/device-management/model/testdata/ifc-*.json",
     "backend/fleet/provider/openapi.yaml",                # apps/fleet/scripts/generate.mjs reads it
+    "examples/decoders/**",                              # device-profiles/decoder/import.test.ts
     "docs/src/**",                                       # packages/brand/tools/verify.mjs:107
     "deploy/helm/**",
     "deploy/nginx.conf",

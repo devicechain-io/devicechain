@@ -70,7 +70,7 @@ NORMAL	<start RFC3339>	<end RFC3339>
 
 ### 在控制台中 {#run-in-console}
 
-打开 **Change review** → **Run review**。将 `dcctl sim windows` 输出的 UTC 时间转换为本地时间，输入两个窗口的起止时间。输入五台设备的令牌，以逗号或换行分隔。**Let the server choose the rule** 会将 `ruleToken` 留空。
+打开**变更审阅** → **运行审阅**。将 `dcctl sim windows` 输出的 UTC 时间转换为本地时间，输入两个窗口的起止时间。输入五台设备的令牌，以逗号或换行分隔。**由服务器选择规则**会将 `ruleToken` 留空。
 
 添加以下两个期望。为 INCIDENT 选择触发告警，为 NORMAL 选择不请求命令。表单最多支持十个期望，提供触发告警、不触发告警、请求命令和不请求命令四种形式。
 
@@ -82,7 +82,7 @@ NORMAL	<start RFC3339>	<end RFC3339>
 {"neverIntent":{"kind":"sendCommand","command":"boost-cooling","device":"tp-vav-tower-f3-north"}}
 ```
 
-`within` 从所属窗口的开始时刻计时。不要使用 `count` 或 `allowDegraded`。选择 **Run review**。
+`within` 从所属窗口的开始时刻计时。不要使用 `count` 或 `allowDegraded`。选择**运行审阅**。
 
 ### 通过 GraphQL {#run-over-graphql}
 
@@ -138,7 +138,7 @@ mutation RunReview($input: RunAutomationReviewInput!) {
 
 ## 批准审查 {#approve-the-review}
 
-选择 **Copy link**，将链接交给第二名人员。页面路径为 `/automation-reviews/<token>`。对方使用自己的已登录会话打开页面，阅读证据并选择 **Approve**。除非策略允许自行批准，否则批准者必须与运行审查的人员以及所有草稿编辑者不同。
+选择**复制链接**，将链接交给第二名人员。页面路径为 `/automation-reviews/<token>`。对方使用自己的已登录会话打开页面，阅读证据并选择**批准**。除非策略允许自行批准，否则批准者必须与运行审查的人员以及所有草稿编辑者不同。
 
 批准者需要 `device:write`、`event:read`、无范围限制的成员资格，以及近期验证的第二因素：默认在 15 分钟内验证。控制台会提示追加验证。API 客户端请使用租户 API 的 `stepUp(refreshToken, code)`，详见 [GraphQL 参考](../reference/graphql-api.md)。
 
@@ -151,7 +151,7 @@ mutation ApproveReview($token: String!, $digest: String!) {
 }
 ```
 
-提供审查的 `token` 和该人员实际查看的准确 `reviewDigest`。只有 `RAN` 状态且结果为 `PASSED` 或 `NO_AUTOMATION_CHANGE` 的审查才能批准。如果需要两次批准，必须由两名符合条件的不同人员批准。**Reject** 可拒绝待处理或已批准的审查，备注可选，无需追加验证。
+提供审查的 `token` 和该人员实际查看的准确 `reviewDigest`。只有 `RAN` 状态且结果为 `PASSED` 或 `NO_AUTOMATION_CHANGE` 的审查才能批准。如果需要两次批准，必须由两名符合条件的不同人员批准。**拒绝**按钮可拒绝待处理或已批准的审查，备注可选，无需追加验证。
 
 批准有效期默认为 24 小时。请检查 `expiresAt`；过期的已批准审查在读取时显示为 `EXPIRED`，不能满足发布要求。退出登录不会终止批准，但发布时会再次检查每位批准者已启用的成员资格和权限。
 
@@ -159,7 +159,7 @@ mutation ApproveReview($token: String!, $digest: String!) {
 
 ## 保护配置文件 {#protect-the-profile}
 
-在 **Change review** → **Publish protection** → **Edit protection** 中启用 **Require an approved review to publish**。设置 **Required approvals**、**Allow self-approval**、**Approval lifetime (hours)** 和 **Second-factor maximum age (minutes)**，然后选择 **Save protection**。默认值为一次批准、不允许自行批准、24 小时和 15 分钟。保护要求配置文件已发布，且活动版本中已启用的规则符合条件。
+在**变更审阅** → **发布保护** → **编辑保护**中启用**发布前需要已批准的审阅**。设置**所需审批数**、**允许自行批准**、**批准有效期（小时）**和**二次验证的最长有效时间（分钟）**，然后选择**保存保护设置**。默认值为一次批准、不允许自行批准、24 小时和 15 分钟。保护要求配置文件已发布，且活动版本中已启用的规则符合条件。
 
 也可以使用 API：
 
@@ -177,11 +177,11 @@ mutation ProtectProfile($profileToken: String!, $settings: AutomationReviewPolic
 
 使用 `required: true`。`requiredApprovals` 为 1 或 2，`approvalTtlSeconds` 范围为 900–604800，`stepUpMaxAgeSeconds` 范围为 60–3600。使用你自己的无范围限制会话，并持有 `device:write`。
 
-收紧立即生效。放宽需等待第二名人员以近期验证的第二因素批准；提议者不能批准。如果当前策略允许自行批准，放宽也会在 24 小时后自动生效，由下一次受保护操作应用，除非第二名人员提前批准。可使用 **Cancel policy change** 取消。待处理期间配置文件仍受保护。如果收紧使现有批准不再满足策略，请在发布前获取新审查和批准。
+收紧立即生效。放宽需等待第二名人员以近期验证的第二因素批准；提议者不能批准。如果当前策略允许自行批准，放宽也会在 24 小时后自动生效，由下一次受保护操作应用，除非第二名人员提前批准。可使用**取消策略变更**取消。待处理期间配置文件仍受保护。如果收紧使现有批准不再满足策略，请在发布前获取新审查和批准。
 
 ## 使用审查发布 {#publish-with-the-review}
 
-打开 **Versions**，在 **Approved review** 中选择当前草稿的已批准审查，然后发布。发布者需要 `device:write`，但不必是批准者。
+打开**版本**，在**已批准的审阅**中选择当前草稿已获批准的审阅，然后发布。发布需要 `device:write`，这条规则的 `sendCommand` 动作还需要 `command:write`。你不必是批准者。
 
 ```graphql
 mutation PublishReviewedProfile($token: String!, $automationReviewToken: String!) {
@@ -224,9 +224,9 @@ mutation RollBackProtectedProfile($token: String!, $version: Int!, $reason: Stri
 }
 ```
 
-在控制台中，**Change a protected profile** 会询问原因，再按需要求第二因素。将设备类型重新指向受保护配置文件或从中移出（`updateDeviceType`），以及将设备移出绑定类型（`updateDevice`），也有同样要求。每个操作都接受 `breakGlassReason`。
+在控制台中，**更改受保护的配置文件**会询问原因，再按需要求第二因素。将设备类型重新指向受保护配置文件或从中移出（`updateDeviceType`），以及将设备移出绑定类型（`updateDevice`），也有同样要求。每个操作都接受 `breakGlassReason`。
 
-使用 `device:read` 且无范围限制的会话，读取 **Break-glass record** 或 `automationReviewBreakGlass(profileToken)`。其中记录动作、目标、原因、操作者和时间。回滚会使现有批准因 `REVIEW_STALE_BASELINE_CHANGED` 失败；请重新运行并批准审查。不允许回滚到不符合条件的规则。
+使用 `device:read` 且无范围限制的会话，读取**紧急绕过记录**或 `automationReviewBreakGlass(profileToken)`。其中记录动作、目标、原因、操作者和时间。回滚会使现有批准因 `REVIEW_STALE_BASELINE_CHANGED` 失败；请重新运行并批准审查。不允许回滚到不符合条件的规则。
 
 ## 可能遇到的问题 {#what-can-go-wrong}
 

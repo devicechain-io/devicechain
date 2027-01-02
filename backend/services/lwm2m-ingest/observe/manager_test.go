@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-lwm2m-ingest/config"
+	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 )
 
 // --- fakes -----------------------------------------------------------------
@@ -61,6 +64,7 @@ type fakeConn struct {
 	notify      map[string]func(*pool.Message)
 	obs         map[string]*fakeObservation
 	seen        []string
+	accept      map[string]uint32
 	refuse      map[string]bool // paths whose DoObserve fails (a 1.0-only client's 4.06)
 	oneShot     map[string]bool // paths the device answers 2.05-without-observe (a dead one-shot handle)
 	gate        chan struct{}   // if set, DoObserve blocks on it after creating the obs (interleaving hook)
@@ -76,6 +80,7 @@ func newFakeConn(id int) *fakeConn {
 		done:    make(chan struct{}),
 		notify:  map[string]func(*pool.Message){},
 		obs:     map[string]*fakeObservation{},
+		accept:  map[string]uint32{},
 		refuse:  map[string]bool{},
 		oneShot: map[string]bool{},
 	}
@@ -102,6 +107,7 @@ func (c *fakeConn) DoObserve(req *pool.Message, observeFunc func(*pool.Message))
 	}
 	o := &fakeObservation{canceled: c.oneShot[path]} // a one-shot resource yields an already-cancelled handle
 	c.seen = append(c.seen, path)
+	c.accept[path], _ = req.GetOptionUint32(message.Accept)
 	c.notify[path] = observeFunc
 	c.obs[path] = o
 	gate, arrived := c.gate, c.arrived
@@ -341,6 +347,111 @@ func slotConn(m *Manager, identity string) mux.Conn {
 }
 
 // --- tests -----------------------------------------------------------------
+
+func TestPreviewUnknownObjectKeepsSenML(t *testing.T) {
+	m, ing, metrics := newHarness(t)
+	c := newFakeConn(1)
+	target := testTarget
+	target.PreviewFormat = config.FormatTLV
+	require.True(t, m.Establish("id", 1, c, target, []string{"/3303/7", "/3304/7"}))
+	assert.Equal(t, uint32(message.AppLwm2mTLV), c.accept["/3303/7"])
+	assert.Equal(t, uint32(message.AppSenmlJSON), c.accept["/3304/7"])
+	c.deliver("/3304/7", temperatureNotify())
+	other := newFakeConn(2)
+	require.True(t, m.Establish("other", 1, other, testTarget, []string{"/3303/7"}))
+	assert.Equal(t, uint32(message.AppSenmlJSON), other.accept["/3303/7"])
+	other.deliver("/3303/7", temperatureNotify())
+	assert.Equal(t, 2.0, testutil.ToFloat64(metrics.UnknownContentFormat))
+	c.deliver("/3303/7", senmlNotify(`[{"n":"/3303/7/5700","v":20}]`))
+	require.Equal(t, 1, ing.callCount())
+	assert.Equal(t, 20.0, ing.last().samples[0].Value)
+}
+
+func temperatureNotify(tail ...byte) *pool.Message {
+	msg := senmlNotify("")
+	msg.SetContentFormat(message.AppLwm2mTLV)
+	msg.SetBody(bytes.NewReader(append([]byte{0xe4, 0x16, 0x44, 0x41, 0xac, 0, 0}, tail...)))
+	return msg
+}
+
+func TestPreviewNotifyAtomic(t *testing.T) {
+	lim := &fakeLimiter{}
+	m, ing, _, metrics := newGatedHarness(t, lim)
+	c := newFakeConn(1)
+	target := testTarget
+	target.PreviewFormat = config.FormatTLV
+	const path = "/3303/7"
+	require.True(t, m.Establish("id", 1, c, target, []string{path}))
+	c.deliver(path, temperatureNotify(0xff))
+	assert.Zero(t, testutil.ToFloat64(metrics.DecodeFailures), "shed before parsing")
+	lim.allowMessage = true
+	c.deliver(path, temperatureNotify(0xff))
+	require.Zero(t, ing.callCount())
+	require.Empty(t, lim.sampleCharge, "valid prefix of malformed body escaped")
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures))
+	c.deliver(path, temperatureNotify())
+	require.Zero(t, ing.callCount(), "sample budget refused")
+	lim.allowSamples = true
+	c.deliver(path, temperatureNotify(0xc1, 1, 0))
+	require.Equal(t, 1, ing.callCount())
+	require.Equal(t, []int{1, 1}, lim.sampleCharge)
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.RecordsNonNumeric))
+	assert.Zero(t, testutil.ToFloat64(metrics.UnknownContentFormat))
+	require.Equal(t, []adapter.Sample{{Name: path + "/5700", Value: 21.5, Time: m.now().UnixMilli()}}, ing.last().samples)
+}
+
+func TestSenMLPreviewObservation(t *testing.T) {
+	const path = "/3303/7"
+	target := testTarget
+	target.PreviewFormat = config.FormatSenMLCBOR
+	lim := &fakeLimiter{allowSamples: true}
+	m, ing, _, metrics := newGatedHarness(t, lim)
+	first := newFakeConn(1)
+	require.True(t, m.Establish("id", 1, first, target, []string{path}))
+	require.Equal(t, uint32(112), first.accept[path])
+	first.close()
+	c := newFakeConn(2)
+	m.Reestablish("id", c, target)
+	require.Equal(t, uint32(112), c.accept[path])
+
+	// A valid JSON response must never be used to infer a different decoder.
+	c.deliver(path, senmlNotify(`[{"n":"temperature","v":10}]`))
+	assert.Zero(t, testutil.ToFloat64(metrics.UnknownContentFormat), "shed before format check")
+	lim.allowMessage = true
+	c.deliver(path, senmlNotify(`[{"n":"temperature","v":10}]`))
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.UnknownContentFormat))
+	bad := senmlNotify("broken")
+	bad.SetContentFormat(112)
+	c.deliver(path, bad)
+	require.Empty(t, lim.sampleCharge)
+	require.Zero(t, ing.callCount())
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures))
+	assert.False(t, c.observation(path).Canceled())
+	assert.Equal(t, 1, slotObsCount(m, "id"))
+}
+
+func TestPreviewNotifyBodyLimit(t *testing.T) {
+	body := `[{"n":"temperature","v":20}]` + strings.Repeat(" ", int(session.MaxBodyBytes))
+	for _, format := range []config.TelemetryFormat{config.FormatTLV, config.FormatSenMLCBOR, config.FormatSenMLJSON, ""} {
+		m, ing, metrics := newHarness(t)
+		target := testTarget
+		target.PreviewFormat = format
+		c := newFakeConn(1)
+		require.True(t, m.Establish("id", 1, c, target, []string{"/3304/0"}))
+		msg := senmlNotify(body)
+		if format == config.FormatSenMLCBOR {
+			msg.SetContentFormat(message.AppSenmlCbor)
+		}
+		c.deliver("/3304/0", msg)
+		if format == "" {
+			assert.Equal(t, 1, ing.callCount())
+			assert.Zero(t, testutil.ToFloat64(metrics.DecodeFailures))
+		} else {
+			assert.Zero(t, ing.callCount(), format)
+			assert.Equal(t, 1.0, testutil.ToFloat64(metrics.DecodeFailures), format)
+		}
+	}
+}
 
 // Guard 6 (baseline): a 2.05 SenML Notify on an observed instance decodes and ingests under
 // the binding's tenancy (tenant/policy/externalId), with absolute-literal sample values — the

@@ -16,14 +16,26 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 	// Shared pagination stays covered even where a Preview operation uses it.
 	surfaces := map[string][]string{
 		"device-management": {
+			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
+			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
+			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
+			"GeoFence.roomOwner", "RoomFenceOwner",
+			"BuildingPlan.roomFences", "RoomFence", "RoomFenceRequest", "RoomFenceChange",
+			"Query.previewBuildingPublication", "Mutation.bindRoomFence", "Mutation.retireRoomFence",
+			"Mutation.publishBuilding", "Mutation.refreshBuildingFrame",
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
 			"Mutation.submitDelegatedAlarmAck", "Mutation.approveDelegatedAlarmAck",
 			"Mutation.rejectDelegatedAlarmAck", "DelegatedAlarmAckInput", "DelegatedAlarmAckTarget",
 			"DelegatedAlarmAckPreview", "DelegatedAlarmAckReceipt", "DelegatedAlarmAckReceiptPage",
 			"PaginationInput", "SearchResultsPagination",
+			"Alarm.assignment", "AlarmSearchCriteria.owner", "AlarmCountCriteria.owner", "AlarmOwnerFilter",
+			"AlarmAssignment",
 		},
 	}
+	surfaces["user-management"] = append(surfaces["user-management"],
+		"Query.alarmOwnerSession", "Query.alarmOwnerCandidates", "Query.alarmOwnerMembers", "Query.alarmOwnerTarget",
+		"AlarmOwnerSession", "AlarmOwnerMember", "AlarmOwnerPage")
 	served, err := sdldesc.LoadServed("../../../services")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +54,8 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 				} else if !strings.HasPrefix(e.Coord, root+".") && !strings.HasPrefix(e.Coord, root+"(") {
 					continue
 				}
-				preview := strings.HasPrefix(e.Desc, "Preview.") || strings.HasPrefix(e.Desc, "(Preview:")
+				preview := strings.HasPrefix(e.Desc, "Preview.") || strings.HasPrefix(e.Desc, "(Preview:") ||
+					strings.HasPrefix(e.Desc, "Preview: may change in a minor release.")
 				if preview != want {
 					t.Errorf("%s %s: want Preview=%t, got %q", name, e.Coord, want, e.Desc)
 				}
@@ -86,7 +99,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"IntentSeamTargetInput", "ConfigurationKeyDeclarationCount", "ConfigurationKeyStateDigest",
 			"ConfigurationKeyStateRow", "ConfigurationKeyStatePage", "GroupTargetsIntersection",
 			"BulkChangeGranteeStanding", "IntentBulkChangeReadiness",
-			"Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
+			"Query.inspectOutcomeTarget", "Query.observeOutcomes", "Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
 			"ConfigurationKeyStateProfile", "ConfigurationKeyStateCohort", "ConfigurationKeyStateDesiredCounts", "ConfigurationKeyStateReportedCounts",
 			"Query.controlClaim", "Query.controlClaims", "Query.controlAdmission",
 			"Mutation.placeControlHold", "Mutation.renewControlHold", "Mutation.releaseControlHold",
@@ -113,13 +126,20 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 		"outbound-connectors-admin": {"Query.tenantConnectorUsage", "TenantConnectorUsageDay"},
 	}
 	preview := map[string][]string{
+		"notification-management": {"Query.smsPreview", "SMSPreview", "SMSPreview.available", "SMSPreview.dailyLimit", "SMSPreview.usedToday"},
 		"automation": {
 			"IntentLifecycle.ACTIVE",
+			"Query.outcomeIntents", "OutcomeIntentPage", "OutcomeIntent", "OutcomeTrial",
+			"Query.checkOutcomeIntent", "OutcomeIntentCheck", "Mutation.publishOutcomeIntent", "Mutation.retireOutcomeIntent",
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Query.intentApprovalsWaiting", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
-			"Mutation.prepareIntentExecution", "IntentExecutionTerms",
+			"Mutation.prepareIntentExecution", "IntentExecutionTerms", "Mutation.declineOutcomeReview",
+			"IntentApprovalsWaiting.outcomes", "OutcomeApprovalsWaiting", "IntentReviewWaiting.reviewedEvidence",
 		},
 		"device-management": {
+			"Query.outcomeExecutions", "Query.outcomeStopTargets", "OutcomeExecution", "OutcomeExecutionPage", "OutcomeStopTarget", "OutcomeStopTargetPage",
+			"Mutation.setDeviceProfileOutcome", "Mutation.clearDeviceProfileOutcome",
+			"DeviceProfile.outcome", "DeviceProfileVersion.outcome", "AutomationReviewProfileChangeArea.OUTCOME",
 			"ControlHoldPlaceRequest.requestId", "PendingControlHold",
 			"Query.pendingControlHold", "Mutation.cancelPendingControlHold",
 		},
@@ -136,7 +156,8 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 		}
 	}
 	isPreview := func(desc string) bool {
-		return strings.HasPrefix(desc, "Preview.") || strings.HasPrefix(desc, "(Preview:")
+		return strings.HasPrefix(desc, "Preview.") || strings.HasPrefix(desc, "(Preview:") ||
+			strings.HasPrefix(desc, "Preview: may change in a minor release.")
 	}
 	for name, roots := range covered {
 		for _, root := range roots {

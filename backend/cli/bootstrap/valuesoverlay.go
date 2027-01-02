@@ -143,9 +143,18 @@ var tunableValues = []string{
 	// under a ServiceAccount that may only list the instance namespace's pods, and lifts its
 	// planner cap only while every device-management pod runs one image digest.
 	"fleetSnapshotScalePreview",
+	// Preview: prism and corridor zones may be saved. Off by default, because an earlier
+	// event-processing pod cannot evaluate one.
+	"zones3dPreview.enabled",
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: building models and floor pictures. Off by default. On, device-management also uses
+	// the instance object store and lists pods to check building writers before changes.
+	"buildingsPreview.enabled",
+	"buildingsPreview.v2Writes",
+	"buildingsPreview.v3Writes",
+	"buildingsPreview.roomFences",
 	// Preview: approved intents may change devices, in tenants that also allow it. Off by default.
 	"intentExecutionPreview.enabled",
 	// Preview: bulk changes of device group membership may run. Off by default.
@@ -153,6 +162,15 @@ var tunableValues = []string{
 	// Preview: a customer's members may propose alarm acknowledgements. Off by default. It reaches
 	// user-management alone, which device-management asks for each decision.
 	"delegatedAlarmAckPreview.enabled",
+	// Preview: alarm rules may be exported as a file and applied to another profile.
+	"automationPackagesPreview.enabled",
+	"outcomeIntentsPreview.enabled",
+	// Preview: a device's configuration may travel through its gateway. Off by default: every
+	// device-management pod must run a release that has it before the first gateway asks.
+	"gatewayConfigPreview.enabled",
+	// Preview: averages over a time window may be published. Off by default, and an upgrade that
+	// carries it on is refused while a pod before v2.2 runs (switchreleases.go).
+	liveAveragesValue,
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",
@@ -198,6 +216,7 @@ var tunableValues = []string{
 	// with one. The operator makes it, so it is not a dcctl flag's.
 	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
 	"functionalAreas.notification-management.boardReports.tenants",
+	"functionalAreas.notification-management.smsPreview.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

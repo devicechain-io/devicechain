@@ -60,6 +60,7 @@ import {
 } from './channelRequest';
 import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
 import { RecordCell } from '@/components/ui/record-cell';
+import '@/i18n/lazy/entities';
 
 const pageSize = 20;
 // Technical identifiers, named so the literal-string lint does not read them as UI text.

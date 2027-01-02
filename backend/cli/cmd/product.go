@@ -37,7 +37,8 @@ format keeps the version product.devicechain.io/v1alpha1.
 SECRETS ARE HANDLES, NEVER VALUES. The platform never reveals a stored connector credential or
 an integration's bearer token, so an export cannot contain one. A connector's credential is
 named by a handle (credential: {handle: env:NAME}) that apply resolves from the environment.
-Every bundle is also scanned for values shaped like a secret, and one that holds any is refused.`,
+Plan and apply scan the bundle for values shaped like a secret. They refuse matches by default.
+Use --allow-suspected-secrets only for false positives.`,
 }
 
 var productExportCmd = &cobra.Command{
@@ -45,9 +46,10 @@ var productExportCmd = &cobra.Command{
 	Short: "Write the tenant's product to a directory",
 	Long: `Write the tenant's product to <dir> as a product.yaml and one file per resource.
 
-<dir> must be empty, absent, or already a bundle (it holds a product.yaml), in which case the
-files of resources that no longer exist are removed. Exporting twice with nothing changed in
-between writes the same bytes both times.
+<dir> must be empty, absent, or already a bundle (it holds a product.yaml). Export clears the
+bundle's resource directories before writing. This removes files for deleted resources and
+for kinds you omit with --kinds. Exporting twice with nothing changed in between writes the
+same bytes both times.
 
 What is exported is the DRAFT of each profile, connector and dashboard; apply publishes it
 again. Device-type maintenance windows, dynamic groups and customers are NOT part of the
@@ -71,12 +73,13 @@ var productPlanCmd = &cobra.Command{
 Nothing is written.
 
 A line starts with + (create), ~ (update), - (delete) or ^ (publish). Deletes happen only to
-the metric, command and rule definitions UNDER a profile the bundle carries; a device type,
-profile, integration, connector or dashboard that is in the tenant and not in the bundle is
-left alone and reported as a note.
+the metric, command and rule definitions UNDER a profile the bundle carries. A device type,
+profile, integration, connector or dashboard outside the bundle is reported as a note and
+normally left alone. A matching token can move a definition from an omitted profile to a
+profile in the bundle.
 
-Against a tenant that already holds the bundle the plan reports no changes. Use
---fail-on-changes to make that an exit status, for drift detection in CI.`,
+A matching tenant usually has an empty plan. --republish and --rotate-secrets can still
+produce changes. Use --fail-on-changes to exit non-zero on changes for drift detection in CI.`,
 	Example: `  dcctl product plan ./acme --tenant acme-prod --email you@example.com --password '<password>'
   # exits non-zero when the tenant has drifted from the bundle, for CI
   dcctl product plan ./acme --tenant acme-prod --email you@example.com --password '<password>' --fail-on-changes`,
@@ -88,9 +91,9 @@ Against a tenant that already holds the bundle the plan reports no changes. Use
 var productApplyCmd = &cobra.Command{
 	Use:   "apply <dir>",
 	Short: "Make the tenant hold the bundle, then publish",
-	Long: `Make the tenant hold the bundle in <dir>: an idempotent upsert by token, converging drafts
-and then publishing what changed. Running it twice is the same as running it once, and a run
-that fails part-way is finished by running it again.
+	Long: `Make the tenant hold the bundle in <dir>. Apply creates or updates drafts by token, then
+publishes changes by default. After a partial failure, fix the cause and run apply again.
+--republish repeats publication on every run. --rotate-secrets resends available credentials.
 
 Order: connectors, profiles (with their definitions), device types, integrations, dashboards.
 
@@ -99,16 +102,20 @@ plan was made, so an edit made by someone else in between is refused rather than
 Device types, profiles and their definitions, and integrations carry no such stamp, so a
 concurrent edit to those is last-writer-wins.
 
-Publishing: a profile, connector or dashboard is published when this run changed it, when it
-was never published, or when its published version is seen to differ from the bundle. A
-profile's rules and position declaration cannot be read back from a published version, so a
-change to them made by a run that did not publish (--no-publish, or a failure after the draft
-was written) is finished with --republish.
+Publishing: apply publishes changed or unpublished profiles, connectors and dashboards by
+default. It also publishes newer connector drafts. It publishes profiles and dashboards when
+it detects a difference between the published version and the bundle. Use --no-publish to
+keep changes in draft. A profile's rules and position declaration cannot be read back from a
+published version. If you used --no-publish or a run failed after writing the draft, run apply
+with --republish to publish those changes.
 
-Credentials: a connector's credential is sent only to a connector that has none, from the
-environment variable its handle names; --rotate-secrets sends it to every connector. A new
-inbound integration gets a server-generated bearer token that this command does not capture;
-run 'dcctl product rotate-integration-token <integration-token>' to issue one.`,
+Credentials: omitting the credential field from a bundled connector clears its stored credential.
+If you include a handle and the connector has no credential, apply requires the environment
+variable the handle names. Apply also resends its value when the destination changes or you
+pass --rotate-secrets. If the variable is empty or unset, rotation keeps the stored credential.
+
+A new inbound integration gets a server-generated bearer token that this command does not capture.
+Run 'dcctl product rotate-integration-token <integration-token>' to issue one.`,
 	Example: `  dcctl product apply ./acme --tenant acme-prod --email you@example.com --password '<password>'
   # converge drafts and stop, without publishing
   dcctl product apply ./acme --tenant acme-prod --email you@example.com --password '<password>' --no-publish

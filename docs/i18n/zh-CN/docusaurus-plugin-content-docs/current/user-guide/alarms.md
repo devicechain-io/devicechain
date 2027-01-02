@@ -13,14 +13,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中选择 **Monitor → Alarms**。每一行是一条告警。
 
-<GuideShot id="alarms-list" alt="Alarms 页面，带有 All states、All severities 和 Any acknowledgement 筛选器以及 Export CSV 按钮。描述旁有一个绿色的 Live 指示。表格列出恒温器 bp-therm-001 至 bp-therm-012 在 temperature 指标上的 Major 级 bp-over-temp 告警：三条为 Active，带 Acknowledge 和 Clear 按钮，其余为 Cleared。" />
+<GuideShot id="alarms-list" alt="Alarms 页面，带有 All states、All severities、Any acknowledgement 和 Any maintenance history 筛选器以及 Export CSV 按钮。描述旁有一个绿色的 Live 指示。表格列出 temperature 指标上的 Warning 级 Early heat warning 告警和 Major 级 Building Pulse over-temperature 告警，每条都有对应的恒温器、数值和触发时间。最新的几条为 Active，带 Acknowledge 和 Clear 按钮，其余为 Cleared。" />
 
 各列含义：
 
 - **Severity**（严重程度）：Critical（严重）、Major（主要）、Minor（次要）、Warning（警告）或 Indeterminate（不确定），由触发告警的规则设定。
 - **Status**（状态）：条件成立期间为 **Active**（活动），条件解除或有人清除后为 **Cleared**（已清除），已有人接手的活动告警为 **Acknowledged**（已确认）。
 - **Originator**（来源）：触发告警的设备。
-- **Alarm**（告警）：告警键，下方是指标。
+- **Alarm**（告警）：显示告警名称。如果没有名称，就显示告警键。下方是指标。
 - **Value**（值）：告警看到的最新读数。
 - **Raised**（触发时间）：告警被触发的时间。
 - **Actions**（操作）：针对活动告警的 **Acknowledge**（确认）和 **Clear**（清除）。
@@ -35,7 +35,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 筛选 {#filtering}
 
-表格上方有三个筛选器：状态（**Active** 或 **Cleared**）、严重程度，以及确认情况（**Unacknowledged**（未确认）或 **Acknowledged**）。每个筛选器都会打开一个可搜索的简短列表。
+表格上方有四个筛选器：状态（**Active** 或 **Cleared**）、严重程度、确认情况（**Unacknowledged**（未确认）或 **Acknowledged**），以及维护历史。每个筛选器都会打开一个可搜索的简短列表。
 
 <GuideShot id="alarms-filter" alt="Alarms 页面，状态筛选器已展开，提供 Active 和 Cleared，位于告警列表上方。" />
 
@@ -47,7 +47,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Clear** 用于手动关闭告警。大多数告警会在规则条件不再成立时自行清除，所以你很少需要它，但对于你确知已经解决的告警，可以用它来关闭。
 
-<GuideShot id="alarms-acknowledged" alt="筛选为 Acknowledged 的 Alarms 页面，显示一条 Major 告警，即 bp-therm-011 上的 bp-over-temp，状态为 Acknowledged，带 Clear 按钮。显示“Showing 1–1 of 1 result.”。" />
+<GuideShot id="alarms-acknowledged" alt="筛选为 Acknowledged 的 Alarms 页面，显示一条 Major 告警，即某台恒温器上的 Building Pulse over-temperature，状态为 Acknowledged，带 Clear 按钮。显示“Showing 1–1 of 1 result.”。" />
 
 需要了解的几点：
 
