@@ -734,6 +734,17 @@
         }
       }
     },
+    "alarmOwnersPreview": {
+      "type": "object",
+      "description": "Preview opt-in for alarm owners.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable alarm owner lookups in device-management and user-management together. Turn it on in a separate upgrade after every pod of both services runs v2.3 or later."
+        }
+      }
+    },
     "delegatedAlarmAckPreview": {
       "type": "object",
       "description": "Preview opt-in for delegated alarm acknowledgement.",
