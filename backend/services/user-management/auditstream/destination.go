@@ -71,7 +71,7 @@ func (m Manager) Bind(ctx context.Context, revision int64, d Destination) (strin
 // Claim the expected revision before reading the queue or touching either
 // slot. Pause drains journal writers before publishing stopped_at, so the
 // following statement sees their pending IDs even after a lock wait.
-func (m Manager) edit(ctx context.Context, revision int64, d *Destination, change func(secrets.SecretStore, bool) error) error {
+func (m Manager) edit(ctx context.Context, revision int64, operation string, d *Destination, change func(secrets.SecretStore, bool) error) error {
 	if !instanceScope(ctx) {
 		return ErrDestination
 	}
@@ -111,7 +111,7 @@ func (m Manager) edit(ctx context.Context, revision int64, d *Destination, chang
 		if err != nil || change(store, tested) != nil {
 			return ErrSigning
 		}
-		return nil
+		return recordControl(tx, operation, 1)
 	})
 }
 
@@ -151,11 +151,13 @@ func (m Manager) probe(ctx context.Context, revision int64, sender func(*egress.
 	if err := sender(guard).SendAttempt(ctx, d.URL, keys[:1], "test-"+uuid.NewString(), body); err != nil {
 		return err
 	}
-	save := m.DB.WithContext(ctx).Exec("UPDATE audit_stream_state SET tested_revision = revision WHERE singleton AND revision = ?", revision)
-	if save.Error != nil || save.RowsAffected != 1 {
-		return ErrStale
-	}
-	return nil
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		save := tx.Exec("UPDATE audit_stream_state SET tested_revision = revision WHERE singleton AND revision = ?", revision)
+		if save.Error != nil || save.RowsAffected != 1 {
+			return ErrStale
+		}
+		return recordControl(tx, "audit_stream_test", 1)
+	})
 }
 
 // Bind both slot reads to the snapshot's connection, including on the worker pool.

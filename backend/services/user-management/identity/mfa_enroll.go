@@ -413,7 +413,7 @@ func (m *Manager) ResetIdentityMfa(ctx context.Context, email, newPassword strin
 		return nil, err
 	}
 	if len(target.SystemRoles) > 0 {
-		su, err := m.callerIsSuperuser(ctx)
+		su, err := m.CallerIsSuperuser(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -444,9 +444,9 @@ func (m *Manager) ResetIdentityMfa(ctx context.Context, email, newPassword strin
 	return target, nil
 }
 
-// callerIsSuperuser reports whether the caller named by the request's token holds the superuser
+// CallerIsSuperuser reports whether the caller named by the request's token holds the superuser
 // role NOW (read from the store, not taken from the token).
-func (m *Manager) callerIsSuperuser(ctx context.Context) (bool, error) {
+func (m *Manager) CallerIsSuperuser(ctx context.Context) (bool, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims.Username == "" {
 		return false, auth.ErrForbidden
@@ -458,7 +458,7 @@ func (m *Manager) callerIsSuperuser(ctx context.Context) (bool, error) {
 		}
 		return false, err
 	}
-	return isSuperuser(caller), nil
+	return caller.Enabled && isSuperuser(caller), nil
 }
 
 // MfaEnabled reports whether the identity has an active second factor, for the admin API.

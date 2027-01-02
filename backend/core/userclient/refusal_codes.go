@@ -37,6 +37,7 @@ var knownRefusalCodes = map[string]bool{
 	"ARTIFACT_UPLOAD_IN_PROGRESS":                      true,
 	"ASSIGNMENT_NOT_FOUND":                             true,
 	"ATTRIBUTE_WRITE_BUSY":                             true,
+	"AUDIT_STREAM_DISABLED":                            true,
 	"AUTHORITY_REVOKED":                                true,
 	"AUTHORITY_UNAVAILABLE":                            true,
 	"BATCH_GROUP_UNUSABLE":                             true,

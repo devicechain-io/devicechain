@@ -21,7 +21,8 @@ func delivery(t *testing.T, ctx context.Context, m Manager, d Destination) Worke
 	_, err := m.Bind(ctx, 0, d)
 	require.NoError(t, err)
 	db := m.DB.WithContext(ctx)
-	require.NoError(t, db.Migrator().CreateTable(&rdb.AuditEvent{}))
+	// Reserve the low journal IDs for out-of-order delivery fixtures.
+	require.NoError(t, db.Exec("DELETE FROM audit_events").Error)
 	require.NoError(t, db.Exec("UPDATE audit_stream_state SET tested_revision = revision, started_at = CURRENT_TIMESTAMP").Error)
 	return Worker{Manager: m}
 }

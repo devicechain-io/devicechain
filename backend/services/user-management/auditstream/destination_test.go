@@ -44,6 +44,7 @@ func streamManager(t *testing.T) (context.Context, Manager, Destination) {
 
 func setupReceiver(t *testing.T, db *gorm.DB) (context.Context, Manager, Destination) {
 	t.Helper()
+	require.NoError(t, db.Migrator().CreateTable(&rdb.AuditEvent{}))
 	for _, table := range schema.AuditDeliveryTablesV1() {
 		require.NoError(t, db.Migrator().CreateTable(table))
 	}
@@ -304,6 +305,9 @@ func TestSigningCanaries(t *testing.T) {
 	m.DB = m.DB.Session(&gorm.Session{Logger: logs})
 	key, err := m.Bind(ctx, 0, d)
 	require.NoError(t, err)
+	status, err := m.Status(ctx)
+	require.NoError(t, err)
+	require.True(t, status.URL == d.URL && !strings.Contains(status.URL, key), "key in status")
 	const canary = "made-up signing canary"
 	cur, _ := webhooksig.KeyNames(signingBase)
 	require.NoError(t, m.Store.Put(ctx, signingRef(cur), []byte(canary)))

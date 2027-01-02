@@ -46,6 +46,13 @@ func openCoverage(ctx context.Context, db *gorm.DB, revision int64, first bool) 
 		if err := beginInterval(tx, revision, first); err != nil {
 			return err
 		}
+		operation := "audit_stream_start"
+		if !first {
+			operation = "audit_stream_resume"
+		}
+		if err := recordControl(tx, operation, 1); err != nil {
+			return err
+		}
 		return tx.Exec(`CREATE TRIGGER audit_stream_capture AFTER INSERT ON ` + journalTable + `
 			FOR EACH ROW EXECUTE FUNCTION "user-management".queue_audit_v1()`).Error
 	})
@@ -74,6 +81,15 @@ func beginInterval(tx *gorm.DB, revision int64, first bool) error {
 // change invalidates outstanding delivery attempts but leaves their IDs intact.
 // A lost commit reply can be reconciled by repeating Pause.
 func Pause(ctx context.Context, db *gorm.DB) error {
+	return pause(ctx, db, nil)
+}
+
+// PauseAt fences the operator request while retaining the unconditional emergency pause.
+func (m Manager) PauseAt(ctx context.Context, generation int64) error {
+	return pause(ctx, m.DB, &generation)
+}
+
+func pause(ctx context.Context, db *gorm.DB, generation *int64) error {
 	if !instanceScope(ctx) {
 		return ErrDestination
 	}
@@ -83,12 +99,19 @@ func Pause(ctx context.Context, db *gorm.DB) error {
 		if err := tx.Exec(`DROP TRIGGER IF EXISTS audit_stream_capture ON ` + journalTable).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`WITH closed AS (UPDATE "user-management".audit_stream_state
+		closed := tx.Exec(`WITH closed AS (UPDATE "user-management".audit_stream_state
 			SET stopped_at = ?, generation = generation + 1, lease_until = NULL
-			WHERE singleton AND started_at IS NOT NULL AND stopped_at IS NULL
+			WHERE singleton AND started_at IS NOT NULL AND stopped_at IS NULL AND (? OR generation = ?)
 			RETURNING generation, started_at, stopped_at)
 			INSERT INTO "user-management".audit_stream_coverage (generation, started_at, stopped_at, reason)
-			SELECT generation, started_at, stopped_at, 'pause' FROM closed`, rdb.WallNowExpr(tx, time.Now)).Error
+			SELECT generation, started_at, stopped_at, 'pause' FROM closed`, rdb.WallNowExpr(tx, time.Now), generation == nil, generation)
+		if closed.Error != nil {
+			return closed.Error
+		}
+		if closed.RowsAffected == 0 && generation != nil {
+			return ErrStale // Rolls back the trigger drop too.
+		}
+		return recordControl(tx, "audit_stream_pause", closed.RowsAffected)
 	})
 	if err != nil {
 		return fmt.Errorf("audit capture pause unverified: %w", err)
@@ -136,13 +159,16 @@ func (m Manager) Discard(ctx context.Context, generation int64, confirmation str
 // contains the selected IDs. Confirm the old identity to prevent a second reset.
 func (m Manager) ResetIncarnation(ctx context.Context, generation int64, confirmation string) error {
 	return m.reset(ctx, generation, func(tx *gorm.DB) error {
-		saved := tx.Exec(`UPDATE audit_stream_state SET incarnation = ?, sequence = 0, accepted_at = NULL
-			WHERE singleton AND 'RESET ' || incarnation = ?`, uuid.NewString(), confirmation)
-		if saved.Error != nil {
-			return saved.Error
+		// Compare under the reset lock without passing typed text to SQL tracing.
+		var old string
+		if err := tx.Raw("SELECT incarnation FROM audit_stream_state WHERE singleton").Row().Scan(&old); err != nil {
+			return err
 		}
-		if saved.RowsAffected != 1 {
+		if confirmation != "RESET "+old {
 			return ErrStale
+		}
+		if err := tx.Exec("UPDATE audit_stream_state SET incarnation = ?, sequence = 0, accepted_at = NULL WHERE singleton", uuid.NewString()).Error; err != nil {
+			return err
 		}
 		return recordControl(tx, "audit_stream_reset", 0)
 	})
@@ -179,6 +205,10 @@ func recordControl(tx *gorm.DB, operation string, count int64) error {
 	if claims, ok := auth.ClaimsFromContext(tx.Statement.Context); ok {
 		actor = claims.Username
 	}
+	table := "audit_stream_state"
+	if operation == "audit_stream_discard" {
+		table = "audit_stream_pending"
+	}
 	return tx.Create(&rdb.AuditEvent{OccurredTime: now, Category: rdb.AuditCategoryMutation,
-		Actor: actor, Operation: operation, TableName: "audit_stream_pending", RowsAffected: count}).Error
+		Actor: actor, Operation: operation, TableName: table, RowsAffected: count}).Error
 }

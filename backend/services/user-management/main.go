@@ -729,6 +729,9 @@ func registerAdminHandler() {
 		graphql.ContextAdminKey:    AdminService,
 		graphql.ContextAdminSsoKey: IdentityManager,
 	}
+	if auditDelivery != nil {
+		adminProviders[graphql.ContextAuditStreamKey] = AuditReceiver
+	}
 	if Microservice.FunctionalArea != "" {
 		infra := Microservice.InstanceConfiguration.Infrastructure
 		client := svcclient.NewExplicitToken(auth.ReadinessCaller)
@@ -784,6 +787,7 @@ func registerAdminHandler() {
 func auditTask(ms *core.Microservice, pass func(context.Context) error) *core.PeriodicTask {
 	const name = "audit_stream_delivery"
 	return core.NewPeriodicTask(ms.FunctionalArea, name, time.Second, func(ctx context.Context) error {
+		// The single instance feed includes tenantless sign-ins and every tenant's journal entries.
 		return pass(core.WithSystemContext(ctx))
 	}, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics(name), core.WithImmediateFirstPass())
 }

@@ -38,7 +38,11 @@ func (m Manager) install(ctx context.Context, revision int64, destination *Desti
 	if err != nil {
 		return "", ErrSigning
 	}
-	err = m.edit(ctx, revision, destination, func(store secrets.SecretStore, tested bool) error {
+	operation := "audit_stream_rotate"
+	if destination != nil {
+		operation = "audit_stream_bind"
+	}
+	err = m.edit(ctx, revision, operation, destination, func(store secrets.SecretStore, tested bool) error {
 		current, previous := webhooksig.KeyNames(signingBase)
 		if destination == nil {
 			keys, err := signingSlots(ctx, store)
@@ -63,7 +67,7 @@ func (m Manager) install(ctx context.Context, revision int64, destination *Desti
 
 // RevokePrevious ends the overlap only after the current revision passed a test.
 func (m Manager) RevokePrevious(ctx context.Context, revision int64) error {
-	return m.edit(ctx, revision, nil, func(store secrets.SecretStore, tested bool) error {
+	return m.edit(ctx, revision, "audit_stream_revoke", nil, func(store secrets.SecretStore, tested bool) error {
 		if !tested {
 			return ErrSigning
 		}

@@ -102,6 +102,23 @@ func TestRestoreReleasesSelection(t *testing.T) {
 	require.Equal(t, []uint{1, 2}, a.IDs)
 }
 
+func TestAuditStreamCoverage(t *testing.T) {
+	ctx, w, _ := queued(t)
+	db := w.DB.WithContext(ctx)
+	for i := range 55 {
+		start := time.Unix(int64(i), 0).UTC()
+		require.NoError(t, db.Exec("INSERT INTO audit_stream_coverage (generation, started_at, stopped_at, reason) VALUES (?, ?, ?, 'pause')", i, start, start).Error)
+	}
+	s, err := w.Status(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, s.Pending)
+	require.NotNil(t, s.OldestSeconds)
+	require.Len(t, s.Coverage, 50)
+	require.Nil(t, s.Coverage[0].StoppedAt)
+	require.Contains(t, s.Coverage[1].StartedAt, "00:00:54")
+	require.Contains(t, s.Coverage[49].StartedAt, "00:00:06")
+}
+
 func TestDeliveryHealth(t *testing.T) {
 	ctx, w, now := queued(t)
 	db := w.DB.WithContext(ctx)
