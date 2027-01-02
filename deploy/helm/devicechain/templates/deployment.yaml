@@ -405,6 +405,10 @@ spec:
             - name: DC_AUTOMATION_PACKAGES_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "ai-inference") (($root.Values.consoleAssistantPreview | default dict).enabled) }}
+            - name: DC_ASSISTANT_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if and $outcomes (has $area (list "automation" "device-management")) }}
             - name: DC_OUTCOME_INTENTS_PREVIEW
               value: "true"
