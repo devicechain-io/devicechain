@@ -3,7 +3,20 @@
 
 package config
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+)
+
+func TestConsoleAssistantClientIDReservedForSeeds(t *testing.T) {
+	err := validateSeedClient(SeedOAuthClientConfig{
+		ClientId: auth.ConsoleAssistantClientID, RedirectURIs: []string{"https://example.invalid/cb"}, Scopes: []string{auth.ScopeReadOnly},
+	})
+	if err == nil {
+		t.Fatal("a seed must not claim the Console assistant client id")
+	}
+}
 
 // A seeded OAuth client may not take the service-account client id prefix.
 func TestSeedClientIdMayNotUseTheServiceAccountPrefix(t *testing.T) {

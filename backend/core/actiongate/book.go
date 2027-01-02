@@ -387,7 +387,10 @@ func (r *Record) checkApprover(dec ExecutionDecision, approver Approver, now tim
 	if err := CheckStepUp(approver, dec.StepUp, now); err != nil {
 		return err
 	}
-	if approver.Principal == r.ProposerSub && (!dec.AllowSelfConfirm || dec.RequiredApprovals > 1) {
+	// Enforce independent review from the stored client even if an older
+	// user-management pod answers with the tenant's self-confirmation rule.
+	if approver.Principal == r.ProposerSub &&
+		(r.ProposerClient == auth.ConsoleAssistantClientID || !dec.AllowSelfConfirm || dec.RequiredApprovals > 1) {
 		return ErrSelfApproval
 	}
 	return nil

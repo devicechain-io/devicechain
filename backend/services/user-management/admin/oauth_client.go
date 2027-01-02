@@ -216,8 +216,8 @@ func (s *Service) SetOAuthClientEnabled(ctx context.Context, clientId string, en
 // DeleteOAuthClient removes a client registration. Idempotent: a missing client
 // returns (false, nil).
 func (s *Service) DeleteOAuthClient(ctx context.Context, clientId string) (bool, error) {
-	c, err := s.iam.OAuthClientByClientId(ctx, clientId)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	c, err := s.loadOAuthClient(ctx, clientId)
+	if errors.Is(err, ErrOAuthClientNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -232,6 +232,9 @@ func (s *Service) DeleteOAuthClient(ctx context.Context, clientId string) (bool,
 // loadOAuthClient fetches a client by client_id, translating gorm's not-found into
 // the package sentinel.
 func (s *Service) loadOAuthClient(ctx context.Context, clientId string) (*iam.OAuthClient, error) {
+	if strings.EqualFold(clientId, auth.ConsoleAssistantClientID) {
+		return nil, auth.ErrForbidden
+	}
 	c, err := s.iam.OAuthClientByClientId(ctx, clientId)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrOAuthClientNotFound
@@ -249,10 +252,8 @@ func validateClientId(id string) error {
 	if len(id) > 128 {
 		return fmt.Errorf("clientId must be at most 128 characters")
 	}
-	// Service account client ids start with "dcsa_"; an OAuth client named like one would be
-	// a label claiming to be an account (and would collide with the agent policy's client list).
-	if strings.HasPrefix(strings.ToLower(id), "dcsa_") {
-		return fmt.Errorf("clientId may not start with %q, which is reserved for service accounts", "dcsa_")
+	if err := auth.CheckOAuthClientIDReservation(id); err != nil {
+		return err
 	}
 	for _, r := range id {
 		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||

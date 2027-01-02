@@ -16,6 +16,7 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 	// Shared pagination stays covered even where a Preview operation uses it.
 	surfaces := map[string][]string{
 		"device-management": {
+			"AgentAlarmProposalPreview",
 			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
 			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
 			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",

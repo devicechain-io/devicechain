@@ -5,12 +5,15 @@ package graphql
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-device-management/model"
 )
@@ -81,6 +84,19 @@ func (r *AgentProposalResolver) BulkChange() (*AgentBulkChangeResolver, error) {
 // AgentAlarmProposalPreviewResolver resolves AgentAlarmProposalPreview.
 type AgentAlarmProposalPreviewResolver struct{ M model.AlarmProposalPreview }
 
+func (r *AgentAlarmProposalPreviewResolver) DeviceId() *gql.ID {
+	if r.M.DeviceId == 0 {
+		return nil
+	}
+	id := gql.ID(fmt.Sprint(r.M.DeviceId))
+	return &id
+}
+
+func (r *AgentAlarmProposalPreviewResolver) RaisedTime() *string {
+	return util.FormatTime(r.M.RaisedTime)
+}
+func (r *AgentAlarmProposalPreviewResolver) Severity() *string { return &r.M.Severity }
+
 func (r *AgentAlarmProposalPreviewResolver) AlarmToken() string       { return r.M.AlarmToken }
 func (r *AgentAlarmProposalPreviewResolver) State() string            { return r.M.State }
 func (r *AgentAlarmProposalPreviewResolver) Acknowledged() bool       { return r.M.Acknowledged }
@@ -137,12 +153,30 @@ type AgentAlarmProposalInput struct {
 	ExpectedDigest *string
 }
 
+// authorizeProposal checks the raw input before the model deduplicates alarm tokens.
+// Every non-alarm mutation passes nil, even if the grant carries extra authorities.
+func authorizeProposal(ctx context.Context, right auth.Authority, alarm *AgentAlarmProposalInput) (actiongate.Proposer, error) {
+	proposer, err := actiongate.AuthorizeProposer(ctx, right)
+	if err != nil || proposer.Client != auth.ConsoleAssistantClientID {
+		return proposer, err
+	}
+	if right != auth.AlarmPropose || alarm == nil || alarm.Action != string(model.AlarmProposalAck) || len(alarm.AlarmTokens) != 1 {
+		return actiongate.Proposer{}, actiongate.Refusal(actiongate.ReasonProposerNotInStanding,
+			"the Console assistant may only propose acknowledging one alarm", true)
+	}
+	if (alarm.DryRun == nil || !*alarm.DryRun) && (alarm.ExpectedDigest == nil || *alarm.ExpectedDigest == "") {
+		return actiongate.Proposer{}, actiongate.Refusal(actiongate.ReasonDependencyChanged,
+			"submit the digest from the alarm preview", false)
+	}
+	return proposer, nil
+}
+
 // ProposeAlarmAction is an agent's request to acknowledge or clear alarms. Only an agent's token
 // holding alarm:propose reaches the model.
 func (r *SchemaResolver) ProposeAlarmAction(ctx context.Context, args struct {
 	Input AgentAlarmProposalInput
 }) (*AgentProposalOutcomeResolver, error) {
-	proposer, err := actiongate.AuthorizeProposer(ctx, auth.AlarmPropose)
+	proposer, err := authorizeProposal(ctx, auth.AlarmPropose, &args.Input)
 	if err != nil {
 		return nil, err
 	}

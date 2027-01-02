@@ -9,6 +9,22 @@ import (
 	"strings"
 )
 
+// ConsoleAssistantClientID identifies proposals that require a different person to approve.
+const ConsoleAssistantClientID = "devicechain-console-assistant"
+
+// CheckOAuthClientIDReservation applies the same reservations to seed and API registrations.
+func CheckOAuthClientIDReservation(id string) error {
+	if strings.EqualFold(id, ConsoleAssistantClientID) {
+		return fmt.Errorf("clientId %q is reserved for the Console assistant", id)
+	}
+	// Service account client ids start with "dcsa_"; an OAuth client named like one would be
+	// a label claiming to be an account (and would collide with the agent policy's client list).
+	if strings.HasPrefix(strings.ToLower(id), "dcsa_") {
+		return fmt.Errorf("clientId may not start with %q, which is reserved for service accounts", "dcsa_")
+	}
+	return nil
+}
+
 // OAuth 2.1 scope vocabulary (ADR-047). Scopes are a *cap* on the authorities a
 // token minted through the authorization-code flow may carry: the AS intersects
 // the subject's effective authorities with the scope's allowance at issue time, so

@@ -13,6 +13,13 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+func TestConsoleAssistantClientIDReserved(t *testing.T) {
+	for _, id := range []string{auth.ConsoleAssistantClientID, strings.ToUpper(auth.ConsoleAssistantClientID)} {
+		assert.ErrorContains(t, validateClientId(id), "reserved")
+	}
+	assert.NoError(t, validateClientId(auth.ConsoleAssistantClientID+"-other"))
+}
+
 // generateClientSecret returns a fresh base64url secret whose bcrypt hash verifies
 // against it, the hash is never the cleartext, and successive calls differ.
 func TestGenerateClientSecret(t *testing.T) {

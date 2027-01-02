@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -49,6 +50,98 @@ func proposalCtx(t *testing.T) (context.Context, *model.Api) {
 	api.KillFeed.Beat(api.KillFeed.Now())
 	api.AgentDecider = approvingDecider{}
 	return ctx, api
+}
+
+func TestAssistantPreviewUsesReviewedOccurrence(t *testing.T) {
+	ctx, api := proposalCtx(t)
+	claims := agentToken()
+	claims.ClientId = auth.ConsoleAssistantClientID
+	const at = "2026-11-01T01:02:03.123456Z"
+	raised, err := time.Parse(time.RFC3339Nano, at)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.Alarm{}).Where("token = ?", "alarm-02").
+		Updates(map[string]any{"raised_time": raised, "originator_id": 42, "severity": "MAJOR"}).Error)
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	res := schema.Exec(auth.WithClaims(ctx, claims), `mutation {
+		proposeAlarmAction(input:{action:ACK, alarmTokens:["alarm-02"], requestId:"2020-01-01T00:00:00Z", dryRun:true}) {
+			preview { deviceId raisedTime severity }
+		}
+	}`, "", nil)
+	require.Empty(t, res.Errors)
+	require.JSONEq(t, `{"proposeAlarmAction":{"preview":[{"deviceId":"42","raisedTime":"2026-11-01T01:02:03.123456Z","severity":"MAJOR"}]}}`, string(res.Data))
+}
+
+func TestAssistantAlarmProposal(t *testing.T) {
+	ctx, api := proposalCtx(t)
+	claims := agentToken()
+	claims.ClientId = auth.ConsoleAssistantClientID
+	agent := auth.WithClaims(ctx, claims)
+	r := &SchemaResolver{}
+	preview, submit := true, false
+	input := AgentAlarmProposalInput{Action: "ACK", AlarmTokens: []string{"alarm-01"}, RequestId: "assistant", DryRun: &preview}
+
+	for _, tc := range []struct {
+		name, action string
+		tokens       []string
+	}{
+		{"Clear", "CLEAR", input.AlarmTokens},
+		{"TwoAlarms", "ACK", []string{"alarm-01", "alarm-02"}},
+		{"Duplicate", "ACK", []string{"alarm-01", "alarm-01"}},
+		{"NoAlarms", "ACK", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := input
+			in.Action, in.AlarmTokens = tc.action, tc.tokens
+			out, err := r.ProposeAlarmAction(agent, struct{ Input AgentAlarmProposalInput }{in})
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.True(t, actiongate.IsCode(err, actiongate.ReasonProposerNotInStanding))
+			require.Nil(t, out)
+		})
+	}
+
+	out, err := r.ProposeAlarmAction(agent, struct{ Input AgentAlarmProposalInput }{input})
+	require.NoError(t, err)
+	require.Equal(t, model.ProposalStatusDryRun, out.Status())
+	require.Len(t, out.Preview(), 1)
+	digest := out.Digest()
+	require.NotEmpty(t, digest)
+
+	t.Run("MissingDigest", func(t *testing.T) {
+		for _, dryRun := range []*bool{nil, &submit} {
+			in := input
+			in.DryRun = dryRun
+			out, err := r.ProposeAlarmAction(agent, struct{ Input AgentAlarmProposalInput }{in})
+			require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "got %v", err)
+			require.Nil(t, out)
+		}
+	})
+	input.DryRun = nil
+	for _, invalid := range []string{"", digest + "0"} {
+		input.ExpectedDigest = &invalid
+		_, err := r.ProposeAlarmAction(agent, struct{ Input AgentAlarmProposalInput }{input})
+		require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "got %v", err)
+	}
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.AgentProposal{}).Count(&count).Error)
+	require.Zero(t, count)
+
+	input.ExpectedDigest = &digest
+	out, err = r.ProposeAlarmAction(agent, struct{ Input AgentAlarmProposalInput }{input})
+	require.NoError(t, err)
+	require.Equal(t, model.ProposalStatusPending, out.Status())
+	require.Equal(t, digest, out.Digest())
+	require.Equal(t, auth.ConsoleAssistantClientID, out.Proposal().M.ProposerClient)
+}
+
+func TestOtherClientCanSubmitBatchClearWithoutDigest(t *testing.T) {
+	ctx, _ := proposalCtx(t)
+	r := &SchemaResolver{}
+	out, err := r.ProposeAlarmAction(auth.WithClaims(ctx, agentToken()), struct{ Input AgentAlarmProposalInput }{
+		AgentAlarmProposalInput{Action: "CLEAR", AlarmTokens: []string{"alarm-01", "alarm-02", "alarm-01"}, RequestId: "batch"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.ProposalStatusPending, out.Status())
+	require.EqualValues(t, 2, out.TargetCount())
 }
 
 // 🔴 THE HEADLINE: a stolen agent token, sent straight to the API past any adapter, cannot change an
