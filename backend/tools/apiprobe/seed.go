@@ -98,6 +98,12 @@ func runSeed(ctx context.Context, argv []string) error {
 		// Bound rather than called inline: a publish records the token it SENT, and
 		// building the variables twice would leave the receipt free to disagree with
 		// what the mutation acted on.
+		url := c.areaURL(e.Area)
+		if e.Name == "building" {
+			if err := loadBuildingFrame(ctx, session, url, st); err != nil {
+				return err
+			}
+		}
 		vars := e.Vars(st)
 		if base != nil && e.BaselineInput != nil {
 			e.BaselineInput(base, e, vars)
@@ -107,9 +113,28 @@ func runSeed(ctx context.Context, argv []string) error {
 		if e.After != nil {
 			after = func(ctx context.Context) error { return e.After(ctx, &c, session, st) }
 		}
-		rows, err := seedOne(ctx, session, c.areaURL(e.Area), e, vars, st, after, os.Stdout)
+		var rows []Recorded
+		switch e.Name {
+		case "building-version":
+			if st.tokens["building"] == "" {
+				skipped = append(skipped, e.Name)
+				continue
+			}
+			rows, err = seedBuildingHistory(ctx, session, session.HTTPClient(c.server), url, e, st, base, os.Stdout)
+		default:
+			rows, err = seedOne(ctx, session, url, e, vars, st, after, os.Stdout)
+		}
+		if e.Name == "building" && buildingSwitchOff(err) {
+			const gap = "building not seeded: switch off"
+			fmt.Println("  " + gap)
+			skipped = append(skipped, gap)
+			continue
+		}
 		if err != nil {
 			return err
+		}
+		if e.Name == "building" {
+			st.tokens["building"] = rows[0].Token
 		}
 		out.Entities = append(out.Entities, rows...)
 	}
@@ -150,8 +175,7 @@ func runSeed(ctx context.Context, argv []string) error {
 		// Named, not just counted. "24 of 26" tells a reader how much was
 		// covered; only the names tell them what a green verify says nothing
 		// about.
-		fmt.Printf("skipped, because the baseline at %s cannot express them or their area is not deployed: %s\n",
-			baselineDir, strings.Join(skipped[:entitySkips], ", "))
+		fmt.Printf("skipped entities (see reasons above): %s\n", strings.Join(skipped[:entitySkips], ", "))
 	}
 	if len(adminSkipped) > 0 {
 		fmt.Printf("skipped admin-plane row(s), for the reason printed beside each above: %s\n",

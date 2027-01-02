@@ -195,6 +195,14 @@ func joinTableSweepExemptions() (map[string]string, map[string]tableSweepConditi
 	return exemptions, conditions
 }
 
+// buildingRowsExpected: the seed creates a building, then uploads, publishes and places in
+// that order and stops at the first refusal, so a tenant with a building needs the rest too.
+func buildingRowsExpected(ctx context.Context, db *gorm.DB, tenant string) (bool, string, error) {
+	var found bool
+	err := db.WithContext(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM "device-management".buildings WHERE tenant_id = ?)`, tenant).Scan(&found).Error
+	return found, "the tenant has a building", err
+}
+
 // usageInventoryRowsExpected: sealUsageInventory inserts a seal for day D and, in the same
 // transaction, a row for every tenant with a live device that is not mid-purge at cutoff
 // D+1 00:00 UTC. So the tenant must hold a row iff some sealed day's cutoff falls after
