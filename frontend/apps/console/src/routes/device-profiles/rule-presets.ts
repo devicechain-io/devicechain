@@ -86,6 +86,19 @@ const base: BuildArgs = {
 
 const raise = (alarmKey: string) => [{ type: 'raiseAlarm' as const, alarmKey, command: '', payload: '' }];
 
+/** Both the containment check and the alarm use the reservation that survives a rename. */
+export function roomAlarmDefinition(fence: string, name: string): string {
+  return buildDefinition({
+    ...base,
+    definitionName: name,
+    severity: 'warning',
+    ruleType: 'threshold',
+    condMode: 'cel',
+    cel: 'geo.inFence(' + JSON.stringify(fence) + ')',
+    actions: raise(fence),
+  });
+}
+
 /**
  * Builds a preset's definition. `name`/`description` are the user-facing strings (the caller
  * supplies the translation; the preset module holds no i18n).
