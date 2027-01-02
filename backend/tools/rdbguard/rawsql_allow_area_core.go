@@ -185,8 +185,8 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "reads relation sizes from the pg_class catalog for one table name; returns no tenant rows",
 		},
 		{
-			Path: "backend/core/rdb/grants.go", Func: "ApplyRuntimeGrants", Count: 1,
-			Why: "the migration job's REVOKE / GRANT / COMMENT ON SCHEMA statements for an area's runtime role, " +
+			Path: "backend/core/rdb/grants.go", Func: "applyRoleGrants", Count: 1,
+			Why: "the owner's REVOKE / GRANT statements for a runtime or auxiliary role and the runtime-only schema comment, " +
 				"built from the area schema, the role and the manifest's table and column names, every one " +
 				"quoted with QuoteIdentifier; privilege DDL that reads and writes no row",
 		},
@@ -195,6 +195,21 @@ var rawAllowCore = rawAreaAllowList{
 			Why: "the migration job's ALTER DEFAULT PRIVILEGES ... REVOKE statements for an area's runtime role, " +
 				"run before its chain, built from the area schema and the role, both quoted with " +
 				"QuoteIdentifier; privilege DDL that reads and writes no row",
+		},
+		{
+			Path: "backend/core/rdb/privcheck.go", Func: "verifyRolePrivileges", Count: 2,
+			Why: "check 7 reads only pg_class and pg_namespace for outside table, column and sequence rights. " +
+				"The sole SQL fragment is empty or the literal 'SELECT', for the auxiliary login. " +
+				"Schema and role OID are bound, and neither query reads a tenant row",
+		},
+		{
+			Path: "backend/core/rdb/privcheck.go", Func: "dangerousDefaultPrivileges", Count: 1,
+			Why: "reads only default ACLs and schema names. The auxiliary branch selects the actual " +
+				"namespace and includes direct grants using fixed SQL and a bound login OID",
+		},
+		{
+			Path: "backend/core/rdb/privcheck.go", Func: "heldLargeObjectPrivileges", Count: 1,
+			Why: "reads only large object ACLs. The optional fragment includes SELECT for auxiliary logins",
 		},
 		{
 			Path: "backend/core/rdb/mode.go", Func: "chainMissing", Count: 1,
