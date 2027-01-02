@@ -711,3 +711,140 @@ func TestSMSOwnershipAfterReservation(t *testing.T) {
 		})
 	}
 }
+
+func TestSMSReminderUnknownGetsClearDespiteMailFailure(t *testing.T) {
+	r := newSMSRig(t, func(w http.ResponseWriter, call int) {
+		if call == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
+	mail := &fakeAdapter{}
+	r.addSMTP(mail)
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(r.channel).UpdateColumn("enabled", false).Error)
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	require.Empty(t, r.sends())
+	require.NoError(t, r.api.RDB.DB(r.ctx).Model(r.channel).UpdateColumn("enabled", true).Error)
+	r.clock = r.clock.Add(2 * time.Minute)
+	mail.failTimes = 4
+	require.Error(t, smsPaths["reminder"].send(r))
+	require.Equal(t, 4, mail.calls)
+	require.Equal(t, []string{"REMINDER UNKNOWN"}, r.sends())
+	require.Equal(t, 1, mustOpen(t, r.api, r.ctx).EscalationLevel)
+	require.NoError(t, smsPaths["clear"].send(r))
+	require.Equal(t, []string{"REMINDER UNKNOWN", "CLEARED ACCEPTED"}, r.sends())
+}
+
+func TestSMSRetryRespectsEarlierThrottle(t *testing.T) {
+	r := newSMSRig(t, func(http.ResponseWriter, int) { panic(http.ErrAbortHandler) })
+	db := r.api.RDB.DB(r.ctx)
+	seedRoute(t, r.api, r.ctx, "mail", false, model.SeverityAny, "mail", model.ChannelTypeSMTP)
+	require.NoError(t, db.Model(&model.NotificationPolicy{}).Where("token = ?", "mail").UpdateColumn("throttle_seconds", 120).Error)
+	require.NoError(t, db.Model(r.policy).UpdateColumn("throttle_seconds", 30).Error)
+	mail := &fakeAdapter{}
+	r.n.adapters[model.ChannelTypeSMTP] = mail
+	require.NoError(t, db.Model(r.policy).UpdateColumn("enabled", false).Error)
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	require.Equal(t, 1, mail.calls)
+	require.NoError(t, smsPaths["clear"].send(r))
+	require.NoError(t, db.Model(r.policy).UpdateColumn("enabled", true).Error)
+	seedRoute(t, r.api, r.ctx, r.policy.Token, false, model.SeverityAny, "hook", model.ChannelTypeWebhook)
+	hook := &fakeAdapter{failTimes: 3}
+	r.n.adapters[model.ChannelTypeWebhook] = hook
+	r.clock = r.clock.Add(time.Minute)
+	again := r.event(dmcontract.AlarmEventRaised, "a1")
+	require.Error(t, r.n.Notify(r.ctx, again))
+	require.Equal(t, []string{"RAISED UNKNOWN"}, r.sends())
+	require.Equal(t, 3, hook.calls)
+	require.Equal(t, 1, mail.calls)
+	seedRoute(t, r.api, r.ctx, "late", false, model.SeverityAny, "other", model.ChannelTypeSMTP)
+	r.restart()
+	r.n.adapters[model.ChannelTypeSMTP], r.n.adapters[model.ChannelTypeWebhook] = mail, hook
+	require.NoError(t, r.n.Notify(r.ctx, again))
+	require.Equal(t, 4, hook.calls)
+	require.Equal(t, 1, r.provider.posts())
+	require.Equal(t, 1, mail.calls, "the first pass suppressed mail")
+}
+
+func TestSMSReleaseUsesLiveSeverity(t *testing.T) {
+	r := newSMSRig(t, nil)
+	r.n.SuppressionLookup = suppressionFunc(func(context.Context, []string) (map[string]SuppressionStatus, error) {
+		return map[string]SuppressionStatus{"a1": {State: "ACTIVE", Severity: "MINOR"}}, nil
+	})
+	e := r.event(dmcontract.AlarmEventEscalated, "a1")
+	until := quietEnds
+	e.SuppressedUntil, e.SuppressionWindowToken = &until, "window-1"
+	require.NoError(t, r.n.Notify(r.ctx, e))
+	require.Len(t, heldRows(t, r.api, r.ctx), 1)
+	r.clock = quietEnds.Add(time.Hour)
+	require.NoError(t, smsPaths["held"].send(r))
+	require.Equal(t, []string{"ESCALATED ACCEPTED"}, r.sends())
+	var send model.SMSSend
+	require.NoError(t, r.api.RDB.DB(r.ctx).Take(&send).Error)
+	require.Equal(t, smsStepOf(e).Ref, send.StepRef)
+	require.Equal(t, "Minor: alarm raised, k", r.provider.forms[0].Get("Body"))
+}
+
+func TestSMSClearRetriesOwnershipRead(t *testing.T) {
+	for _, outages := range []int{1, 2} {
+		t.Run(fmt.Sprint(outages), func(t *testing.T) {
+			r := newSMSRig(t, nil)
+			smsPaths["clear"].before(r)
+			db := r.api.RDB.DB(r.ctx)
+			reserved, failures := false, 0
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:reserved", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Model.(*model.SMSDaily); ok {
+					reserved = true
+				}
+			}))
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:read", func(tx *gorm.DB) {
+				if _, ok := tx.Statement.Dest.(*[]*model.NotificationState); ok && reserved && failures < outages {
+					failures++
+					tx.AddError(errors.New("transient ownership read error"))
+				}
+			}))
+			require.NoError(t, smsPaths["clear"].send(r))
+			require.Equal(t, outages, failures)
+			if outages == 2 {
+				require.Equal(t, []string{"RAISED ACCEPTED", "CLEARED REFUSED"}, r.sends())
+				require.Equal(t, 1, r.provider.posts())
+				return
+			}
+			require.NoError(t, smsPaths["clear"].send(r))
+			require.Equal(t, []string{"RAISED ACCEPTED", "CLEARED ACCEPTED"}, r.sends())
+			require.Equal(t, 2, r.provider.posts())
+			var daily model.SMSDaily
+			require.NoError(t, db.Take(&daily).Error)
+			require.EqualValues(t, 2, daily.Used)
+		})
+	}
+}
+
+func TestSMSRecoverLaterEscalation(t *testing.T) {
+	r := newSMSRig(t, nil)
+	require.NoError(t, r.n.Notify(r.ctx, r.raised))
+	r.clock = r.clock.Add(2 * time.Minute)
+	e := r.event(dmcontract.AlarmEventEscalated, "a1")
+	e.RaisedTime, e.Severity = r.raised.RaisedTime, "CRITICAL"
+	db := r.api.RDB.DB(r.ctx)
+	stop := true
+	require.NoError(t, db.Callback().Update().After("gorm:commit_or_rollback_transaction").Register("test:stop", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*model.SMSSend); ok && stop {
+			stop = false
+			panic("accepted before state write")
+		}
+	}))
+	require.PanicsWithValue(t, "accepted before state write", func() { _ = r.n.Notify(r.ctx, e) })
+	require.Equal(t, []string{"RAISED ACCEPTED", "ESCALATED ACCEPTED"}, r.sends())
+	require.EqualValues(t, 1, mustOpen(t, r.api, r.ctx).NotifyCount)
+	r.restart()
+	r.clock = r.clock.Add(10 * time.Second)
+	for range 2 {
+		require.NoError(t, r.n.Notify(r.ctx, e))
+		state := mustOpen(t, r.api, r.ctx)
+		require.EqualValues(t, 2, state.NotifyCount)
+		require.True(t, state.EscalationBaseAt.Time.Equal(e.OccurredTime))
+	}
+	require.NoError(t, smsPaths["reminder"].send(r))
+	require.Equal(t, 2, r.provider.posts())
+}
