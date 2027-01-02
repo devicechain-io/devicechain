@@ -1,0 +1,30 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "sections": [
+    {
+      "name": "uplink",
+      "when": "size(frame) == 10 && u8(frame, 2) == 2",
+      "outputs": [
+        {"key": "leak", "expr": "bit(frame, 0, 6)"},
+        {"key": "battery", "expr": "double(u16be(frame, 0) % 16384) / 1000.0"},
+        {"key": "leak_count", "expr": "u24be(frame, 3)"},
+        {"key": "last_leak_duration", "expr": "u24be(frame, 6)"},
+        {"key": "leak_alarm", "expr": "bit(frame, 9, 0)"}
+      ]
+    }
+  ],
+  "vectors": [
+    {
+      "name": "leaking with alarm",
+      "input": {"frameHex": "4B880200009300002501"},
+      "expect": {"leak": 1, "battery": 2.952, "leak_count": 147, "last_leak_duration": 37, "leak_alarm": 1}
+    },
+    {
+      "name": "dry",
+      "input": {"frameHex": "0B880201020300000100"},
+      "expect": {"leak": 0, "battery": 2.952, "leak_count": 66051, "last_leak_duration": 1, "leak_alarm": 0}
+    }
+  ]
+}

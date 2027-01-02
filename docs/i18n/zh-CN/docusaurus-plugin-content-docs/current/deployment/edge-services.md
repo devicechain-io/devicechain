@@ -216,17 +216,25 @@ LwM2M 的 `ep` 只记日志，其他用途忽略。固件发送 `ep=urn:imei:35�
 
 ## LwM2M 运维 {#lwm2m-what-an-operator-must-know}
 
-**仅解码 SenML-JSON 遥测。** 其他内容格式的通知被计数并丢弃。实际后果不容易从标准本身发现：
+DeviceChain 默认请求 **SenML-JSON**，从有效数据包中提取有名称的有限数值读数，跳过其他记录。即使设备拒绝 Observe 请求，也可以注册和接收指令。
 
-:::warning 仅支持 LwM2M 1.0 的合规客户端有在线状态和指令，但没有遥测
-SenML 在 LwM2M 1.1 才引入。仅支持 1.0 的设备可注册、维持会话、更新在线状态并接受 Read/Write/Execute 指令，却**不会产生任何测量值**。不会明确失败。应检查 **`observe_establish_refused_total`**，而不是 `notify_unknown_content_format_total`。参见[仅支持 LwM2M 1.0 的客户端](#lwm2m-10-only-clients)。
-:::
+### 遥测格式（预览） {#telemetry-formats-preview}
+
+在[身份文件](#lwm2m-identities)中，为设备的 PSK 或证书条目添加 `"previewTelemetryFormat"`，取值见下。省略该字段即可沿用默认解码器。
+
+对于已有实例，请先在不含该字段的情况下将所有 `lwm2m-ingest` 副本升级到 v2.3 或更高版本：旧 Pod 可能带着新配置重启并拒绝该字段。然后在第二次升级中提交加入该字段的完整文件，例如 `dcctl upgrade local acme --lwm2m-identities identities.json`。回退到旧版本前，请先删除该字段并重新提交文件。服务重启后，设备必须重新注册。
+
+- `senml-cbor` 在注册和重新连接时请求 SenML-CBOR（112）。
+- `senml-json` 请求 SenML-JSON（110），解码限制与 CBOR 预览相同。
+- 两种格式都要求 SenML 基础版本为 10（省略 `bver` 或设为 10）。请使用整数或浮点数。解码器不支持 CBOR 十进制小数（标签 4）。格式错误会导致整个数据包被丢弃，`notify_decode_failures_total` 增加一次。响应格式与请求不符时，服务跳过该消息并增加 `notify_unknown_content_format_total`。
+
+启用任一预览选项后，该身份的每个 CoAP 消息体上限为 64 KiB，包括注册和通知。传输层会丢弃过大的分块，发送方可能因此超时。
 
 ### 仅支持 LwM2M 1.0 的客户端 {#lwm2m-10-only-clients}
 
-此类设备可以注册、保持会话、正确更新在线状态并接受 Read/Write/Execute 指令，但不会产生任何测量值，也不会明确报错，读数只是始终不出现。
+对于支持 OMA TLV 的温度传感器，设置 `"previewTelemetryFormat": "tlv"`。注册和重新连接时，DeviceChain 为温度实例请求 TLV（11542），以浮点数读取传感器值（5700），并记录接收时间。其他实例仍请求 SenML-JSON。此选项在两种情况下都接受 SenML-JSON。请在 `/3303/{instance}/5700` 下检查初始读数和变化后的读数。
 
-应检查 **`observe_establish_refused_total`**。DeviceChain 在 Observe 请求中要求 SenML-JSON，所以合规的 1.0 客户端用 `4.06 Not Acceptable` 拒绝 Observe，此后根本不发送通知。该拒绝在此计数，也是主要原因。设备的 `notify_unknown_content_format_total` 保持 **零**，因为它统计另一种情况：设备确实通知，但格式适配器无法解码。
+设备拒绝 Observe（例如返回 `4.06 Not Acceptable`）、交换失败或仅响应一次时，`observe_establish_refused_total` 会增加。拒绝 Observe 的设备可能不会发送任何通知。
 
 ### 观察限制 {#observation-limits}
 
@@ -267,7 +275,7 @@ dcctl upgrade   local acme --lwm2m-identities identities.json
 :::warning 密钥移出发布之前就已配置的实例
 由早期 `dcctl` 构建的实例，其密钥保存在 Helm 发布的值中，以及由 chart 渲染的 Secret `dci-<实例>-lwm2m-psk` 中。用此版本对它执行的第一次 `dcctl upgrade` 会迁移这些密钥：在发布变更**之前**先把密钥复制到新的 Secret，然后再升级；由于旧 Secret 不再出现在清单中，Helm 会将其删除。新的 Pod 使用已存在的新 Secret 启动。仍在运行的 Pod 在其环境中保留着密钥，但仅持续到容器重启为止，因此请在 lwm2m-ingest 可以接受重启时执行升级。
 
-Helm 最多保留十个更早的发布版本记录，这些记录仍然保存着旧的值；`dcctl` 不会改写 Helm 的历史记录。如果这些密钥必须作废，`helm rollback` 到迁移之前的版本记录会用该记录中的密钥重新渲染旧 Secret，因此在任何这类回滚之后也要轮换。要作废这些密钥，请在升级后轮换：用包含新密钥的文件运行 `dcctl upgrade ... --lwm2m-identities`（并重新配置设备），同时在旧版本记录过期之前，限制谁能读取 `default` 命名空间中的 Secret。
+Helm 最多保留十个更早的发布版本记录，这些记录仍然保存着旧的值；`dcctl` 不会改写 Helm 的历史记录。如果这些密钥必须作废，请在升级后轮换：用包含新密钥的文件运行 `dcctl upgrade ... --lwm2m-identities`（并重新配置设备），同时在旧版本记录过期之前，限制谁能读取 `default` 命名空间中的 Secret。`helm rollback` 到迁移之前的版本记录会让旧密钥重新生效，因为它会用该记录中的密钥重新渲染旧 Secret，因此在任何这类回滚之后也要轮换。
 :::
 
 ### 使用客户端证书的 LwM2M 设备（预览） {#lwm2m-certificates}
@@ -613,6 +621,63 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 你自己安装的程序保持不变，由它启动正在使用的版本。要手动回退，或不经过平台换到其他版本，请安装那个程序并重启代理：它会取代平台发送的任何版本。在容器中，这就是一个新镜像。
 
+### 读取 Modbus 设备（预览） {#read-equipment}
+
+代理可以读取现场网络中 Modbus TCP 设备的寄存器，并将其存储为代理后方设备的测量值。它只读取，从不向设备写入。该功能默认关闭，并且需要两项彼此一致的设置：代理自身配置文件中的清单，以及平台下发的计划。
+
+**1. 现场列出允许读取的内容**，写在代理的配置文件中。更改后需要重启代理。
+
+:::warning 请先替换已安装的程序
+添加此配置块之前，请先将已安装的代理程序或容器镜像替换为此版本。仅[从平台升级](#agent-upgrade)是不够的：已安装的程序会先读取配置文件，再启动升级后的版本，而旧版程序会拒绝此配置块。这样整个代理都会停止运行，本地设备的事件也不再处理。出于同样的原因，恢复到旧版程序或镜像之前，请先删除此配置块。
+:::
+
+```json
+"industrialReads": {
+  "enabled": true,
+  "endpoints": [
+    {
+      "name": "press7",
+      "driver": "modbus-tcp",
+      "address": "10.20.0.17:502",
+      "children": ["press7-motor"],
+      "registers": [{ "unit": 1, "table": "input", "first": 0, "last": 99 }]
+    }
+  ]
+}
+```
+
+`address` 是确切的私有 IP 地址和端口，不能是主机名；暂不支持链路本地地址（169.254.x.x）。`children` 是可以接收该设备数值的设备，每个都必须已分配给该网关。`registers` 从零开始计数，首尾都包含在内。
+
+**2. 平台说明要读取什么。**在网关设备上设置属性 `industrialReadsV1`，作用域为 `SHARED`，类型为 `JSON`，并在网关使用的设备配置文件中将该键声明为[设备配置](../guides/connecting-a-device.md#reserved-device-topics)，然后发布该设备配置文件。
+
+```json
+{
+  "enabled": true,
+  "sources": [
+    {
+      "endpoint": "press7",
+      "driver": "modbus-tcp",
+      "intervalSeconds": 5,
+      "points": [
+        { "child": "press7-motor", "metric": "temperatureC", "unit": 1, "table": "input",
+          "address": 12, "type": "int16", "scale": 0.1 }
+      ]
+    }
+  ]
+}
+```
+
+- `address` 是从零开始的寄存器偏移量，而不是许多手册中的 3xxxx 或 4xxxx 编号：30013 对应 `input` 12。
+- `type` 为 `int16`、`uint16`、`int32`、`uint32` 或 `float32`。`byteOrder` 默认为 `big`。仅当类型为 `int32`、`uint32` 或 `float32` 时才能设置 `wordOrder`，其默认值也是 `big`。两项均可设为 `little`。存储的值等于寄存器值乘以 `scale` 再加上 `offset`。
+- 一个计划最多包含 8 个端点和 256 个点，合计每秒最多需要 20 个请求。对于同一单元和同一张表，代理将连续的寄存器合并读取，每个请求最多读取 100 个寄存器。
+- 计划只要请求了现场清单以外的内容，就会被整体拒绝。此时设备的配置状态显示**已拒绝**及原因。
+
+**预期行为。**每个读数都带有该次读取完成的时间，并与其他数据一样经过同一个[缓冲存储](#the-spool)。失败或跳过的读取不会存储任何内容。从平台上次发送已接受的计划时算起，代理最多可继续读取 24 小时。之后读取会停止，直到平台再次发送该计划。如果无法写入存储目录，读取会在大约十分钟内停止。若要在现场立即停止所有读取，请在 `local.storeDir` 中创建名为 `industrial-reads.stop` 的文件。删除该文件后，如果计划仍然有效且缓冲存储有足够空间，代理即可恢复读取。
+
+代理每秒检查一次缓冲存储的占用率。占用率达到 80% 时暂停设备读取，低于 70% 时恢复。如果使用[优先级类别](#priority-classes)且 `shedToFraction` 低于 0.8，则在达到该比例时暂停，低于该比例的八分之七时恢复。如果缓冲存储在两次检查之间填满，设备读数仍可能挤掉较早的本地事件。此时设备的配置状态显示**已拒绝**，原因为“the local spool is nearly full”；恢复读取后重新显示**已应用**。
+
+Modbus 没有身份验证，也没有加密。请将设备放在只有代理和工厂自身系统能够访问的网络中。不支持串行 Modbus 和 OPC UA。
+
 ### 缓冲存储 {#the-spool}
 
 **缓冲采用丢弃最旧内容的环形存储。** 本地存储是持久磁盘缓冲，默认 `1 GiB`。满时丢弃**最旧**的尚未转发事件，以接收新事件，不丢弃最新事件。
@@ -699,6 +764,8 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `update.confirmSeconds` | `600` | 新版本必须在多长时间内连接，否则重新启动之前的版本，60 到 86400。打开主机上已存储事件所需的时间也计算在内：磁盘较慢的主机请保留默认值或设得更大。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
+| `industrialReads.enabled` | `false` | 允许代理[读取 Modbus 和 OPC UA 设备](#read-equipment)（预览）。 |
+| `industrialReads.endpoints` | 无 | 允许使用的设备地址、寄存器或节点，以及设备，最多 8 项。 |
 
 ## 应监控什么 {#what-to-watch}
 
@@ -822,6 +889,9 @@ Chart 为 sparkplug-ingest 和 lwm2m-ingest 附带十三条告警规则，见[�
 | `refused_kept_total` / `refused_unmatched_total` | 写入 `refused-events.jsonl` 的被拒绝事件数 / 其事件已不在本机保留的拒绝数（平台的 `failed-events` 记录中有它）。 |
 | `uplink_inflight` | 等待确认的发布数，最多 64。积压排空期间保持在 64 是正常的。 |
 | `local_auth_enabled` | 0 表示现场 MQTT 监听不要求凭据。 |
+| `industrial_active` | 仅在启用 `industrialReads.enabled` 时存在：正在按[读取计划](#read-equipment)读取时为 1，没有计划或已停止时为 0。 |
+| `industrial_spool_paused` | 仅在启用 `industrialReads.enabled` 时存在：缓冲存储过满、因而不读取设备时为 1。 |
+| `industrial_readings_total` / `industrial_faults_total` | 仅在启用 `industrialReads.enabled` 时存在：写入缓冲存储的读数 / 失败的读取、连接和缓冲存储写入。失败不会存储任何值。 |
 
 ## 验证范围限制 {#what-is-not-validated}
 

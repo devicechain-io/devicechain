@@ -18,6 +18,7 @@ import {
   listAssetTypes,
   type Asset,
 } from '@/lib/api/assets';
+import '@/i18n/lazy/entities';
 
 // The asset registry, described once for the generic list/detail/new pages.
 export const assetResource: RegistryResource<Asset> = {

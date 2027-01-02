@@ -35,6 +35,8 @@ const WINDOW_SAMPLE_CAP = 1024;
 /** How many of the newest samples are listed; the tally covers all of them. */
 export const HISTORY_ROWS_SHOWN = 50;
 
+const HISTORY_FRACTION_DIGITS = 4;
+
 // Window presets, in hours back from now. Plain data, so the lint reads no literal text here.
 const WINDOWS: { hours: number }[] = [{ hours: 1 }, { hours: 24 }, { hours: 168 }];
 
@@ -245,10 +247,12 @@ function HistoryOutcome({
             {shown.map((s) => (
               <li key={`${s.eventId}/${s.occurredTime}`} className="flex flex-wrap gap-x-3 font-mono">
                 <span className="text-muted-foreground">{formatDateTime(s.occurredTime)}</span>
-                <span>{s.inputs.map((i) => `${i.key}=${i.value}`).join(' ')}</span>
+                <span>{s.inputs.map((i) => `${i.key}=${formatNumber(i.value, HISTORY_FRACTION_DIGITS)}`).join(' ')}</span>
                 <span>
                   {'→ '}
-                  {s.value != null ? s.value : t('formulaSkipped', { reason: skipLabel(s.skippedReason ?? '') })}
+                  {s.value != null
+                    ? formatNumber(s.value, HISTORY_FRACTION_DIGITS)
+                    : t('formulaSkipped', { reason: skipLabel(s.skippedReason ?? '') })}
                 </span>
                 {s.value == null && s.skippedReason === 'missing_input' && (
                   <MissingInputs lacked={[...absentInputs(inputs, s.inputs), ...missingConstants.map((k) => `device.${k}`)]} />

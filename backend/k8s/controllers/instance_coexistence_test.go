@@ -228,7 +228,10 @@ func TestInstanceManagerStartsV1Watch(t *testing.T) {
 func TestInstanceManagerUsesV1DuringBetaCoexistence(t *testing.T) {
 	env, cfg, c, s := startV115InstanceAPIServer(t)
 	fixtures := instanceFixtures()
-	target := seedBetaInstance(t, c, "recovered", fixtures["filesystem-ha"])
+	// The v1.15 API prunes fields first served in later releases.
+	recovered := fixtures["filesystem-ha"]
+	recovered.MQTTWebSocket = nil
+	target := seedBetaInstance(t, c, "recovered", recovered)
 	peer := seedBetaInstance(t, c, "sharded", fixtures["s3-shardgroups"])
 	checkInstanceViews(t, c, target)
 	checkInstanceViews(t, c, peer)

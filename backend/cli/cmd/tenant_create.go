@@ -45,8 +45,8 @@ func newTenantCommand() *cobra.Command {
 		Use: "create", Short: "Create a tenant or resume a saved creation",
 		Long: "Create an enabled tenant with the given name and tier using an operator identity. " +
 			"dcctl saves the request locally before sending it. After a lost answer, use --resume with the same instance and email.",
-		Example: `  dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password <password>
-  dcctl tenant create --resume --email ops@example.com --password <password>`,
+		Example: `  dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password '<password>'
+  dcctl tenant create --resume --email ops@example.com --password '<password>'`,
 		Args: cobra.NoArgs, SilenceUsage: true, RunE: runTenantCreate,
 	}
 	tenant.PersistentFlags().StringP("server", "s", "localhost", "instance host for platform API calls")

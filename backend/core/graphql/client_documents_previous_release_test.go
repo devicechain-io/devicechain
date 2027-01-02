@@ -179,6 +179,17 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "ssoRequest",
 		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
 	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#BoardReports": {
+		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol: "UNSERVED_CSV",
+		Why:    "On an older pod's refusal of attachCsv the list is read with BoardReportsBeforeCsv, and the form offers no CSV files.",
+	},
+	"frontend/apps/console/src/gql/board-reports/graphql.ts#SaveBoardReport": {
+		Probe:          "frontend/apps/console/src/lib/api/board-reports.ts",
+		Symbol:         "CSV_SAVE_REFUSAL",
+		Why:            "attachCsv is sent only when ticked; an older pod's refusal of it then reads as available after the upgrade, and nothing is saved.",
+		OnlyInputField: "BoardReportSaveRequest.attachCsv",
+	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
 		Symbol: "packagesOffered",
@@ -345,7 +356,7 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
 	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomOwner": {
-		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Probe:  "frontend/apps/console/src/routes/geofences/resource.tsx",
 		Symbol: "roomOwnerOf",
 		Why:    "A read beside the geofence's own. Any refusal, an older pod's too, leaves the geofence on its page as an ordinary one, and the server still refuses a change of it.",
 	},

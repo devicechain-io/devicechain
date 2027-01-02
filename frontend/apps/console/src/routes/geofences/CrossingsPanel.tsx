@@ -16,6 +16,7 @@ import { formatNumber } from '@/lib/format';
 import { errMessage } from '@/routes/common';
 import { formatInstant, formatLap, sincePrevious } from './crossings';
 import { BOX_3D } from './geometry';
+import '@/i18n/lazy/entities';
 
 // Passages are kept for 90 days, so this span holds every one of them.
 const KEPT_MS = 90 * 24 * 3600 * 1000;

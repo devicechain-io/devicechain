@@ -149,11 +149,8 @@ func helmInstall(ctx context.Context, st *State) error {
 	releaseNamespace := helmReleaseNamespace
 	releaseName := helmReleaseNameFor(st.Instance)
 
-	settings := cli.New()
-	settings.KubeContext = st.KubeContext
-	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(settings.RESTClientGetter(), releaseNamespace, "secret",
-		func(string, ...interface{}) {}); err != nil {
+	actionConfig, err := releaseActionConfig(st.KubeContext)
+	if err != nil {
 		return err
 	}
 
@@ -263,7 +260,7 @@ func helmInstall(ctx context.Context, st *State) error {
 	// at container start, so it has to be there before the workloads Helm waits on;
 	// and the namespace has to be there before the Secret. See
 	// ensureNamespaceForRelease for why creating it here does not move its ownership.
-	_, _, typed, err := kubeClients(st.KubeContext)
+	dyn, _, typed, err := kubeClients(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to write the instance configuration: %w", err)
 	}
@@ -311,7 +308,19 @@ func helmInstall(ctx context.Context, st *State) error {
 		_, err := newHelmUpgrade(actionConfig, releaseNamespace).RunWithContext(ctx, releaseName, ch, vals)
 		return releaseHookFailure(ctx, st, err)
 	}
-	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals,
+	// A retry can already have the declaration and infrastructure but no public route.
+	publish := false
+	if mqttWebSocketEnabled(st) {
+		route, err := getGatewayAPIObject(ctx, dyn, httpRouteGVR, InstanceNamespace(st.Instance), mqttWebSocketRoute)
+		if err != nil {
+			return err
+		}
+		publish = route == nil
+		if publish {
+			vals["mqttWebSocket"] = map[string]any{"enabled": false}
+		}
+	}
+	err = applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals,
 		func(ctx context.Context, vals map[string]interface{}) error {
 			if !st.Evolving && fleetOTAStamp(vals) != "" {
 				// A bootstrap retry may already have submitted the opening release.
@@ -323,6 +332,24 @@ func helmInstall(ctx context.Context, st *State) error {
 			}
 			return submitFleetOTARelease(ctx, typed, st, previous, vals, submit)
 		})
+	if err != nil || !publish {
+		return err
+	}
+	return publishMQTTWebSocket(ctx, typed, st, st.probeMQTTWebSocket, func() error {
+		if err := stillHoldsTheCluster(ctx, st, "publishing MQTT over WebSocket"); err != nil {
+			return err
+		}
+		// Reuse the exact release, including any stamps settled during submit.
+		current, err := actionConfig.Releases.Deployed(releaseName)
+		if err != nil {
+			return err
+		}
+		current.Config["mqttWebSocket"] = map[string]any{"enabled": true}
+		up := newHelmUpgrade(actionConfig, releaseNamespace)
+		up.DisableHooks = true
+		_, err = up.RunWithContext(ctx, releaseName, current.Chart, current.Config)
+		return err
+	})
 }
 
 // carriedRelease is what an upgrade carries forward of previous, the release's own record (which
@@ -966,6 +993,9 @@ func helmValues(st *State) map[string]interface{} {
 	}
 	// Absent unless the operator turned it on, so an instance that never did renders exactly as
 	// it did before the feature existed.
+	if mqttWebSocketEnabled(st) {
+		vals["mqttWebSocket"] = map[string]any{"enabled": true}
+	}
 	if v := mqttExposureValues(st); v != nil {
 		vals["mqttExposure"] = v
 	}
@@ -1398,6 +1428,12 @@ func helmActionConfig(kubeContext string) (*action.Configuration, error) {
 		// unchanged; dcctl's own check says what is wrong without quoting the file.
 		return nil, err
 	}
+	return releaseActionConfig(kubeContext)
+}
+
+// releaseActionConfig is helmActionConfig without the kubeconfig check, for helmInstall, which
+// judges the instance's own configuration before anything about the cluster.
+func releaseActionConfig(kubeContext string) (*action.Configuration, error) {
 	settings := cli.New()
 	settings.KubeContext = kubeContext
 	cfg := new(action.Configuration)
@@ -1405,6 +1441,7 @@ func helmActionConfig(kubeContext string) (*action.Configuration, error) {
 		func(string, ...interface{}) {}); err != nil {
 		return nil, err
 	}
+	storeSlimReleases(cfg)
 	return cfg, nil
 }
 

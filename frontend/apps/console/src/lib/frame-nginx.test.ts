@@ -8,6 +8,7 @@
 // thing that stays frameable, because embedding it is a documented feature.
 
 import { describe, expect, it } from 'vitest';
+import FRAME from '../../public/building-import/frame.html?raw';
 import NGINX from '../../../../deploy/nginx.conf?raw';
 
 /** Every `location` block as [matcher, body]. The config nests no braces inside one. */
@@ -42,8 +43,9 @@ describe('the console cannot be framed by another site', () => {
   // headers unless it is named here as exempt — the dashboard viewer, and the immutable
   // asset tree, which never serves HTML (a miss there is a 404, never the index).
   it('every location outside the exempt set carries them', () => {
-    // The public share document has its own stricter policy, tested in dashboard.
-    const exempt = new Set([...DASH, '= /dash', '/_app/', '= /dash/share.html']);
+    // The public share document has its own stricter policy, tested in dashboard; the building
+    // file reader has one too, tested below.
+    const exempt = new Set([...DASH, '= /dash', '/_app/', '= /dash/share.html', '= /building-import/frame.html']);
     for (const m of exempt) body(m); // an exemption for a location that is gone is stale
     for (const [m, b] of locations()) {
       if (exempt.has(m)) continue;
@@ -64,5 +66,29 @@ describe('the dashboard viewer stays embeddable', () => {
     // Anything outside a location block would be inherited by /dash/.
     const outside = NGINX.replace(/^[ \t]*location[ \t]+[^{#\n]+\{[^}]*\}/gm, '').replace(/^\s*#.*$/gm, '');
     expect(outside).not.toMatch(/frame-ancestors|X-Frame-Options/i);
+  });
+});
+
+describe('the building file reader is cut off from the console and the network', () => {
+  it('has exactly this policy, with the hash of the script in the page', async () => {
+    const scripts = [...FRAME.replace(/\r\n/g, '\n').matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    expect(scripts).toHaveLength(1);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scripts[0][1]));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    const b = body('= /building-import/frame.html');
+    expect(/add_header\s+Content-Security-Policy\s+"([^"]*)"\s+always\s*;/.exec(b)?.[1].split('; ')).toEqual([
+      "default-src 'none'",
+      `script-src 'sha256-${hash}' 'wasm-unsafe-eval'`,
+      'worker-src blob:',
+      "connect-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-ancestors 'self'",
+      'sandbox allow-scripts',
+    ]);
+    expect(b).toMatch(XFO);
+    expect(b).toMatch(/add_header\s+X-DNS-Prefetch-Control\s+"off"\s+always\s*;/);
+    // A missing page is a 404, never the console's index.
+    expect(b).toMatch(/try_files \$uri =404;/);
   });
 });

@@ -16,6 +16,13 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 	// Shared pagination stays covered even where a Preview operation uses it.
 	surfaces := map[string][]string{
 		"device-management": {
+			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
+			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
+			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
+			"GeoFence.roomOwner", "RoomFenceOwner",
+			"BuildingPlan.roomFences", "RoomFence", "RoomFenceRequest", "RoomFenceChange",
+			"Query.previewBuildingPublication", "Mutation.bindRoomFence", "Mutation.retireRoomFence",
+			"Mutation.publishBuilding", "Mutation.refreshBuildingFrame",
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
 			"Mutation.submitDelegatedAlarmAck", "Mutation.approveDelegatedAlarmAck",
@@ -24,6 +31,9 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 			"PaginationInput", "SearchResultsPagination",
 		},
 	}
+	surfaces["user-management"] = append(surfaces["user-management"],
+		"Query.alarmOwnerSession", "Query.alarmOwnerCandidates", "Query.alarmOwnerMembers", "Query.alarmOwnerTarget",
+		"AlarmOwnerSession", "AlarmOwnerMember", "AlarmOwnerPage")
 	served, err := sdldesc.LoadServed("../../../services")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +52,8 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 				} else if !strings.HasPrefix(e.Coord, root+".") && !strings.HasPrefix(e.Coord, root+"(") {
 					continue
 				}
-				preview := strings.HasPrefix(e.Desc, "Preview.") || strings.HasPrefix(e.Desc, "(Preview:")
+				preview := strings.HasPrefix(e.Desc, "Preview.") || strings.HasPrefix(e.Desc, "(Preview:") ||
+					strings.HasPrefix(e.Desc, "Preview: may change in a minor release.")
 				if preview != want {
 					t.Errorf("%s %s: want Preview=%t, got %q", name, e.Coord, want, e.Desc)
 				}

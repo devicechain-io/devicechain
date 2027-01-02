@@ -43,7 +43,11 @@ func TestRestoreFenceInterlock(t *testing.T) {
 		noEventSchema, noUsersSchema, partial bool
 		noDecl, plain, stop                   bool
 		release, writer, helmBroken           bool
+		holdFails                             bool
 	}{
+		{name: "Parquet hold failed", registry: active, events: "[]", holdFails: true, want: "hold failed"},
+		{name: "Parquet retry without flags", flagless: true, registry: active, events: "[]"},
+		{name: "Parquet registry only", partial: true, registry: active, events: "[]"},
 		{name: "live", registry: active, events: "[]"},
 		{name: "deleted", registry: complete, events: standing},
 		{name: "unfinished", registry: open, events: standing},
@@ -138,9 +142,19 @@ func TestRestoreFenceInterlock(t *testing.T) {
 				}
 				return []byte(`{"total":0}`), nil
 			}
+			holds := 0
 			readRestoreFenceSQL = func(_ checkpointDatabases, _ context.Context, cl *unstructured.Unstructured, db string, stmts ...string) (string, error) {
 				if tc.fresh {
 					t.Fatal("fresh bootstrap read PostgreSQL restore evidence")
+				}
+				if strings.Contains(stmts[0], "RESTORE_HOLD") {
+					require.Equal(t, TsdbClusterName, cl.GetName())
+					require.Equal(t, instance, db)
+					holds++
+					if tc.holdFails {
+						return "", errors.New("hold failed")
+					}
+					return "", nil
 				}
 				switch stmts[0] {
 				case restoreRegistrySQL:
@@ -178,7 +192,15 @@ func TestRestoreFenceInterlock(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			starts := 0
-			p := Pipeline{Steps: []Step{{ID: installflow.StepBootstrapHelm, Run: func(context.Context, *State) error { starts++; return nil }}}}
+			p := Pipeline{Steps: []Step{{ID: installflow.StepBootstrapHelm, Run: func(context.Context, *State) error {
+				if tc.fresh || tc.shared || tc.release || tc.noEventSchema || tc.noUsersSchema {
+					require.Zero(t, holds)
+				} else {
+					require.Equal(t, 1, holds, "Parquet hold must commit before Helm")
+				}
+				starts++
+				return nil
+			}}}}
 			err := p.Run(ctx, st)
 			if tc.want == "" && (err != nil || starts != 1) || tc.want != "" && (starts != 0 || err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("Helm starts=%d, error=%v, want %q", starts, err, tc.want)

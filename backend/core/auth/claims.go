@@ -1,6 +1,13 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package auth provides token and authorization rules.
+//
+// Pattern: check whether a token could represent a signed-in alarm operator
+// Use: IsAlarmOwnerSession
+// Replaces: separate token, agent, service account, session and superuser checks in each service
+// Example: backend/services/user-management/identity/alarm_owners.go auth.IsAlarmOwnerSession(c)
+// Not for: proving live session standing or granting alarm access
 package auth
 
 import (
@@ -188,4 +195,12 @@ func (c *Claims) HasAuthority(required Authority) bool {
 		}
 	}
 	return false
+}
+
+// IsAlarmOwnerSession checks the local claims required for alarm ownership.
+// User-management also verifies the live session and tenant membership.
+func IsAlarmOwnerSession(c *Claims) bool {
+	return c != nil && c.TokenType == TokenTypeAccess && !c.ActingAsSuperuser && !IsAgentOrigin(c) &&
+		c.Username != "" && c.SessionID != "" && !strings.HasPrefix(c.Username, ServiceAccountSubjectPrefix) &&
+		!strings.HasPrefix(c.Subject, ServiceAccountSubjectPrefix)
 }

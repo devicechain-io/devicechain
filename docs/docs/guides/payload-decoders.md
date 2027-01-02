@@ -23,6 +23,8 @@ You probably do not need one when the network server already decodes the frame. 
 - the frame carries a Cayenne LPP payload, which `lpp.decode` reads in one call;
 - the device connects to the platform itself, with no network server in between, and publishes a compact binary frame or JSON in a shape of its own: it can [send that payload as it is](#device-connection).
 
+Before you write one, look for your device among the [decoders for common sensors](./common-sensor-decoders.md).
+
 ## What a decoder is {#what-it-is}
 
 A decoder belongs to a device profile and travels with it:

@@ -44,15 +44,13 @@ The machine-readable contact is [`security.txt`](https://docs.devicechain.io/.we
 
 ## Supported versions
 
-From `1.0.0`:
-
-| Version | Security fixes |
+| Release | Security fixes |
 | --- | --- |
-| Latest `1.x` minor release | All severities |
-| Previous `1.x` minor release | High and Critical, for 90 days after the next minor ships |
-| Anything older, and all `0.x` releases | None. Upgrade to a supported version |
+| The latest minor release | All severities |
+| The minor release before it | High and Critical, for 90 days after the next minor release ships |
+| Anything older | None. Upgrade to a supported release |
 
-Fixes ship as patch releases (`1.x.y`). See the
+Fixes ship as patch releases of each supported minor. See the
 [upgrade guide](https://docs.devicechain.io/deployment/releases-and-upgrades) for moving
 between versions.
 
@@ -85,7 +83,7 @@ is hashed into a manifest and signed with cosign. A rig result older than its fr
 (30 days by default) stops the pack from being built.
 
 The pack states what was run and when. It is not a certification, and it makes no claim of
-conformance to any standard.
+conformance to any standard. No release has published an evidence pack yet.
 
 ## Scope
 

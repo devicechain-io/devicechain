@@ -98,6 +98,7 @@ type Content struct {
 
 // Row is one measurement of one device over the window.
 type Row struct {
+	Ordinal                           int // one-based position on the board, including skipped widgets
 	Widget, Device, Measurement, Unit string
 	Decimals                          int // -1 when the widget sets none
 	Figures
@@ -113,9 +114,10 @@ type Figures struct {
 	Points []Point
 }
 
-// Point is one interval of a series. At is its middle.
+// Point is one interval of a series. Start is the original bucket boundary. At is its middle for the PDF.
 type Point struct {
-	At            time.Time
+	At, Start     time.Time
+	Count         int64
 	Min, Avg, Max float64
 }
 
@@ -171,7 +173,7 @@ func (r *Reader) Read(ctx context.Context, bearer, dashboard string, id int64, w
 		content.Title = dashboard
 	}
 	known := map[[2]string]Figures{}
-	for _, w := range def.Widgets {
+	for i, w := range def.Widgets {
 		if w.Type == "label" {
 			continue // text of the board's layout, not a figure
 		}
@@ -195,7 +197,7 @@ func (r *Reader) Read(ctx context.Context, bearer, dashboard string, id int64, w
 				}
 				known[pair] = figures
 			}
-			content.Rows = append(content.Rows, Row{Widget: textOption(w, "title"), Device: device, Measurement: m,
+			content.Rows = append(content.Rows, Row{Ordinal: i + 1, Widget: textOption(w, "title"), Device: device, Measurement: m,
 				Unit: textOption(w, "unit"), Decimals: decimalsOption(w), Figures: figures})
 		}
 	}
@@ -258,7 +260,8 @@ func points(buckets []bucket, interval time.Duration) []Point {
 	var out []Point
 	for _, b := range buckets {
 		if b.holds() {
-			out = append(out, Point{At: b.BucketStart.Add(interval / 2), Min: *b.Min, Avg: *b.Sum / float64(b.Count), Max: *b.Max})
+			out = append(out, Point{At: b.BucketStart.Add(interval / 2), Start: b.BucketStart, Count: b.Count,
+				Min: *b.Min, Avg: *b.Sum / float64(b.Count), Max: *b.Max})
 		}
 	}
 	slices.SortFunc(out, func(a, b Point) int { return a.At.Compare(b.At) })

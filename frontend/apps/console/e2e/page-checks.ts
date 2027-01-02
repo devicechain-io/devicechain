@@ -4,6 +4,12 @@
 import type { Page } from '@playwright/test';
 import { join } from 'node:path';
 
+/** Give lazy routes time to mount before the first assertion starts its five-second clock. */
+export async function openPage(page: Page, url: string) {
+  await page.goto(url);
+  await page.locator('main h1').waitFor({ state: 'visible', timeout: 30_000 });
+}
+
 /** What a person would call broken: sideways scrolling, cut-off text, a control the browser draws itself. */
 export const faults = (page: Page) => page.evaluate(() => {
   const found: string[] = [];

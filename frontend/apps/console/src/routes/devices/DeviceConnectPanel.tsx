@@ -22,6 +22,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy } from 'lucide-react';
 import { useAuth } from '@/auth/AuthProvider';
+import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { IconButton } from '@/components/ui/icon-button';
@@ -56,6 +57,16 @@ const KINDS = ['event', 'payload'] as const;
 type Kind = (typeof KINDS)[number];
 const KIND_LABEL_KEYS = { event: 'connectKindEvent', payload: 'connectKindPayload' } as const;
 
+// Older and default-off deployments can return the SPA fallback here. A missing
+// or unreadable file leaves the ordinary MQTT command available on its own.
+async function mqttWebSocketUrl(): Promise<string | null> {
+  const response = await fetch('/console-settings/settings.json', { cache: 'no-store' });
+  if (!response.ok || response.headers.get('content-type')?.startsWith('text/html')) return null;
+  const settings = await response.json();
+  const url = settings?.mqttWebSocketUrl;
+  return typeof url === 'string' && /^wss:\/\/[a-z0-9.-]+\/mqtt$/.test(url) ? url : null;
+}
+
 export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken: string; deviceEnabled: boolean }) {
   const { t } = useTranslation('devices');
   const { claims } = useAuth();
@@ -67,6 +78,8 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
 
   const creds = useQuery(() => listDeviceCredentials(deviceToken), [deviceToken]);
   const vocab = useQuery(() => getDeviceMetricVocabulary(deviceToken), [deviceToken]);
+
+  const { current: wssUrl } = useQuery(mqttWebSocketUrl, []);
 
   const usable = useMemo(() => {
     const now = new Date();
@@ -114,10 +127,10 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
   } as const;
   const command = builders[kind][transport](input);
 
-  const copy = async () => {
+  const copy = async (text: string) => {
     try {
       if (!navigator.clipboard) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(command);
+      await navigator.clipboard.writeText(text);
       toast(t('copiedToClipboard'));
     } catch {
       toast(t('connectCopyFailed'), 'error');
@@ -167,11 +180,22 @@ export function DeviceConnectPanel({ deviceToken, deviceEnabled }: { deviceToken
           variant="quiet"
           size="xs"
           className="absolute right-2 top-2"
-          onClick={() => void copy()}
+          onClick={() => void copy(command)}
         >
           <Copy size={13} />
         </IconButton>
       </div>
+
+      {transport === 'mqtt' && wssUrl && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>{t('connectWebSocketTitle')}</span>
+          <code className="break-all">{wssUrl}</code>
+          <Button type="button" variant="link" size="inline" onClick={() => void copy(wssUrl)}>
+            {t('connectWebSocketCopy')}
+          </Button>
+          <span className="text-muted-foreground">{t('connectWebSocketCredential')}</span>
+        </div>
+      )}
 
       <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
         <li>{t('connectShell')}</li>

@@ -8,7 +8,7 @@ title: 连接设备
 设备通过 **MQTT** 或 **HTTP** 向 DeviceChain 发送事件。MQTT 由 NATS 内置的 MQTT 服务器直接在 1883 端口提供，无需独立消息代理。两种传输都进入同一条解码 → 解析 → 持久化流水线，因此 JSON 事件正文完全相同。
 
 :::note 状态
-MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](../concepts/lwm2m.md)，使用带 DTLS 的 CoAP/UDP 连接；既有设备群可使用 [Sparkplug B](../concepts/sparkplug.md)。[设备自助注册](./device-self-registration.md)已可用，也可以通过 [device-management GraphQL API](../reference/graphql-api.md) 的 `initiateDeviceClaim` 和 `claimDevice` 变更操作认领设备。WebSocket 传输仍在规划中。
+MQTT 和 HTTP 摄取已可用。资源受限设备也可通过 [LwM2M 摄取](../concepts/lwm2m.md)，使用带 DTLS 的 CoAP/UDP 连接；既有设备群可使用 [Sparkplug B](../concepts/sparkplug.md)。[设备自助注册](./device-self-registration.md)已可用，也可以通过 [device-management GraphQL API](../reference/graphql-api.md) 的 `initiateDeviceClaim` 和 `claimDevice` 变更操作认领设备。浏览器客户端请参阅[通过 WebSocket 连接 MQTT](#mqtt-over-websocket)。
 :::
 
 通过 LoRaWAN 网络服务器（ChirpStack、The Things Stack）或其他系统的 webhook 上报的设备不会自行连接，参见[入站集成](./inbound-integrations.md)。
@@ -213,6 +213,36 @@ MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devic
 :::tip 诊断被拒绝的客户端 ID
 错误客户端 ID、缺少 `{tenant}:` 前缀及错误凭据都会产生相同的 CONNACK 返回码 5，因此曾能连接的设备突然无法连接时，应先检查客户端 ID，再检查凭据（参见[三种标识符](#three-identifiers)）。持续使用错误 MQTT 密码重试的设备还会被限速：连续失败 10 次后，即使密码正确，其连接也会在每次最长 30 秒内被拒绝（参见[减缓重复失败的连接](./device-credentials.md#connect-backoff)）。修复密码后，等待半分钟，再判断修复是否有效。
 :::
+
+### 通过 WebSocket 连接 MQTT（预览） {#mqtt-over-websocket}
+
+浏览器或只能通过 HTTPS 访问实例的设备可以使用 `wss://HOST/mqtt`。路径必须恰好是 `/mqtt`。浏览器页面必须来自实例自身的地址 `https://HOST`。不使用浏览器的设备可以省略 `Origin` 请求头。请使用设备访问令牌或 MQTT 用户名和密码进行身份验证。TLS 连接在网关终止，因此使用客户端证书的设备须继续使用 [MQTT over TLS](./device-x509.md)。
+
+此功能在 v2.3 中为预览版，默认关闭。运维人员需要为实例配置 HTTPS 网关和完整的 DNS 名称。运行 `dcctl upgrade <provider> <instance> --mqtt-websocket` 即可启用。所有服务必须已运行 v2.3，因此请先升级，再单独运行一次命令来启用。使用 `--mqtt-websocket=false` 可关闭。省略此选项会保留已保存的设置。更改设置时，所有消息代理 Pod 会逐个重启。
+
+在设备页面打开**发送数据 → MQTT**，复制 WSS 地址。在由该实例提供的浏览器应用中运行 `npm install mqtt` 安装 [MQTT.js](https://github.com/mqttjs/MQTT.js)。将地址、实例 ID（`lab`）、租户（`acme`）和设备令牌（`sensor-001`）替换为自己的值。将设备的**访问令牌**传给 `sendReading`。此示例在首次连接时发送一条读数。如果连接中断，客户端每五秒尝试重连一次。任何能打开该页面的人都能读取访问令牌，因此请使用仅属于该设备的令牌。
+
+```js
+import { connect } from 'mqtt';
+
+export function sendReading(accessToken) {
+  const client = connect('wss://devices.example.org/mqtt', {
+    protocolVersion: 4,
+    clientId: 'lab:acme:sensor-001:browser',
+    username: `acme:${accessToken}`,
+    reconnectPeriod: 5000,
+  });
+
+  client.once('connect', () => {
+    client.publish('lab/acme/devices/sensor-001/events', JSON.stringify({
+      device: 'sensor-001',
+      eventType: 'Measurement',
+      payload: { entries: [{ measurements: { temperature: '21.5' } }] },
+    }));
+  });
+  return client;
+}
+```
 
 ### 发布事件 {#publishing-an-event}
 

@@ -128,6 +128,7 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	seedTenantDashboardManagement(t, db, tenant, base)
 	seedTenantAutomation(t, db, tenant, base)
 	seedTenantEventProcessing(t, db, tenant, base)
+	seedTenantNotificationManagement(t, db, tenant, base)
 
 	// 🔴 THE JOURNAL HAS TO BE SEEDED BY HAND, and until it was, this drill certified
 	// the ADR-077 retention without a single row to retain. Every other row here is
@@ -265,7 +266,8 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		case "automation.outcome_runtime", "automation.outcome_versions", "automation.outcome_decisions", "automation.outcome_approvals":
 			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
 			require.Equal(t, "tenant_id", entry.Column)
-		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones":
+		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones",
+			"device-management.alarm_assignment_changes":
 			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
 			require.Equal(t, "tenant_id", entry.Column)
 		}

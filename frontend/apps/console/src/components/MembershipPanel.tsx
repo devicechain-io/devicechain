@@ -22,6 +22,7 @@ import { listAll } from '@/lib/api/list-all';
 import { useToast } from '@/components/ui/toast';
 import { useReload, errMessage } from '@/routes/common';
 import { listGroupMembers, addGroupMembers, removeGroupMembers } from '@/lib/api/relationships';
+import '@/i18n/lazy/entities';
 
 interface Candidate {
   token: string;

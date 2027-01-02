@@ -53,6 +53,7 @@ type Options struct {
 	MqttFailClosed *bool
 	// MqttDeviceUplinks is the explicit --mqtt-device-uplinks choice, or nil when omitted.
 	MqttDeviceUplinks *bool
+	MQTTWebSocket     *bool
 	// Size is --size: "" when not given (base). Validated by ValidateSize; the instance's own
 	// preset, recorded on the declaration. See size.go.
 	Size string

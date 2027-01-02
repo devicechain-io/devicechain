@@ -438,28 +438,45 @@ registro, y el rechazo deliberadamente no te dice nada.
 
 ## Operación de LwM2M {#lwm2m-what-an-operator-must-know}
 
-**Solo se decodifica telemetría en SenML-JSON.** Las notificaciones en cualquier otro formato de
-contenido se cuentan y se descartan. La consecuencia práctica no es evidente a partir del estándar:
+DeviceChain solicita **SenML-JSON** de forma predeterminada. De cada paquete válido toma las
+lecturas numéricas finitas con nombre y omite los demás registros. Un cliente puede registrarse
+y aceptar comandos aunque rechace la solicitud Observe.
 
-:::warning Un cliente conforme solo con LwM2M 1.0 obtiene presencia y comandos, pero ninguna telemetría
-SenML llegó con LwM2M 1.1. Un dispositivo que solo habla 1.0 se registra, mantiene su sesión, impulsa
-la presencia y acepta comandos Read/Write/Execute, y **nunca produce una sola medición**. Nada falla de
-forma visible. Revisa **`observe_establish_refused_total`**, no
-`notify_unknown_content_format_total`. Consulta [Clientes solo LwM2M 1.0](#lwm2m-10-only-clients).
-:::
+### Formatos de telemetría (vista previa) {#telemetry-formats-preview}
+
+Añade `"previewTelemetryFormat"` con uno de los valores siguientes a la entrada PSK o de certificado
+del dispositivo en el [archivo de identidades](#lwm2m-identities). Omite el campo para conservar el
+decodificador predeterminado.
+
+En una instancia existente, primero actualiza todas las réplicas de `lwm2m-ingest` a la v2.3 o
+posterior sin el campo: un pod antiguo puede reiniciarse con la configuración nueva y rechazarlo.
+Después pasa el archivo completo con el campo añadido en una segunda actualización, por ejemplo
+`dcctl upgrade local acme --lwm2m-identities identities.json`. Para volver a una versión anterior,
+elimina antes el campo y aplica de nuevo el archivo. Tras reiniciar el servicio, el dispositivo
+debe registrarse de nuevo.
+
+- `senml-cbor` solicita SenML-CBOR (112) al registrarse y al volver a conectarse.
+- `senml-json` solicita SenML-JSON (110) con los mismos límites de vista previa que CBOR.
+- Ambas opciones requieren la versión base 10 de SenML (omite `bver` o asígnale el valor 10).
+  Usa enteros o números de coma flotante. El decodificador no lee fracciones decimales CBOR
+  (etiqueta 4). Un paquete mal formado se descarta entero y suma uno a `notify_decode_failures_total`.
+  Si el formato difiere del solicitado, se descarta el mensaje y aumenta `notify_unknown_content_format_total`.
+
+Cada opción de vista previa limita a 64 KiB el cuerpo de cada mensaje CoAP de esa identidad,
+incluidos el registro y las notificaciones. El transporte descarta bloques demasiado grandes,
+por lo que el emisor puede agotar el tiempo de espera.
 
 ### Clientes solo LwM2M 1.0 {#lwm2m-10-only-clients}
 
-Un dispositivo que solo habla LwM2M 1.0 se registrará, mantendrá su sesión, impulsará la presencia
-correctamente y aceptará comandos Read/Write/Execute, y nunca producirá una sola medición. Nada falla
-de forma visible; las lecturas sencillamente no aparecen nunca.
+Para sensores de temperatura compatibles con OMA TLV, usa `"previewTelemetryFormat": "tlv"`.
+Al registrarse y reconectarse, DeviceChain solicita TLV (11542) para las instancias de temperatura.
+Lee el valor del sensor (5700) en coma flotante con la hora de recepción. Para otras instancias
+solicita SenML-JSON. Con esta opción acepta SenML-JSON en ambos casos. Comprueba la lectura
+inicial y un cambio de valor en `/3303/{instance}/5700`.
 
-La métrica que hay que revisar es **`observe_establish_refused_total`**. DeviceChain pide SenML-JSON
-en el propio Observe, así que un cliente conforme solo con 1.0 rechaza el Observe con
-`4.06 Not Acceptable` y luego no envía notificación alguna. Ese rechazo se cuenta aquí, y es la causa
-dominante de este contador. `notify_unknown_content_format_total` se queda en **cero** para ese
-dispositivo, porque cuenta el *otro* caso: un dispositivo que sí notifica, en un formato de contenido
-que este adaptador no puede decodificar.
+Un rechazo de Observe (por ejemplo, `4.06 Not Acceptable`), un intercambio fallido o una respuesta
+única incrementa `observe_establish_refused_total`. Si el dispositivo rechaza Observe, puede dejar
+de enviar notificaciones.
 
 ### Límites de las observaciones {#observation-limits}
 
@@ -509,7 +526,7 @@ Las identidades **se conservan en cada `dcctl upgrade` posterior**, que no lee n
 :::warning Instancias aprovisionadas antes de que las claves salieran de la versión
 Una instancia creada por un `dcctl` anterior guarda sus claves en los valores de la versión de Helm y en un Secret que renderizó el chart, `dci-<instancia>-lwm2m-psk`. Su primer `dcctl upgrade` con esta versión las traslada: copia las claves al nuevo Secret **antes** de que cambie la versión, luego actualiza, y Helm elimina el Secret antiguo porque ya no está en el manifiesto. Los pods nuevos arrancan con el Secret nuevo, que ya existe. Los pods que siguen en marcha conservan sus claves en su entorno, pero solo hasta que se reinicie un contenedor, así que ejecuta la actualización cuando un reinicio de lwm2m-ingest sea aceptable.
 
-Helm conserva hasta diez revisiones anteriores de la versión, y esas revisiones siguen teniendo los valores antiguos; `dcctl` no reescribe el historial de Helm. Si importa que esas claves queden retiradas, Un `helm rollback` a una revisión anterior al traslado vuelve a renderizar el Secret antiguo con las claves de esa revisión, así que rota también tras cualquier rollback así. Para retirar las claves, rótalas después de la actualización ejecutando `dcctl upgrade ... --lwm2m-identities` con un archivo de claves nuevas (y vuelve a aprovisionar los dispositivos), y restringe quién puede leer Secrets en el espacio de nombres `default` hasta que las revisiones antiguas hayan caducado.
+Helm conserva hasta diez revisiones anteriores de la versión, y esas revisiones siguen teniendo los valores antiguos; `dcctl` no reescribe el historial de Helm. Si importa que esas claves queden retiradas, rótalas después de la actualización ejecutando `dcctl upgrade ... --lwm2m-identities` con un archivo de claves nuevas (y vuelve a aprovisionar los dispositivos), y restringe quién puede leer Secrets en el espacio de nombres `default` hasta que las revisiones antiguas hayan caducado. Un `helm rollback` a una revisión anterior al traslado recupera las claves antiguas, porque vuelve a renderizar el Secret antiguo con las claves de esa revisión, así que rota también después de cualquier rollback de ese tipo.
 :::
 
 ### Dispositivos LwM2M con certificado de cliente (vista previa) {#lwm2m-certificates}
@@ -933,6 +950,63 @@ Los dispositivos de la planta se desconectan unos segundos mientras el agente se
 
 El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
 
+### Leer equipos Modbus (vista previa) {#read-equipment}
+
+El agente puede leer registros de equipos Modbus TCP de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
+
+**1. La planta enumera lo que se puede leer**, en el archivo de configuración del agente. Un cambio requiere reiniciar el agente.
+
+:::warning Reemplaza primero el programa instalado
+Reemplaza el programa instalado del agente, o la imagen de contenedor, por esta versión antes de añadir este bloque. Una [actualización desde la plataforma](#agent-upgrade) no basta: el programa instalado lee el archivo de configuración antes de iniciar la versión actualizada, y uno anterior rechaza el bloque. Entonces todo el agente queda detenido, incluidos los eventos de los dispositivos locales. Por el mismo motivo, elimina el bloque antes de volver a un programa o una imagen anterior.
+:::
+
+```json
+"industrialReads": {
+  "enabled": true,
+  "endpoints": [
+    {
+      "name": "press7",
+      "driver": "modbus-tcp",
+      "address": "10.20.0.17:502",
+      "children": ["press7-motor"],
+      "registers": [{ "unit": 1, "table": "input", "first": 0, "last": 99 }]
+    }
+  ]
+}
+```
+
+`address` es una dirección IP privada exacta con su puerto, no un nombre de host; las direcciones de enlace local (169.254.x.x) todavía no se admiten. `children` son los dispositivos que pueden recibir valores de este equipo, y cada uno debe estar asignado a la pasarela. `registers` se cuenta desde cero, con ambos extremos incluidos.
+
+**2. La plataforma dice qué leer.** Define el atributo `industrialReadsV1` en el dispositivo pasarela, con ámbito `SHARED` y tipo `JSON`, y declara esa clave como [configuración del dispositivo](../guides/connecting-a-device.md#reserved-device-topics) en el perfil de la pasarela y publica el perfil.
+
+```json
+{
+  "enabled": true,
+  "sources": [
+    {
+      "endpoint": "press7",
+      "driver": "modbus-tcp",
+      "intervalSeconds": 5,
+      "points": [
+        { "child": "press7-motor", "metric": "temperatureC", "unit": 1, "table": "input",
+          "address": 12, "type": "int16", "scale": 0.1 }
+      ]
+    }
+  ]
+}
+```
+
+- `address` es el desplazamiento del registro desde cero, no el número 3xxxx o 4xxxx de muchos manuales: 30013 es `input` 12.
+- `type` es `int16`, `uint16`, `int32`, `uint32` o `float32`. `byteOrder` vale `big` por defecto. Indica `wordOrder` solo para `int32`, `uint32` o `float32`. También vale `big` por defecto. Ambos ajustes admiten `little`. El valor guardado es el del registro multiplicado por `scale`, más `offset`.
+- Un plan tiene como máximo 8 puntos de conexión (`endpoints`) y 256 puntos, y puede necesitar como máximo 20 peticiones por segundo en total. Para la misma unidad y tabla, el agente agrupa los registros contiguos en peticiones de hasta 100 registros cada una.
+- Un plan que pide algo fuera de la lista de la planta se rechaza entero. El estado de configuración del dispositivo indica entonces **Rechazada** y el motivo.
+
+**Qué esperar.** Cada lectura lleva la hora en que terminó y pasa por el mismo [almacén local](#the-spool) que todo lo demás. Una lectura fallida u omitida no guarda nada. El agente puede seguir leyendo hasta 24 horas desde la última vez que la plataforma envió el plan aceptado. Después se detiene hasta que la plataforma envía el plan de nuevo. Si no se puede escribir en el directorio de almacenamiento, se detiene en unos diez minutos. Para detener de inmediato todas las lecturas en la planta, crea un archivo llamado `industrial-reads.stop` en `local.storeDir`. Bórralo para permitir que se reanuden las lecturas si el plan sigue vigente y hay espacio en el almacén local.
+
+El agente comprueba cada segundo la ocupación del almacén local. Pausa las lecturas de equipos al 80 % y las reanuda por debajo del 70 %. Si usas [clases de prioridad](#priority-classes) con `shedToFraction` inferior a 0.8, las pausa en esa fracción y las reanuda por debajo de siete octavos de ella. Si el almacén se llena entre comprobaciones, las lecturas de equipos pueden desplazar eventos locales más antiguos. El estado de configuración del dispositivo indica entonces **Rechazada** con el motivo «the local spool is nearly full», y de nuevo **Aplicada** cuando la lectura continúa.
+
+Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admiten Modbus serie ni OPC UA.
+
 ### El almacén local {#the-spool}
 
 **El almacén local es un anillo que descarta lo más antiguo.** Es un búfer durable en disco, de
@@ -1081,6 +1155,8 @@ caída más larga.
 | `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. También cuenta el tiempo que necesita para abrir los eventos guardados en el equipo: en un equipo con disco lento, deja el valor predeterminado o uno mayor. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
+| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus](#read-equipment) (vista previa). |
+| `industrialReads.endpoints` | ninguno | Los equipos, registros y dispositivos que se pueden usar, 8 entradas como máximo. |
 
 ## Qué vigilar {#what-to-watch}
 
@@ -1234,6 +1310,9 @@ Prefijo: `devicechain_edge_`.
 | `refused_kept_total` / `refused_unmatched_total` | Eventos rechazados escritos en `refused-events.jsonl` / rechazos cuyo evento ya no se conservaba en el equipo (el registro `failed-events` de la plataforma lo tiene). |
 | `uplink_inflight` | Publicaciones a la espera de acuse, como máximo 64. Mantenerse en 64 mientras se vacía un atraso es normal. |
 | `local_auth_enabled` | 0 significa que el listener MQTT de la planta no exige credencial. |
+| `industrial_active` | Solo con `industrialReads.enabled`: 1 mientras se lee un [plan de lectura](#read-equipment), 0 si no hay ninguno o está detenido. |
+| `industrial_spool_paused` | Solo con `industrialReads.enabled`: 1 mientras el almacén local está demasiado lleno para lecturas de equipos, por lo que no se hace ninguna. |
+| `industrial_readings_total` / `industrial_faults_total` | Solo con `industrialReads.enabled`: lecturas escritas en el almacén local / lecturas, conexiones y escrituras en el almacén que fallaron. Un fallo no guarda ningún valor. |
 
 ## Límites de la validación {#what-is-not-validated}
 

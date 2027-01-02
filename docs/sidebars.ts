@@ -158,6 +158,7 @@ const sidebars: SidebarsConfig = {
         // Organization
         'user-guide/assets-customers-areas',
         'user-guide/geofences',
+        'user-guide/buildings',
         'user-guide/groups-facets-browse',
         // Access
         'user-guide/members-roles-and-customer-users',
@@ -199,6 +200,7 @@ const sidebars: SidebarsConfig = {
             'guides/chirpstack-uplinks',
             'guides/the-things-stack-uplinks',
             'guides/payload-decoders',
+            'guides/common-sensor-decoders',
             'guides/lorawan-uplink-to-alarm',
             'guides/why-isnt-my-data-showing-up',
             'guides/managing-assignments',
@@ -338,6 +340,10 @@ const sidebars: SidebarsConfig = {
             'deployment/versioning-policy',
             'deployment/verifying-releases',
             'deployment/security-process',
+            'deployment/security-questionnaire',
+            'deployment/security-control-mapping',
+            'deployment/supply-chain-evidence',
+            'deployment/cyber-resilience-act',
             // The label's translations live under `sidebar.docs.link.All releases on GitHub`.
             {
               type: 'link',

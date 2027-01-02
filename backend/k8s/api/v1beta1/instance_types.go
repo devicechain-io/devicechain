@@ -335,6 +335,11 @@ type InstanceSpec struct {
 	// +optional
 	RestoredAt *metav1.Time `json:"restoredAt,omitempty"`
 
+	// MQTTWebSocket enables MQTT over WebSocket on the HTTPS Gateway (Preview).
+	// Absent means off.
+	// +optional
+	MQTTWebSocket *bool `json:"mqttWebSocket,omitempty"`
+
 	// MQTTDeviceUplinks records whether a device may publish its own payload to its
 	// raw-payload MQTT topic for the decoder on its device type's profile
 	// (the instance configuration's infrastructure.nats.mqttDeviceUplinks).

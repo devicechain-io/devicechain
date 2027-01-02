@@ -14,6 +14,7 @@ import {
 } from '@/lib/api/maintenance-windows';
 import { MaintenanceWindowForm } from './MaintenanceWindowForm';
 import { parseSlots } from './slots';
+import '@/i18n/lazy/entities';
 
 // The maintenance-window registry, described once for the generic list/detail/new pages.
 export const maintenanceWindowResource: RegistryResource<MaintenanceWindow> = {

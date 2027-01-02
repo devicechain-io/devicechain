@@ -3,7 +3,7 @@
 
 // Package observe is the LwM2M telemetry lifecycle over the L0 transport (ADR-075, slice
 // L2b): after a device Registers (registry, L1), the server issues an Observe (a downlink
-// GET with Observe, Accept: SenML-JSON) against each of the device's telemetry object
+// GET with Observe and a per-instance Accept) against each of the device's telemetry object
 // instances on the SAME authenticated DTLS conn the registration arrived on — CoAP is
 // symmetric — and folds every resulting Notify onto the canonical measurement model through
 // the shared ingest adapter (adapter.Ingester, the durable emit path Sparkplug also uses).
@@ -31,10 +31,7 @@
 // up to the 86400s default lifetime. The one lever is clamping the maximum registration
 // lifetime down (registry R5), trading presence-write volume for a bounded telemetry blackout.
 //
-// Named L2 boundaries (not bugs): a conformant LwM2M 1.0-only client answers the SenML Observe
-// with 4.06 Not Acceptable (SenML is 1.1+), so it keeps L1 presence with ZERO telemetry until
-// the TLV decode follow-up; boolean-primary IPSO objects yield zero numeric samples by ADR-016
-// design; partial or transient establish failures are counted and KEPT (healed on re-Register,
+// Partial or transient establish failures are counted and kept (healed on re-Register,
 // not mid-session); an Update that carries a new object list is ignored (re-Register observes it).
 package observe
 
@@ -52,6 +49,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-lwm2m-ingest/config"
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
 )
@@ -80,9 +78,10 @@ var errObserveNotSupported = errors.New("lwm2m: resource is not observable (one-
 // from the authenticated PSK binding (config.PskBinding), so a Notify needs no fresh resolve:
 // the ingester resolves+caches the device token from (tenant, externalId, policy).
 type Target struct {
-	Tenant     string
-	ExternalId string
-	Policy     adapter.IngestPolicy
+	Tenant        string
+	ExternalId    string
+	Policy        adapter.IngestPolicy
+	PreviewFormat config.TelemetryFormat
 }
 
 // ingester is the narrow slice of *adapter.Ingester the Manager needs; depending on the
@@ -107,8 +106,8 @@ type ingestLimiter interface {
 type Metrics struct {
 	NotifiesReceived        prometheus.Counter // Notify messages delivered on an observed instance
 	DecodeFailures          prometheus.Counter // a Notify body that could not be decoded (malformed / unreadable)
-	UnknownContentFormat    prometheus.Counter // a Notify in a content format this slice does not decode (e.g. TLV)
-	ObserveEstablishRefused prometheus.Counter // an Observe GET refused/failed (dominant cause: a 1.0-only client's 4.06)
+	UnknownContentFormat    prometheus.Counter // missing or unsupported content format
+	ObserveEstablishRefused prometheus.Counter // refused, failed or one-shot Observe
 	TerminalNotifications   prometheus.Counter // a non-2.05 notification that terminated an observation (RFC 7641)
 	IngestDropped           prometheus.Counter // a Notify whose samples were dropped on any ingest error, a backpressure refusal included (no retry in the callback)
 	ActiveObservations      prometheus.Gauge   // live observations currently held across all sessions
@@ -208,8 +207,7 @@ func (m *Manager) Establish(identity string, epoch uint64, conn mux.Conn, target
 
 	// Establish each observation OUTSIDE the manager mutex: each is a downlink CON GET that
 	// can block up to observeTimeout (to a queue-mode sleeper, a real wait). Partial failures
-	// are counted (ObserveEstablishRefused) and KEPT — a 1.0-only client 4.06s every SenML
-	// Observe; a transient failure heals on the device's next re-Register (a named boundary).
+	// are counted (ObserveEstablishRefused). A re-Register retries the instance.
 	newObs := make(map[string]mux.Observation, len(paths))
 	for _, p := range paths {
 		obs, err := m.observeOne(conn, identity, epoch, target, p)
@@ -315,9 +313,7 @@ func (m *Manager) canWinLocked(epoch uint64, cur *slot, newConn mux.Conn, identi
 	return false
 }
 
-// observeOne issues one Observe (GET+Observe, Accept: SenML-JSON) and wires its Notify stream
-// to onNotify. A refused/failed establish (dominantly a 1.0-only client's 4.06 Not Acceptable)
-// is counted; the instance is simply not observed.
+// observeOne negotiates the same way on Register and on a new connection after Update.
 func (m *Manager) observeOne(conn mux.Conn, identity string, epoch uint64, target Target, path string) (mux.Observation, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.observeTimeout)
 	defer cancel()
@@ -327,11 +323,18 @@ func (m *Manager) observeOne(conn mux.Conn, identity string, epoch uint64, targe
 		return nil, err
 	}
 	defer conn.ReleaseMessage(req)
-	// Ask for SenML-JSON so a 1.1 client notifies in the format L2a decodes. A conformant
-	// 1.0-only client cannot honour this and answers 4.06 (counted above via the DoObserve err).
-	req.SetAccept(message.AppSenmlJSON)
+	accept := message.AppSenmlJSON
+	switch target.PreviewFormat {
+	case config.FormatTLV:
+		if decode.SupportsTLV(path) {
+			accept = message.AppLwm2mTLV
+		}
+	case config.FormatSenMLCBOR:
+		accept = message.AppSenmlCbor
+	}
+	req.SetAccept(accept)
 	obs, err := conn.DoObserve(req, func(msg *pool.Message) {
-		m.onNotify(identity, epoch, conn, path, target, msg)
+		m.onNotify(identity, epoch, conn, path, target, accept, msg)
 	})
 	if err != nil {
 		incr(m.metrics.ObserveEstablishRefused, 1)
@@ -352,7 +355,7 @@ func (m *Manager) observeOne(conn mux.Conn, identity string, epoch uint64, targe
 
 // onNotify handles one Notify. It fires on go-coap's per-conn read loop, so the blast radius
 // of a synchronous decode+ingest is a single device — no head-of-line concern across devices.
-func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path string, target Target, msg *pool.Message) {
+func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path string, target Target, accept message.MediaType, msg *pool.Message) {
 	incr(m.metrics.NotifiesReceived, 1)
 	code := msg.Code()
 	if code != codes.Content && code != codes.Valid {
@@ -374,16 +377,29 @@ func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path st
 		return
 	}
 	cf, err := msg.ContentFormat()
-	if err != nil {
-		incr(m.metrics.UnknownContentFormat, 1) // no content format ⇒ nothing to decode against
+	// Only the TLV Preview also permits a SenML-JSON fallback.
+	senmlPreview := target.PreviewFormat == config.FormatSenMLCBOR || target.PreviewFormat == config.FormatSenMLJSON
+	if err != nil || (senmlPreview && cf != accept) {
+		incr(m.metrics.UnknownContentFormat, 1)
 		return
 	}
-	body, err := msg.ReadBody()
+	body, err := session.LimitFor(target.PreviewFormat != "").ReadBody(msg)
 	if err != nil {
 		incr(m.metrics.DecodeFailures, 1)
 		return
 	}
-	samples, skips, err := decode.Samples(cf, body, m.now)
+	var samples []adapter.Sample
+	var skips decode.Skips
+	switch {
+	case target.PreviewFormat == config.FormatSenMLCBOR:
+		samples, skips, err = decode.SenMLCBOR(body, m.now)
+	case target.PreviewFormat == config.FormatSenMLJSON:
+		samples, skips, err = decode.PreviewSenMLJSON(body, m.now)
+	case cf == message.AppLwm2mTLV && accept == message.AppLwm2mTLV:
+		samples, skips, err = decode.TLVTelemetry(path, body, m.now())
+	default:
+		samples, skips, err = decode.Samples(cf, body, m.now)
+	}
 	if err != nil {
 		if errors.Is(err, decode.ErrUnsupportedContentFormat) {
 			incr(m.metrics.UnknownContentFormat, 1)

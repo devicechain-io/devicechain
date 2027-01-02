@@ -8,7 +8,7 @@ title: Conexión de un dispositivo
 Los dispositivos envían eventos a DeviceChain por **MQTT** o por **HTTP**. MQTT lo sirve directamente el servidor MQTT integrado de NATS en el puerto 1883, sin broker independiente. Ambos transportes alimentan el mismo pipeline de decodificación → resolución → persistencia, así que el cuerpo JSON del evento es idéntico en los dos.
 
 :::note Estado
-La ingesta por MQTT y por HTTP está disponible. Los dispositivos restringidos pueden conectarse en su lugar sobre CoAP/UDP con DTLS mediante la [ingesta LwM2M](../concepts/lwm2m.md), y las flotas heredadas (brownfield) mediante [Sparkplug B](../concepts/sparkplug.md). El [autorregistro de dispositivos](./device-self-registration.md) está disponible, al igual que la reclamación de posesión mediante las mutaciones `initiateDeviceClaim` y `claimDevice` de la [API GraphQL de device-management](../reference/graphql-api.md). Un transporte WebSocket sigue planificado.
+La ingesta por MQTT y por HTTP está disponible. Los dispositivos restringidos pueden conectarse en su lugar sobre CoAP/UDP con DTLS mediante la [ingesta LwM2M](../concepts/lwm2m.md), y las flotas heredadas (brownfield) mediante [Sparkplug B](../concepts/sparkplug.md). El [autorregistro de dispositivos](./device-self-registration.md) está disponible, al igual que la reclamación de posesión mediante las mutaciones `initiateDeviceClaim` y `claimDevice` de la [API GraphQL de device-management](../reference/graphql-api.md). Para clientes web, consulta [MQTT sobre WebSocket](#mqtt-over-websocket).
 :::
 
 Un dispositivo que informa a través de un servidor de red LoRaWAN (ChirpStack, The Things Stack) o del webhook de otro sistema no se conecta por sí mismo; consulta [Integraciones de entrada](./inbound-integrations.md).
@@ -213,6 +213,36 @@ Si un dispositivo necesita más de una conexión, da a cada una un sufijo: `{ins
 :::tip Diagnóstico de un client id rechazado
 Un client id incorrecto, un prefijo `{tenant}:` ausente y una credencial incorrecta producen el mismo código de retorno 5 del CONNACK, así que si un dispositivo que antes se conectaba deja de hacerlo, revisa su client id antes que su credencial (consulta [Tres identificadores](#three-identifiers)). Un dispositivo que insiste con una contraseña MQTT incorrecta además se ralentiza: tras 10 fallos seguidos sus conexiones se rechazan, incluso con la contraseña correcta, durante hasta 30 segundos cada vez (consulta [Las conexiones fallidas repetidas se ralentizan](./device-credentials.md#connect-backoff)). Cuando hayas corregido su contraseña, espera medio minuto antes de concluir que la corrección no ha funcionado.
 :::
+
+### MQTT sobre WebSocket (vista previa) {#mqtt-over-websocket}
+
+Usa `wss://HOST/mqtt` desde un navegador o un dispositivo que solo pueda acceder a la instancia por HTTPS. La ruta debe ser exactamente `/mqtt`. El broker solo acepta páginas servidas desde `https://HOST`, la dirección de la propia instancia. Un dispositivo que se conecte sin navegador puede omitir la cabecera `Origin`. Usa un token de acceso del dispositivo o su nombre de usuario y contraseña MQTT. La conexión TLS termina en la puerta de enlace, por lo que los dispositivos con certificado de cliente deben seguir usando [MQTT sobre TLS](./device-x509.md).
+
+Esta función de la v2.3 está en vista previa y desactivada de forma predeterminada. El operador necesita una puerta de enlace HTTPS y un nombre DNS completo para la instancia. Para activarla, ejecuta `dcctl upgrade <provider> <instance> --mqtt-websocket`. Todos los servicios deben ejecutar ya la v2.3: actualiza primero y actívala en una segunda ejecución. Para desactivarla, usa `--mqtt-websocket=false`. Si omites la opción, se conserva la elección guardada. Al cambiarla se reinician todos los pods del broker, uno a uno.
+
+En la página del dispositivo, abre **Enviar datos → MQTT** y copia la URL WSS. En una aplicación web servida desde la instancia, instala [MQTT.js](https://github.com/mqttjs/MQTT.js) con `npm install mqtt`. Sustituye la dirección, el id de instancia (`lab`), el inquilino (`acme`) y el token del dispositivo (`sensor-001`) por los tuyos. Llama a `sendReading` con el **token de acceso** del dispositivo. El ejemplo envía una lectura al conectarse por primera vez y, si se pierde la conexión, intenta restablecerla cada cinco segundos. Quien pueda abrir la página puede leer el token de acceso, así que usa uno que pertenezca solo a este dispositivo.
+
+```js
+import { connect } from 'mqtt';
+
+export function sendReading(accessToken) {
+  const client = connect('wss://devices.example.org/mqtt', {
+    protocolVersion: 4,
+    clientId: 'lab:acme:sensor-001:browser',
+    username: `acme:${accessToken}`,
+    reconnectPeriod: 5000,
+  });
+
+  client.once('connect', () => {
+    client.publish('lab/acme/devices/sensor-001/events', JSON.stringify({
+      device: 'sensor-001',
+      eventType: 'Measurement',
+      payload: { entries: [{ measurements: { temperature: '21.5' } }] },
+    }));
+  });
+  return client;
+}
+```
 
 ### Publicación de un evento {#publishing-an-event}
 

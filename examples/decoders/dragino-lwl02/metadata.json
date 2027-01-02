@@ -1,0 +1,41 @@
+{
+  "vendor": "Dragino",
+  "model": "LWL02",
+  "kind": "Water leak",
+  "fPort": null,
+  "metrics": [
+    {
+      "key": "leak",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "leak_count",
+      "type": "INT"
+    },
+    {
+      "key": "last_leak_duration",
+      "type": "INT",
+      "unit": "min"
+    },
+    {
+      "key": "leak_alarm",
+      "type": "BOOLEAN"
+    }
+  ],
+  "datasheet": {
+    "title": "LWL02 LoRaWAN Water Leak Sensor User Manual, section 4.3 Uplink Payload",
+    "url": "https://wiki.dragino.com/docs/LoRaWAN-End-Node/door-water-leak-contact-sensors/lwl02/"
+  },
+  "notes": [
+    "The manual does not name the fPort, so the decoder checks the length and the MOD byte instead."
+  ],
+  "vectors": {
+    "leaking with alarm": "built",
+    "dry": "built"
+  }
+}

@@ -39,7 +39,7 @@ queue-mode hold-and-drain. The packages, in the order a device meets them:
   device row on first registration; without it an unknown device's registration is
   dropped and counted.
 - **`observe/` — the telemetry lifecycle.** After a Register, the server issues an
-  Observe (a downlink GET with `Observe`, `Accept: SenML-JSON`) against each of the
+  Observe (a downlink GET with `Observe` and a per-instance `Accept`) against each of the
   device's telemetry object instances **on the same authenticated conn the registration
   arrived on** — CoAP is symmetric. The per-identity slot is a compare-and-swap guarded
   by the session epoch, so a re-handshaked sleeper that sends only an Update
@@ -48,7 +48,7 @@ queue-mode hold-and-drain. The packages, in the order a device meets them:
   deleting it, and a session that truly ends is tombstoned so a late in-flight Establish
   cannot resurrect a zombie observation.
 - **`decode/` — transport-free SenML/IPSO + CoRE-Link decoding.** Bytes in, values out:
-  `Samples` turns a Notify payload into measurement samples, `Observations` picks the
+  `Samples` decodes SenML-JSON, `TLVTelemetry` decodes typed TLV, and `Observations` picks the
   object instances worth observing out of a registration's link-format body. Being
   transport-free is what makes the semantics golden-testable without a live CoAP server.
   The observe allowlist is `DefaultObjectAllowlist` — the IPSO sensor range 3200–3441 —
@@ -95,11 +95,29 @@ roaming survival, the negative control (CID off ⇒ the roamed record is strande
 security property (a forged/replayed record from a spoofed source does not redirect the
 session).
 
-GA-honest scope: **PSK** credentials (X.509/RPK deferred), **SenML-JSON + text/plain**
-content formats (TLV/CBOR a fast-follow — note LwM2M 1.0 clients default to TLV, so a
-conformant 1.0-only client keeps presence and commands but answers the SenML Observe with
-4.06 and stays telemetry-dark), **no Bootstrap server** (devices pre-provisioned), lenient
-metric mapping, and no `Send` (`/dp`) handler yet.
+Observe requests **SenML-JSON** by default. A well-formed pack can yield named, finite
+numeric samples even when other records are skipped. Device Info Reads separately accept
+text/plain and TLV. The adapter has no Bootstrap server or Send handler.
+
+## TLV temperature telemetry (Preview)
+
+Add `"previewTelemetryFormat": "tlv"` to the device's PSK or certificate entry in the JSON file
+passed to `dcctl --lwm2m-identities` for Temperature. For SenML Preview, use `senml-cbor` (112) or `senml-json` (110). Both require
+base version 10 and the requested Content-Format. CBOR decimal fractions (tag 4) cause
+the entire pack to be dropped. Omit the key for the default SenML-JSON decoder. First roll
+out v2.3 or later to every ingest replica with the key omitted, then apply the file with the key in
+a second `dcctl upgrade`: an old pod can restart with the new configuration and reject the key.
+Clear it before reverting to an older release.
+
+With `tlv`, on Register and after reconnect, that identity requests OMA TLV (11542) for Temperature
+instances and SenML-JSON elsewhere. The callback accepts SenML-JSON on either path. It
+decodes TLV against the observed instance, recording Sensor Value (5700) as a float
+at receipt time. Unknown leaves count in `notify_records_non_numeric_total`. A malformed
+TLV body produces zero samples. See [operations](../../../docs/docs/deployment/edge-services.md#lwm2m-10-only-clients)
+for counters and rollout.
+
+Every Preview format limits CoAP bodies on that identity's sessions to 64 KiB, including
+registration and SenML-JSON notifications. The byte limit applies across block sizes.
 
 ## HA posture — one serving replica behind a fenced lease
 

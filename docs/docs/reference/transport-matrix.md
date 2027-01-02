@@ -318,14 +318,11 @@ For constrained devices over CoAP/UDP with DTLS.
 - **Write ◐** — a **single scalar resource** at a time. Writing an object instance, writing
   several resources in one operation, and partial update are not supported. Values are capped at
   8 KiB.
-- **Subscribe ◐** — Observe works, but **only SenML-JSON notifications are decoded**, and of those
-  **only numeric resources become measurements**. A boolean-primary object yields no telemetry at
-  all — the same limit Sparkplug has.
-
-  Size this up front: a conformant **LwM2M 1.0-only** client cannot produce SenML, so it
-  correctly refuses the Observe. Such a device still registers, drives presence and accepts
-  commands, but reports **no telemetry at all**. Decoding the older TLV format is the follow-up
-  that closes this.
+- **Subscribe ◐** — Observe requests SenML-JSON by default. Named, finite numeric readings in
+  an admitted pack can become measurements alongside skipped records of other types.
+  A TLV-only client can register and accept commands while refusing the default Observe.
+  [TLV telemetry (Preview)](../deployment/edge-services.md#lwm2m-10-only-clients) lets an operator
+  enable Temperature Sensor Value (`/3303/{instance}/5700`) for that identity.
 
   Observed objects are restricted to a built-in allowlist that is not configurable, capped at 32
   observations per registration. Observations **do not survive a leader failover**: presence is
@@ -355,7 +352,7 @@ For constrained devices over CoAP/UDP with DTLS.
 | Reboot (`lwm2m.reboot`) | ● | A named command that Executes the Device object's Reboot resource; takes no parameters |
 | Read device information (`lwm2m.readDeviceInfo`) | ◐ | A named command that reads the Device object's manufacturer, model, serial number, firmware version and battery level, and lists the resources the device did not have. Text/plain and LwM2M TLV answers are decoded |
 | Device-information harvest | ◐ | On registration the same resources are read once and recorded as client attributes; at most once an hour per device, and it never delays registration or telemetry. Text/plain and LwM2M TLV answers are decoded |
-| Observe | ◐ | SenML-JSON only; numeric resources only; fixed object allowlist; 32 per registration |
+| Observe | ◐ | SenML-JSON by default; TLV temperature per identity (Preview); numeric readings only; fixed object allowlist; 32 per registration |
 | Discover | ○ | Not implemented |
 | Create | ○ | Not implemented |
 | Delete | ○ | Not implemented |
@@ -365,7 +362,7 @@ For constrained devices over CoAP/UDP with DTLS.
 The two device-information cells remain `◐` because the recorded conformance run measured the
 older text/plain-only implementation and its TLV limitations. The current implementation decodes
 TLV too, but that change has not been measured by a new rig run; the recorded results and limit
-checks have not been changed. This does not add TLV decoding to Observe.
+checks have not been changed. The TLV-only control measures the default Observe setting.
 
 During the DTLS handshake, each device uses a pre-shared key or, if enabled, a registered
 X.509 client certificate (Preview). Raw public keys are planned.
@@ -456,4 +453,4 @@ These are named explicitly because, from outside the platform, "absent from the 
 | Client certificates over HTTP | Events only, on an [HTTPS address of its own](../guides/device-x509.md#https) that is off by default (Preview). Everything else over HTTP uses a token or basic credential. |
 | Raw NATS as a device transport | Not available. A device credential authorizes an MQTT connection, and there is no NATS-native device client. |
 | Sparkplug command egress (`DCMD`) | Available when a source enables it, confirmed by the node reporting the value rather than by an acknowledgement, which Sparkplug does not have — see [above](#sparkplug-b). |
-| Industrial fieldbus protocols — OPC-UA, Modbus, BACnet | Not available as platform transports, and **nothing the project ships speaks them.** The supported shape is a local gateway that speaks the fieldbus on the plant network and forwards over MQTT or HTTP; you supply the protocol translation. The project does ship `dc-edge-agent`, which does the *other* half of that job: it terminates the device MQTT path locally, spools durably across a WAN outage, and forwards **over MQTT only**. It speaks no fieldbus itself. |
+| Industrial fieldbus protocols — OPC-UA, Modbus, BACnet | Not available as platform transports. The supported shape is a local gateway on the plant network that forwards over MQTT or HTTP. For **Modbus TCP**, `dc-edge-agent` can be that gateway: it [reads registers](../deployment/edge-services.md#read-equipment) (Preview, off by default, read-only), stores them durably across a WAN outage, and forwards over MQTT. For OPC-UA, BACnet and serial Modbus, **nothing the project ships speaks them**; you supply the protocol translation. |

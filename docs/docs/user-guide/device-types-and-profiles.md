@@ -99,7 +99,7 @@ See [Publishing a version](#publishing-a-version).
 
 **Metrics** lists the typed measurements a device of this profile reports.
 
-<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Decoder, Detection rules, Rule health, Versions and Change review. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
+<GuideShot id="profile-metrics" alt="The device profile page for Building Pulse Thermostat Profile, ID bp-thermostat-profile, with the tabs Basic, Metrics, Commands, Configuration, Decoder, Outcome limits, Detection rules, Rule health, Versions and Change review. The Metrics tab is open with a New metric button. A table with the columns Key, Type, Unit, Range and Actions lists co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) and temperature (DOUBLE, C), each with Edit and delete buttons." />
 
 Choose **New metric** to add one, or **Edit** on a row to change it. A metric has:
 
@@ -166,7 +166,7 @@ and **Save decoder** to save it. The decoder takes effect only when you publish 
 **Versions** lists every published version of the profile, newest first, and says which one is
 active.
 
-<GuideShot id="profile-versions" alt="The Versions tab. It reads 'Active version: 3' and explains that publishing snapshots the current draft into a new version, and that devices resolve the active version. A Publish button is at the top right. A table with the columns Version, Label, Published, By and Actions lists version 3 (active, 'Building Pulse Thermostat Profile'), version 2 ('Remote setpoint') and version 1 ('Building Pulse Thermostat Profile'), all published by dana.okafor@acme-properties.example. Each row has a WoT Thing Model download button and a Roll back button; the active version's Roll back is greyed out. Below the table, Backfilling history says this version has no calculated metrics to fill." />
+<GuideShot id="profile-versions" alt="The Versions tab. It reads 'Active version: 2' and explains that publishing snapshots the current draft into a new version, and that devices resolve the active version. A Publish button is at the top right. A table with the columns Version, Label, Published, By and Actions lists version 2 (active, 'Remote setpoint') and version 1 ('Building Pulse Thermostat Profile'), all published by dana.okafor@acme-properties.example. Each row has a WoT Thing Model download button and a Roll back button; the active version's Roll back is greyed out. Below the table, Backfilling history says this version has no calculated metrics to fill." />
 
 To publish your draft, choose **Publish**.
 
@@ -186,7 +186,7 @@ tab says "Not published yet". Publish it at least once.
 If a new version causes trouble, you can make an earlier version active again. Choose
 **Roll back** on that version's row, then confirm.
 
-<GuideShot id="profile-version-rollback" alt="A confirmation dialog titled 'Roll back' over the Versions tab. It reads 'Make version 2 the active version devices resolve? The draft is unchanged.' with Cancel and Roll back buttons." />
+<GuideShot id="profile-version-rollback" alt="A confirmation dialog titled 'Roll back' over the Versions tab. It reads 'Make version 1 the active version devices resolve? The draft is unchanged.' with Cancel and Roll back buttons." />
 
 Rolling back changes only which version is active. It does not change your draft, so the edits
 you were working on are still there. The active version's **Roll back** button is greyed out,

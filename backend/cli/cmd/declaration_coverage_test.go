@@ -124,6 +124,7 @@ var dispositions = map[string]disposition{
 	"dev-allow-egress":       declared, // recorded as the core.devicechain.io/dev-allow-egress annotation
 	"mqtt-fail-closed":       declared,
 	"mqtt-device-uplinks":    declared,
+	"mqtt-websocket":         declared,
 
 	// --- known gaps ---
 	//

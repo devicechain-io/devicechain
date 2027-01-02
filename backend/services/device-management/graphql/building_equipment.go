@@ -35,7 +35,7 @@ func (r *equipmentSize) Height() float64                { return r[2] }
 type buildingPipe struct {
 	key, label, floor string
 	diameter          float64
-	from, to          buildingPipeEnd
+	from, to          *buildingPipeEnd
 	bends             *[]*localPoint
 	binding           buildingBinding
 }
@@ -47,8 +47,8 @@ func (r *buildingPipe) Key() string               { return r.key }
 func (r *buildingPipe) Label() string             { return r.label }
 func (r *buildingPipe) FloorKey() string          { return r.floor }
 func (r *buildingPipe) Diameter() float64         { return r.diameter }
-func (r *buildingPipe) From() *buildingPipeEnd    { return &r.from }
-func (r *buildingPipe) To() *buildingPipeEnd      { return &r.to }
+func (r *buildingPipe) From() *buildingPipeEnd    { return r.from }
+func (r *buildingPipe) To() *buildingPipeEnd      { return r.to }
 func (r *buildingPipe) Bends() *[]*localPoint     { return r.bends }
 func (r *buildingPipe) Binding() *buildingBinding { return &r.binding }
 func (r *buildingPipeEnd) EquipmentKey() string   { return r.key }
@@ -100,9 +100,10 @@ func (r *buildingPlan) addEquipment(live *model.PublishedBuildingPlan) {
 	}
 	for _, p := range live.Pipes {
 		pipe := &buildingPipe{key: p.Key, label: p.Label, floor: p.FloorKey, diameter: p.Diameter,
-			from: buildingPipeEnd{p.From.EquipmentKey, p.From.Port}, to: buildingPipeEnd{p.To.EquipmentKey, p.To.Port},
 			binding: buildingBinding{p.Binding}}
 		if !r.withheld {
+			pipe.from = &buildingPipeEnd{p.From.EquipmentKey, p.From.Port}
+			pipe.to = &buildingPipeEnd{p.To.EquipmentKey, p.To.Port}
 			bends := make([]*localPoint, len(p.Bends))
 			for i, b := range p.Bends {
 				bends[i] = &localPoint{b[0], b[1], b[2]}

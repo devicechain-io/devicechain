@@ -154,6 +154,7 @@ func (r *BoardReportResolver) PermissionExpiresAt() string {
 func (r *BoardReportResolver) Cron() string         { return r.M.Cron }
 func (r *BoardReportResolver) TimeZone() string     { return r.M.TimeZone }
 func (r *BoardReportResolver) WindowDays() int32    { return int32(r.M.WindowDays) }
+func (r *BoardReportResolver) AttachCSV() bool      { return r.M.AttachCSV() }
 func (r *BoardReportResolver) PauseReason() *string { return r.M.PauseReason }
 func (r *BoardReportResolver) CanManage() bool      { return r.manages }
 

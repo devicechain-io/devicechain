@@ -61,6 +61,7 @@ afterEach(() => { cleanup(); setAuthTokenGetter(null); vi.unstubAllGlobals(); vi
 const show = () => render(<MemoryRouter initialEntries={['/buildings/hq']}><Routes><Route path="/buildings/:token" element={<BuildingPage />} /></Routes></MemoryRouter>);
 const panel = async () => (await screen.findByRole('heading', { name: 'Reported positions' })).closest('section')!;
 const mark = (token: string) => document.querySelector<HTMLElement>(`[data-reported="${token}"]`);
+const circle = (token: string) => document.querySelector(`[data-accuracy="${token}"]`);
 const wait = (seconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000); });
 const floor = (name: RegExp) => fireEvent.click(screen.getByRole('radio', { name }));
 
@@ -69,10 +70,66 @@ it('a device is drawn in the room the server names, with its age, and the list s
   const list = await panel();
   await waitFor(() => expect(mark('cart-1')).toBeTruthy());
   expect(mark('cart-1')!.textContent).toBe('1');
+  expect(circle('cart-1')).toBeTruthy();
+  expect(list.querySelector('[data-accuracy]')).toBeNull();
   expect(document.querySelector('[data-label="seen cart-1"]')!.textContent).toBe('Cart 1 · 1 min. ago');
   const row = within(list).getByRole('listitem');
   expect(row.textContent).toMatch(/^1Cart 1Cold store, Ground floorReported 1 min\. ago · .*2026.* · within 0\.5 m$/);
   expect(within(row).getByRole('link').getAttribute('href')).toBe('/devices/cart-1');
+});
+
+it('missing accuracy leaves the numbered position and time without a circle or a distance', async () => {
+  rows = [placed('cart-1', 'cold', 60, { accuracy: null }), placed('cart-2', 'plant')];
+  show();
+  const list = await panel();
+  await waitFor(() => expect(circle('cart-2')).toBeTruthy());
+  expect(circle('cart-1')).toBeNull();
+  expect(mark('cart-1')!.textContent).toBe('1');
+  const row = within(list).getByRole('link', { name: 'Cart 1' }).closest('li')!;
+  expect(row.textContent).toContain('Reported 1 min. ago');
+  expect(row.textContent).not.toContain('within');
+  expect(within(list).getByRole('link', { name: 'Cart 2' }).closest('li')!.textContent).toContain('within 0.5 m');
+});
+
+it.each(['STALE', 'INVALID_FIX', 'UNKNOWN', 'ROOM_UNKNOWN', 'FLOOR_UNKNOWN', 'OUTSIDE', 'NO_FIX'])(
+  'a %s fix cannot supply a circle even if its coordinates and accuracy are present',
+  async (status) => {
+    rows = [placed('cart-1', 'cold', 60, { status }), placed('cart-2', 'cold')];
+    show();
+    await waitFor(() => expect(circle('cart-2')).toBeTruthy());
+    expect(circle('cart-1')).toBeNull();
+    expect(mark('cart-1')).toBeNull();
+  },
+);
+
+it.each([
+  { fixTime: null },
+  { fixTime: 'unreadable' },
+  { position: null },
+  { room: 'retired' },
+])('an incomplete placement (%j) supplies no accuracy circle', async (missing) => {
+  rows = [placed('cart-1', 'cold', 60, missing), placed('cart-2', 'cold')];
+  show();
+  await waitFor(() => expect(circle('cart-2')).toBeTruthy());
+  expect(circle('cart-1')).toBeNull();
+  expect(mark('cart-1')).toBeNull();
+});
+
+it('only the fix for the displayed plan version gets an accuracy circle', async () => {
+  // All three versions use the same room key and the same coordinates.
+  devices.push({ token: 'cart-3', name: 'Cart 3' });
+  total = devices.length;
+  rows = [
+    placed('cart-1', 'cold', 60, { version: '2' }),
+    placed('cart-2', 'cold', 60, { version: '3' }),
+    placed('cart-3', 'cold', 60, { version: '4' }),
+  ];
+  show();
+  const list = await panel();
+  await waitFor(() => expect(circle('cart-2')).toBeTruthy());
+  expect(circle('cart-1')).toBeNull();
+  expect(circle('cart-3')).toBeNull();
+  expect(within(list).getByRole('region', { name: 'No room named' }).textContent).toMatch(/Cart 1.*Cart 3/);
 });
 
 it('a long name is cut on the plan, never the age', async () => {
@@ -92,6 +149,29 @@ it('the point is measured from the corner of the room', async () => {
   const spot = (of: Element | null) => { const { left, top } = (of as HTMLElement).style; return [left, top]; };
   expect(spot(mark('cart-1'))).toEqual(spot(document.querySelector('[data-pin="pump-1"]')));
   expect(spot(mark('cart-2'))).toEqual(spot(document.querySelector('[data-pin="temp-1"]')));
+  for (const token of ['cart-1', 'cart-2']) {
+    const edge = circle(token)!.querySelector('circle')!;
+    expect(Number(edge.getAttribute('cx'))).toBeCloseTo(parseFloat(mark(token)!.style.left));
+    expect(Number(edge.getAttribute('cy'))).toBeCloseTo(parseFloat(mark(token)!.style.top));
+  }
+});
+
+it('a fresh answer without accuracy removes the previous circle and its distance together', async () => {
+  show();
+  const list = await panel();
+  await waitFor(() => expect(circle('cart-1')).toBeTruthy());
+  expect(list.textContent).toContain('within 0.5 m');
+
+  rows = [placed('cart-1', 'cold', 1, { accuracy: null, position: { x: 2, y: 3 } })];
+  await wait(60);
+  await waitFor(() => expect(circle('cart-1')).toBeNull());
+  expect(mark('cart-1')).toBeTruthy();
+  expect(list.textContent).not.toContain('within');
+
+  rows = [placed('cart-1', 'cold', 1, { accuracy: 0.25 })];
+  await wait(60);
+  await waitFor(() => expect(circle('cart-1')).toBeTruthy());
+  expect(list.textContent).toContain('within 0.25 m');
 });
 
 it('a reported and a placed device are never announced or drawn alike', async () => {
@@ -112,12 +192,34 @@ it('a position that gets older than five minutes is called old, also before the 
   show();
   await waitFor(() => expect(mark('cart-1')?.getAttribute('aria-label')).toBe('1: Cart 1, reported position, Cold store, 4 min. ago'));
   const reads = lots.length;
+  expect(circle('cart-1')).toBeTruthy();
   await wait(15);
   expect(lots).toHaveLength(reads);
+  expect(circle('cart-1')).toBeNull();
   expect(mark('cart-1')!.getAttribute('aria-label')).toBe('1: Cart 1, old reported position, Cold store, 5 min. ago');
   expect(mark('cart-1')!.querySelector('[data-reported-mark]')).toMatchObject({ dataset: { reportedMark: 'old' } });
   expect(document.querySelector('[data-label="seen cart-1"]')!.textContent).toContain('old, 5 min. ago');
-  expect((await panel()).textContent).toContain('Old position, reported 5 min. ago');
+  expect((await panel()).textContent).toMatch(/Old position, reported 5 min\. ago .*within 0\.5 m/);
+});
+
+it('a retained fix loses its circle on expiry while the refresh is failing, then gets a new radius', async () => {
+  rows = [placed('cart-1', 'cold', 230)];
+  show();
+  await waitFor(() => expect(circle('cart-1')).toBeTruthy());
+  const radius = Number(circle('cart-1')!.querySelector('circle')!.getAttribute('r'));
+  const answer = on.BuildingReportedPositions;
+  on.BuildingReportedPositions = () => broken;
+  await wait(60);
+  await screen.findByText(/You see the last ones that were read/);
+  expect(circle('cart-1')).toBeTruthy();
+  await wait(11);
+  expect(circle('cart-1')).toBeNull();
+  expect(mark('cart-1')).toBeTruthy();
+  rows = [placed('cart-1', 'cold', 1, { accuracy: 0.75 })];
+  on.BuildingReportedPositions = answer;
+  await wait(49);
+  await waitFor(() => expect(circle('cart-1')).toBeTruthy());
+  expect(Number(circle('cart-1')!.querySelector('circle')!.getAttribute('r'))).toBeCloseTo(1.5 * radius);
 });
 
 it('what the server cannot place is on no floor, and the list says why', async () => {
@@ -145,8 +247,12 @@ it('a device is drawn only on the floor it is on', async () => {
   show();
   expect((await panel()).textContent).toContain('Office, First floor');
   expect(mark('cart-1')).toBeNull();
+  expect(circle('cart-1')).toBeNull();
   floor(/First floor/);
   expect(mark('cart-1')).toBeTruthy();
+  expect(circle('cart-1')).toBeTruthy();
+  floor(/Ground floor/);
+  expect(circle('cart-1')).toBeNull();
 });
 
 it('a room the plan shown does not have is not made up', async () => {
@@ -165,7 +271,11 @@ it('a position of another version is on no floor, also when the plan changed und
     tower.floors[1].rooms[1].key = ground;
     return () => ({ publishedBuilding: tower });
   };
-  const shown = () => ['Ground floor', 'First floor'].filter((name) => { floor(new RegExp(name)); return mark('cart-1'); });
+  const shown = () => ['Ground floor', 'First floor'].filter((name) => {
+    floor(new RegExp(name));
+    expect(!!circle('cart-1')).toBe(!!mark('cart-1'));
+    return mark('cart-1');
+  });
   on.PublishedBuilding = published(3, 'cart-room', 'cold');
   rows = [placed('cart-1', 'cart-room')];
   show();
@@ -178,6 +288,7 @@ it('a position of another version is on no floor, also when the plan changed und
   on.BuildingReportedPositions = () => new Promise<object>((resolve) => { release = resolve; });
   await wait(60);
   await screen.findByText('Version 4');
+  expect(circle('cart-1')).toBeNull();
   expect(shown()).toEqual([]);
   rows = [placed('cart-1', 'cart-room', 60, { version: '4' })];
   on.BuildingReportedPositions = answer;
@@ -187,6 +298,7 @@ it('a position of another version is on no floor, also when the plan changed und
   rows = [placed('cart-1', 'cart-room', 60, { version: '5' })];
   await wait(60);
   await waitFor(() => expect(shown()).toEqual([]));
+  expect(circle('cart-1')).toBeNull();
 });
 
 it('one failed refresh keeps the last picture and says so, and the ages go on', async () => {
@@ -234,6 +346,7 @@ it.each([
   await wait(1);
   expect(document.querySelectorAll('[data-pin]')).toHaveLength(2);
   expect(screen.queryByText(/reported position/i)).toBeNull();
+  expect(document.querySelector('[data-accuracy]')).toBeNull();
 });
 
 it('without the right to read positions it is not even asked for', async () => {
@@ -242,6 +355,19 @@ it('without the right to read positions it is not even asked for', async () => {
   await waitFor(() => expect(document.querySelectorAll('[data-pin]')).toHaveLength(2));
   await wait(1);
   expect(sent).not.toContain('DevicesToLocate');
+  expect(document.querySelector('[data-accuracy]')).toBeNull();
+});
+
+it('a failed scoped read removes the last circle even while its position is fresh', async () => {
+  h.claims = { username: 'ann', authorities: ['device:read', 'location:read'], scopeAnchors: ['customer:west'] };
+  rows = [placed('cart-1', 'k-1', 60, { version: 'v-1' })];
+  show();
+  await waitFor(() => expect(circle('cart-1')).toBeTruthy());
+  on.BuildingReportedPositions = () => broken;
+  await wait(60);
+  await screen.findByText('Reported positions could not be read.');
+  expect(circle('cart-1')).toBeNull();
+  expect(mark('cart-1')).toBeNull();
 });
 
 it('a member limited to some customers sees what the server returns, without a word on anything hidden', async () => {
@@ -250,12 +376,14 @@ it('a member limited to some customers sees what the server returns, without a w
   show();
   const list = await panel();
   expect(mark('cart-1')!.getAttribute('aria-label')).toBe('1: Cart 1, reported position, Laboratory, 1 min. ago');
+  expect(circle('cart-1')).toBeTruthy();
   expect(within(list).getByRole('region', { name: 'No room named' }).textContent).toMatch(/^No room namedThe position cannot be matched to a room with certainty\.Cart 2/);
   expect(list.textContent).not.toMatch(/hidden|you (can|may|cannot)|other (room|floor)|allowed/i);
   // Another version of the rooms they see: what was read for the old one is not drawn in it.
   rows = [placed('cart-1', 'k-1', 60, { version: 'v-2' })];
   await wait(60);
   await waitFor(() => expect(mark('cart-1')).toBeNull());
+  expect(circle('cart-1')).toBeNull();
   // Their access may be what changed: nothing read under the old one stays.
   on.BuildingReportedPositions = () => broken;
   await wait(60);

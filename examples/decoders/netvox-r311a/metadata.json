@@ -1,0 +1,35 @@
+{
+  "vendor": "Netvox",
+  "model": "R311A",
+  "kind": "Door and window contact",
+  "fPort": 6,
+  "metrics": [
+    {
+      "key": "door_open",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "battery_low",
+      "type": "BOOLEAN"
+    }
+  ],
+  "datasheet": {
+    "title": "R311A Wireless Door/Window Sensor User Manual, section 5 Data Report; Netvox LoRaWAN Application Command V1.9 (battery byte)",
+    "url": "https://cdn.shopify.com/s/files/1/0447/5633/6807/files/Sensor_-_Netvox_-_R311A_-_R311AUsermanual.pdf"
+  },
+  "notes": [
+    "A battery byte of 0 means the device is mains powered and stores no battery reading.",
+    "The version report (report type 0) is ignored."
+  ],
+  "vectors": {
+    "open": "datasheet",
+    "closed with a low battery": "built",
+    "mains powered": "built",
+    "version report": "built"
+  }
+}

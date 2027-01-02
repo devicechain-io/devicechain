@@ -7,6 +7,7 @@ import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import { transformAsync } from '@babel/core';
 import { babelOptimizerPlugin } from '@graphql-codegen/client-preset';
+import { readerFrameHeaders } from './frame-headers';
 
 // The frontend talks to the DeviceChain services over GraphQL. Each functional
 // area serves its own /graphql endpoint; the cluster ingress (deploy/helm
@@ -26,7 +27,7 @@ export default defineConfig(({ mode }) => {
   return {
     // Codegen's optimizer turns graphql(`...`) into direct document imports, so
     // production can discard the generated lookup maps and duplicate query text.
-    plugins: [react(), tailwindcss(), {
+    plugins: [react(), tailwindcss(), readerFrameHeaders, {
       name: 'graphql-document-imports',
       apply: 'build',
       enforce: 'pre',
@@ -55,6 +56,23 @@ export default defineConfig(({ mode }) => {
       // same name makes nginx answer a refresh or shared link with the immutable-cache 404 block.
       // Keep this in step with the `location /_app/` block in deploy/nginx.conf.
       assetsDir: '_app',
+      // The building file reader stays in files of its own, however small: inlined, it would be
+      // downloaded with the page that offers the import, before anyone chooses a file.
+      assetsInlineLimit: (file) => (/[\\/]routes[\\/]buildings[\\/]ifc[\\/]/.test(file) ? false : undefined),
+      // The shared components the pages use. Left to itself the bundler writes each one the first
+      // download does not hold as a file of its own, and each compresses alone: about 20 kB of the
+      // total budget. `start` claims the first download's modules first, so `parts` cannot pull a
+      // lazy one into it.
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              { name: 'start', tags: ['$initial'], priority: 2 },
+              { name: 'parts', test: /src[\\/]components[\\/]/, minShareCount: 3, priority: 1 },
+            ],
+          },
+        },
+      },
     },
     // The console is a browser app, so its unit tests default to a DOM
     // environment: anything touching window/localStorage (the i18n config and

@@ -61,6 +61,46 @@ func TestPublishedEquipmentAndPipes(t *testing.T) {
 		 "bends":[{"x":2.456,"y":2,"z":1}],"binding":{"metricKey":"flow","device":{"token":"motor"}}}]}}`, string(resp.Data))
 }
 
+// The ends identify both the connected equipment and its port. Ask twice, also
+// under aliases, so a second field selection cannot bypass the position check.
+func TestPublishedPipeEndsByReader(t *testing.T) {
+	ctx := equipmentWire(t)
+	const query = `{publishedBuilding(token:"hq"){
+		positionWithheld
+		pipes{key label diameter from{equipmentKey port} to{equipmentKey port} bends{x y z}
+			binding{metricKey device{token}}}
+		again:pipes{start:from{body:equipmentKey outlet:port} finish:to{body:equipmentKey inlet:port}}
+	}}`
+	t.Run("installed positions", func(t *testing.T) {
+		reader := withAuthorities(ctx, auth.DeviceRead, auth.LocationInstalledRead)
+		res := serve(t, reader, query, nil)
+		require.Empty(t, res.errs)
+		data, err := json.Marshal(res.data)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"publishedBuilding":{"positionWithheld":false,
+			"pipes":[{"key":"line","label":"Fill","diameter":0.1,
+				"from":{"equipmentKey":"pump","port":"out"},"to":{"equipmentKey":"tank","port":"in"},
+				"bends":[{"x":2.456,"y":2,"z":1}],"binding":{"metricKey":"flow","device":{"token":"motor"}}}],
+			"again":[{"start":{"body":"pump","outlet":"out"},"finish":{"body":"tank","inlet":"in"}}]}}`, string(data))
+	})
+	t.Run("without installed positions", func(t *testing.T) {
+		res := serve(t, withAuthorities(ctx, auth.DeviceRead), query, nil)
+		require.Empty(t, res.errs)
+		data, err := json.Marshal(res.data)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"publishedBuilding":{"positionWithheld":true,
+			"pipes":[{"key":"line","label":"Fill","diameter":0.1,"from":null,"to":null,"bends":null,
+				"binding":{"metricKey":"flow","device":{"token":"motor"}}}],
+			"again":[{"start":null,"finish":null}]}}`, string(data))
+	})
+	t.Run("customer scope", func(t *testing.T) {
+		scoped := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}, ScopeAnchors: []string{"customer:west"}})
+		res := serve(t, scoped, query, nil)
+		requireScopeRefusal(t, res, "pipe ends")
+		require.Nil(t, res.data["publishedBuilding"])
+	})
+}
+
 func TestPublishedEquipmentWithheld(t *testing.T) {
 	ctx := withAuthorities(equipmentWire(t), auth.DeviceRead)
 	const query = `{v:publishedBuilding(token:"hq"){

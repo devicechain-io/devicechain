@@ -1,0 +1,54 @@
+{
+  "vendor": "Netvox",
+  "model": "R809A",
+  "kind": "Power meter plug",
+  "fPort": 6,
+  "metrics": [
+    {
+      "key": "switch_on",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "energy",
+      "type": "INT",
+      "unit": "W.h"
+    },
+    {
+      "key": "over_current",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "surge_current",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "voltage",
+      "type": "INT",
+      "unit": "V"
+    },
+    {
+      "key": "current",
+      "type": "INT",
+      "unit": "mA"
+    },
+    {
+      "key": "power",
+      "type": "INT",
+      "unit": "W"
+    }
+  ],
+  "datasheet": {
+    "title": "R809A Wireless Plug-and-Play Power Outlet User Manual, section 5 Data Report",
+    "url": "http://www.netvox.com.tw/um/R809A/R809AUsermanual.pdf"
+  },
+  "notes": [
+    "The plug sends two messages: switch state and energy (report type 1), then voltage, current and power (report type 2).",
+    "Device type 0x0E (R809A) only. The R809A01 lays out report type 1 differently."
+  ],
+  "vectors": {
+    "switched off": "datasheet",
+    "voltage and current": "datasheet",
+    "on, over current": "built",
+    "heavy load": "built"
+  }
+}

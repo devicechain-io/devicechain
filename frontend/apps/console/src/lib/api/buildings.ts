@@ -330,7 +330,13 @@ const planOf = ({ equipment, pipes, ...plan }: PlanAnswer): BuildingPlan => ({
   ...plan,
   equipment: equipment.map(({ base, size: { width, depth, height }, ...body }) =>
     ({ ...body, base: base && metres(base), size: [width, depth, height], binding: linked(body.binding) }) as PublishedEquipment),
-  pipes: pipes.map(({ bends, ...pipe }) => ({ ...pipe, bends: bends && bends.map(metres), binding: linked(pipe.binding) }) as PublishedPipe),
+  pipes: pipes.map(({ from, to, bends, ...pipe }) => {
+    // During an upgrade an older pod still sends both ports with positionWithheld.
+    const path = plan.positionWithheld || !from || !to
+      ? { from: null, to: null, bends: null }
+      : { from, to, bends: bends && bends.map(metres) };
+    return { ...pipe, ...path, binding: linked(pipe.binding) } as PublishedPipe;
+  }),
 });
 
 /** The live plan; the building alone when nothing was published yet; null when there is no such building. */

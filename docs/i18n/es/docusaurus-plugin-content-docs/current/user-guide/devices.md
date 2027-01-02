@@ -421,7 +421,7 @@ se le enviaron.
 El selector **Comando** ofrece los comandos que declara el perfil del dispositivo. Elige uno y la
 consola muestra un formulario para sus parámetros.
 
-<GuideShot id="device-commands-parameter-form" alt="La sección Comandos con 'Set temperature setpoint (set-setpoint)' elegido. Aparecen dos campos de parámetro: setpoint, marcado como obligatorio, con la indicación 'Target temperature · in Cel · 10–30', y mode, un selector con la indicación 'Operating mode'. El botón Emitir comando ya está activado." />
+<GuideShot id="device-commands-parameter-form" alt="La sección Comandos con 'Set temperature setpoint (set-setpoint)' elegido. Aparecen dos campos de parámetro: setpoint, marcado como obligatorio, con la indicación 'Target temperature · in °C · 10–30', y mode, un selector con la indicación 'Operating mode'. El botón Emitir comando ya está activado." />
 
 Rellena los parámetros y elige **Emitir comando**. El formulario comprueba cada valor con el
 perfil, por ejemplo el rango permitido, antes de enviar nada. Si el perfil no declara comandos,

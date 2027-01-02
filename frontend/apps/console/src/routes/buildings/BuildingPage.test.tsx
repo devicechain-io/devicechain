@@ -388,6 +388,74 @@ it('a meter right above a room of the ground floor is drawn upstairs only', asyn
 
 const aMinuteLater = () => act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
 
+it('warns about missing alarms at 5,000, after a failed poll and on recovery until a short page', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    // Only the last page has an alarm on this plan. Another one is beyond the cap.
+    const active = Array.from({ length: 5001 }, (_, i) => alarm(`other-${i}`, 'MINOR'));
+    active[4999] = alarm('temp-1', 'CRITICAL');
+    active[5000] = alarm('pump-1', 'CRITICAL');
+    const requests: unknown[] = [];
+    let failAt = 0;
+    on.Alarms = ({ criteria }) => {
+      const { pageNumber, pageSize } = criteria;
+      requests.push(criteria);
+      if (pageNumber === failAt) return refused('UNAVAILABLE');
+      const start = (pageNumber - 1) * pageSize;
+      const results = active.slice(start, start + pageSize);
+      return { alarms: { results, pagination: { pageStart: start + 1, pageEnd: start + results.length, totalRecords: active.length } } };
+    };
+
+    const checkPages = (count: number) => {
+      expect(requests).toEqual(Array.from({ length: count }, (_, i) =>
+        expect.objectContaining({ pageNumber: i + 1, pageSize: 1000, state: 'ACTIVE' })));
+      requests.length = 0;
+    };
+    const partial = /too many active alarms/i;
+    const failed = /alarms could not be read/i;
+    const caution = /device without an alarm mark may still have one/i;
+    show();
+    const notice = await screen.findByText(partial);
+    expect(notice.textContent).toMatch(caution);
+    expect(notice.closest('[role="status"]')).toBeTruthy();
+    checkPages(5);
+    expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Cold store, Alarm');
+    expect(pin('pump-1')!.getAttribute('aria-label')).not.toContain('Alarm');
+
+    // A failure partway through a refresh leaves the last answer on the drawing.
+    // Keep warning about missing marks, even though the reason has changed.
+    failAt = 2;
+    await aMinuteLater();
+    expect(screen.getByText(failed).textContent).toMatch(caution);
+    checkPages(2);
+    expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Cold store, Alarm');
+
+    // A successful retry can itself be capped.
+    // Exactly 5,000 also ends on a full page. Exchange the two marks so
+    // the test sees that this is a fresh answer.
+    active[4999] = active.pop()!;
+    failAt = 0;
+    await aMinuteLater();
+    expect(screen.queryByText(failed)).toBeNull();
+    expect(screen.getByText(partial).textContent).toMatch(caution);
+    checkPages(5);
+    expect(pin('pump-1')!.getAttribute('aria-label')).toContain('Alarm');
+    expect(pin('temp-1')!.getAttribute('aria-label')).not.toContain('Alarm');
+
+    // Only a short last page establishes completeness. The old mark goes too.
+    active.splice(1000, active.length, alarm('temp-1', 'CRITICAL'));
+    await aMinuteLater();
+    checkPages(2);
+    expect(screen.queryByText(caution)).toBeNull();
+    expect(screen.queryByText(partial)).toBeNull();
+    expect(screen.queryByText(failed)).toBeNull();
+    expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Alarm');
+    expect(pin('pump-1')!.getAttribute('aria-label')).not.toContain('Alarm');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('a device that was chosen by its alarm takes the drawing along when it moves to another floor', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   try {
@@ -501,10 +569,13 @@ it('equipment is chosen on the plan and in the list alike, and is in the list al
   expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
 });
 
-it('without the right to places equipment and pipes are in the list alone, and a device that is gone is never read', async () => {
+it.each([
+  { server: 'nullable ends', from: null, to: null },
+  { server: 'older pod', from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' } },
+])('a withheld pipe stays in the list and hides its connections in both the row and the panel ($server)', async ({ from, to }) => {
   const gone = { ...standing[0].binding, device: null };
   const equipment = [{ ...standing[0], base: null }, { ...standing[0], key: 'e2', label: 'Old pump', base: null, binding: gone }];
-  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' }, bends: null, binding: gone }];
+  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from, to, bends: null, binding: gone }];
   live({ ...withheldPlan(), equipment, pipes } as object as BuildingPlan);
   const asked: unknown[] = [];
   on.LatestMeasurements = (variables) => { asked.push(variables); return { latestMeasurements: [{ ...reading('running', 1), occurredTime: new Date().toISOString() }] }; };
@@ -512,7 +583,17 @@ it('without the right to places equipment and pipes are in the list alone, and a
   const rows = await list();
   await waitFor(() => expect(rows.getByRole('button', { name: /^Feed pump/ }).textContent).toContain('Running'));
   expect(rows.getByRole('button', { name: /^Old pump/ }).textContent).toContain('No device linked');
-  expect(rows.getByRole('button', { name: /^Feed line/ }).textContent).toContain('No device linked');
+  const row = screen.getByRole('button', { name: /^Feed line/ });
+  const hidden = 'You don’t have permission to see the ends of this pipe.';
+  expect(row.textContent).toContain(hidden);
+  expect(row.textContent).toContain('No device linked');
+  expect(row.textContent).not.toMatch(/Feed pump|Old pump|→/);
+  fireEvent.click(row);
+  const detail = within(screen.getByTestId('chosen-equipment'));
+  expect(detail.getByText(hidden)).toBeTruthy();
+  expect(detail.getByText('Diameter (m)')).toBeTruthy();
+  expect(detail.queryByText(/Feed pump|Old pump|Inlet|Outlet|^From$|^To$/)).toBeNull();
+  expect(document.querySelector('[data-pipe]')).toBeNull();
   expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
   expect(JSON.stringify(asked)).not.toMatch(/null|""/);
 });
@@ -528,7 +609,10 @@ it('a pipe is read, listed on its floor with its state and value, and chosen in 
   fireEvent.click(row());
   const button = document.querySelector<HTMLElement>('[data-body="p1"]')!;
   expect(button.getAttribute('aria-pressed')).toBe('true');
-  expect(screen.getByTestId('chosen-equipment').textContent).toContain('Outlet of Feed pump');
+  const detail = within(screen.getByTestId('chosen-equipment'));
+  expect(detail.getByText('Outlet of Feed pump')).toBeTruthy();
+  expect(detail.getByText('Inlet of Tank')).toBeTruthy();
+  expect(detail.queryByText(/permission to see the ends/)).toBeNull();
   fireEvent.click(button);
   expect(row().getAttribute('aria-pressed')).toBe('false');
 });

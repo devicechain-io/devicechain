@@ -192,10 +192,10 @@ func (r renderedRouting) resolveGateway(host, path string) (answer, error) {
 				}
 			}
 			for _, m := range rule.Matches {
-				if m.Path.Type != "PathPrefix" {
+				if m.Path.Type != "PathPrefix" && m.Path.Type != "Exact" {
 					return "", fmt.Errorf("HTTPRoute/%s matches with %q, which this model does not read", rt.Metadata.Name, m.Path.Type)
 				}
-				if !prefixMatches(m.Path.Value, path) {
+				if m.Path.Type == "Exact" && m.Path.Value != path || !prefixMatches(m.Path.Value, path) {
 					continue
 				}
 				if best != nil && len(strings.TrimSuffix(best.prefix, "/")) == len(strings.TrimSuffix(m.Path.Value, "/")) && best.backend != c.backend {
@@ -439,6 +439,31 @@ func TestGatewayRoutesServeTheAPI(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestMQTTWebSocketExactRoute(t *testing.T) {
+	ch, err := loadEmbeddedChart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals, err := routingVariantValues(t.Context(), ch, renderProfiles[0], profileInstance(0), "gateway", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals["ingress"].(map[string]any)["host"] = "app.example.org"
+	vals["mqttWebSocket"] = map[string]any{"enabled": true}
+	manifest, err := renderChartClientSide(t.Context(), ch, vals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := collectRouting(t, manifest)
+	for _, path := range []string{"/mqtt", "/mqtt/", "/mqtt/x"} {
+		got, err := gw.resolveGateway("app.example.org", path)
+		if err != nil || (got == "dc-nats-mqtt-ws:8083 /mqtt") != (path == "/mqtt") ||
+			(path != "/mqtt" && strings.Contains(string(got), "mqtt-ws")) {
+			t.Fatalf("%s reached %s: %v", path, got, err)
 		}
 	}
 }

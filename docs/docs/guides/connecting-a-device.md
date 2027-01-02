@@ -8,7 +8,7 @@ title: Connecting a Device
 Devices send events to DeviceChain over **MQTT** or **HTTP**. MQTT is served directly by NATS' built-in MQTT server on port 1883, with no separate broker. Both transports feed the same decode → resolve → persist pipeline, so the JSON event body is identical between them.
 
 :::note Status
-MQTT and HTTP ingestion are available. Constrained devices can instead connect over CoAP/UDP with DTLS via [LwM2M ingestion](../concepts/lwm2m.md), and brownfield fleets over [Sparkplug B](../concepts/sparkplug.md). [Device self-registration](./device-self-registration.md) is available, as is possession claiming through the `initiateDeviceClaim` and `claimDevice` mutations in the [device-management GraphQL API](../reference/graphql-api.md). A WebSocket transport is still planned.
+MQTT and HTTP ingestion are available. Constrained devices can instead connect over CoAP/UDP with DTLS via [LwM2M ingestion](../concepts/lwm2m.md), and brownfield fleets over [Sparkplug B](../concepts/sparkplug.md). [Device self-registration](./device-self-registration.md) is available, as is possession claiming through the `initiateDeviceClaim` and `claimDevice` mutations in the [device-management GraphQL API](../reference/graphql-api.md). See [MQTT over WebSocket](#mqtt-over-websocket) for browser clients.
 :::
 
 A device that reports through a LoRaWAN network server (ChirpStack, The Things Stack) or another system's webhook does not connect itself; see [Inbound Integrations](./inbound-integrations.md).
@@ -213,6 +213,36 @@ If a device needs more than one connection, give each one a suffix: `{instanceId
 :::tip Diagnosing a rejected client id
 A bad client id, a missing `{tenant}:` prefix and a bad credential all produce the same CONNACK return code 5, so if a device that used to connect suddenly cannot, check its client id before its credential (see [Three identifiers](#three-identifiers)). A device looping on a wrong MQTT password is also slowed down: after 10 failures in a row its connects are refused, even with the right password, for up to 30 seconds at a time (see [Repeated failed connects are slowed down](./device-credentials.md#connect-backoff)). Once you have fixed its password, give it half a minute before you conclude the fix did not work.
 :::
+
+### MQTT over WebSocket (Preview) {#mqtt-over-websocket}
+
+Use `wss://HOST/mqtt` from a browser or a device that can reach the instance over HTTPS only. Use the exact path `/mqtt`. The broker accepts browser pages only from `https://HOST`, the instance’s own address. A device outside the browser can omit the `Origin` header. Use a device access token or MQTT username and password. TLS ends at the Gateway, so devices that authenticate with a client certificate must keep using [MQTT over TLS](./device-x509.md).
+
+This v2.3 Preview is off by default. The operator needs an HTTPS Gateway and a full DNS name for the instance. Run `dcctl upgrade <provider> <instance> --mqtt-websocket` to enable it. Every service must already run v2.3, so upgrade first and enable it in a second run. Use `--mqtt-websocket=false` to disable it. Omitting the flag keeps the recorded choice. Changing it restarts every broker pod, one at a time.
+
+On the device page, open **Send data → MQTT** and copy the WSS URL. In a browser app served from the instance, install [MQTT.js](https://github.com/mqttjs/MQTT.js) with `npm install mqtt`. Replace the address, instance id (`lab`), tenant (`acme`) and device token (`sensor-001`) with yours. Call `sendReading` with the device’s **access token**. This example sends one reading on the first connection and retries every five seconds if the connection drops. Anyone who can open the page can read the access token, so use one that belongs to this device only.
+
+```js
+import { connect } from 'mqtt';
+
+export function sendReading(accessToken) {
+  const client = connect('wss://devices.example.org/mqtt', {
+    protocolVersion: 4,
+    clientId: 'lab:acme:sensor-001:browser',
+    username: `acme:${accessToken}`,
+    reconnectPeriod: 5000,
+  });
+
+  client.once('connect', () => {
+    client.publish('lab/acme/devices/sensor-001/events', JSON.stringify({
+      device: 'sensor-001',
+      eventType: 'Measurement',
+      payload: { entries: [{ measurements: { temperature: '21.5' } }] },
+    }));
+  });
+  return client;
+}
+```
 
 ### Publishing an event {#publishing-an-event}
 

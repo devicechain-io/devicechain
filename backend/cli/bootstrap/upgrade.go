@@ -340,8 +340,8 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 
-	// Averages over a time window need every reader of a reading at v2.2. See liveaverages.go.
-	if err := precheckLiveAverages(ctx, typed, st); err != nil {
+	// Every running pod must support the enabled switches. See switchreleases.go.
+	if err := precheckSwitchReleases(ctx, typed, st); err != nil {
 		return err
 	}
 
@@ -678,7 +678,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 			return err
 		}
 		if err := runStreamed("Applying the instance's message broker and event store", "infrastructure", func() error {
-			return applyUpgradeInfra(ctx, st, infra, clusterInfraWaits(st, typed, dyn))
+			return applyMQTTInfrastructure(ctx, dyn, st, func() error {
+				return applyUpgradeInfra(ctx, st, infra, clusterInfraWaits(st, typed, dyn))
+			})
 		}); err != nil {
 			return err
 		}
@@ -1019,6 +1021,9 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		if st.AreaChange.Disabling() {
 			wouldDo(fmt.Sprintf("take %s out of the areas recorded in the instance declaration", st.AreaChange.Removed))
 		}
+		if st.MQTTWebSocketChange {
+			wouldDo(fmt.Sprintf("record mqttWebSocket=%t in the instance declaration", mqttWebSocketEnabled(st)))
+		}
 		if st.MqttDeviceUplinksChange && st.MqttDeviceUplinks != nil {
 			wouldDo(fmt.Sprintf("record mqttDeviceUplinks=%t in the instance declaration", *st.MqttDeviceUplinks))
 		}
@@ -1043,7 +1048,7 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	}
 
 	wrote, err := recordUpgradeDeclaration(ctx, dyn, instance, st, dcv1beta1.PhaseUpgrading)
-	if err != nil || !wrote || (!st.MqttFailClosedChange && !st.MqttDeviceUplinksChange) {
+	if err != nil || !wrote || (!st.MqttFailClosedChange && !st.MqttDeviceUplinksChange && !st.MQTTWebSocketChange) {
 		return err
 	}
 	// 🔴 READ BACK WHAT THIS RUN ASKED TO KEEP. See verifyFailClosedRecorded.
@@ -1055,6 +1060,11 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 	}
 	if back == nil {
 		return &afterDeclarationWrite{fmt.Errorf("the declaration for instance %q disappeared right after this upgrade recorded its settings", instance)}
+	}
+	if st.MQTTWebSocketChange {
+		if err := verifyMQTTWebSocketRecorded(st, back.Spec.MQTTWebSocket); err != nil {
+			return &afterDeclarationWrite{err}
+		}
 	}
 	if st.MqttFailClosedChange {
 		if err := verifyFailClosedRecorded(st.MqttFailClosed, back.Spec.MQTTFailClosed); err != nil {
@@ -1180,6 +1190,7 @@ func prepareUpgradeDeclaration(dyn dynamic.Interface, instance string, inst *dcv
 	areasMove := st.AreaChange != nil && !slices.Equal(inst.Spec.ExtraFunctionalAreas, st.EnableAreas)
 	if inst.Spec.ImageRegistry == st.ImageRegistry && inst.Spec.ImageVersion == st.ImageVersion && !areasMove &&
 		maps.Equal(inst.Annotations, annotations) &&
+		!(st.MQTTWebSocketChange && !sameBoolPtr(inst.Spec.MQTTWebSocket, st.MQTTWebSocket)) &&
 		!(st.MqttDeviceUplinksChange && !sameBoolPtr(inst.Spec.MQTTDeviceUplinks, st.MqttDeviceUplinks)) &&
 		!(st.MqttFailClosedChange && !sameBoolPtr(inst.Spec.MQTTFailClosed, st.MqttFailClosed)) &&
 		!(st.TrustedProxiesChange && !trustedProxiesRecorded(inst.Spec, st)) &&
@@ -1209,6 +1220,9 @@ func prepareUpgradeDeclaration(dyn dynamic.Interface, instance string, inst *dcv
 	// area delta is: a run that dies half-way leaves the choice declared and the flagless re-run
 	// finishes it instead of rolling it back. ONLY when this run was given one -- a State that
 	// merely read the declaration back never writes it away.
+	if st.MQTTWebSocketChange {
+		spec.MQTTWebSocket = copyBoolPtr(st.MQTTWebSocket)
+	}
 	if st.MqttDeviceUplinksChange {
 		spec.MQTTDeviceUplinks = copyBoolPtr(st.MqttDeviceUplinks)
 	}

@@ -20,6 +20,7 @@ package config
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -232,6 +233,27 @@ type PskIdentity struct {
 	// device must already exist or its registration is dropped (counted). An unknown
 	// device never reaches here — it has no PSK, so its handshake fails first.
 	AutoRegister bool `json:"autoRegister"`
+	// PreviewTelemetryFormat selects the Preview decoder for this credential.
+	PreviewTelemetryFormat TelemetryFormat `json:"previewTelemetryFormat,omitempty"`
+}
+
+type TelemetryFormat string
+
+const (
+	FormatTLV       TelemetryFormat = "tlv"
+	FormatSenMLCBOR TelemetryFormat = "senml-cbor"
+	FormatSenMLJSON TelemetryFormat = "senml-json"
+)
+
+// UnmarshalJSON reserves the zero value for omission. A null or empty string
+// would otherwise silently switch a device back to the default.
+func (f *TelemetryFormat) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || value == "" {
+		return fmt.Errorf("previewTelemetryFormat requires a non-empty string")
+	}
+	*f = TelemetryFormat(value)
+	return nil
 }
 
 // PskBinding is the resolved tenancy binding for one authenticated PSK identity — what a
@@ -241,6 +263,7 @@ type PskBinding struct {
 	ExternalId      string
 	DeviceTypeToken string
 	AutoRegister    bool
+	PreviewFormat   TelemetryFormat
 	// Certificate says the credential is a client certificate.
 	Certificate bool
 }
@@ -345,6 +368,11 @@ func (c *Lwm2mConfiguration) Validate() error {
 	certificates := map[string]struct{}{}
 	for i := range c.Security.Identities {
 		id := &c.Security.Identities[i]
+		switch id.PreviewTelemetryFormat {
+		case "", FormatTLV, FormatSenMLCBOR, FormatSenMLJSON:
+		default:
+			return fmt.Errorf("security.identities[%d].previewTelemetryFormat must be tlv, senml-cbor or senml-json when set", i)
+		}
 		if strings.TrimSpace(id.Identity) == "" {
 			return fmt.Errorf("security.identities[%d]: identity is required", i)
 		}
@@ -408,6 +436,7 @@ func (c *Lwm2mConfiguration) Bindings() map[string]PskBinding {
 			ExternalId:      id.ExternalId,
 			DeviceTypeToken: id.DeviceTypeToken,
 			AutoRegister:    id.AutoRegister,
+			PreviewFormat:   id.PreviewTelemetryFormat,
 			Certificate:     id.CertificateSha256 != "",
 		}
 	}

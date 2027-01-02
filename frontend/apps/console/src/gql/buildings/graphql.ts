@@ -15,8 +15,9 @@ export type BuildingCreateRequest = {
 };
 
 /**
- * Preview: may change in a minor release. Whether a reported position was placed in a room. A member
- * limited to some customers gets UNKNOWN for every position that is not in a room they can see.
+ * Preview: may change in a minor release. Whether a reported position was placed in a room. Members
+ * limited to some customers still get NO_FIX, STALE and INVALID_FIX. For a usable position they get
+ * PLACED only in a room they can see and UNKNOWN otherwise.
  */
 export type BuildingReportedPositionStatus =
   /**
@@ -193,7 +194,7 @@ export type PublishedBuildingQueryVariables = Exact<{
 }>;
 
 
-export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }>, equipment: Array<{ key: string, label: string, kind: string, floorKey: string, roomKey: string, yawDegrees: number, base: { x: number, y: number, z: number } | null, size: { width: number, depth: number, height: number }, binding: { metricKey: string, onAt: number | null, staleAfterSeconds: number, min: number | null, max: number | null, device: { token: string } | null, thresholds: Array<{ value: number, level: string }> } }>, pipes: Array<{ key: string, label: string, floorKey: string, diameter: number, from: { equipmentKey: string, port: string }, to: { equipmentKey: string, port: string }, bends: Array<{ x: number, y: number, z: number }> | null, binding: { metricKey: string, onAt: number | null, staleAfterSeconds: number, min: number | null, max: number | null, device: { token: string } | null, thresholds: Array<{ value: number, level: string }> } }> } | null };
+export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }>, equipment: Array<{ key: string, label: string, kind: string, floorKey: string, roomKey: string, yawDegrees: number, base: { x: number, y: number, z: number } | null, size: { width: number, depth: number, height: number }, binding: { metricKey: string, onAt: number | null, staleAfterSeconds: number, min: number | null, max: number | null, device: { token: string } | null, thresholds: Array<{ value: number, level: string }> } }>, pipes: Array<{ key: string, label: string, floorKey: string, diameter: number, from: { equipmentKey: string, port: string } | null, to: { equipmentKey: string, port: string } | null, bends: Array<{ x: number, y: number, z: number }> | null, binding: { metricKey: string, onAt: number | null, staleAfterSeconds: number, min: number | null, max: number | null, device: { token: string } | null, thresholds: Array<{ value: number, level: string }> } }> } | null };
 
 export type BuildingViewQueryVariables = Exact<{
   token: string;

@@ -34,6 +34,7 @@ backend/cli/bootstrap/instance_coexistence_test.go
 backend/cli/bootstrap/instances.go
 backend/cli/bootstrap/kube.go
 backend/cli/bootstrap/kubesecrets.go
+backend/cli/bootstrap/lwm2m_test.go
 backend/cli/bootstrap/objectstorewiring_test.go
 backend/cli/bootstrap/provider_upgrade_handoff_test.go
 backend/cli/bootstrap/size_docs_test.go
@@ -104,6 +105,7 @@ backend/core/messaging/failed_replay.go
 backend/core/messaging/rebalanceable_streams_test.go
 backend/core/natsauth/identity_account_test.go
 backend/core/natsauth/logins_hcl_compat_test.go
+backend/core/payloaddecode/examples_test.go
 backend/core/rdb/partialupdatetest/savescan_test.go
 backend/core/replication/replication.go
 backend/core/resolvedevent/state_claim_test.go

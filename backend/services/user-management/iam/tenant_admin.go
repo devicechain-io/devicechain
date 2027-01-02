@@ -363,25 +363,9 @@ func (s *Store) tenantMembers(ctx context.Context, tenant string, criteria Membe
 		Scopes(rdb.Paginate(criteria.Pagination)).Find(&mems).Error; err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
 	}
-	ids := make([]uint, 0, len(mems))
-	for _, m := range mems {
-		ids = append(ids, m.IdentityID)
-	}
-	identities, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]Identity, error) {
-		var identities []Identity
-		err := s.sys(ctx).Where("id IN ?", batch).Find(&identities).Error
-		return identities, err
-	})
+	out, err := s.attachIdentities(ctx, mems)
 	if err != nil {
 		return nil, rdb.SearchResultsPagination{}, err
-	}
-	byID := make(map[uint]Identity, len(identities))
-	for _, id := range identities {
-		byID[id.ID] = id
-	}
-	out := make([]TenantMember, 0, len(mems))
-	for _, m := range mems {
-		out = append(out, TenantMember{Identity: byID[m.IdentityID], Membership: m})
 	}
 	size := criteria.Pagination.EffectivePageSize()
 	page := criteria.PageNumber
@@ -394,6 +378,40 @@ func (s *Store) tenantMembers(ctx context.Context, tenant string, criteria Membe
 		end = start - 1
 	}
 	return out, rdb.SearchResultsPagination{PageStart: start, PageEnd: end, TotalRecords: int32(total)}, nil
+}
+
+// TenantMembersByID reads membership keys, never identity IDs, in the caller's IAM snapshot.
+func (s *Store) TenantMembersByID(ctx context.Context, tenant string, ids []uint) ([]TenantMember, error) {
+	var mems []Membership
+	db := s.sys(ctx).Where("tenant_id = ?", tenant).Preload("TenantRoles")
+	if err := rdb.FindByKeys(db, &mems, "id", ids); err != nil {
+		return nil, err
+	}
+	return s.attachIdentities(ctx, mems)
+}
+
+func (s *Store) attachIdentities(ctx context.Context, mems []Membership) ([]TenantMember, error) {
+	ids := make([]uint, 0, len(mems))
+	for _, m := range mems {
+		ids = append(ids, m.IdentityID)
+	}
+	identities, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]Identity, error) {
+		var identities []Identity
+		err := s.sys(ctx).Where("id IN ?", batch).Find(&identities).Error
+		return identities, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[uint]Identity, len(identities))
+	for _, id := range identities {
+		byID[id.ID] = id
+	}
+	out := make([]TenantMember, 0, len(mems))
+	for _, m := range mems {
+		out = append(out, TenantMember{Identity: byID[m.IdentityID], Membership: m})
+	}
+	return out, nil
 }
 
 // escapeLike escapes LIKE's wildcards so a prefix filter matches literally.

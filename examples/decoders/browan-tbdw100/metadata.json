@@ -1,0 +1,43 @@
+{
+  "vendor": "Browan",
+  "model": "TBDW100",
+  "kind": "Door and window contact",
+  "fPort": 100,
+  "metrics": [
+    {
+      "key": "door_open",
+      "type": "BOOLEAN"
+    },
+    {
+      "key": "battery",
+      "type": "DOUBLE",
+      "unit": "V"
+    },
+    {
+      "key": "temperature",
+      "type": "INT",
+      "unit": "Cel"
+    },
+    {
+      "key": "minutes_since_event",
+      "type": "INT",
+      "unit": "min"
+    },
+    {
+      "key": "event_count",
+      "type": "INT"
+    }
+  ],
+  "datasheet": {
+    "title": "Browan Door and Window Sensor Reference Manual, section 4 Messages",
+    "url": "https://lora-alliance.org/wp-content/uploads/2020/05/RM_Door-Window-Sensor_20200205_v2_with-downlink.pdf"
+  },
+  "notes": [
+    "Time and count are little-endian. The count restarts when the sensor is power-cycled."
+  ],
+  "vectors": {
+    "open": "built",
+    "closed and freezing": "built",
+    "another port": "built"
+  }
+}

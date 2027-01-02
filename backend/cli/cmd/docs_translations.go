@@ -13,6 +13,7 @@ import (
 var referenceTranslations = []struct {
 	english, spanish, chinese string
 }{
+	{mqttWebSocketUsage, "ofrece MQTT por WebSocket en wss://HOST/mqtt (vista previa). Requiere una puerta de enlace HTTPS y un nombre DNS completo. Desactivado de forma predeterminada. Omite la opción para conservar la elección guardada o usa =false para desactivarla. Los cambios requieren actualizar la infraestructura", "通过 wss://HOST/mqtt 提供 MQTT over WebSocket（预览版）。需要 HTTPS 网关和完整的 DNS 名称。默认关闭。省略此选项可保留已记录的设置，使用 =false 可关闭。更改此设置需要更新基础设施"},
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
 	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
 Elige trust, identity-db, fleet-db, adoption o signing con --credential.
@@ -107,13 +108,13 @@ https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade`
 			"https://docs.devicechain.io/deployment/releases-and-upgrades#chart-only-upgrade",
 	},
 	{
-		english: `Destroying the simulator starts a background purge of its tenant data, including devices,
+		english: `Successful tenant deletion starts a background purge of the tenant's data, including devices,
 dashboards and telemetry. Use a fresh simulator name for a replacement. The deleted
 simulator's tenant token is permanently retired.`,
-		spanish: "Al destruir el simulador, comienza en segundo plano la purga de los datos de su tenant, " +
+		spanish: "Cuando se elimina el tenant del simulador, empieza la purga de sus datos en segundo plano, " +
 			"incluidos los dispositivos, los paneles y la telemetría. Usa un nombre nuevo para el simulador de reemplazo. " +
 			"El token del tenant eliminado queda retirado de forma permanente.",
-		chinese: "销毁模拟器会在后台开始清除其租户数据，包括设备、仪表板和遥测数据。" +
+		chinese: "成功删除模拟器的租户后，系统会在后台清除该租户的数据，包括设备、仪表板和遥测数据。" +
 			"请为替代模拟器使用新名称。已删除模拟器的租户令牌永久停用。",
 	},
 	{
@@ -236,7 +237,8 @@ and complete=true does not describe them.
 An operator identity needs tenant:read on user-management and usage:read on event-management.
 Each export is published only after all selected tenants and days have been verified.
 If purge has started for any selected tenant before or during collection, the export fails.
-An error exits with status 1, leaves stdout empty, and preserves an existing output file.
+An error exits with status 1 and preserves an existing output file.
+Verification errors leave stdout empty. A write error can leave partial output on stdout.
 Export billing history before tenant purge. Purge erases usage and removes the tenant from
 the registry.`,
 		spanish: "Exporta una fila por tenant y por día natural en UTC. El intervalo incluye ambas fechas y admite hasta 366 días. " +
@@ -250,7 +252,8 @@ the registry.`,
 			"Cada dimensión tiene su propia cobertura, y `complete=true` no se refiere a ellas.\n\n" +
 			"La identidad del operador necesita `tenant:read` en `user-management` y `usage:read` en `event-management`. " +
 			"La exportación se publica tras verificar todos los tenants y días seleccionados. Si la purga de algún tenant seleccionado comienza antes o durante la recopilación, la exportación falla. " +
-			"En caso de error, el comando termina con estado 1, no escribe nada en stdout y conserva cualquier archivo de salida existente. " +
+			"En caso de error, el comando termina con estado 1 y conserva cualquier archivo de salida existente. " +
+			"Si falla la verificación, stdout queda vacío. Si falla la escritura en stdout, puedes recibir una exportación parcial. " +
 			"Exporta el historial de facturación antes de purgar un tenant. La purga borra los datos de uso y elimina al tenant del registro.",
 		chinese: "每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。" +
 			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
@@ -262,7 +265,7 @@ the registry.`,
 			"两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。\n\n" +
 			"运维身份需要 `user-management` 的 `tenant:read` 和 `event-management` 的 `usage:read` 权限。" +
 			"验证所有选定的租户和日期后才会发布导出结果。如果任何选定租户在收集前或收集期间开始清除，导出将失败。" +
-			"发生错误时，命令以状态码 1 退出，stdout 无输出，已有输出文件会保留。请在清除租户前导出计费历史。" +
+			"发生错误时，命令以状态码 1 退出，并保留已有的输出文件。验证失败时，stdout 无输出。写入 stdout 失败时，你可能只会收到部分导出数据。请在清除租户前导出计费历史。" +
 			"清除会删除用量数据，并从注册表中移除该租户。",
 	},
 	{

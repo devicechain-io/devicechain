@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/streams"
 )
 
@@ -183,6 +185,13 @@ func (u *updater) loop(ctx context.Context) {
 type reportSender struct{ up *Uplink }
 
 func (s reportSender) Send(body []byte) error {
+	// Preserve the updater's boot and installation question on the shared sync.
+	if c := s.up.config; c != nil {
+		if r, err := ota.DecodeDeviceReport(body); err == nil && r.Sync != nil {
+			r.Sync.Config.HaveRevision = c.have.Load()
+			body, _ = json.Marshal(r.Sync)
+		}
+	}
 	wait, err := s.up.Begin(s.up.reportsTopic(), body)
 	if err != nil {
 		return err
@@ -196,10 +205,30 @@ func (up *Uplink) desiredTopic() string {
 }
 
 func (up *Uplink) handleDesired(_ mqtt.Client, m mqtt.Message) {
-	select {
-	case up.desired <- m.Payload():
-	default:
-		up.log.Warn("too many messages for this agent at once; one was dropped and is sent again after the next connect")
+	defer m.Ack()
+	body := m.Payload()
+	var header struct {
+		Kind string `json:"kind"`
 	}
-	m.Ack()
+	if len(body) > ota.MaxDesiredBytes || json.Unmarshal(body, &header) != nil {
+		return
+	}
+	var inbox chan []byte
+	switch header.Kind {
+	case ota.KindConfigRevision:
+		if up.config != nil {
+			inbox = up.config.inbox
+		}
+	case ota.KindUpdateAssignment, ota.KindDownloadGrant, ota.KindUpdateCancel:
+		if len(body) <= ota.MaxAssignmentBytes {
+			inbox = up.desired
+		}
+	}
+	if inbox != nil {
+		select {
+		case inbox <- body:
+		default:
+			up.log.Warn("gateway desired queue full; message dropped")
+		}
+	}
 }

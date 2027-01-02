@@ -1,0 +1,47 @@
+{
+  "kind": "CEL",
+  "envVersion": 1,
+  "input": "FRAME",
+  "let": [
+    { "name": "baro_at", "expr": "bit(frame, 4, 0) == 1 ? 9 : 5" },
+    { "name": "co2_at", "expr": "bit(frame, 4, 1) == 1 ? baro_at + 4 : baro_at" },
+    { "name": "battery_at", "expr": "bit(frame, 4, 2) == 1 ? co2_at + 16 : co2_at" }
+  ],
+  "sections": [
+    {
+      "name": "version 2",
+      "when": "u8(frame, 0) == 2",
+      "outputs": [
+        {"key": "temperature", "expr": "math.round((175.72 * double(u16be(frame, 5)) / 65536.0 - 46.85) * 100.0) / 100.0", "when": "bit(frame, 4, 0) == 1"},
+        {"key": "humidity", "expr": "math.round((125.0 * double(u16be(frame, 7)) / 65536.0 - 6.0) * 100.0) / 100.0", "when": "bit(frame, 4, 0) == 1"},
+        {"key": "barometer_temperature", "expr": "double(u16be(frame, baro_at) - 5000) / 100.0", "when": "bit(frame, 4, 1) == 1"},
+        {"key": "air_pressure", "expr": "u16be(frame, baro_at + 2) * 2", "when": "bit(frame, 4, 1) == 1"},
+        {"key": "co2", "expr": "u16be(frame, co2_at) - 32768", "when": "bit(frame, 4, 2) == 1"},
+        {"key": "co2_filtered", "expr": "u16be(frame, co2_at + 2) - 32768", "when": "bit(frame, 4, 2) == 1"},
+        {"key": "battery", "expr": "double(u16be(frame, battery_at)) / 1000.0", "when": "bit(frame, 4, 3) == 1"}
+      ]
+    }
+  ],
+  "vectors": [
+    {
+      "name": "all sensors",
+      "input": {"frameHex": "020578000F67BD618D1CEDBD1081D981F4895B0BD80BB50000959895390C25"},
+      "expect": {"temperature": 24.36, "humidity": 41.63, "barometer_temperature": 24.05, "air_pressure": 96800, "co2": 473, "co2_filtered": 500, "battery": 3.109}
+    },
+    {
+      "name": "without CO2",
+      "input": {"frameHex": "020578000B67BD618D1CEDBD100C25"},
+      "expect": {"temperature": 24.36, "humidity": 41.63, "barometer_temperature": 24.05, "air_pressure": 96800, "battery": 3.109}
+    },
+    {
+      "name": "battery only",
+      "input": {"frameHex": "02057800080C25"},
+      "expect": {"battery": 3.109}
+    },
+    {
+      "name": "barometer below zero",
+      "input": {"frameHex": "020578000A1194BD100C25"},
+      "expect": {"barometer_temperature": -5, "air_pressure": 96800, "battery": 3.109}
+    }
+  ]
+}

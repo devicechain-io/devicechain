@@ -264,6 +264,8 @@ type State struct {
 	MqttDeviceUplinksGiven bool
 	// MqttDeviceUplinksChange records a flag choice different from the declaration.
 	MqttDeviceUplinksChange bool
+	MQTTWebSocket           *bool
+	MQTTWebSocketChange     bool
 	// MQTTExposure and MQTTHost are the settled exposure of the MQTT broker to devices outside the
 	// cluster (none, gateway or loadbalancer, and the DNS name they dial): the flags, else the
 	// declaration's, see mqttexposure.go. MQTTExposureChange says an upgrade must record them, and

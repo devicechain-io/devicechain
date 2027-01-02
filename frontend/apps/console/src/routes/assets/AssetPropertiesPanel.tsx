@@ -44,6 +44,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage, useReload } from '@/routes/common';
 import { CommandParameterForm } from '@/routes/devices/CommandParameterForm';
 import { getActiveAssetTypeVersion, updateAsset, type Asset } from '@/lib/api/assets';
+import '@/i18n/lazy/entities';
 
 // storedValues projects an asset's stored property document onto the string-keyed
 // value map the shared form edits. Values the document does not carry are left

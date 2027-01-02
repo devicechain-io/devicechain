@@ -974,6 +974,18 @@
         }
       }
     },
+    "mqttWebSocket": {
+      "type": "object",
+      "description": "MQTT over WebSocket on the instance Gateway. Preview: may change in a minor release.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Route WSS on the exact path /mqtt to the private broker Service. Enable the broker listener first and set its origin to the instance HTTPS origin."
+        }
+      }
+    },
     "ingress": {
       "type": "object",
       "description": "Optional routing + cert-manager TLS exposing the GraphQL/HTTP surface: a Gateway API Gateway with HTTPRoutes. Requires the OpenTofu controller + cert-manager.",

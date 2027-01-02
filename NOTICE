@@ -138,6 +138,34 @@ notices in their file headers.
 
 Vendored third-party code
 
+The console reads building files with a vendored, modified copy of web-ifc:
+
+  frontend/apps/console/src/routes/buildings/ifc/web-ifc/
+
+  web-ifc 0.0.79 - https://github.com/ThatOpen/engine_web-ifc
+  Licensed under the Mozilla Public License 2.0 (LICENSE.md beside the files).
+  Source of exactly this version: commit 8e9bfebfbc6505960f01376c24f5a8e76ded6042,
+  built with Emscripten 4.0.23. web-ifc.json beside the files pins the checksums.
+  Modified by the DeviceChain Authors. Under src/cpp/web-ifc/geometry/operations/
+  these are replaced by our own, under the Mozilla Public License 2.0:
+    boolean-utils/math.h               signOneZero, PlanePlaneIsect,
+                                       DistancePointToLineSegment2D
+    boolean-utils/aabb.h               AABB::Intersect
+    bim-geometry/aabb.cpp              AABB::Intersect
+    boolean-utils/intersect-ray-tri.h  the whole file
+  and this is removed: ToBary (boolean-utils/math.h), which nothing calls.
+  Nothing else is changed. The source of the change, and the script that builds
+  these files from it, are in hack/web-ifc/ of this repository.
+
+Its WebAssembly has compiled into it CDT (MPL-2.0), tinynurbs (BSD-3-Clause), GLM,
+spdlog with fmt, fast_float, stduuid and unordered_dense (MIT), earcut.hpp (ISC),
+and the Emscripten runtime: Emscripten and musl (MIT), libc++, libc++abi and
+compiler-rt (Apache-2.0 with LLVM exceptions) and dlmalloc (public domain, CC0).
+The text of each notice is served with the console, from
+frontend/apps/console/public/building-import/web-ifc-notice.txt.
+
+-------------------------------------------------------------------------------
+
 The documentation site serves a vendored copy of the PostHog
 browser library for its opt-in product analytics:
 
