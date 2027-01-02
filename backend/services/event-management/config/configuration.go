@@ -82,6 +82,9 @@ const (
 )
 
 type EventManagementConfiguration struct {
+	// Pod-local only. Older pods strictly decode the shared configuration.
+	ParquetExport ParquetExportConfiguration `json:"-"`
+
 	TsdbConfiguration config.MicroserviceDatastoreConfiguration
 
 	// AnchorSweepIntervalSeconds is how often the reconciliation sweep (ADR-044
@@ -403,5 +406,10 @@ func (c *EventManagementConfiguration) Validate() error {
 	if err := c.Persistence.Validate(c.TsdbConfiguration); err != nil {
 		return err
 	}
-	return c.CalculatedBackfill.Validate(c.TsdbConfiguration, c.Persistence)
+	if err := c.CalculatedBackfill.Validate(c.TsdbConfiguration, c.Persistence); err != nil {
+		return err
+	}
+	var err error
+	c.ParquetExport, err = parquetExportFromEnv()
+	return err
 }
