@@ -971,6 +971,16 @@ type FleetMeasurementStatistics {
 
 # Contains queries executed against model.
 type Query {
+    """
+    Preview. Only the update-management service may request a sealed comparison.
+    Returns a JSON array of observations in roster order, including silent devices.
+    A busy read can be retried. An open window reports the earliest retry time in UTC.
+    """
+    comparisonWindows(
+        """Preview. Frozen comparison.WindowsRequest encoded as JSON, up to 120 devices and 128 KiB."""
+        request: String!
+    ): String!
+
     """Preview. Requires a tenant-wide human session with device:read and event:read. Refresh at most once a minute."""
     fleetMeasurementSeries(
         """Static or published dynamic device group."""
