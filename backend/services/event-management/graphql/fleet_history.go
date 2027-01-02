@@ -30,13 +30,16 @@ func (s *SchemaResolver) FleetMeasurementSeries(ctx context.Context, args struct
 	}
 	result, err := s.History.Series(ctx, args.GroupToken, fleetseries.Grid{
 		Name: args.Name, Unit: args.Unit, From: from, To: to,
-		Interval: time.Duration(args.IntervalSeconds) * time.Second, MaxAge: time.Duration(args.MaxAgeSeconds) * time.Second,
+		Interval: wholeSeconds(args.IntervalSeconds), MaxAge: wholeSeconds(args.MaxAgeSeconds),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &fleetHistory{result}, nil
 }
+
+// wholeSeconds cannot overflow: a GraphQL Int has 32 bits, and that many seconds fit in a Duration.
+func wholeSeconds(n int32) time.Duration { return time.Duration(n) * time.Second }
 
 type fleetHistory struct{ series *grouphistory.Series }
 
