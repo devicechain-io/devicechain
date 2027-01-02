@@ -854,7 +854,7 @@ func (s *Store) LockIdpConnectionForUpdate(ctx context.Context, id uint) error {
 // memberships a connection manages takes, so they serialize on it.
 func lockConnection(tx *gorm.DB, connectionID uint, strength string) (*IdpConnection, error) {
 	var rows []IdpConnection
-	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "enabled", "discovery_approved_at").
+	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "protocol", "issuer", "enabled", "discovery_approved_at").
 		Where("id = ?", connectionID).Find(&rows).Error; err != nil {
 		return nil, err
 	}

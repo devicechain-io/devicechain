@@ -170,3 +170,29 @@ func TestASamlConnectionIsBoundToOneLiveTenant(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidIdpConnection)
 	require.ErrorIs(t, s.CreateIdpConnection(ctx, &IdpConnection{Token: "p", Name: "p", Kind: IdpKindTenant, Protocol: IdpProtocolSaml}), ErrInvalidIdpConnection)
 }
+
+// A trust change whose row went away while it was judged is refused, not reported as done.
+func TestASamlTrustChangeThatMeetsNoRowIsRefused(t *testing.T) {
+	s := newSsoStore(t)
+	ssoTenant(t, s, "acme")
+	c, _ := samlConnectionFor(t, s, "acme-saml", "acme")
+	_, _, err := s.changeSamlTrust(context.Background(), c.ID, false, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
+		return true, tx.Exec("DELETE FROM iam_saml_connections").Error
+	})
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.EqualValues(t, 1, count(t, s, &SamlConnection{}), "the refused change was kept")
+}
+
+// A SAML connection does not count among the OpenID Connect ones a tenant can sign in through,
+// even if its row were enabled, which the database refuses unless told not to check.
+func TestASamlConnectionIsNoWayInForATenantThatRequiresSso(t *testing.T) {
+	s := newSsoStore(t)
+	ssoTenant(t, s, "acme")
+	c, _ := samlConnectionFor(t, s, "acme-saml", "acme")
+	db := s.sys(context.Background())
+	require.NoError(t, db.Exec("PRAGMA ignore_check_constraints = ON").Error)
+	require.NoError(t, db.Exec("UPDATE iam_idp_connections SET enabled = true WHERE id = ?", c.ID).Error)
+	n, err := s.CountEnabledConnectionsServing(context.Background(), "acme", 0)
+	require.NoError(t, err)
+	require.Zero(t, n)
+}
