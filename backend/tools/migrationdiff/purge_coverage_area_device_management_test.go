@@ -5,6 +5,10 @@ package main
 
 var purgeCoverageDeviceManagement = purgeCoverageArea{
 	seeds: []seededLocation{
+		{"device-management.diagnostic_requests", `"device-management".diagnostic_requests`, "tenant_id = ?", 1},
+		{"device-management.diagnostic_attempts", `"device-management".diagnostic_attempts`, "tenant_id = ?", 1},
+		{"device-management.diagnostic_quotas", `"device-management".diagnostic_quotas`, "tenant_id = ?", 1},
+		{"device-management.diagnostic_deletions", `"device-management".diagnostic_deletions`, "tenant_id = ?", 1},
 		{"device-management.buildings", `"device-management".buildings`, "tenant_id = ?", 1},
 		{"device-management.building_versions", `"device-management".building_versions`, "tenant_id = ?", 1},
 		{"device-management.building_spaces", `"device-management".building_spaces`, "tenant_id = ?", 1},

@@ -374,6 +374,14 @@ ALTER TABLE ONLY "device-management".devices
 ALTER TABLE ONLY "device-management".devices
  ADD CONSTRAINT fk_devices_expected_provisioning_profile FOREIGN KEY (expected_provisioning_profile_id) REFERENCES "device-management".provisioning_profiles(id) ON DELETE SET NULL;
 ALTER TABLE ONLY "device-management".devices ALTER COLUMN id SET DEFAULT nextval('"device-management".devices_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".diagnostic_attempts
+ ADD CONSTRAINT diagnostic_attempts_pkey PRIMARY KEY (tenant_id, attempt_id);
+ALTER TABLE ONLY "device-management".diagnostic_deletions
+ ADD CONSTRAINT diagnostic_deletions_pkey PRIMARY KEY (tenant_id, attempt_id);
+ALTER TABLE ONLY "device-management".diagnostic_quotas
+ ADD CONSTRAINT diagnostic_quotas_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "device-management".diagnostic_requests
+ ADD CONSTRAINT diagnostic_requests_pkey PRIMARY KEY (tenant_id, request_id);
 ALTER TABLE ONLY "device-management".edge_agents
  ADD CONSTRAINT edge_agents_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".edge_agents
@@ -1739,6 +1747,11 @@ CREATE INDEX ix_device_revoked_certificates_list ON "device-management".device_r
 CREATE INDEX ix_device_revoked_certificates_serial ON "device-management".device_revoked_certificates USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) WHERE (serial IS NOT NULL);
 CREATE INDEX ix_devices_list_order ON "device-management".devices USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_devices_tenant_owner_probe ON "device-management".devices USING btree (tenant_id, id);
+CREATE INDEX ix_diagnostic_accepted ON "device-management".diagnostic_requests USING btree (tenant_id, device_id, accepted_at);
+CREATE INDEX ix_diagnostic_deletion_due ON "device-management".diagnostic_deletions USING btree (tenant_id, next_attempt_at);
+CREATE INDEX ix_diagnostic_expiry ON "device-management".diagnostic_requests USING btree (tenant_id, expires_at);
+CREATE INDEX ix_diagnostic_lease ON "device-management".diagnostic_attempts USING btree (tenant_id, lease_until);
+CREATE INDEX ix_diagnostic_request ON "device-management".diagnostic_attempts USING btree (tenant_id, request_id);
 CREATE INDEX ix_entity_attributes_deleted_entity ON "device-management".entity_attributes USING btree (tenant_id, entity_type, entity_id) WHERE (deleted_at IS NOT NULL);
 CREATE INDEX ix_entity_attributes_device_orphan_probe ON "device-management".entity_attributes USING btree (tenant_id, entity_id) WHERE ((((entity_type)::text COLLATE "C") = 'device'::text) AND (deleted_at IS NULL));
 CREATE INDEX ix_entity_attributes_device_orphan_tombstone_probe ON "device-management".entity_attributes USING btree (tenant_id, entity_id) WHERE ((((entity_type)::text COLLATE "C") = 'device'::text) AND (deleted_at IS NOT NULL));
@@ -3446,6 +3459,54 @@ CREATE TABLE "device-management".devices (
  installed_updated_at timestamp with time zone,
  state_generation bigint
 );
+CREATE TABLE "device-management".diagnostic_attempts (
+ tenant_id character varying(128) NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ device_id bigint NOT NULL,
+ unit_generation bigint NOT NULL,
+ attempt_id character varying(128) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ credential_id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ object_ref text NOT NULL,
+ secret_name character varying(256) NOT NULL,
+ charged_bytes bigint NOT NULL,
+ lease_until timestamp with time zone
+);
+CREATE TABLE "device-management".diagnostic_deletions (
+ tenant_id character varying(128) NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ attempt_id character varying(128) NOT NULL,
+ object_ref text NOT NULL,
+ charged_bytes bigint NOT NULL,
+ next_attempt_at timestamp with time zone NOT NULL,
+ lease_until timestamp with time zone
+);
+CREATE TABLE "device-management".diagnostic_quotas (
+ tenant_id character varying(128) NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ charged_files bigint NOT NULL,
+ charged_bytes bigint NOT NULL
+);
+CREATE TABLE "device-management".diagnostic_requests (
+ tenant_id character varying(128) NOT NULL,
+ tenant_epoch timestamp with time zone NOT NULL,
+ device_id bigint NOT NULL,
+ unit_generation bigint NOT NULL,
+ request_id character varying(128) NOT NULL,
+ retry_id character varying(128) NOT NULL,
+ kind character varying(32) NOT NULL,
+ status character varying(32) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ requested_by character varying(320),
+ command_token character varying(128),
+ sha256 character varying(64),
+ current_attempt_id character varying(128),
+ command_id bigint,
+ size_bytes bigint,
+ accepted_at timestamp with time zone
+);
 CREATE TABLE "device-management".edge_agents (
  tenant_id character varying(128) NOT NULL,
  device_id bigint NOT NULL,
@@ -4485,6 +4546,8 @@ CREATE UNIQUE INDEX uix_device_trust_anchors_tenant_token ON "device-management"
 CREATE UNIQUE INDEX uix_device_types_tenant_token ON "device-management".device_types USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_devices_tenant_external_id ON "device-management".devices USING btree (tenant_id, external_id) WHERE ((deleted_at IS NULL) AND (external_id IS NOT NULL));
 CREATE UNIQUE INDEX uix_devices_tenant_token ON "device-management".devices USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_diagnostic_command ON "device-management".diagnostic_requests USING btree (tenant_id, command_token);
+CREATE UNIQUE INDEX uix_diagnostic_retry ON "device-management".diagnostic_requests USING btree (tenant_id, tenant_epoch, device_id, unit_generation, retry_id);
 CREATE UNIQUE INDEX uix_dr_scope_ref ON "device-management".detection_rule_scope_refs USING btree (device_profile_id, rule_token);
 CREATE UNIQUE INDEX uix_entity_attributes_key ON "device-management".entity_attributes USING btree (tenant_id, entity_type, entity_id, scope, attr_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_entity_group_facet_ref ON "device-management".entity_group_facet_refs USING btree (group_id, selector_version, facet_key);

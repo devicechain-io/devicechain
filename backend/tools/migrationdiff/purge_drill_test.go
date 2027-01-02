@@ -266,6 +266,10 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 		case "automation.outcome_runtime", "automation.outcome_versions", "automation.outcome_decisions", "automation.outcome_approvals":
 			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
 			require.Equal(t, "tenant_id", entry.Column)
+		case "device-management.diagnostic_requests", "device-management.diagnostic_attempts",
+			"device-management.diagnostic_quotas", "device-management.diagnostic_deletions":
+			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
+			require.Equal(t, "tenant_id", entry.Column)
 		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones",
 			"device-management.alarm_assignment_changes":
 			require.Equal(t, tenantpurge.ClassDirect, entry.Class)

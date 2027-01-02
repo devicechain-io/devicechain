@@ -13,6 +13,16 @@ import (
 
 func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "device-management".diagnostic_requests
+ (tenant_id,tenant_epoch,device_id,unit_generation,request_id,retry_id,kind,status,created_at,expires_at)
+ VALUES (?,now(),?,0,'offer','retry','crash','offered',now(),now())`, tenant, base+3)
+	mustExec(t, db, `INSERT INTO "device-management".diagnostic_attempts
+ (tenant_id,tenant_epoch,device_id,unit_generation,attempt_id,request_id,credential_id,created_at,object_ref,secret_name,charged_bytes)
+ VALUES (?,now(),?,0,'attempt','offer',1,now(),'object','fixture',42)`, tenant, base+3)
+	mustExec(t, db, `INSERT INTO "device-management".diagnostic_quotas
+ (tenant_id,tenant_epoch,charged_files,charged_bytes) VALUES (?,now(),2,84)`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".diagnostic_deletions
+ (tenant_id,tenant_epoch,attempt_id,object_ref,charged_bytes,next_attempt_at) VALUES (?,now(),'old','retired',42,now())`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".package_receipts
  (tenant_id, request_id, created_at, actor, package_digest, plan_digest, profile_id, activation_id, rule_id, entity_token, draft_digest)
  VALUES (?, 'drill', now(), 'drill', 'package', 'plan', ?, 1, 1, 'rule', 'draft')`, tenant, base+5)

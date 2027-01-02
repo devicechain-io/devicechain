@@ -11,8 +11,15 @@ const (
 )
 const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
 
+const diagnosticsStorageOnly = "The diagnostics schema has no writer yet. The purge drill seeds both tenants directly."
+
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
+		"device-management.diagnostic_requests":  diagnosticsStorageOnly,
+		"device-management.diagnostic_attempts":  diagnosticsStorageOnly,
+		"device-management.diagnostic_quotas":    diagnosticsStorageOnly,
+		"device-management.diagnostic_deletions": diagnosticsStorageOnly,
+
 		"device-management.buildings":         buildingStorageOnly,
 		"device-management.building_versions": buildingStorageOnly,
 		"device-management.building_spaces":   buildingStorageOnly,
