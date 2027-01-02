@@ -13,6 +13,35 @@ import (
 var referenceTranslations = []struct {
 	english, spanish, chinese string
 }{
+	{importShort, "Vista previa. Evalúa una exportación de la plataforma de origen", "预览。评估源平台的导出内容"},
+	{entitiesShort, "Vista previa. Informa de las pérdidas de migración sin conexión", "预览。离线报告迁移损失"},
+	{entitiesHelp, `Revisa sin conexión una copia local protegida de un solo inquilino. Evita cambios
+durante la revisión. Se requiere --preview. Puedes trabajar sin iniciar sesión.
+La carpeta y el historial de Git pueden contener credenciales. Protege ambos y
+elimínalos tras la revisión.
+
+Proporciona un manifiesto JSON por la entrada estándar con identificadores estables
+del origen y del inquilino, las opciones activadas (attributes, relations, credentials,
+calculatedFields), los recuentos previstos por clase en mayúsculas y la asignación de
+identificadores de perfiles a tipos de dispositivo. Usa [] si no hay opciones y {}
+si la asignación está vacía. Ejemplo para un activo:
+  {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
+
+El informe cuenta las copias de cada relación en ambos extremos. Los bloqueos y los
+errores de entrada devuelven un código distinto de cero. El comando solo lee datos locales.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
+请妥善保管两者，检查后将其删除。
+
+从标准输入提供 JSON 清单。填写稳定的源实例和租户标识、已启用的选项
+（attributes、relations、credentials、calculatedFields）、各类实体的预期数量
+（类别用大写字母）以及设备配置文件 ID 到设备类型的映射。
+没有启用选项时使用 []，映射为空时使用 {}。以下示例包含一项资产：
+  {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
+
+报告会统计关系两端的副本。遇到阻塞项或输入错误时，退出码为非零。
+此命令仅读取本地数据。`},
+	{"Enable the offline assessment (Preview)", "Activa la evaluación sin conexión (vista previa)", "启用离线评估（预览）"},
+	{"Write the loss report as JSON", "Genera el informe de pérdidas en JSON", "以 JSON 格式输出损失报告"},
 	{mqttWebSocketUsage, "ofrece MQTT por WebSocket en wss://HOST/mqtt (vista previa). Requiere una puerta de enlace HTTPS y un nombre DNS completo. Desactivado de forma predeterminada. Omite la opción para conservar la elección guardada o usa =false para desactivarla. Los cambios requieren actualizar la infraestructura", "通过 wss://HOST/mqtt 提供 MQTT over WebSocket（预览版）。需要 HTTPS 网关和完整的 DNS 名称。默认关闭。省略此选项可保留已记录的设置，使用 =false 可关闭。更改此设置需要更新基础设施"},
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
 	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.

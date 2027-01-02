@@ -39,6 +39,7 @@ dcctl [command]
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
 * [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
+* [dcctl import](#dcctl-import)	 - 预览。评估源平台的导出内容
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
 * [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
@@ -3695,6 +3696,58 @@ dcctl ha verify-db [flags]
 ### SEE ALSO
 
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
+
+## dcctl import {#dcctl-import}
+
+预览。评估源平台的导出内容
+
+### Options
+
+```
+  -h, --help[=true|false]   help for import
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl import entities](#dcctl-import-entities)	 - 预览。离线报告迁移损失
+
+## dcctl import entities {#dcctl-import-entities}
+
+预览。离线报告迁移损失
+
+### Synopsis
+
+离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
+请妥善保管两者，检查后将其删除。
+
+从标准输入提供 JSON 清单。填写稳定的源实例和租户标识、已启用的选项
+（attributes、relations、credentials、calculatedFields）、各类实体的预期数量
+（类别用大写字母）以及设备配置文件 ID 到设备类型的映射。
+没有启用选项时使用 []，映射为空时使用 \{\}。以下示例包含一项资产：
+```
+  {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
+```
+
+报告会统计关系两端的副本。遇到阻塞项或输入错误时，退出码为非零。
+此命令仅读取本地数据。
+
+```
+dcctl import entities <folder> [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]      help for entities
+      --json[=true|false]      以 JSON 格式输出损失报告
+      --preview[=true|false]   启用离线评估（预览）
+```
+
+### SEE ALSO
+
+* [dcctl import](#dcctl-import)	 - 预览。评估源平台的导出内容
 
 ## dcctl install {#dcctl-install}
 

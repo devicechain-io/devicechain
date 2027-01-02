@@ -37,6 +37,7 @@ dcctl [command]
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
 * [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
+* [dcctl import](#dcctl-import)	 - Preview. Assess an export from the source platform
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
 * [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
@@ -3702,6 +3703,58 @@ dcctl ha verify-db [flags]
 ### SEE ALSO
 
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
+
+## dcctl import {#dcctl-import}
+
+Preview. Assess an export from the source platform
+
+### Options
+
+```
+  -h, --help[=true|false]   help for import
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl import entities](#dcctl-import-entities)	 - Preview. Report migration losses offline
+
+## dcctl import entities {#dcctl-import-entities}
+
+Preview. Report migration losses offline
+
+### Synopsis
+
+Review a protected, stationary version-control export from one tenant offline.
+Requires --preview. No session is needed. The folder and Git history may contain
+credentials. Keep both private and delete them after review.
+
+Supply a JSON manifest on stdin. Use stable source and tenant IDs, the enabled
+options (attributes, relations, credentials, calculatedFields), expected counts
+by uppercase kind and a mapping from device profile IDs to device types.
+Use [] for no options and \{\} for an empty mapping. For example, for one asset:
+```
+  {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
+```
+
+The report counts relation copies at both endpoints. A blocked finding or an
+input error returns a nonzero exit status. This command only reads local data.
+
+```
+dcctl import entities <folder> [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]      help for entities
+      --json[=true|false]      Write the loss report as JSON
+      --preview[=true|false]   Enable the offline assessment (Preview)
+```
+
+### SEE ALSO
+
+* [dcctl import](#dcctl-import)	 - Preview. Assess an export from the source platform
 
 ## dcctl install {#dcctl-install}
 

@@ -39,6 +39,7 @@ dcctl [command]
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
 * [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
+* [dcctl import](#dcctl-import)	 - Vista previa. Evalúa una exportación de la plataforma de origen
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
 * [dcctl intent](#dcctl-intent)	 - Read and change tenant intents
@@ -3709,6 +3710,60 @@ dcctl ha verify-db [flags]
 ### SEE ALSO
 
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
+
+## dcctl import {#dcctl-import}
+
+Vista previa. Evalúa una exportación de la plataforma de origen
+
+### Options
+
+```
+  -h, --help[=true|false]   help for import
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl import entities](#dcctl-import-entities)	 - Vista previa. Informa de las pérdidas de migración sin conexión
+
+## dcctl import entities {#dcctl-import-entities}
+
+Vista previa. Informa de las pérdidas de migración sin conexión
+
+### Synopsis
+
+Revisa sin conexión una copia local protegida de un solo inquilino. Evita cambios
+durante la revisión. Se requiere --preview. Puedes trabajar sin iniciar sesión.
+La carpeta y el historial de Git pueden contener credenciales. Protege ambos y
+elimínalos tras la revisión.
+
+Proporciona un manifiesto JSON por la entrada estándar con identificadores estables
+del origen y del inquilino, las opciones activadas (attributes, relations, credentials,
+calculatedFields), los recuentos previstos por clase en mayúsculas y la asignación de
+identificadores de perfiles a tipos de dispositivo. Usa [] si no hay opciones y \{\}
+si la asignación está vacía. Ejemplo para un activo:
+```
+  {"source":"demo","tenant":"one","options":[],"expected":{"ASSET":1},"mapping":{}}
+```
+
+El informe cuenta las copias de cada relación en ambos extremos. Los bloqueos y los
+errores de entrada devuelven un código distinto de cero. El comando solo lee datos locales.
+
+```
+dcctl import entities <folder> [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]      help for entities
+      --json[=true|false]      Genera el informe de pérdidas en JSON
+      --preview[=true|false]   Activa la evaluación sin conexión (vista previa)
+```
+
+### SEE ALSO
+
+* [dcctl import](#dcctl-import)	 - Vista previa. Evalúa una exportación de la plataforma de origen
 
 ## dcctl install {#dcctl-install}
 

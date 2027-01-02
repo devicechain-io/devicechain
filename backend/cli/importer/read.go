@@ -52,6 +52,9 @@ func Read(dir string) ([]Item, error) {
 	return read(dir, limits{files: 10000, perFile: 4 << 20, total: 64 << 20, depth: 64})
 }
 
+var kinds = []string{"ASSET", "ASSET_PROFILE", "CUSTOMER", "DASHBOARD", "DEVICE", "DEVICE_PROFILE",
+	"NOTIFICATION_RULE", "NOTIFICATION_TARGET", "NOTIFICATION_TEMPLATE", "RULE_CHAIN"}
+
 func read(dir string, budget limits) ([]Item, error) {
 	problems := Problems{}
 	root, reason := openCheckout(dir)
@@ -60,7 +63,7 @@ func read(dir string, budget limits) ([]Item, error) {
 	}
 	defer root.Close()
 
-	dirs, reason := entries(root, budget.files+10)
+	dirs, reason := entries(root, budget.files+len(kinds))
 	if reason != "" {
 		return nil, Problems{reason: 1}
 	}
@@ -74,14 +77,11 @@ func read(dir string, budget limits) ([]Item, error) {
 			problems[unsafePath]++
 			continue
 		}
-		switch d.Name() {
-		case "asset", "asset_profile", "customer", "dashboard", "device", "device_profile",
-			"notification_rule", "notification_target", "notification_template", "rule_chain":
-		default:
+		kind := strings.ToUpper(d.Name())
+		if strings.ToLower(kind) != d.Name() || !slices.Contains(kinds, kind) {
 			problems[unknown]++
 			continue
 		}
-		kind := strings.ToUpper(d.Name())
 		sub, err := root.OpenRoot(d.Name())
 		if err != nil {
 			problems[unreadable]++
