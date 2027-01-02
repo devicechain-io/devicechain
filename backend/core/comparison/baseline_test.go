@@ -27,26 +27,26 @@ func TestGoldenSeedBit(t *testing.T) {
 
 func TestRefuseAmbiguousIdentity(t *testing.T) {
 	// Leave enough good pairs to catch silently excluding the bad row.
-	for name, edit := range map[string]func(*Identity){
-		"tenant":      func(id *Identity) { id.Tenant.ID = "" },
-		"unknown":     func(id *Identity) { id.Tenant.Known = false },
-		"other epoch": func(id *Identity) { id.Tenant.Epoch = time.Time{} },
-		"token":       func(id *Identity) { id.Token = "" },
-		"missing ID":  func(id *Identity) { id.DeviceID = 0 },
-		"alias":       func(id *Identity) { id.DeviceID = 1 },
-		"incarnation": func(id *Identity) { id.Incarnation = 0 },
-		"generation":  func(id *Identity) { id.GenerationKnown = false },
-		"conflict":    func(id *Identity) { id.TrackingDisabled = true },
+	for name, edit := range map[string]func(*Pin){
+		"tenant":      func(id *Pin) { id.Tenant.ID = "" },
+		"unknown":     func(id *Pin) { id.Tenant.Known = false },
+		"other epoch": func(id *Pin) { id.Tenant.Epoch = time.Time{} },
+		"token":       func(id *Pin) { id.Token = "" },
+		"missing ID":  func(id *Pin) { id.DeviceID = 0 },
+		"alias":       func(id *Pin) { id.DeviceID = 1 },
+		"incarnation": func(id *Pin) { id.Incarnation = 0 },
+		"generation":  func(id *Pin) { id.GenerationKnown = false },
+		"conflict":    func(id *Pin) { id.TrackingDisabled = true },
 	} {
 		devices := roster(41)
-		edit(&devices[40].Before.Identity)
+		edit(&devices[40].Before.Pin)
 		if _, _, err := Draw(devices, 20, metric, 0); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
 	devices := roster(41)
 	devices[40] = devices[0]
-	devices[40].Before.Identity.DeviceID = 41
+	devices[40].Before.Pin.DeviceID = 41
 	if _, _, err := Draw(devices, 20, metric, 0); err == nil {
 		t.Fatal("two IDs claimed one token")
 	}
@@ -54,9 +54,9 @@ func TestRefuseAmbiguousIdentity(t *testing.T) {
 
 func TestStartRoster(t *testing.T) {
 	p, _, _ := trial(t, 20, metric)
-	var ids []Identity
+	var ids []Pin
 	for _, pair := range p.Pairs() {
-		ids = append(ids, pair.Control.Before.Identity, pair.Treated.Before.Identity)
+		ids = append(ids, pair.Control.Before.Pin, pair.Treated.Before.Pin)
 	}
 	slices.Reverse(ids)
 	if err := p.CheckRoster(ids); err != nil {
@@ -79,23 +79,23 @@ func TestReplacementUnderSameToken(t *testing.T) {
 	p, e, after := trial(t, 20, metric)
 	pair := p.Pairs()[0]
 	for _, d := range []Device{pair.Treated, pair.Control} {
-		for _, replace := range []func(*Identity){
-			func(id *Identity) { id.DeviceID++ },
-			func(id *Identity) { id.Incarnation++ },
-			func(id *Identity) { id.UnitGeneration++ },
-			func(id *Identity) { id.GenerationKnown = false },
-			func(id *Identity) { id.Tenant.Epoch = time.Time{} },
-			func(id *Identity) { id.Tenant.ID = "another fixture" },
+		for _, replace := range []func(*Pin){
+			func(id *Pin) { id.DeviceID++ },
+			func(id *Pin) { id.Incarnation++ },
+			func(id *Pin) { id.UnitGeneration++ },
+			func(id *Pin) { id.GenerationKnown = false },
+			func(id *Pin) { id.Tenant.Epoch = time.Time{} },
+			func(id *Pin) { id.Tenant.ID = "another fixture" },
 		} {
 			original := after[d.Token]
 			a := original
-			replace(&a.Identity)
+			replace(&a.Pin)
 			a.Value += 50
 			after[d.Token] = a
 			r := p.Decide(e, after)
 			if r.Verdict != CannotTell || r.Interval95 != nil || r.Worse != 0 ||
 				len(r.Reasons) != 1 || r.Reasons[0] != (Exclusion{d.Token, "changed device"}) {
-				t.Fatalf("compared replacement %+v under %s: %+v", a.Identity, d.Token, r)
+				t.Fatalf("compared replacement %+v under %s: %+v", a.Pin, d.Token, r)
 			}
 			after[d.Token] = original
 		}
@@ -105,17 +105,17 @@ func TestReplacementUnderSameToken(t *testing.T) {
 func TestFrozenBaselineRoundTrip(t *testing.T) {
 	devices := roster(43)
 	devices[0].SharedLoad = true
-	devices[1].Before.Identity.UnitGeneration = 9
+	devices[1].Before.Pin.UnitGeneration = 9
 	devices[2].Before.Value = 107
 	devices[3].Before.Load = 108
-	devices[4].Before.Identity = Identity{
+	devices[4].Before.Pin = Pin{
 		Tenant: Tenant{ID: "fixture", Known: true}, Token: devices[4].Token,
 		DeviceID: 5, Incarnation: 5, TrackingDisabled: true,
 	}
 	if _, _, err := Draw(devices, 20, metric, 5); err == nil {
 		t.Fatal("accepted mixed tenant epochs")
 	}
-	devices[4].Before.Identity.Tenant = devices[0].Before.Identity.Tenant
+	devices[4].Before.Pin.Tenant = devices[0].Before.Pin.Tenant
 	p, _, err := Draw(devices, 20, metric, 5)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestCommonBaseline(t *testing.T) {
 
 func TestExposureWindow(t *testing.T) {
 	p, e, after := trial(t, 20, metric)
-	id := p.Pairs()[0].Treated.Before.Identity
+	id := p.Pairs()[0].Treated.Before.Pin
 	if p.Decide(e, after).Verdict != MayBeReviewed {
 		t.Fatal("complete evidence held")
 	}

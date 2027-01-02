@@ -43,15 +43,6 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 		return nil, nil
 	}
 
-	tokens := make([]string, 0, len(members))
-	seen := make(map[uint64]bool, len(members))
-	for token, id := range members {
-		if core.ValidateToken(token) != nil || deviceidentity.ValidateID(id) != nil || seen[id] {
-			return nil, ErrUnverified
-		}
-		seen[id] = true
-		tokens = append(tokens, token)
-	}
 	start := grid.From.UTC().Add(grid.Interval).Add(-grid.MaxAge)
 	// PostgreSQL stores microseconds. Round the inclusive lower bound up
 	// so a sliver before the scan cannot consume a candidate slot.
@@ -59,29 +50,78 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 		start = floor.Add(time.Microsecond)
 	}
 	var readings []fleetseries.Reading
-	opts := rdb.SnapshotOptions{StatementTimeout: rdb.SnapshotTimeoutForCaller(ctx)}
-	err = manager.ReadSnapshot(ctx, opts, func(ctx context.Context, tx *gorm.DB) error {
-		bounds, err := model.NewApi(manager).DeviceReceiptBounds(ctx, tokens)
-		if err != nil {
-			return err
-		}
-		readings, err = scanReadings(tx, members, bounds, tenant, grid, start)
-		return err
+	scan := Scan{Members: members, Names: []string{grid.Name}, Start: start, Last: grid.To.UTC().Truncate(time.Microsecond)}
+	err = scan.read(ctx, manager, tenant, nil, func(r fleetseries.Reading) error {
+		readings = append(readings, r)
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return readings, nil
+}
+
+// Scan reads one or two measurements together over inclusive microsecond bounds.
+type Scan struct {
+	Members     map[string]uint64
+	Names       []string
+	Start, Last time.Time
+}
+
+// Read runs check, receipt lookups and the bounded scan in one tenant snapshot.
+// Discard everything visited on any error, including failure to commit.
+func (s Scan) Read(ctx context.Context, manager *rdb.RdbManager, check func(context.Context, *gorm.DB, string) error, visit func(fleetseries.Reading) error) error {
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tenant, err := historyTenant(ctx)
+	if err != nil {
+		return err
+	}
+	return s.read(ctx, manager, tenant, check, visit)
+}
+
+func (s Scan) read(ctx context.Context, manager *rdb.RdbManager, tenant string, check func(context.Context, *gorm.DB, string) error, visit func(fleetseries.Reading) error) error {
+	members := s.Members
+	if len(members) == 0 || len(members) > MaxMembers || len(s.Names) < 1 || len(s.Names) > 2 {
+		return ErrUnverified
+	}
+	tokens := make([]string, 0, len(members))
+	seen := make(map[uint64]bool, len(members))
+	for token, id := range members {
+		if core.ValidateToken(token) != nil || deviceidentity.ValidateID(id) != nil || seen[id] {
+			return ErrUnverified
+		}
+		seen[id] = true
+		tokens = append(tokens, token)
+	}
+	opts := rdb.SnapshotOptions{StatementTimeout: rdb.SnapshotTimeoutForCaller(ctx)}
+	err := manager.ReadSnapshot(ctx, opts, func(ctx context.Context, tx *gorm.DB) error {
+		if check != nil {
+			if err := check(ctx, tx, tenant); err != nil {
+				return err
+			}
+		}
+		bounds, err := model.NewApi(manager).DeviceReceiptBounds(ctx, tokens)
+		if err != nil {
+			return err
+		}
+		return s.scanReadings(tx, bounds, tenant, visit)
+	})
+	if err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // Keep the limit ahead of filtering. With no reused tokens even payloads
 // whose parents have expired are readable, so omit events from the SQL.
 // In mixed rosters only reused tokens need a parent, in any chunk. EXISTS
 // admits a redelivered parent at most once per payload.
-func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time.Time, tenant string, grid fleetseries.Grid, start time.Time) ([]fleetseries.Reading, error) {
+func (s Scan) scanReadings(tx *gorm.DB, bounds map[string]time.Time, tenant string, visit func(fleetseries.Reading) error) error {
+	members := s.Members
 	receiptCheck := "TRUE"
 	stamp := "NULL"
 	if len(bounds) != 0 {
@@ -104,7 +144,7 @@ func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time
 			args = append(args, sql.NullTime{Time: deleted, Valid: ok})
 		}
 	}
-	args = append(args, tenant, grid.Name, start, grid.To.UTC().Truncate(time.Microsecond), fleetseries.MaxReadings+1)
+	args = append(args, tenant, s.Names, s.Start, s.Last, fleetseries.MaxReadings+1)
 	pairs := strings.TrimSuffix(strings.Repeat("(?, CAST(? AS bigint), "+stamp+"),", len(members)), ",")
 	query := `WITH roster(token, registry_id, deleted_time) AS (VALUES ` + pairs + `),
 	candidates AS (
@@ -113,7 +153,7 @@ func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time
 		       CASE WHEN m.text_value IS NULL THEN m.value END AS number
 		FROM measurement_events m
 		JOIN roster r ON r.token = m.device_token
-		WHERE m.tenant_id = ? AND m.name = ?
+		WHERE m.tenant_id = ? AND m.name IN ?
 		  AND m.occurred_time >= ? AND m.occurred_time <= ?
 		LIMIT ?
 	)
@@ -121,26 +161,27 @@ func scanReadings(tx *gorm.DB, members map[string]uint64, bounds map[string]time
 	FROM candidates c`
 	rows, err := tx.Raw(query, args...).Rows()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var readings []fleetseries.Reading
 	count := 0
 	for rows.Next() {
 		count++
 		if count > fleetseries.MaxReadings {
-			return nil, limit.Exceeded("candidate readings", count, fleetseries.MaxReadings)
+			return limit.Exceeded("candidate readings", count, fleetseries.MaxReadings)
 		}
 		var r fleetseries.Reading
 		var verified bool
 		var unit, dataType sql.NullString
 		if err := rows.Scan(&r.DeviceID, &r.Occurred, &r.PayloadID, &r.Name, &unit, &dataType, &r.Value, &verified); err != nil {
-			return nil, err
+			return err
 		}
 		if verified {
 			r.Unit, r.DataType = unit.String, dataType.String
-			readings = append(readings, r)
+			if err := visit(r); err != nil {
+				return err
+			}
 		}
 	}
-	return readings, rows.Err()
+	return rows.Err()
 }

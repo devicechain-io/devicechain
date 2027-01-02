@@ -19,7 +19,7 @@ func roster(n int) []Device {
 	devices := make([]Device, n)
 	for i := range devices {
 		id := fmt.Sprintf("fixture-%03d", i)
-		pin := Identity{
+		pin := Pin{
 			Tenant: Tenant{"fixture", time.Unix(123, 0).UTC(), true}, Token: id,
 			DeviceID: uint64(i + 1), Incarnation: uint64(i + 1), GenerationKnown: true,
 		}
@@ -37,9 +37,9 @@ func trial(t *testing.T, n int, m Metric) (Plan, Exposure, map[string]Observatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := Exposure{devices[0].Before.SealedAt, make(map[Identity]time.Time)}
+	e := Exposure{devices[0].Before.SealedAt, make(map[Pin]time.Time)}
 	for _, pair := range plan.Pairs() {
-		e.Confirmed[pair.Treated.Before.Identity] = e.Dispatch.Add(time.Hour)
+		e.Confirmed[pair.Treated.Before.Pin] = e.Dispatch.Add(time.Hour)
 	}
 	window, err := plan.AfterWindow(e)
 	if err != nil {
@@ -147,7 +147,7 @@ func TestAdmission(t *testing.T) {
 		func(d *Device) { d.Before.Value = 111 },
 		func(d *Device) { d.Before.Unit = "kWh" },
 		func(d *Device) { d.Token = "fixture-001" },
-		func(d *Device) { d.Before.Identity.Token = "fixture-001" },
+		func(d *Device) { d.Before.Pin.Token = "fixture-001" },
 	} {
 		devices := roster(40)
 		change(&devices[0])
@@ -177,7 +177,7 @@ func TestCannotTell(t *testing.T) {
 	id := p.Pairs()[0].Control.Token
 	b := after[id]
 	for _, edit := range []func(*Observation){
-		func(a *Observation) { a.Identity.Token = "replacement" },
+		func(a *Observation) { a.Pin.Token = "replacement" },
 		func(a *Observation) { a.Window.Start = a.Window.Start.Add(-time.Hour) },
 		func(a *Observation) { a.SealedAt = a.Window.End() },
 		func(a *Observation) { a.Unit = "kWh" },

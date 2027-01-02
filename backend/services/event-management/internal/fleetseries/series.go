@@ -92,6 +92,20 @@ func (g Grid) Validate(members int) error {
 	return nil
 }
 
+// ValidateNumber checks the stored payload before either historical reduction.
+func (r Reading) ValidateNumber() error {
+	if len(r.PayloadID) == 0 || r.Occurred.IsZero() {
+		return errors.New("unverified reading identity")
+	}
+	if r.DataType != "INT" && r.DataType != "DOUBLE" {
+		return errors.New("incompatible measurement type")
+	}
+	if r.Value == nil || math.IsNaN(*r.Value) || math.IsInf(*r.Value, 0) {
+		return errors.New("expected a finite reading")
+	}
+	return nil
+}
+
 // Calculate gives each member one vote at each endpoint, independent of
 // sampling frequency. The candidate cap applies before filtering or replay.
 func Calculate(members []uint64, readings []Reading, g Grid) ([]Point, error) {
@@ -121,14 +135,11 @@ func Calculate(members []uint64, readings []Reading, g Grid) ([]Point, error) {
 		if r.Occurred.UTC().Before(start) || r.Occurred.UTC().After(last) {
 			continue
 		}
-		if _, ok := byID[r.DeviceID]; !ok || len(r.PayloadID) == 0 || r.Occurred.IsZero() {
-			return nil, errors.New("unverified reading identity")
+		if _, ok := byID[r.DeviceID]; !ok || r.Name != g.Name || r.Unit != g.Unit {
+			return nil, errors.New("unverified device, measurement name or unit")
 		}
-		if r.Name != g.Name || r.Unit != g.Unit || (r.DataType != "INT" && r.DataType != "DOUBLE") {
-			return nil, errors.New("incompatible measurement name, unit or type")
-		}
-		if r.Value == nil || math.IsNaN(*r.Value) || math.IsInf(*r.Value, 0) {
-			return nil, errors.New("expected a finite reading")
+		if err := r.ValidateNumber(); err != nil {
+			return nil, err
 		}
 		byID[r.DeviceID] = append(byID[r.DeviceID], r)
 	}

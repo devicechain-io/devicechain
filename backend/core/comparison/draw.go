@@ -25,7 +25,7 @@ type Metric struct {
 // Reading summarizes one sealed window. Verified includes coverage, operating
 // regime, metric provenance and exposure checks by the owner.
 type Reading struct {
-	Identity                       Identity
+	Pin                            Pin
 	Window                         Window
 	SealedAt                       time.Time
 	Product, Shift, Unit, LoadUnit string
@@ -84,6 +84,11 @@ func (m Metric) exclusion(d Device) string {
 	return ""
 }
 
+// ValidMeasurements requires a name and unit for each endpoint.
+func (m Metric) ValidMeasurements() bool {
+	return m.Name != "" && m.LoadMetric != "" && m.Unit != "" && m.LoadUnit != ""
+}
+
 // Draw uses first-fit in token order, before any allocation. The owner supplies
 // one uniformly random seed after freezing the roster and persists the result
 // for retries. Consume bits least significant first, one per completed pair.
@@ -92,7 +97,7 @@ func Draw(devices []Device, size int, metric Metric, seed uint64) (Plan, []Exclu
 	if !slices.ContainsFunc(Table(), func(r Rule) bool { return r.Pairs == size }) {
 		return Plan{}, nil, fmt.Errorf("choose 20, 40 or 60 pairs")
 	}
-	if metric.Name == "" || metric.LoadMetric == "" || metric.Unit == "" || metric.LoadUnit == "" || metric.Tolerance < 0 {
+	if !metric.ValidMeasurements() || metric.Tolerance < 0 {
 		return Plan{}, nil, fmt.Errorf("invalid comparison metric or tolerance")
 	}
 	ordered := slices.SortedFunc(slices.Values(devices), func(a, b Device) int {
@@ -103,13 +108,13 @@ func Draw(devices []Device, size int, metric Metric, seed uint64) (Plan, []Exclu
 	seen := make(map[uint64]bool)
 	plan := Plan{metric: metric, seed: seed}
 	for i, d := range ordered {
-		id := d.Before.Identity
-		if !id.valid() || d.Token != id.Token || id.Tenant != ordered[0].Before.Identity.Tenant ||
+		id := d.Before.Pin
+		if !id.Valid() || d.Token != id.Token || id.Tenant != ordered[0].Before.Pin.Tenant ||
 			seen[id.DeviceID] || (i > 0 && d.Token == ordered[i-1].Token) {
 			return Plan{}, nil, fmt.Errorf("missing or duplicate device identity or token")
 		}
 		seen[id.DeviceID] = true
-		if !d.Before.Window.valid() || d.Before.Window != ordered[0].Before.Window {
+		if !d.Before.Window.Valid() || d.Before.Window != ordered[0].Before.Window {
 			return Plan{}, nil, fmt.Errorf("expected one common baseline window")
 		}
 		if reason := metric.exclusion(d); reason != "" {

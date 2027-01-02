@@ -20,7 +20,8 @@ const (
 func (w Window) End() time.Time       { return w.Start.Add(intervals * IntervalLength) }
 func (w Window) SealAfter() time.Time { return w.End().Add(15 * time.Minute) }
 
-func (w Window) valid() bool {
+// Valid requires an aligned UTC start.
+func (w Window) Valid() bool {
 	return !w.Start.IsZero() && w.Start == w.Start.UTC().Truncate(IntervalLength)
 }
 
@@ -31,7 +32,7 @@ func (r Reading) sealed() bool {
 // Exposure contains the owner's verified application times for the treated arm.
 type Exposure struct {
 	Dispatch  time.Time
-	Confirmed map[Identity]time.Time
+	Confirmed map[Pin]time.Time
 }
 
 // AfterWindow starts at the first full interval after the last confirmation
@@ -45,7 +46,7 @@ func (p Plan) AfterWindow(e Exposure) (Window, error) {
 		if e.Dispatch.Before(pair.Treated.Before.SealedAt) || e.Dispatch.Before(pair.Control.Before.SealedAt) {
 			return Window{}, fmt.Errorf("baseline still open at dispatch")
 		}
-		at, ok := e.Confirmed[pair.Treated.Before.Identity]
+		at, ok := e.Confirmed[pair.Treated.Before.Pin]
 		if !ok || at.Before(e.Dispatch) || at.After(e.Dispatch.Add(2*time.Hour)) {
 			return Window{}, fmt.Errorf("missing or out-of-window confirmation")
 		}

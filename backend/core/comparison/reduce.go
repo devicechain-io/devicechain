@@ -12,7 +12,7 @@ import (
 // Sample is one numeric report in the owner's predeclared scale. PayloadID
 // holds the raw row ID bytes as a string for bytewise ordering on ties.
 type Sample struct {
-	Identity
+	Pin
 	At                    time.Time
 	PayloadID, Name, Unit string
 	Value                 float64
@@ -31,8 +31,8 @@ func (r Reading) Reduce(m Metric, samples []Sample) Observation {
 	r.Value, r.Load = 0, 0
 	o := Observation{Reading: r}
 	o.Verified = false
-	if !r.Verified || !r.Identity.valid() || !r.Window.valid() || !r.sealed() ||
-		r.Product == "" || r.Shift == "" || m.Name == "" || m.LoadMetric == "" || m.Unit == "" || m.LoadUnit == "" ||
+	if !r.Verified || !r.Pin.Valid() || !r.Window.Valid() || !r.sealed() ||
+		r.Product == "" || r.Shift == "" || !m.ValidMeasurements() ||
 		(r.Unit != "" && r.Unit != m.Unit) || (r.LoadUnit != "" && r.LoadUnit != m.LoadUnit) {
 		return o
 	}
@@ -47,7 +47,7 @@ func (r Reading) Reduce(m Metric, samples []Sample) Observation {
 			continue
 		}
 		seen = true
-		if s.Identity != r.Identity || s.PayloadID == "" || (s.Name != m.Name && s.Name != m.LoadMetric) {
+		if s.Pin != r.Pin || s.PayloadID == "" || (s.Name != m.Name && s.Name != m.LoadMetric) {
 			return o
 		}
 		if (s.Name == m.Name && s.Unit != m.Unit) || (s.Name == m.LoadMetric && s.Unit != m.LoadUnit) {

@@ -21,11 +21,11 @@ type Tenant struct {
 	Known bool
 }
 
-// Identity travels with the evidence, independently of its lookup token.
+// Pin travels with the evidence, independently of its lookup token.
 // Generation zero identifies the original unit. When replacement is enabled
 // the owner must supply a known generation even for that original unit.
 // Otherwise the owner must explicitly attest that tracking is disabled.
-type Identity struct {
+type Pin struct {
 	Tenant           Tenant
 	Token            string
 	DeviceID         uint64
@@ -35,7 +35,8 @@ type Identity struct {
 	UnitGeneration   uint64
 }
 
-func (id Identity) valid() bool {
+// Valid checks the frozen tenant, device and replacement evidence.
+func (id Pin) Valid() bool {
 	return strings.TrimSpace(id.Tenant.ID) != "" && id.Tenant.Known && id.Tenant.Epoch == id.Tenant.Epoch.UTC() &&
 		strings.TrimSpace(id.Token) != "" && deviceidentity.ValidateID(id.DeviceID) == nil &&
 		deviceidentity.ValidateID(id.Incarnation) == nil && id.TrackingDisabled != id.GenerationKnown &&
@@ -44,14 +45,14 @@ func (id Identity) valid() bool {
 
 // CheckRoster checks the owner's complete start snapshot under its dispatch
 // fence. Every assigned identity must appear exactly once, in either order.
-func (p Plan) CheckRoster(current []Identity) error {
+func (p Plan) CheckRoster(current []Pin) error {
 	if len(p.pairs) == 0 || len(current) != 2*len(p.pairs) {
 		return fmt.Errorf("incomplete or expanded start roster")
 	}
-	expected := make(map[Identity]bool, len(current))
+	expected := make(map[Pin]bool, len(current))
 	for _, pair := range p.pairs {
-		expected[pair.Treated.Before.Identity] = true
-		expected[pair.Control.Before.Identity] = true
+		expected[pair.Treated.Before.Pin] = true
+		expected[pair.Control.Before.Pin] = true
 	}
 	for _, id := range current {
 		if !expected[id] {

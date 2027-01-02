@@ -11,11 +11,14 @@ type Rule struct {
 	FalseStop, FalsePass *big.Rat
 }
 
+// MaxDevices is the size of the largest supported paired draw.
+const MaxDevices = 120
+
 // Table fixes the review limits before allocation. The 60-pair design
 // requires a stop at 11 even though 11 would still clear a 5% false-pass cap.
 func Table() []Rule {
 	var rules []Rule
-	for _, row := range []struct{ pairs, maxWorse int }{{20, 2}, {40, 6}, {60, 10}} {
+	for _, row := range []struct{ pairs, maxWorse int }{{20, 2}, {40, 6}, {MaxDevices / 2, 10}} {
 		n, k := row.pairs, row.maxWorse
 		stop := new(big.Rat).Sub(big.NewRat(1, 1), cdf(n, k, big.NewRat(1, 10)))
 		rules = append(rules, Rule{n, k, stop, cdf(n, k, big.NewRat(3, 10))})

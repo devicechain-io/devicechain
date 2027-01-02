@@ -6,46 +6,18 @@
 package grouphistory
 
 import (
-	"os"
-	"strconv"
 	"testing"
 
 	"github.com/devicechain-io/dc-event-management/model"
-	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/stretchr/testify/require"
 )
 
 // Run the same identity and expiry witnesses against the migrated hypertables.
 func TestIntegrationGroupHistory(t *testing.T) {
-	env := func(key, fallback string) string {
-		if value := os.Getenv(key); value != "" {
-			return value
-		}
-		return fallback
-	}
-	const instance = "itgrouphistory"
-	port, err := strconv.Atoi(env("DC_IT_PGPORT", "5432"))
-	require.NoError(t, err)
-	host, user := env("DC_IT_PGHOST", "127.0.0.1"), env("DC_IT_PGUSER", "postgres")
-	pass := env("DC_IT_PGPASSWORD", "devicechain")
-	require.NoError(t, rdbtest.EnsureDatabase(t.Context(), host, port, user, pass, instance, ""))
-	manager := &rdb.RdbManager{
-		Microservice: &core.Microservice{InstanceId: instance, FunctionalArea: "event-management"},
-		Migrations:   model.Migrations,
-		InstanceConfig: config.DatastoreConfiguration{
-			Type: "timescaledb",
-			Configuration: map[string]any{
-				"hostname": host, "port": port, "username": user, "password": pass,
-			},
-		},
-	}
-	require.NoError(t, manager.ExecuteInitialize(t.Context()))
-	pool, err := manager.Database.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = pool.Close() })
+	manager := test.HistoryStore(t, "itgrouphistory")
 	db := manager.Database.WithContext(core.WithSystemContext(t.Context()))
 	for _, tc := range []struct {
 		name  string

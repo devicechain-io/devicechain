@@ -15,8 +15,8 @@ func reports(r Reading) []Sample {
 	for i := range 96 {
 		at := r.Window.Start.Add(time.Duration(i) * IntervalLength)
 		rows = append(rows,
-			Sample{r.Identity, at, "outcome", metric.Name, metric.Unit, 100},
-			Sample{r.Identity, at, "load", metric.LoadMetric, metric.LoadUnit, 100})
+			Sample{r.Pin, at, "outcome", metric.Name, metric.Unit, 100},
+			Sample{r.Pin, at, "load", metric.LoadMetric, metric.LoadUnit, 100})
 	}
 	return rows
 }
@@ -132,8 +132,8 @@ func TestWindowEvidence(t *testing.T) {
 		t.Fatal("premature seal")
 	}
 	for _, edit := range []func(*Sample){
-		func(s *Sample) { s.Identity.UnitGeneration++ },
-		func(s *Sample) { s.Identity.Tenant.ID = "other fixture" },
+		func(s *Sample) { s.Pin.UnitGeneration++ },
+		func(s *Sample) { s.Pin.Tenant.ID = "other fixture" },
 		func(s *Sample) { s.Unit = "other unit" },
 		func(s *Sample) { s.Name = "other metric" },
 		func(s *Sample) { s.PayloadID = "" },

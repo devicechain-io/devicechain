@@ -17,6 +17,7 @@ import (
 
 	dmgql "github.com/devicechain-io/dc-device-management/graphql"
 	dm "github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -27,14 +28,7 @@ import (
 )
 
 func viewer(t *testing.T) context.Context {
-	t.Helper()
-	ctx := core.WithTenant(t.Context(), "sample")
-	claims := &auth.Claims{
-		Tenant: "sample", Username: "viewer", TokenType: auth.TokenTypeAccess, SessionID: "sample-session",
-		Authorities: []string{string(auth.DeviceRead), string(auth.EventRead)},
-	}
-	claims.Subject = claims.Username
-	return auth.WithBearer(auth.WithClaims(ctx, claims), "pretend")
+	return test.Viewer(t)
 }
 
 // Exercise the served resolver so the draft, frozen selector and membership

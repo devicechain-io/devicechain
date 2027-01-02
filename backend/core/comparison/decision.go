@@ -44,7 +44,7 @@ func (r *Result) check(d Device, after map[string]Observation, treated bool, win
 	switch {
 	case !found:
 		r.hold(d.Token, "missing evidence")
-	case a.Identity != b.Identity:
+	case a.Pin != b.Pin:
 		r.hold(d.Token, "changed device")
 	case a.Window != window || !a.sealed():
 		r.hold(d.Token, "wrong observation window")

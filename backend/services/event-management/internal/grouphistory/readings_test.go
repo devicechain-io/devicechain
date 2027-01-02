@@ -10,30 +10,15 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
 	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
-	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
-
-func readingStore(t *testing.T) *rdb.RdbManager {
-	t.Helper()
-	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.EntityDeletionWatermark{}, &model.DeviceTokenHolder{}))
-	require.NoError(t, db.Exec("CREATE UNIQUE INDEX holder_key ON device_token_holders (tenant_id, device_token)").Error)
-	require.NoError(t, db.Exec(`CREATE TABLE events (
-		tenant_id text, event_id blob, device_token text, device_incarnation bigint,
-		occurred_time datetime, event_type integer, processed_time datetime)`).Error)
-	require.NoError(t, db.Exec(`CREATE TABLE measurement_events (
-		tenant_id text, event_id blob, device_token text, payload_id blob, occurred_time datetime,
-		event_type integer, name text, unit text, data_type text, value real, text_value text)`).Error)
-	return &rdb.RdbManager{Database: db}
-}
 
 func historyGrid() fleetseries.Grid {
 	// Thursday midnight is a default weekly chunk boundary.
@@ -73,7 +58,7 @@ func reuseMeter(t *testing.T, manager *rdb.RdbManager) {
 }
 
 func TestReadingsTenantJoin(t *testing.T) {
-	checkTenantJoin(t, readingStore(t))
+	checkTenantJoin(t, test.MemoryHistory(t))
 }
 
 func checkTenantJoin(t *testing.T, manager *rdb.RdbManager) {
@@ -95,7 +80,7 @@ func checkTenantJoin(t *testing.T, manager *rdb.RdbManager) {
 }
 
 func TestReadingsRecreatedDevice(t *testing.T) {
-	checkRecreatedDevice(t, readingStore(t))
+	checkRecreatedDevice(t, test.MemoryHistory(t))
 }
 
 func checkRecreatedDevice(t *testing.T, manager *rdb.RdbManager) {
@@ -125,7 +110,7 @@ func checkRecreatedDevice(t *testing.T, manager *rdb.RdbManager) {
 }
 
 func TestReadingsStoredReceipt(t *testing.T) {
-	manager := readingStore(t)
+	manager := test.MemoryHistory(t)
 	db := manager.Database
 	g := historyGrid()
 	reuseMeter(t, manager)
@@ -143,7 +128,7 @@ func TestReadingsStoredReceipt(t *testing.T) {
 }
 
 func TestReadingsDeletedWithoutReuse(t *testing.T) {
-	manager := readingStore(t)
+	manager := test.MemoryHistory(t)
 	db := manager.Database
 	g := historyGrid()
 	deletion(t, manager, "sample", "meter", g.To)
@@ -165,7 +150,7 @@ func TestReadingsDeletedWithoutReuse(t *testing.T) {
 
 func TestReadingsBoundLookupFailure(t *testing.T) {
 	for _, table := range []string{"entity_deletion_watermarks", "device_token_holders"} {
-		manager := readingStore(t)
+		manager := test.MemoryHistory(t)
 		reuseMeter(t, manager)
 		payload(t, manager.Database, "sample", "meter", 1, 1, historyGrid().To, 10)
 		require.NoError(t, manager.Database.Exec("DROP TABLE "+table).Error)
@@ -176,7 +161,7 @@ func TestReadingsBoundLookupFailure(t *testing.T) {
 }
 
 func TestReadingsExpiryAndTies(t *testing.T) {
-	checkHistoryGrid(t, readingStore(t))
+	checkHistoryGrid(t, test.MemoryHistory(t))
 }
 
 func checkHistoryGrid(t *testing.T, manager *rdb.RdbManager) {
@@ -209,7 +194,7 @@ func checkHistoryGrid(t *testing.T, manager *rdb.RdbManager) {
 }
 
 func TestReadingsIncompatibleValues(t *testing.T) {
-	manager := readingStore(t)
+	manager := test.MemoryHistory(t)
 	db := manager.Database
 	g := historyGrid()
 	parent(t, db, "sample", "meter", 1, 7)
@@ -226,7 +211,7 @@ func TestReadingsIncompatibleValues(t *testing.T) {
 }
 
 func TestReadingsCandidateLimit(t *testing.T) {
-	manager := readingStore(t)
+	manager := test.MemoryHistory(t)
 	db := manager.Database
 	g := historyGrid()
 	reuseMeter(t, manager)
@@ -244,7 +229,7 @@ func TestReadingsCandidateLimit(t *testing.T) {
 }
 
 func TestReadingsRefuseBeforeScan(t *testing.T) {
-	manager := readingStore(t)
+	manager := test.MemoryHistory(t)
 	ctx := viewer(t)
 	members := map[string]uint64{"meter": 7}
 	cancelled, cancel := context.WithCancel(ctx)
