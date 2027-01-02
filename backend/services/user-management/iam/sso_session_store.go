@@ -75,7 +75,7 @@ func (s *Store) CountEnabledConnectionsServing(ctx context.Context, tenant strin
 	}
 	var n int64
 	q := s.sys(ctx).Model(&IdpConnection{}).
-		Where("id IN ? AND enabled = ? AND kind = ?", serving, true, IdpKindTenant)
+		Where("id IN ? AND protocol = ? AND enabled = ? AND kind = ?", serving, IdpProtocolOidc, true, IdpKindTenant)
 	if except != 0 {
 		q = q.Where("id <> ?", except)
 	}
