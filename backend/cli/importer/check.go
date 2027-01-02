@@ -101,6 +101,7 @@ type Destination struct {
 	Save                  func(Journal) error
 	CreateDevices         bool
 	SetAttributes         bool
+	CreateEntities        bool
 }
 
 // A tenant session can renew inside Query, even after the last identity check.
@@ -120,6 +121,9 @@ func (t reviewedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (d Destination) Check(ctx context.Context, dir string, input io.Reader, password string, otp userclient.OTPFunc) (Report, error) {
+	if d.CreateEntities && (d.CreateDevices || d.SetAttributes || d.Journal == nil || d.Save == nil) {
+		return Report{}, changedApproval
+	}
 	if d.SetAttributes && (d.CreateDevices || d.Journal == nil || d.Save == nil || d.Journal.Run == "") {
 		return Report{}, changedApproval
 	}
@@ -145,8 +149,13 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		report.Findings[i].Name = ""
 		report.Findings[i].Fields = nil
 	}
+	entities := m.entityPlan(items, &report, d.CreateEntities)
 	if report.Blocked {
+		report.sortFindings()
 		return report, nil
+	}
+	if d.CreateEntities && len(entities) == 0 {
+		return Report{}, changedApproval
 	}
 	if d.transport == nil {
 		d.transport = httptransport.New()
@@ -199,6 +208,9 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	if m.Metrics != nil {
 		version = "check-model-v2"
 	}
+	if len(entities) != 0 {
+		version = "check-entities-v1"
+	}
 	if enc.Encode([]any{version, m, ep.UserGraphQL, ep.DeviceMgmtGraphQL, who.Tenant.Token, incarnation,
 		who.Me.Email, claims.Subject, claims.Authorities, claims.ActingAsSuperuser}) != nil {
 		return Report{}, refusedCheck
@@ -215,27 +227,34 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 	}
 	var modelRun *model
+	entityOnly := len(entities) > 0 && len(want) == 0 && len(m.Metrics) == 0
 	if m.Metrics != nil || d.Journal != nil {
 		j := d.Journal
 		if j == nil {
 			j = &Journal{}
 		}
 		if j.Run == "" {
-			if len(j.Steps) != 0 || len(j.Devices) != 0 || len(j.Attributes) != 0 || d.CreateDevices {
+			if len(j.Steps) != 0 || len(j.Devices) != 0 || len(j.Attributes) != 0 || len(j.Entities) != 0 || d.CreateDevices {
 				return Report{}, uncertainModel
 			}
 			j.Run = uuid.NewString()
 		} else if !j.ValidRun() {
 			return Report{}, uncertainModel
 		}
-		b, err := m.model(items, j.Run)
-		if err != nil {
-			return Report{}, err
-		}
-		modelRun = &model{bundle: b, client: session, ep: product.Endpoints{DeviceManagement: ep.DeviceMgmtGraphQL},
-			options: product.Options{Label: j.Run}, journal: j}
-		if err := modelRun.load(ctx); err != nil {
-			return Report{}, err
+		if entityOnly {
+			if len(j.Steps)+len(j.Devices)+len(j.Attributes) > 0 || d.Save != nil && !d.CreateEntities {
+				return Report{}, uncertainModel
+			}
+		} else {
+			b, err := m.model(items, j.Run)
+			if err != nil {
+				return Report{}, err
+			}
+			modelRun = &model{bundle: b, client: session, ep: product.Endpoints{DeviceManagement: ep.DeviceMgmtGraphQL},
+				options: product.Options{Label: j.Run}, journal: j}
+			if err := modelRun.load(ctx); err != nil {
+				return Report{}, err
+			}
 		}
 	}
 	existing := map[string]object{}
@@ -285,10 +304,26 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 	}
 	plan := m.attributePlan(items, &report)
 	report.sortFindings()
+	if len(entities) > 0 && !d.CreateEntities && !report.Blocked {
+		review := d
+		review.Save = nil
+		if review.Journal == nil {
+			review.Journal = &Journal{}
+		} else if report.Approval != review.Journal.Approval {
+			return Report{}, changedApproval
+		}
+		if err := review.entities(ctx, session, ep.DeviceMgmtGraphQL, entities, &report, nil); err != nil {
+			return Report{}, err
+		}
+		report.sortFindings()
+	}
 	if d.Journal == nil {
 		if d.CreateDevices {
 			return Report{}, changedApproval
 		}
+		return report, nil
+	}
+	if report.Blocked {
 		return report, nil
 	}
 	if report.Approval == "" || report.Approval != d.Journal.Approval {
@@ -312,14 +347,21 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 		return nil
 	}
+	if entityOnly {
+		if d.CreateEntities {
+			err = d.entities(ctx, session, ep.DeviceMgmtGraphQL, entities, &report, recheck)
+			report.sortFindings()
+		}
+		return report, err
+	}
 	complete := len(d.Journal.Steps) == len(modelRun.plan.Changes)
-	if (!complete && (d.CreateDevices || d.SetAttributes || len(d.Journal.Devices) > 0)) || (d.CreateDevices && d.Save == nil) {
+	if (!complete && (d.CreateEntities || d.CreateDevices || d.SetAttributes || len(d.Journal.Devices) > 0)) || (d.CreateDevices && d.Save == nil) {
 		return Report{}, uncertainModel
 	}
 	if d.Save == nil && !complete {
 		return report, nil
 	}
-	if d.Save != nil && !d.CreateDevices && !d.SetAttributes {
+	if d.Save != nil && !d.CreateEntities && !d.CreateDevices && !d.SetAttributes {
 		if err := modelRun.create(ctx, d.Save, recheck); err != nil {
 			return Report{}, err
 		}
@@ -349,7 +391,7 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		}
 	}
 	rows, reasons = m.deviceRows(items, existing)
-	if d.SetAttributes && (len(rows) != len(d.Journal.Devices) || slices.ContainsFunc(d.Journal.Devices, func(r DeviceReceipt) bool {
+	if (d.SetAttributes || d.CreateEntities) && (len(rows) != len(d.Journal.Devices) || slices.ContainsFunc(d.Journal.Devices, func(r DeviceReceipt) bool {
 		return r.ID == 0 || r.Failure != ""
 	})) {
 		return Report{}, uncertainDevice
@@ -358,11 +400,16 @@ func (d Destination) Check(ctx context.Context, dir string, input io.Reader, pas
 		return Report{}, err
 	}
 	report.applyReasons(reasons)
-	if d.SetAttributes && !report.Blocked {
+	if (d.SetAttributes || d.CreateEntities) && !report.Blocked {
 		if report.Moved != len(rows) {
 			return Report{}, uncertainDevice
 		}
-		if err := d.attributes(ctx, session, ep.DeviceMgmtGraphQL, plan, rows, &report, recheck); err != nil {
+		if d.CreateEntities {
+			err = d.entities(ctx, session, ep.DeviceMgmtGraphQL, entities, &report, recheck)
+		} else {
+			err = d.attributes(ctx, session, ep.DeviceMgmtGraphQL, plan, rows, &report, recheck)
+		}
+		if err != nil {
 			return Report{}, err
 		}
 	}
@@ -406,7 +453,7 @@ func (m manifest) deviceRows(items []Item, existing map[string]object) ([]object
 func (report *Report) applyReasons(reasons map[string]string) {
 	for i, f := range report.Findings {
 		if reason := reasons[f.ID]; (f.Reason == "registry" || f.Status == "pending") && reason != "" {
-			if reason == "verified device" {
+			if reason == "verified device" || reason == "verified entity" {
 				report.Moved++
 			}
 			report.Totals[f.Reason]--

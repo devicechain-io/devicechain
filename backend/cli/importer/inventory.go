@@ -101,6 +101,7 @@ func Assess(dir string, input io.Reader) (Report, error) {
 	report, err := m.inventory(items)
 	if err == nil {
 		m.attributePlan(items, &report)
+		m.entityPlan(items, &report, false)
 		report.sortFindings()
 	}
 	return report, err
@@ -284,11 +285,15 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		}
 		id := m.token(item)
 		row := Finding{Kind: item.Kind, ID: id, SourceID: item.ID, Name: displayName(entity)}
+		private := item.Kind == "CUSTOMER" || item.Kind == "DASHBOARD" || item.Kind == "ASSET_PROFILE" || item.Kind == "ASSET" && entity["assetProfileId"] != nil
+		if private {
+			row.Name = ""
+		}
 		r.add(row, reason, 1)
 		for feature, n := range counts {
 			if n > 0 {
 				f := row
-				if feature == "unknown field" {
+				if feature == "unknown field" && !private {
 					names := slices.Sorted(maps.Keys(unknown))
 					f.Fields = names[:min(12, len(names))]
 				}

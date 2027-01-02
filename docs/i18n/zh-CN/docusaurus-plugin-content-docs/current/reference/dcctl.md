@@ -3751,6 +3751,12 @@ INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私�
 设备可以读取 SHARED 值。恢复完成前请保持独占访问。仅写入缺少的键，
 遇到冲突即停止。系统属性、敏感属性和格式错误的条目会被跳过。
 
+如需导入客户和资产，请在 mapping 中将每个客户 ID 映射到客户类型令牌，
+将每个资产配置 ID 映射到不同的资产类型令牌。请私下审核名称和标题。
+验证所有设备后，使用 --check、已批准的 --journal 和 --create-entities。
+请预留新的类型令牌，保持独占访问并保留日志以便恢复。
+请单独审核归属、联系人和访问权限。
+
 ```
 dcctl import entities <folder> [flags]
 ```
@@ -3758,21 +3764,22 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string                Approve the reviewed check digest
-      --check[=true|false]            Check the destination over HTTPS with dry runs
-      --create-devices[=true|false]   独占租户时创建设备
-      --create-model[=true|false]     独占租户时创建已批准的模型
-      --email string                  Destination sign-in email
-  -h, --help[=true|false]             help for entities
-  -i, --instance string               instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string                Private local approval file
-      --json[=true|false]             以 JSON 格式输出损失报告
-      --otp string                    one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]          启用评估（预览）
-  -s, --server string                 Destination host and optional port
-      --set-attributes[=true|false]   为已验证的设备添加缺失属性
-  -t, --tenant string                 Exact destination tenant ID
-      --tls[=true|false]              Require HTTPS for the destination (default true)
+      --approve string                 Approve the reviewed check digest
+      --check[=true|false]             Check the destination over HTTPS with dry runs
+      --create-devices[=true|false]    独占租户时创建设备
+      --create-entities[=true|false]   独占租户时创建已批准的类型、客户和资产
+      --create-model[=true|false]      独占租户时创建已批准的模型
+      --email string                   Destination sign-in email
+  -h, --help[=true|false]              help for entities
+  -i, --instance string                instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string                 Private local approval file
+      --json[=true|false]              以 JSON 格式输出损失报告
+      --otp string                     one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]           启用评估（预览）
+  -s, --server string                  Destination host and optional port
+      --set-attributes[=true|false]    为已验证的设备添加缺失属性
+  -t, --tenant string                  Exact destination tenant ID
+      --tls[=true|false]               Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO

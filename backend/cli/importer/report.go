@@ -47,6 +47,13 @@ func displayName(entity object) string {
 type decision struct{ status, action string }
 
 var decisions = map[string]decision{
+	"customer access":            {"loss", "Review users, memberships and grants separately"},
+	"pending ownership":          {"review", "Verify the customer reference before assigning ownership"},
+	"asset fields":               {"loss", "Review the source label and type separately"},
+	"invalid entity":             {"blocked", "Review names and map customer and asset profile IDs to types"},
+	"missing asset profile":      {"blocked", "Export the referenced asset profile"},
+	"entity conflict":            {"blocked", "Inspect the recorded identity and approved fields privately"},
+	"verified entity":            {"verified", "Verified the created record and reviewed fields"},
 	"missing profile or mapping": {"blocked", "Export the profile and map its ID to a device type"},
 	"invalid section":            {"blocked", "Check the export format"},
 	"undeclared section":         {"blocked", "Verify export options"},

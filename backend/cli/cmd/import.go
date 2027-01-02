@@ -52,7 +52,14 @@ After verifying every device, replace --create-devices with --set-attributes
 and keep --check and the approved --journal. Review all SERVER and SHARED
 device attributes privately before approval. SHARED values are visible to
 devices. Keep exclusive access through recovery. Each write fills a missing
-key and stops on conflict. System, sensitive and malformed entries are skipped.`
+key and stops on conflict. System, sensitive and malformed entries are skipped.
+
+To include customers and assets, map each customer ID to a customer type token
+and each asset profile ID to a distinct asset type token in mapping. Review
+names and titles privately. With --check and the approved --journal, use
+--create-entities under exclusive access after verifying any devices. Reserve
+new type tokens. Keep the journal for recovery. Ownership, contacts and
+access require separate review.`
 )
 
 func init() {
@@ -77,7 +84,7 @@ func importEntitiesWithCheck(checkDestination func(importer.Destination, context
 		Args: func(cmd *cobra.Command, args []string) error {
 			online := cmd.Flags().Changed("instance") || cmd.Flags().Changed("server") || cmd.Flags().Changed("tls") ||
 				dest.Email != "" || dest.Tenant != "" || otp != "" || journal != "" || approve != ""
-			if (createModel || dest.CreateDevices || dest.SetAttributes) && (!check || journal == "" || cmd.Flags().Changed("approve")) {
+			if (createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities) && (!check || journal == "" || cmd.Flags().Changed("approve")) {
 				return errors.New("writing requires --check and a previously approved journal")
 			}
 			if !check && online || cmd.Flags().Changed("approve") && (approve == "" || journal == "") {
@@ -108,10 +115,10 @@ func importEntitiesWithCheck(checkDestination func(importer.Destination, context
 					return errors.New("provide a trusted HTTPS destination")
 				}
 				run := func(j *importer.Journal) error {
-					if createModel || dest.CreateDevices || dest.SetAttributes {
+					if createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities {
 						dest.Save = func(state importer.Journal) error { return saveJournal(journal, state) }
 					}
-					if createModel || dest.CreateDevices || dest.SetAttributes || j != nil && j.Run != "" {
+					if createModel || dest.CreateDevices || dest.SetAttributes || dest.CreateEntities || j != nil && j.Run != "" {
 						dest.Journal = j
 					}
 					report, err = checkDestination(dest, cmd.Context(), args[0], cmd.InOrStdin(), password, otpFunc(otp))
@@ -151,7 +158,8 @@ func importEntitiesWithCheck(checkDestination func(importer.Destination, context
 	f.BoolVar(&dest.CreateDevices, "create-devices", false, "Create devices with exclusive tenant access")
 	f.BoolVar(&createModel, "create-model", false, "Create the approved model with exclusive tenant access")
 	f.BoolVar(&dest.SetAttributes, "set-attributes", false, "Set missing attributes on verified devices")
-	c.MarkFlagsMutuallyExclusive("create-model", "create-devices", "set-attributes")
+	f.BoolVar(&dest.CreateEntities, "create-entities", false, "Create approved types, customers and assets with exclusive tenant access")
+	c.MarkFlagsMutuallyExclusive("create-entities", "create-model", "create-devices", "set-attributes")
 	f.StringP("server", "s", "", "Destination host and optional port")
 	addInstanceTargetFlags(c)
 	f.Bool("tls", true, "Require HTTPS for the destination")

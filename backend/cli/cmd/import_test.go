@@ -23,7 +23,7 @@ import (
 const importManifest = `{"source":"paper-canary","tenant":"one","options":["credentials"],"expected":{"ASSET":1},"mapping":{}}`
 
 func TestImportWritesNeedPriorApproval(t *testing.T) {
-	for _, flag := range []string{"--create-devices", "--set-attributes"} {
+	for _, flag := range []string{"--create-devices", "--set-attributes", "--create-entities"} {
 		for _, args := range [][]string{{}, {"--check"}, {"--journal", "demo"}, {"--check", "--journal", "demo", "--approve", "demo"}} {
 			c := newImportEntities()
 			c.SetArgs(append([]string{"--preview", "demo", flag}, args...))

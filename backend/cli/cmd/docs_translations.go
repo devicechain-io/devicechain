@@ -52,7 +52,14 @@ Tras verificar todos los dispositivos, sustituye --create-devices por
 todos los atributos SERVER y SHARED antes de aprobarlos. Los dispositivos
 pueden leer los valores SHARED. Mantén el acceso exclusivo hasta terminar la
 recuperación. Solo se añaden claves ausentes. Un conflicto detiene el proceso.
-Se omiten las entradas del sistema, las confidenciales y las mal formadas.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
+Se omiten las entradas del sistema, las confidenciales y las mal formadas.
+
+Para incluir clientes y activos, asigna en mapping cada ID de cliente a un
+token de tipo de cliente y cada ID de perfil de activo a un token de tipo de
+activo distinto. Revisa en privado los nombres y títulos. Tras verificar los
+dispositivos, usa --create-entities con --check y el --journal aprobado.
+Reserva tokens de tipo nuevos. Mantén el acceso exclusivo y conserva el diario
+para la recuperación. Revisa por separado la propiedad, los contactos y el acceso.`, `离线检查单个租户的受保护版本库导出目录。检查期间请保持目录内容不变。
 必须指定 --preview。无需登录。目录和 Git 历史记录可能含有凭据。
 请妥善保管两者，检查后将其删除。
 
@@ -81,7 +88,14 @@ INT、BOOLEAN 或 STRING。检查名称、描述、键和单位是否含有私�
 验证所有设备后，将 --create-devices 替换为 --set-attributes，保留 --check 和
 已批准的 --journal。批准前请私下检查所有 SERVER 和 SHARED 设备属性。
 设备可以读取 SHARED 值。恢复完成前请保持独占访问。仅写入缺少的键，
-遇到冲突即停止。系统属性、敏感属性和格式错误的条目会被跳过。`},
+遇到冲突即停止。系统属性、敏感属性和格式错误的条目会被跳过。
+
+如需导入客户和资产，请在 mapping 中将每个客户 ID 映射到客户类型令牌，
+将每个资产配置 ID 映射到不同的资产类型令牌。请私下审核名称和标题。
+验证所有设备后，使用 --check、已批准的 --journal 和 --create-entities。
+请预留新的类型令牌，保持独占访问并保留日志以便恢复。
+请单独审核归属、联系人和访问权限。`},
+	{"Create approved types, customers and assets with exclusive tenant access", "Crea tipos, clientes y activos aprobados con acceso exclusivo al inquilino", "独占租户时创建已批准的类型、客户和资产"},
 	{"Enable the assessment (Preview)", "Activa la evaluación (vista previa)", "启用评估（预览）"},
 	{"Set missing attributes on verified devices", "Añade atributos ausentes a dispositivos verificados", "为已验证的设备添加缺失属性"},
 	{"Create devices with exclusive tenant access", "Crea dispositivos con acceso exclusivo al inquilino", "独占租户时创建设备"},

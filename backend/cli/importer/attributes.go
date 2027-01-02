@@ -204,84 +204,110 @@ func (j *Journal) readAttribute(ctx context.Context, client product.Client, endp
 	return j.fingerprint([]any{owner, a, r.ID, r.CreatedAt}), nil
 }
 
-// Process one key at a time under exclusive access. Preflight the entire
-// checkout before the first write, then check absence again at dispatch.
 func (d Destination) attributes(ctx context.Context, client product.Client, endpoint string, plan []attribute, rows []object, report *Report, recheck func() error) error {
 	j := d.Journal
 	owners := map[string]DeviceReceipt{}
 	for i, row := range rows {
 		owners[row["token"].(string)] = j.Devices[i]
 	}
-	if len(j.Attributes) > len(plan) {
-		return uncertainAttribute
+	intent := func(i int) string {
+		a := plan[i]
+		return j.fingerprint([]any{owners[a.Entity], a})
 	}
-	for i, a := range plan {
-		live, err := j.readAttribute(ctx, client, endpoint, a, owners[a.Entity])
-		if err != nil {
-			return err
-		}
-		if i >= len(j.Attributes) {
-			if live != "" {
-				return uncertainAttribute
-			}
-			continue
-		}
-		pending := j.Attributes[i] == j.fingerprint([]any{owners[a.Entity], a})
-		if live == "" {
-			// Only the final intent can lack its write. Confirmed absence
-			// returns the key to the dispatch loop, which checks it again.
-			if !pending || i != len(j.Attributes)-1 {
-				return uncertainAttribute
-			}
-			j.Attributes = j.Attributes[:i]
-			continue
-		}
-		if pending {
-			j.Attributes[i] = live
-			if d.Save(*j) != nil {
-				return uncertainAttribute
-			}
-		} else if j.Attributes[i] != live {
-			return uncertainAttribute
-		}
-	}
-	for _, a := range plan[len(j.Attributes):] {
-		if err := recheck(); err != nil {
-			return err
-		}
+	read := func(i int, dispatch bool) (string, error) {
+		a := plan[i]
 		owner := owners[a.Entity]
-		j.Attributes = append(j.Attributes, j.fingerprint([]any{owner, a}))
-		if d.Save(*j) != nil {
-			return uncertainAttribute
-		}
-		read := func() (string, error) {
+		if dispatch {
 			found, err := j.readBatch(ctx, client, endpoint, []object{{"token": a.Entity}})
 			if err != nil || found[a.Entity] != owner {
 				return "", uncertainDevice
 			}
-			return j.readAttribute(ctx, client, endpoint, a, owner)
 		}
-		live, err := read()
+		return j.readAttribute(ctx, client, endpoint, a, owner)
+	}
+	send := func(i int) {
+		var response object
+		_ = client.Query(ctx, endpoint, setAttribute, object{"request": plan[i]}, &response)
+	}
+	if err := d.fillMissing(&j.Attributes, len(plan), uncertainAttribute, intent, read, send, recheck); err != nil {
+		return err
+	}
+	if len(plan) > 0 {
+		report.add(Finding{Kind: "DEVICE"}, "verified attribute", len(plan))
+	}
+	return nil
+}
+
+// Process one key at a time under exclusive access. Preflight the entire
+// checkout before the first write, then check absence again at dispatch.
+func (d Destination) fillMissing(receipts *[]string, count int, conflict error, intent func(int) string,
+	read func(int, bool) (string, error), send func(int), recheck func() error) error {
+	if len(*receipts) > count {
+		return conflict
+	}
+	for i := range count {
+		live, err := read(i, false)
+		if err != nil {
+			return err
+		}
+		if i >= len(*receipts) {
+			if live != "" {
+				return conflict
+			}
+			continue
+		}
+		pending := (*receipts)[i] == intent(i)
+		if live == "" {
+			// Only the final intent can lack its write. Confirmed absence
+			// returns the key to the dispatch loop, which checks it again.
+			if !pending || i != len(*receipts)-1 {
+				return conflict
+			}
+			if d.Save != nil {
+				*receipts = (*receipts)[:i]
+			}
+			continue
+		}
+		if pending {
+			if d.Save == nil {
+				continue
+			}
+			(*receipts)[i] = live
+			if d.Save(*d.Journal) != nil {
+				return conflict
+			}
+		} else if (*receipts)[i] != live {
+			return conflict
+		}
+	}
+	if d.Save == nil {
+		return nil
+	}
+	for i := len(*receipts); i < count; i++ {
+		if err := recheck(); err != nil {
+			return err
+		}
+		*receipts = append(*receipts, intent(i))
+		if d.Save(*d.Journal) != nil {
+			return conflict
+		}
+		live, err := read(i, true)
 		if err != nil {
 			return err
 		}
 		if live != "" {
-			return uncertainAttribute
+			return conflict
 		}
 		// Only exact readback settles a write, including after a lost reply.
-		var response object
-		_ = client.Query(ctx, endpoint, setAttribute, object{"request": a}, &response)
-		live, err = read()
+		send(i)
+		live, err = read(i, true)
 		if err != nil || live == "" {
-			return uncertainAttribute
+			return conflict
 		}
-		j.Attributes[len(j.Attributes)-1] = live
-		if d.Save(*j) != nil {
-			return uncertainAttribute
+		(*receipts)[len(*receipts)-1] = live
+		if d.Save(*d.Journal) != nil {
+			return conflict
 		}
-	}
-	if len(plan) > 0 {
-		report.add(Finding{Kind: "DEVICE"}, "verified attribute", len(plan))
 	}
 	return nil
 }

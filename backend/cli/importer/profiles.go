@@ -34,12 +34,13 @@ type Journal struct {
 	Approval, Run string
 	Steps         []Receipt
 	Devices       []DeviceReceipt `json:",omitempty"`
+	Entities      []string        `json:",omitempty"`
 	Attributes    []string        `json:",omitempty"`
 }
 
 // ValidRun distinguishes a persisted run from a bare approval or lost intent.
 func (j Journal) ValidRun() bool {
-	return uuid.Validate(j.Run) == nil && len(j.Steps) > 0
+	return uuid.Validate(j.Run) == nil && (len(j.Steps) > 0 || len(j.Entities) > 0)
 }
 
 type Receipt struct {
@@ -59,10 +60,25 @@ type model struct {
 	journal *Journal
 }
 
+func validStamp(stamp product.ModelStamp) bool {
+	_, idErr := deviceidentity.ParseID(stamp.ID)
+	_, createdErr := time.Parse(time.RFC3339Nano, stamp.CreatedAt)
+	_, updatedErr := time.Parse(time.RFC3339Nano, stamp.UpdatedAt)
+	return idErr == nil && createdErr == nil && updatedErr == nil
+}
+
+func runMetadata(run string) product.Doc {
+	return product.Doc(`{"importRun":"` + run + `"}`)
+}
+
 func (m manifest) model(items []Item, run string) (product.Bundle, error) {
 	b := product.Bundle{Product: product.Product{APIVersion: product.APIVersion, Kind: "Product"}}
-	md := product.Doc(`{"importRun":"` + run + `"}`)
+	md := runMetadata(run)
+	mapped := 0
 	for _, item := range items {
+		if (item.Kind == "ASSET_PROFILE" || item.Kind == "CUSTOMER") && m.Mapping[item.ID] != "" {
+			mapped++
+		}
 		if item.Kind != "DEVICE_PROFILE" {
 			continue
 		}
@@ -84,7 +100,7 @@ func (m manifest) model(items []Item, run string) (product.Bundle, error) {
 		b.Profiles = append(b.Profiles, p)
 		b.DeviceTypes = append(b.DeviceTypes, product.DeviceType{Kind: string(product.KindDeviceType), Token: m.Mapping[item.ID], Name: name, Profile: p.Token, Metadata: md})
 	}
-	if len(b.Profiles) == 0 || len(b.Profiles) != len(m.Metrics) || len(m.Mapping) != len(b.Profiles) ||
+	if len(b.Profiles) == 0 || len(b.Profiles) != len(m.Metrics) || len(m.Mapping) != len(b.Profiles)+mapped ||
 		b.Normalize() != nil || b.Validate() != nil || len(b.Scan()) != 0 {
 		return b, invalidModel
 	}
@@ -145,10 +161,7 @@ func (m *model) verify() error {
 	for i, r := range steps {
 		c := m.plan.Changes[i]
 		stamp := m.live.Stamps[c.Kind][c.Token]
-		_, idErr := deviceidentity.ParseID(stamp.ID)
-		_, createdErr := time.Parse(time.RFC3339Nano, stamp.CreatedAt)
-		_, updatedErr := time.Parse(time.RFC3339Nano, stamp.UpdatedAt)
-		if idErr != nil || createdErr != nil || updatedErr != nil {
+		if !validStamp(stamp) {
 			return uncertainModel
 		}
 		got := Receipt{Fingerprint: m.journal.fingerprint(c), ModelStamp: stamp}

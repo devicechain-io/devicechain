@@ -3762,6 +3762,13 @@ device attributes privately before approval. SHARED values are visible to
 devices. Keep exclusive access through recovery. Each write fills a missing
 key and stops on conflict. System, sensitive and malformed entries are skipped.
 
+To include customers and assets, map each customer ID to a customer type token
+and each asset profile ID to a distinct asset type token in mapping. Review
+names and titles privately. With --check and the approved --journal, use
+--create-entities under exclusive access after verifying any devices. Reserve
+new type tokens. Keep the journal for recovery. Ownership, contacts and
+access require separate review.
+
 ```
 dcctl import entities <folder> [flags]
 ```
@@ -3769,21 +3776,22 @@ dcctl import entities <folder> [flags]
 ### Options
 
 ```
-      --approve string                Approve the reviewed check digest
-      --check[=true|false]            Check the destination over HTTPS with dry runs
-      --create-devices[=true|false]   Create devices with exclusive tenant access
-      --create-model[=true|false]     Create the approved model with exclusive tenant access
-      --email string                  Destination sign-in email
-  -h, --help[=true|false]             help for entities
-  -i, --instance string               instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
-      --journal string                Private local approval file
-      --json[=true|false]             Write the loss report as JSON
-      --otp string                    one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
-      --preview[=true|false]          Enable the assessment (Preview)
-  -s, --server string                 Destination host and optional port
-      --set-attributes[=true|false]   Set missing attributes on verified devices
-  -t, --tenant string                 Exact destination tenant ID
-      --tls[=true|false]              Require HTTPS for the destination (default true)
+      --approve string                 Approve the reviewed check digest
+      --check[=true|false]             Check the destination over HTTPS with dry runs
+      --create-devices[=true|false]    Create devices with exclusive tenant access
+      --create-entities[=true|false]   Create approved types, customers and assets with exclusive tenant access
+      --create-model[=true|false]      Create the approved model with exclusive tenant access
+      --email string                   Destination sign-in email
+  -h, --help[=true|false]              help for entities
+  -i, --instance string                instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --journal string                 Private local approval file
+      --json[=true|false]              Write the loss report as JSON
+      --otp string                     one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --preview[=true|false]           Enable the assessment (Preview)
+  -s, --server string                  Destination host and optional port
+      --set-attributes[=true|false]    Set missing attributes on verified devices
+  -t, --tenant string                  Exact destination tenant ID
+      --tls[=true|false]               Require HTTPS for the destination (default true)
 ```
 
 ### SEE ALSO
