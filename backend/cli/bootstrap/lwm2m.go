@@ -68,6 +68,23 @@ type Lwm2mIdentity struct {
 	DeviceTypeToken string `json:"deviceTypeToken"`
 	// AutoRegister creates the device row on first registration (ALLOW_NEW).
 	AutoRegister bool `json:"autoRegister"`
+	// Omit this field until every ingest replica understands the Preview setting.
+	PreviewTelemetryFormat lwm2mTelemetryFormat `json:"previewTelemetryFormat,omitempty"`
+}
+
+type lwm2mTelemetryFormat string
+
+// Only omission selects the default. A plain string or pointer would accept null.
+func (f *lwm2mTelemetryFormat) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err == nil {
+		switch value {
+		case "tlv", "senml-cbor", "senml-json":
+			*f = lwm2mTelemetryFormat(value)
+			return nil
+		}
+	}
+	return fmt.Errorf("previewTelemetryFormat must be \"tlv\", \"senml-cbor\" or \"senml-json\" when set")
 }
 
 var lwm2mCertificateSha256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -90,7 +107,7 @@ func ParseLwm2mIdentities(path string) ([]Lwm2mIdentity, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&ids); err != nil {
-		return nil, fmt.Errorf("parsing identities file (expected a JSON array of {identity, psk or certificateSha256, tenant, externalId, deviceTypeToken, autoRegister}): %w", err)
+		return nil, fmt.Errorf("parsing identities file (expected a JSON array of {identity, psk or certificateSha256, tenant, externalId, deviceTypeToken, autoRegister, previewTelemetryFormat}): %w", err)
 	}
 	// Reject trailing content after the array: a concatenated or mangled file would
 	// otherwise silently provision only the first array and drop the rest (the service's
@@ -196,6 +213,9 @@ func lwm2mProvisioning(instance string, ids []Lwm2mIdentity) (areaConfig map[str
 		}
 		if id.AutoRegister {
 			ident["autoRegister"] = true
+		}
+		if id.PreviewTelemetryFormat != "" {
+			ident["previewTelemetryFormat"] = string(id.PreviewTelemetryFormat)
 		}
 		identities = append(identities, ident)
 		if id.CertificateSha256 != "" {
