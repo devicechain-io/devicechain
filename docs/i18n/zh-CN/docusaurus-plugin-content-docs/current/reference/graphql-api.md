@@ -63,7 +63,7 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 | `outbound-connectors` | 每租户出站连接器增删改查 |
 | `notification-management` | 通知渠道和策略 |
 | `update-management` | 空中升级：制品目录、设备分配和按组发布。`default` 和 `full` 配置档包含该功能区；使用 `telemetry` 或 `ingest-only` 的部署需要自行启用（见下文） |
-| `ai-inference` | 启用服务后，你可以用 `inferRuleCandidate` 根据自然语言描述起草规则，需要 `ai:infer` 权限。服务还提供 `aiInferenceInfo`。只有 `event-processing` 能调用 `inferSolutionCandidate`。要起草解决方案，请调用 `event-processing` 的 `draftSolutionFromText`（预览）。 |
+| `ai-inference` | 启用服务后，你可以用 `inferRuleCandidate` 根据自然语言描述起草规则，需要 `ai:infer` 权限。服务还提供 `aiInferenceInfo`。只有 `event-processing` 能调用 `inferSolutionCandidate`。要起草解决方案，请调用 `event-processing` 的 `draftSolutionFromText`（预览）。控制台助手（预览）另提供 `askAssistant`、`assistantStatus` 和 `setAssistantEnabled`。 |
 | `automation` | 部署该功能区后，`/api/automation/graphql` 提供已声明的意图、影子评估、配置计数和意图事件 |
 
 `device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。

@@ -375,6 +375,8 @@ READERS = [
     # (documents_test.go validateDocuments: ../../<target>/graphql).
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
     ("backend/services/ai-inference", "consoleread", ["backend/services/device-management/graphql/**"], [], "consoleread/rules_test.go"),
+    # The assistant's operations against the schema a pod of the previous release serves.
+    ("backend/services/ai-inference", "graphql", ["backend/core/graphql/testdata/previous-release/ai-inference/**"], [], "graphql/assistant_test.go"),
     # The open-broker refusal outlasts a scrape but not the startup probe the chart sets.
     ("backend/services/automation", ".", ["deploy/helm/devicechain/values.yaml"], [], "boundary_test.go:447"),
     ("backend/services/automation", ".", ["backend/services/user-management/graphql/**"], [], "main_seam_test.go: served user-management SDL for promotion approval"),

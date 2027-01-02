@@ -4,11 +4,29 @@
 package graphql
 
 import (
+	"context"
 	"math"
 
 	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-microservice/callerread"
 )
+
+// AskAssistant answers one question of a member of the tenant. Every gate is in
+// askAssistantModel, before the provider and the first read.
+func (r *SchemaResolver) AskAssistant(ctx context.Context, args struct {
+	Question string
+	Locale   *string
+}) (*AssistantAnswerResolver, error) {
+	question := assistantQuestion{text: args.Question}
+	if args.Locale != nil {
+		question.locale = *args.Locale
+	}
+	answer, err := r.answerQuestion(ctx, question, assistantTurnTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return &AssistantAnswerResolver{answer}, nil
+}
 
 // AssistantAnswerResolver resolves AssistantAnswer.
 type AssistantAnswerResolver struct{ a *assistantAnswer }

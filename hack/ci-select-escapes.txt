@@ -151,6 +151,7 @@ backend/k8s/functionalarea/release_contract_test.go
 backend/k8s/functionalarea/release_images_contract_test.go
 backend/services/ai-inference/assistantplan/plan_test.go
 backend/services/ai-inference/consoleread/rules_test.go
+backend/services/ai-inference/graphql/assistant_test.go
 backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/boundary_test.go
 backend/services/automation/graphql/limits_test.go
