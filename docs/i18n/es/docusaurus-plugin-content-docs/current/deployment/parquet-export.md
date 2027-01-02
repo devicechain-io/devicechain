@@ -1,0 +1,146 @@
+---
+title: Exportación a Parquet
+---
+
+# Exportación a Parquet
+
+La exportación a Parquet está en vista previa y viene desactivada. Envía las mediciones de tu
+inquilino a tu propio bucket compatible con S3. Elige entre cada hora en punto y una vez al día a
+medianoche. Ambos horarios usan UTC.
+
+La cobertura empieza cuando inicias la exportación de tu inquilino. Incluye cada medición que se
+guarde desde ese momento. El historial anterior queda fuera. Si hoy llega una lectura del mes
+pasado y se guarda, entra en la exportación.
+
+## Lee una exportación completa {#files}
+
+Empieza por el manifiesto. **Nunca selecciones archivos Parquet con un patrón.** Un archivo puede
+aparecer antes de que termine la exportación. Una entrega posterior puede añadir archivos a un día
+anterior en UTC.
+
+Dentro de `exports/<destinationId>/<exportId>/` encontrarás estas rutas.
+
+```text
+manifests/<runId>.manifest
+indexes/<runId>/<ordinal>-<sha256>
+measurements/v1/day=YYYY-MM-DD/<runId>/<ordinal>-<sha256>.parquet
+```
+
+La fecha de la carpeta corresponde a `occurred_time` en UTC. Cada fila contiene una medición.
+
+| Columnas | Tipo | Admite nulos |
+| --- | --- | --- |
+| `tenant_id`, `device_token`, `name` | UTF-8 | No |
+| `occurred_time` | Marca de tiempo UTC en microsegundos | No |
+| `payload_id`, `event_id` | Binario | No |
+| `event_type` | INT64 | No |
+| `value` | DECIMAL(20,8) | Sí |
+| `text_value`, `unit`, `data_type` | UTF-8 | Sí |
+| `classifier` | INT64 | Sí |
+
+Recorre todas las páginas del listado de `manifests/`. Cada manifiesto JSON corresponde a una
+ejecución. Comprueba que `exportId` e `incarnation` coincidan con la exportación que buscas.
+Guarda la ruta del manifiesto y su SHA-256 junto con cada importación para evitar repetirla si reintentas.
+
+Empieza por `index.files`. Sigue `index.next` hasta que sea `null`. Cada página añade `files` y tiene
+su propio `next`. Cada archivo indica su ruta relativa (`key`), sus filas (`rows`), su tamaño (`bytes`)
+y su suma de comprobación (`sha256`).
+
+Este ejemplo en Python verifica un manifiesto V1 de un prefijo de confianza. Usa un objeto de tipo
+Bucket de Boto3 como `bucket`. Asigna a `prefix` la carpeta de la exportación con la barra final.
+Usa la clave completa `rootKey` de `parquetExport` o de un envío publicado como `manifest_key`.
+
+```python
+import json
+from hashlib import sha256
+
+m = json.loads(bucket.Object(manifest_key).get()["Body"].read())
+if (m["version"], m["schema"]) != (1, 1):
+    raise ValueError("V1")
+if manifest_key != prefix + f"manifests/{m['runId']}.manifest":
+    raise ValueError(manifest_key)
+page = m["index"]
+files = []
+for i in range(1, int(m["pages"]) + 1):
+    files.extend(page["files"])
+    link = page["next"]
+    if int(link["ordinal"]) != i:
+        raise ValueError(link)
+    key = f"indexes/{m['runId']}/{i}-{link['sha256']}"
+    data = bucket.Object(prefix + key).get()["Body"].read()
+    if len(data) != int(link["bytes"]) or sha256(data).hexdigest() != link["sha256"]:
+        raise ValueError(key)
+    page = json.loads(data)
+files.extend(page["files"])
+if page["next"] is not None or len(files) != int(m["fileCount"]):
+    raise ValueError(manifest_key)
+for f in files:
+    data = bucket.Object(prefix + f["key"]).get()["Body"].read()
+    if len(data) != int(f["bytes"]) or sha256(data).hexdigest() != f["sha256"]:
+        raise ValueError(f["key"])
+print([prefix + f["key"] for f in files], int(m["missing"]))
+```
+
+Lee solo los archivos de la lista resultante. Si falla alguna comprobación, descarta la ejecución.
+Aunque estén todos los archivos, pueden faltar lecturas. El segundo resultado indica cuántas faltan.
+
+## Trata las lecturas repetidas {#duplicates}
+
+Si un dispositivo reenvía una lectura cuando la política de retención ya ha eliminado la copia
+guardada, la misma exportación la omite y conserva el valor que publicó primero. Para comprobarlo lee
+los archivos que publicó antes, así que déjalos en su sitio. Si falta alguno, el envío queda retenido.
+
+Una exportación nueva no sabe qué publicó la anterior. Si combinas varias exportaciones de un mismo
+inquilino, usa el par `(occurred_time, payload_id)` para contar cada lectura una sola vez.
+
+## Restaura una copia de seguridad {#restore}
+
+Para el primer arranque de recuperación, usa el `dcctl` de la versión que admite la exportación
+a Parquet. Antes de iniciar los servicios, `dcctl bootstrap` pone automáticamente en `RESTORE_HOLD`
+todas las exportaciones abiertas, incluidas las que estaban en pausa o terminando de enviar lecturas.
+Todas dejan de recoger y enviar lecturas. También se borran las credenciales guardadas de cada
+destino y se invalida la prueba de conexión.
+
+Como administrador del inquilino con el permiso `event:export`, consulta `parquetExport` y usa el
+valor más reciente de `expected` para cada cambio.
+
+1. Si la exportación está en `RESTORE_HOLD`, llama a `setParquetExport` con la acción
+   `ABANDON`. Así cierras la exportación y renuncias a enviar las lecturas
+   pendientes. Los archivos ya escritos se quedan en el bucket y los
+   [manifiestos publicados](#files) siguen siendo válidos. Si se agota el tiempo de espera,
+   consulta el estado y vuelve a intentarlo si sigue en `RESTORE_HOLD`.
+2. Para volver a exportar, introduce de nuevo las credenciales del bucket con `saveParquetDestination`
+   y ejecuta `testParquetDestination`. Si la prueba tiene éxito, usa `ENABLE` para iniciar otra exportación en una
+   carpeta nueva. Solo incluirá las lecturas que se guarden a partir de ese momento.
+
+Siempre que puedas, haz un volcado completo y restáuralo. Si cargas solo los datos con inserciones
+normales, puedes reenviar el historial o perder el registro de lo que ya enviaste.
+
+Si solo puedes cargar las lecturas:
+
+1. Comprueba que no haya ninguna exportación a Parquet abierta en la base de datos de destino. Si hay
+   alguna, ciérrala con `ABANDON`.
+2. No copies ninguna tabla `parquet_*`.
+3. Copia `measurement_events` con una lista de columnas que no incluya `batch_id`. En una instancia
+   con la exportación a Parquet activada, se rechazan las filas que traen un `batch_id`.
+
+   ```sql
+   COPY "event-management".measurement_events
+     (tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
+      name, value, classifier, unit, data_type, text_value)
+   FROM STDIN;
+   ```
+
+4. Vuelve a calcular el resumen por minutos del periodo que cargaste y después el resumen por horas,
+   que se obtiene del primero. Necesitas `force` porque una actualización normal puede omitir un
+   periodo que ya se había actualizado. `<from>` y `<to>` deben ser horas en punto.
+
+   ```sql
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups',
+     '<from>', '<to>', force => true);
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups_1h',
+     '<from>', '<to>', force => true);
+   ```
+
+5. Guarda y prueba el destino y después usa `ENABLE` para iniciar una exportación nueva. Solo incluirá
+   las lecturas que se guarden a partir de ese momento, no el historial que cargaste.
