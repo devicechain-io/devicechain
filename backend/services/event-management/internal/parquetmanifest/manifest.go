@@ -341,3 +341,43 @@ func Decode(data []byte, get Get) (Run, error) {
 	}
 	return r, nil
 }
+
+// Reader takes prefix-relative callbacks. List returns all pages of the
+// requested listing. Get must enforce the supplied byte ceiling while reading.
+type Reader struct {
+	Incarnation, ExportID string
+	List                  func(prefix string) ([]string, error)
+	Get                   Get
+}
+
+// Walk calls visit once per complete root after verifying every referenced object.
+func (reader Reader) Walk(visit func(Run, [32]byte) error) error {
+	keys, err := reader.List("manifests/")
+	if err != nil {
+		return invalid
+	}
+	for _, key := range keys {
+		if !rootName.MatchString(key) {
+			return invalid
+		}
+		data, err := reader.Get(key, maxBytes-1)
+		if err != nil {
+			return invalid
+		}
+		hash := sha256.Sum256(data)
+		r, err := Decode(data, reader.Get)
+		if err != nil || key != r.RootKey() || r.Incarnation != reader.Incarnation || r.ExportID != reader.ExportID {
+			return invalid
+		}
+		for _, f := range r.Files {
+			b, err := reader.Get(f.Key, int64(f.Bytes))
+			if err != nil || Int(len(b)) != f.Bytes || digest(b) != f.SHA256 {
+				return invalid
+			}
+		}
+		if err := visit(r, hash); err != nil {
+			return err
+		}
+	}
+	return nil
+}

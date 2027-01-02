@@ -5,6 +5,7 @@ package parquetmanifest
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -113,4 +114,79 @@ func TestBalance(t *testing.T) {
 		_, err := Decode(bad, nil)
 		require.Error(t, err, field)
 	}
+}
+
+func walk(t *testing.T, r Run, edit func(map[string][]byte)) error {
+	t.Helper()
+	root, pages, err := Encode(r)
+	require.NoError(t, err)
+	objects := map[string][]byte{r.RootKey(): root, "measurements/orphan.parquet": []byte("orphan")}
+	for _, page := range pages {
+		objects[page.Key] = page.Data
+	}
+	for _, f := range r.Files {
+		objects[f.Key] = []byte("x")
+	}
+	edit(objects)
+	reader := Reader{r.Incarnation, r.ExportID, func(prefix string) ([]string, error) {
+		require.Equal(t, "manifests/", prefix)
+		var keys []string
+		for k := range objects {
+			if strings.HasPrefix(k, prefix) {
+				keys = append(keys, k)
+			}
+		}
+		return keys, nil
+	}, func(key string, limit int64) ([]byte, error) {
+		require.NotContains(t, key, "orphan")
+		return objects[key], nil
+	}}
+	seen := 0
+	err = reader.Walk(func(got Run, hash [32]byte) error {
+		seen++
+		require.Equal(t, r.Files, got.Files)
+		require.Equal(t, sha256.Sum256(root), hash)
+		return nil
+	})
+	if err == nil {
+		require.Equal(t, 1, seen)
+	} else {
+		require.Zero(t, seen)
+	}
+	return err
+}
+
+func TestOrphan(t *testing.T) {
+	require.NoError(t, walk(t, sample(1), func(map[string][]byte) {}))
+}
+
+func TestPageDigest(t *testing.T) {
+	r := sample(inline + pageSize + 1)
+	require.NoError(t, walk(t, r, func(map[string][]byte) {}))
+	require.Error(t, walk(t, r, func(objects map[string][]byte) {
+		for k, data := range objects {
+			if strings.HasPrefix(k, "indexes/") {
+				objects[k] = bytes.ReplaceAll(data, []byte(`000001Z`), []byte(`000002Z`))
+			}
+		}
+	}))
+}
+
+func TestGapBalance(t *testing.T) {
+	r := sample(2)
+	r.Batches = []Batch{{1, &Gap{stamp, stamp, 3, 1, 1, 1, 1}}, {2, &Gap{stamp, stamp, 3, 1, 1, 1, 1}}}
+	r.Expected, r.Missing = 6, 2
+	b, _, err := Encode(r)
+	require.NoError(t, err)
+	// Keep all totals identical while moving one expected row across batches.
+	bad := bytes.Replace(b, []byte("Z\",3,1"), []byte("Z\",2,1"), 1)
+	bad = bytes.Replace(bad, []byte("Z\",3,1"), []byte("Z\",4,1"), 1)
+	_, err = Decode(bad, nil)
+	require.Error(t, err)
+}
+
+func TestFileDigest(t *testing.T) {
+	r := sample(1)
+	require.Error(t, walk(t, r, func(objects map[string][]byte) { objects[r.Files[0].Key] = []byte("y") }))
+	require.Error(t, walk(t, r, func(objects map[string][]byte) { delete(objects, r.Files[0].Key) }))
 }
