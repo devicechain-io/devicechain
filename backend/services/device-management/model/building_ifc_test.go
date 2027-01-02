@@ -24,3 +24,23 @@ func TestBuildingPlanFromIFC(t *testing.T) {
 	}
 	checkPlan(t, moved, false)
 }
+
+// Several storeys of a file become floors of one plan: testdata/ifc-floors-plan.json, which the console's
+// storeys.test.ts holds its import to.
+func TestBuildingFloorsFromIFC(t *testing.T) {
+	raw, err := os.ReadFile("testdata/ifc-floors-plan.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readBuildingDocument(raw, false); err != nil {
+		t.Fatal(err)
+	}
+	// The basement as high as its highest room would reach into the ground floor.
+	high := strings.Replace(string(raw), `"height":3.5`, `"height":5`, 1)
+	if high == string(raw) {
+		t.Fatal("the height to change is not in the plan")
+	}
+	if _, _, err := readBuildingDocument([]byte(high), false); err == nil || !strings.Contains(err.Error(), "overlap") {
+		t.Fatalf("want the floors to overlap, got %v", err)
+	}
+}
