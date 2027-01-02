@@ -588,6 +588,118 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
 });
 
 const wordsOf = (language: string) => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
+/** The invented building of the reader's own tests, with rooms beside it that cannot come in: without an outline, over the hall, and on no storey. */
+const buildingFile = () => readFileSync(new URL('./import-frame/samples/mm-rotated.ifc', import.meta.url), 'utf8')
+  .replace('(#50,#73)', '(#50,#73,#201,#202)')
+  .replace('ENDSEC;\nEND-ISO', ["#201=IFCSPACE('2aaaaaaaaaaaaaaaaaaa02',$,'Lift shaft',$,$,#34,$,$,.ELEMENT.,.SPACE.,$);", "#202=IFCSPACE('2aaaaaaaaaaaaaaaaaaa03',$,'Hall gallery',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);",
+    "#203=IFCSPACE('2aaaaaaaaaaaaaaaaaaa04',$,'Roof garden',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);", 'ENDSEC;\nEND-ISO'].join('\n'));
+for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const theme of language === 'en' ? ['light', 'dark'] : ['light']) test(`rooms from a building file in ${language}, ${width}, ${theme}`, async ({ page, baseURL }) => {
+  test.setTimeout(120_000); // four visits, each with a file to read
+  const words = wordsOf(language);
+  const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-${theme}`); expect(await faults(page)).toEqual([]); };
+  const choose = async (text: string) => {
+    await page.goto(`${PLAN}/edit`);
+    await page.getByRole('tab').first().click();
+    await page.locator('input[accept=".ifc"]').setInputFiles({ name: 'juniper-house.ifc', mimeType: 'application/x-step', buffer: Buffer.from(text) });
+  };
+  let of: object = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.slice(0, 3) }] };
+  let stored = '';
+  let several = false;
+  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => ({ buildingDraft: { ...drafted(of).buildingDraft, severalFloors: several } }), SaveBuildingDraft: ({ document }) => { stored = document as string; return { saveBuildingDraft: building }; } });
+  await choose('not a building');
+  await expect(page.getByText(words.ifcFailed)).toBeVisible();
+  await shot('refused');
+  await choose(buildingFile());
+  await expect(page.getByRole('radio', { name: /^Ground/ })).toBeVisible();
+  await shot('storeys');
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  // The first landmark by clicking in both drawings, the rest typed: a corner of the hall on the corner of the building.
+  const canvas = (side: string) => page.getByRole('application', { name: words[`landmark_${side}`] });
+  await canvas('file').click();
+  await canvas('plan').click();
+  await expect(page.getByRole('button', { name: words.landmark.replace('{{number}}', '2') })).toHaveAttribute('aria-pressed', 'true');
+  // Two rooms lie in the same place. The one that can come in has its name there.
+  await expect(canvas('file').getByText('Hall', { exact: true })).toBeVisible();
+  await expect(canvas('file').getByText('Hall gallery')).toHaveCount(0);
+  await shot('landmarks');
+  const fields = page.getByRole('spinbutton');
+  for (const [i, metres] of ['10', '5', '1', '1', '15.196', '8', '7.05', '1'].entries()) await fields.nth(i).fill(metres);
+  await expect(page.getByRole('list', { name: words.ifcComing_other.replace('{{count}}', '2') })).toBeVisible();
+  await shot('preview');
+  await page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '2') }).click();
+  await expect(page.getByRole('button', { name: /^Hall/ })).toBeVisible();
+  await shot('added');
+  of = empty;
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  await expect(page.getByText(words.landmarksPlain)).toBeVisible();
+  await shot('empty-preview');
+  // Saved, and then the file comes again: one room was renamed and one redrawn here, one is gone, and one has no outline now.
+  const add = page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '2') });
+  await add.click();
+  await page.getByRole('button', { name: /^(Save|Speichern|Guardar|保存)$/ }).first().click();
+  await expect.poll(() => stored).not.toBe('');
+  const now = JSON.parse(stored) as typeof draft;
+  const [hall, ell] = now.floors[0].rooms;
+  const beside = (key: string, name: string, at: number) => ({ ...hall, key: `${hall.key.slice(0, -2)}${key}`, name, polygon: [[at, -6], [at + 3, -6], [at + 3, -3], [at, -3]] });
+  now.floors[0].rooms = [{ ...hall, name: 'Foyer' }, { ...ell, polygon: ell.polygon.map(([x, y]) => [x, y + 0.2]) }, beside('02', 'Lift', 0), beside('ff', 'Old store', 4)] as typeof now.floors[0]['rooms'];
+  now.floors[0].backdrop.heightPx += 700; // the lower two are on the paper too
+  of = now;
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  for (const [i, metres] of ['10', '5', ...hall.polygon[0].map(String), '15.196', '8', ...hall.polygon[1].map(String)].entries()) await page.getByRole('spinbutton').nth(i).fill(metres);
+  await expect(page.getByRole('checkbox')).toHaveCount(3);
+  await page.getByRole('checkbox').nth(1).click();
+  await shot('again');
+  // Both storeys into an empty plan, the upper one drawn over the lower one.
+  [of, several] = [empty, true];
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  await page.getByRole('checkbox', { name: 'First' }).click();
+  await expect(page.getByText(words.landmarksShared)).toBeVisible();
+  await expect(page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '3') })).toBeEnabled();
+  await shot('several');
+});
+for (const [language, width] of [['en', 1440], ['de', 390]] as const) test(`what keeps a building file back in ${language}, ${width}`, async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
+  const words = wordsOf(language);
+  const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-light`); expect(await faults(page)).toEqual([]); };
+  const hex = (id: string) => [...id].reduce((all, digit) => all * 64n + BigInt('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$'.indexOf(digit)), 0n).toString(16).padStart(32, '0');
+  const room = (id: string, name: string, x: number, y = 0) => ({ key: `ifc-${hex('0ccccccccccccccccccccc')}-${hex(`2aaaaaaaaaaaaaaaaaaa${id}`)}`, name, kind: 'ROOM', polygon: [[x, y], [x + 4, y], [x + 4, y + 3], [x, y + 3]] });
+  const ground = (rooms: object[]) => ({ ...draft.floors[0], rooms });
+  const up = (n: number, rooms: object[] = []) => ({ ...draft.floors[0], key: `up-${n}`, name: `Level ${n}`, short: String(n), order: n, z: n * 4, height: 3, rooms });
+  let of: object = draft;
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: () => ({ buildingDraft: { ...drafted(of).buildingDraft, severalFloors: true } }) });
+  const look = async (floors: object[], text = buildingFile()) => {
+    of = { ...draft, schemaVersion: floors.length > 1 ? 2 : 1, floors };
+    await page.goto(`${PLAN}/edit`);
+    await page.getByRole('tab').first().click();
+    await page.locator('input[accept=".ifc"]').setInputFiles({ name: 'juniper-house.ifc', mimeType: 'application/x-step', buffer: Buffer.from(text) });
+    await page.getByRole('radio', { name: /^Ground/ }).click();
+    for (const [i, metres] of ['10', '5', '1', '1', '15.196', '8', '7', '1'].entries()) await page.getByRole('spinbutton').nth(i).fill(metres);
+  };
+  const gone = [room('90', 'Office', 1, 8), room('91', 'Office', 8, 8)];
+  await look([ground(gone)]);
+  await page.getByRole('checkbox', { name: 'Office (2)' }).focus();
+  await shot('numbered');
+  await look([ground(gone)], buildingFile().replace("IFCSPACE('2aaaaaaaaaaaaaaaaaaa01'", "IFCSPACE('short'"));
+  await expect(page.getByText(words.ifcUnsure)).toBeVisible();
+  await shot('unsure');
+  await look([ground(gone)], buildingFile().replace('ENDSEC;\nEND-ISO', "#901=IFCBUILDING('0ccccccccccccccccccccc',$,'Annex',$,$,#20,$,$,.ELEMENT.,$,$,$);\nENDSEC;\nEND-ISO"));
+  await expect(page.getByText(words.ifcUnclear)).toBeVisible();
+  await shot('unclear');
+  await look([ground([]), up(1, [room('10', 'Loft', 1)]), up(2, [room('04', 'Roof garden', 1)])], buildingFile().replace('#80,(#101)', '#80,(#101,#203)'));
+  await expect(page.getByRole('checkbox', { name: 'First' })).toBeDisabled();
+  await expect(page.getByText(words.ifcSplit)).toBeVisible();
+  await shot('split');
+  await look([ground([]), ...Array.from({ length: 59 }, (_, i) => up(i + 2))]);
+  await page.getByRole('checkbox', { name: 'First' }).click();
+  await expect(page.getByText(words.ifcOver_floors)).toBeVisible();
+  await shot('over');
+});
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
   const words = wordsOf(language);
   let off = false;
