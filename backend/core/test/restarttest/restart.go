@@ -21,7 +21,6 @@ import (
 	"time"
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
-	"github.com/devicechain-io/dc-microservice/test/handoffqual"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,19 +73,18 @@ func Run(t *testing.T, operation Operation) {
 }
 
 func work(t *testing.T, operation Operation) {
-	dir, stop := os.Getenv(childDir), handoffqual.Point(os.Getenv(childStop))
+	dir, stop := os.Getenv(childDir), os.Getenv(childStop)
 	if stop == "" {
 		operation.Work(t, dir, func(string) {})
 		return
 	}
-	pause := handoffqual.ArmCheckpoint(stop)
-	go func() {
-		if pause.Wait(t.Context()) == nil {
-			fmt.Println(parked)
-		}
-	}()
+	// The parent kills this process as soon as it sees the marker. Park
+	// inline so standalone binaries need no database qualification rig.
 	operation.Work(t, dir, func(point string) {
-		require.NoError(t, pause.Hit(t.Context(), handoffqual.Mark{Point: handoffqual.Point(point)}))
+		if point == stop {
+			fmt.Println(parked)
+			<-t.Context().Done()
+		}
 	})
 	t.Fatalf("operation returned before checkpoint %q", stop)
 }

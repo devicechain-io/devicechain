@@ -47,6 +47,7 @@ type gatewayState struct {
 	Owner    string
 	Last     ota.ConfigStatusReport
 	Accepted ota.ConfigRevision
+	Edge     *edgePointer `json:",omitempty"`
 
 	// Renewed is when the platform last sent the accepted revision. Used is how much of the lease
 	// has been spent since, counted while running and charged ahead, so that a box whose clock
@@ -104,6 +105,7 @@ func (c *gatewayConfig) load() error {
 	}
 	if ended {
 		s.Accepted, c.unrunnable = ota.ConfigRevision{}, writeFailed
+		s.Edge = nil
 	}
 	c.state = s
 	c.have.Store(s.Accepted.Revision)
@@ -201,6 +203,9 @@ func (c *gatewayConfig) renew() {
 }
 
 func (c *gatewayConfig) save(s gatewayState) bool {
+	if c.blocked {
+		return false
+	}
 	err := c.write(c.dir, gatewayFile, s.record())
 	if err == nil {
 		err = syncStore(c.dir)
@@ -216,6 +221,7 @@ func (c *gatewayConfig) save(s gatewayState) bool {
 func (c *gatewayConfig) end() {
 	c.reads.Set(nil, 0)
 	c.state.Accepted, c.unrunnable = ota.ConfigRevision{}, writeFailed // until the next one is stored
+	c.state.Edge = nil
 	c.have.Store(0)
 	err := os.Rename(filepath.Join(c.dir, gatewayFile), filepath.Join(c.dir, gatewayEndedFile))
 	if err == nil {
@@ -298,6 +304,10 @@ func (c *gatewayConfig) receive(body []byte) {
 				c.report(last)
 				return
 			}
+		} else if next.Edge != nil {
+			// A replacement must stage its initial checkpoint before switching plans.
+			reject("edge checkpoint required")
+			return
 		} else {
 			// Whatever happens from here on, the plan it ends does not run again.
 			c.end()
