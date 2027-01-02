@@ -218,7 +218,7 @@ MQTT 主题直接映射为 NATS subject。发布到 `{instanceId}/{tenant}/devic
 
 浏览器或只能通过 HTTPS 访问实例的设备可以使用 `wss://HOST/mqtt`。路径必须恰好是 `/mqtt`。浏览器页面必须来自实例自身的地址 `https://HOST`。不使用浏览器的设备可以省略 `Origin` 请求头。请使用设备访问令牌或 MQTT 用户名和密码进行身份验证。TLS 连接在网关终止，因此使用客户端证书的设备须继续使用 [MQTT over TLS](./device-x509.md)。
 
-此功能在 v2.3 中为预览版，默认关闭。运维人员需要为实例配置 HTTPS 网关和完整的 DNS 名称。运行 `dcctl upgrade <provider> <instance> --mqtt-websocket` 即可启用。使用 `--mqtt-websocket=false` 可关闭。省略此选项会保留已保存的设置。更改设置时，所有消息代理 Pod 会逐个重启。
+此功能在 v2.3 中为预览版，默认关闭。运维人员需要为实例配置 HTTPS 网关和完整的 DNS 名称。运行 `dcctl upgrade <provider> <instance> --mqtt-websocket` 即可启用。所有服务必须已运行 v2.3，因此请先升级，再单独运行一次命令来启用。使用 `--mqtt-websocket=false` 可关闭。省略此选项会保留已保存的设置。更改设置时，所有消息代理 Pod 会逐个重启。
 
 在设备页面打开**发送数据 → MQTT**，复制 WSS 地址。在由该实例提供的浏览器应用中运行 `npm install mqtt` 安装 [MQTT.js](https://github.com/mqttjs/MQTT.js)。将地址、实例 ID（`lab`）、租户（`acme`）和设备令牌（`sensor-001`）替换为自己的值。将设备的**访问令牌**传给 `sendReading`。此示例在首次连接时发送一条读数。如果连接中断，客户端每五秒尝试重连一次。任何能打开该页面的人都能读取访问令牌，因此请使用仅属于该设备的令牌。
 

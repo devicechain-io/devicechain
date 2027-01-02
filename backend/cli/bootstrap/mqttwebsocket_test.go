@@ -69,6 +69,31 @@ func TestMQTTWebSocketRefusals(t *testing.T) {
 	require.Error(t, checkMQTTWebSocket(st))
 }
 
+func TestMQTTWebSocketNeedsEveryPodAtV23(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on      *bool
+		running string
+		refused bool
+	}{
+		"on, old pods":      {boolPtr(true), "v2.2.0", true},
+		"on, new pods":      {boolPtr(true), "v2.3.0", false},
+		"on, a local build": {boolPtr(true), "dev", false},
+		"off, old pods":     {boolPtr(false), "v2.2.0", false},
+		"not set, old pods": {nil, "v2.2.0", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			typed := fake.NewSimpleClientset(skipAreaPod("device-management", "device-management", "device-management:"+tc.running, corev1.PodRunning))
+			err := precheckSwitchReleases(t.Context(), typed, &State{Instance: "i", MQTTWebSocket: tc.on})
+			if !tc.refused {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "--mqtt-websocket needs every pod at v2.3.0 or later, and one still runs v2.2.0")
+			require.ErrorContains(t, err, "Nothing has been changed")
+		})
+	}
+}
+
 func TestMQTTWebSocketEnableOrderAndResume(t *testing.T) {
 	st := &State{Instance: "prod", MQTTWebSocket: boolPtr(true)}
 	ns := InstanceNamespace(st.Instance)

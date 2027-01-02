@@ -41,6 +41,11 @@ func precheckSwitchReleases(ctx context.Context, typed kubernetes.Interface, st 
 			enabled = append(enabled, sw)
 		}
 	}
+	// Not a chart value: --mqtt-websocket is recorded on the Instance. An older device-management
+	// pod, one that is still draining included, answers a WebSocket sign-in with a grant the broker refuses.
+	if mqttWebSocketEnabled(st) {
+		enabled = append(enabled, switchRelease{"--mqtt-websocket", "v2.3.0"})
+	}
 	if len(enabled) == 0 {
 		return nil
 	}
@@ -58,7 +63,7 @@ func precheckSwitchReleases(ctx context.Context, typed kubernetes.Interface, st 
 		return nil
 	}
 
-	const undo = "Upgrade with the listed switches off first (leave them out of --values), then turn them on in a separate upgrade. " +
+	const undo = "Upgrade with the listed switches off first (leave them out of --values; for a flag, set it to =false), then turn them on in a separate upgrade. " +
 		"Nothing has been changed"
 	needs := strings.Join(refused, "; ")
 	if err != nil {
