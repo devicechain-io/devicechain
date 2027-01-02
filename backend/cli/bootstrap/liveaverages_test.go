@@ -63,11 +63,13 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 }
 
 func TestSwitchReleases(t *testing.T) {
-	const nested = "functionalAreas.user-management.samlPreview"
-	original := switchReleases
-	t.Cleanup(func() { switchReleases = original })
-	switchReleases = append(slices.Clone(original), switchRelease{nested, "v2.3.0"})
+	for _, key := range []string{"samlPreview", "scimPreview"} {
+		t.Run(key, func(t *testing.T) { testSwitchReleases(t, key) })
+	}
+}
 
+func testSwitchReleases(t *testing.T, key string) {
+	nested := "functionalAreas.user-management." + key
 	for _, tc := range []struct {
 		name     string
 		averages bool
@@ -90,7 +92,7 @@ func TestSwitchReleases(t *testing.T) {
 				}
 			}
 			values := liveAveragesOverlay(tc.averages)
-			values["functionalAreas"] = map[string]any{"user-management": map[string]any{"samlPreview": tc.preview}}
+			values["functionalAreas"] = map[string]any{"user-management": map[string]any{key: tc.preview}}
 			err := precheckSwitchReleases(t.Context(), typed, &State{Instance: "i", ValuesOverlay: values})
 			if actions := typed.Actions(); len(actions) != 1 || actions[0].GetVerb() != "list" {
 				t.Fatalf("want one pod list, got %v", actions)

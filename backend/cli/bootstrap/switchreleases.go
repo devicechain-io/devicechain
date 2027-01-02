@@ -21,6 +21,11 @@ type switchRelease struct {
 var switchReleases = []switchRelease{
 	// Older pods drop time-window averages without a trace.
 	{liveAveragesValue, "v2.2.0"},
+	// An older user-management pod shows a SAML connection as a disabled OpenID Connect one that
+	// can be changed or deleted there.
+	{"functionalAreas.user-management.samlPreview", "v2.3.0"},
+	// An older user-management pod serves no SCIM address and decides roles without the directory.
+	{"functionalAreas.user-management.scimPreview", "v2.3.0"},
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.
