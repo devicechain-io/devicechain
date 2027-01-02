@@ -848,6 +848,8 @@ FRONTEND_INPUTS = [
     "backend/core/resolvedevent/replay.go",
     "backend/services/*/processor/*replay*.go",
     "backend/services/event-management/model/failed_replay.go",
+    # routes/buildings/ifc/{preview,storeys}.test.ts share the imported plans with building_ifc_test.go
+    "backend/services/device-management/model/testdata/ifc-*.json",
     "backend/fleet/provider/openapi.yaml",                # apps/fleet/scripts/generate.mjs reads it
     "examples/decoders/**",                              # device-profiles/decoder/import.test.ts
     "docs/src/**",                                       # packages/brand/tools/verify.mjs:107
