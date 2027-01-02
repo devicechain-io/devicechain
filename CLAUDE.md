@@ -120,7 +120,9 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               before the disaster, the area's four Secrets, login, readiness, draft and
                               mint judged straight after the recovery bootstrap, then its credentials
                               removed and repaired by `dcctl upgrade`, with a no-upgrade control and a
-                              recovery bootstrap whose area repair is planted out; it shares its judges
+                              recovery bootstrap whose area repair is planted out; `DC_DRRIG_BUILDINGS=1`
+                              publishes two versions of a building, each with its own picture, and judges
+                              both after the databases and then the objects are restored; it shares its judges
                               with `intent-rig.sh` through `hack/lib/area-rig.sh`; its opt-in
                               `fences` stage restores a pre-deletion registry beside the latest
                               events, which bootstrap must hold before Helm, with a planted-out
