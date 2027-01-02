@@ -29,7 +29,7 @@ export type AlarmAssignmentsQueryVariables = Exact<{
 }>;
 
 
-export type AlarmAssignmentsQuery = { alarmsByToken: Array<{ token: string, assignment: { cycleId: string, revision: string, owner: string | null, ownerName: string | null, mine: boolean | null, state: string, availability: string } | null }> };
+export type AlarmAssignmentsQuery = { alarmsByToken: Array<{ token: string, raisedTime: string | null, assignment: { cycleId: string, revision: string, owner: string | null, ownerName: string | null, mine: boolean | null, state: string, availability: string } | null }> };
 
 export type SetAlarmOwnerMutationVariables = Exact<{
   token: string;
@@ -86,6 +86,7 @@ export const AlarmAssignmentsDocument = new TypedDocumentString(`
     query AlarmAssignments($tokens: [String!]!) {
   alarmsByToken(tokens: $tokens) {
     token
+    raisedTime
     assignment {
       cycleId
       revision

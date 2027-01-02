@@ -214,11 +214,9 @@ func TestAssistantCustomerLimited(t *testing.T) {
 
 func TestAssistantLostWrite(t *testing.T) {
 	e, access := delegationEnv(t, string(auth.AlarmWrite))
-	id, err := e.store.IdentityByEmail(t.Context(), agentPerson)
-	require.NoError(t, err)
-	require.NoError(t, e.store.ReplaceMembershipRoles(t.Context(), &id.Memberships[0], nil))
-	_, err = e.m.MintAssistantAccess(t.Context(), access)
-	require.Error(t, err)
+	e.replaceProposerRights(t, string(auth.AIAssistant))
+	_, err := e.m.MintAssistantAccess(t.Context(), access)
+	require.ErrorIs(t, err, auth.ErrForbidden)
 }
 
 func TestAssistantSwitchOffAtUse(t *testing.T) {
