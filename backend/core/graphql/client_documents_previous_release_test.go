@@ -70,6 +70,54 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "attachCsv is sent only when ticked; an older pod's refusal of it then reads as available after the upgrade, and nothing is saved.",
 		OnlyInputField: "BoardReportSaveRequest.attachCsv",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#AlarmsNamed": {
+		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
+		Symbol:         "AlarmsNamedDocument",
+		Why:            "listAlarms and listAlarmsWithNames send only the existing AlarmListOptions fields. The Preview owner field is omitted on every pod.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmsBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarms": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCyclesBase": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY_BASE",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmCycles": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARMS_CURSOR_QUERY",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmSearchCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmTypeCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_TYPE_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
+	"frontend/packages/dashboards/src/internal/alarm-doc.ts#DashboardAlarmSeverityCounts": {
+		Probe:          "frontend/packages/dashboards/src/internal/alarm-doc.ts",
+		Symbol:         "ALARM_SEVERITY_COUNTS",
+		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
+		OnlyInputField: "AlarmCountCriteria.owner",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
