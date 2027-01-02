@@ -7,6 +7,7 @@ require (
 	github.com/devicechain-io/dc-microservice v0.0.1
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/google/uuid v1.6.0
+	github.com/gopcua/opcua v0.9.5
 	github.com/grid-x/modbus v1.5.1
 	github.com/nats-io/jwt/v2 v2.9.1
 	github.com/nats-io/nats-server/v2 v2.15.3

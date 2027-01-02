@@ -32,8 +32,11 @@ const (
 // expression compiler with it.
 const storedMagnitude = 1e12
 
-// ModbusTCP names the Modbus TCP driver in a plan.
-const ModbusTCP = config.DriverModbusTCP
+// The names of the drivers in a plan.
+const (
+	ModbusTCP = config.DriverModbusTCP
+	OPCUA     = config.DriverOPCUA
+)
 
 // ErrUnsupported is the answer to a plan this build has no driver for.
 var ErrUnsupported = errors.New("this agent cannot run industrial reads")
