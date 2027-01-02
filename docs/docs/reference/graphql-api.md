@@ -75,6 +75,8 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 
 **Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
 
+**Alarm owners (Preview)** requires a tenant-wide human session with `alarm:read`. On `user-management`, `alarmOwnerSession` returns your membership and permissions. With `member:read`, use `alarmOwnerCandidates` to browse and `alarmOwnerMembers` to resolve references in order. Follow `hasMore` even on an empty page. With both grants and `alarm:write`, use `alarmOwnerTarget` to recheck a choice. A failed query leaves eligibility unknown.
+
 To enable the buildings Preview, pass the chart values `buildingsPreview.enabled: true` and `fleetSnapshotScalePreview.enabled: true` to `dcctl` with `--values`.
 `buildingView` requires `device:read` and shows only rooms and devices you can see. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true.
 `buildingReportedPositions` takes up to 100 device tokens and omits devices you cannot see. It requires both `device:read` and `location:read`.

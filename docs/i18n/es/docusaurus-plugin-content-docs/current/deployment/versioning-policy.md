@@ -155,6 +155,8 @@ consulta sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckRec
 usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedAlarmAck`.
 Todo el flujo se promoverá **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
+**Responsables de alarmas (vista previa).** Las consultas de user-management `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` y `alarmOwnerTarget` están desactivadas de forma predeterminada. Su contrato puede cambiar en una versión menor.
+
 **Planos de edificios (vista previa).** En device-management: las consultas `buildings`, `buildingsByToken`, `publishedBuilding`,
 `buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` y `buildingDraft`; las mutaciones `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
 `publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` y `unplaceDevice`; el documento del plano que transportan

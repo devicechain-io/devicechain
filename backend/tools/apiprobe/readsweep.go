@@ -571,6 +571,9 @@ var sweepTokenArgs = map[string]string{
 	"device-management.fleetTargetSnapshotMembers.token": "fleet-target-snapshot",
 }
 
+const alarmOwnersOff = "the probe runs with the alarm owners Preview off, so user-management refuses " +
+	"these reads. They check a live human session and read existing memberships, with no owner rows of their own."
+
 // sweepExemptions names the served doors this sweep will NOT call, and why.
 //
 // 🔑 IT IS KEYED BY area.field AND CARRIES A REASON FOR THE SAME REASON tenantpurge's
@@ -784,6 +787,10 @@ var sweepExemptions = map[string]string{
 		"The probe cannot hold the staged alarm:propose-delegated-ack grant required to list them.",
 	"device-management.delegatedAlarmAckForReview": "requires a submission by another person and a scoped " +
 		"reviewer with the staged alarm:review-delegated-ack grant. The probe has neither.",
+	"user-management.alarmOwnerSession":    alarmOwnersOff,
+	"user-management.alarmOwnerCandidates": alarmOwnersOff,
+	"user-management.alarmOwnerMembers":    alarmOwnersOff,
+	"user-management.alarmOwnerTarget":     alarmOwnersOff,
 	"user-management.delegatedAlarmAckProposalAuthority": "answers null unless the user-management process " +
 		"enables delegated alarm acknowledgement, and then only to a person's own console token holding the " +
 		"staged alarm:propose-delegated-ack grant for a customer in its scope, which no role can hold yet; it " +

@@ -1318,6 +1318,38 @@ input FavouriteTarget {
     key: String!
 }
 
+"""(Preview: may change in a minor release.) The signed-in alarm reader's live membership and access."""
+type AlarmOwnerSession {
+    """(Preview: may change in a minor release.) Tenant token and decimal membership ID separated by a colon."""
+    reference: String!
+    """(Preview: may change in a minor release.) Whether the caller also holds alarm:write."""
+    canWrite: Boolean!
+    """(Preview: may change in a minor release.) Whether the caller also holds member:read."""
+    canReadMembers: Boolean!
+    """(Preview: may change in a minor release.) Whether the caller also holds location:read."""
+    locationRead: Boolean!
+}
+
+"""(Preview: may change in a minor release.) One requested or eligible alarm owner."""
+type AlarmOwnerMember {
+    """(Preview: may change in a minor release.) Tenant-bound membership reference, echoed even when unavailable."""
+    reference: String!
+    """(Preview: may change in a minor release.) Enabled identity and tenant-wide membership with alarm:read and alarm:write."""
+    available: Boolean!
+    """(Preview: may change in a minor release.) Current name or sign-in address when unnamed. Null when unavailable."""
+    displayName: String
+    """(Preview: may change in a minor release.) Available and granted location:read."""
+    locationRead: Boolean!
+}
+
+"""(Preview: may change in a minor release.) Eligible owners on one page of the tenant directory."""
+type AlarmOwnerPage {
+    """(Preview: may change in a minor release.) Eligible members in email order. A page can be empty even with more pages."""
+    members: [AlarmOwnerMember!]!
+    """(Preview: may change in a minor release.) Whether another directory page follows."""
+    hasMore: Boolean!
+}
+
 """
 Sign-in, session and self-service reads, and this tenant's own members, invitations and
 roles. Everything here is scoped to the caller's own tenant or identity; instance-level
@@ -1328,6 +1360,26 @@ administration is a separate API.
 # roles. The identity directory, the role catalogue and the tenant registry stay on the
 # instance-scoped admin API (admin_schema.graphql).
 type Query {
+    """(Preview: may change in a minor release.) Read your own tenant-wide alarm ownership access with alarm:read."""
+    alarmOwnerSession: AlarmOwnerSession!
+    """(Preview: may change in a minor release.) List eligible alarm owners with alarm:read and member:read."""
+    alarmOwnerCandidates(
+        """(Preview: may change in a minor release.) Directory page starting at 1."""
+        pageNumber: Int!
+        """(Preview: may change in a minor release.) Memberships examined per page, default 100 and maximum 1000."""
+        pageSize: Int!
+    ): AlarmOwnerPage!
+    """(Preview: may change in a minor release.) Resolve owners in input order with alarm:read and member:read."""
+    alarmOwnerMembers(
+        """(Preview: may change in a minor release.) Up to 1000 tenant-bound membership references."""
+        references: [String!]!
+    ): [AlarmOwnerMember!]!
+    """(Preview: may change in a minor release.) Recheck a choice with alarm:read, alarm:write and member:read."""
+    alarmOwnerTarget(
+        """(Preview: may change in a minor release.) The selected tenant-bound membership reference."""
+        reference: String!
+    ): AlarmOwnerMember!
+
     """(Preview: may change in a minor release.) The signed-in person's private pins in this tenant, newest first."""
     myFavourites: [Favourite!]!
 

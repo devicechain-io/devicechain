@@ -153,6 +153,8 @@ promotion: **in a later minor, after approvals move to a common approval model**
 `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. Reviewers use `delegatedAlarmAckForReview`,
 `approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is promoted **in a later minor, after approvals move to a common approval model**.
 
+**Alarm owners (Preview).** The user-management queries `alarmOwnerSession`, `alarmOwnerCandidates`, `alarmOwnerMembers` and `alarmOwnerTarget` are off by default. Their contract may change in a minor release.
+
 **Building plans (Preview).** In device-management: the queries `buildings`, `buildingsByToken`, `publishedBuilding`,
 `buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` and `buildingDraft`; the mutations `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
 `publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` and `unplaceDevice`; the plan document they carry
