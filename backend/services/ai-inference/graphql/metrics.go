@@ -62,6 +62,8 @@ type Metrics struct {
 	// receiptsLost counts usage receipts not written, by reason (usagereceipt's Lost*). The
 	// call each belongs to went ahead regardless.
 	receiptsLost *prometheus.CounterVec
+	// assistantRecordsLost counts assistant questions whose record could not be written.
+	assistantRecordsLost prometheus.Counter
 }
 
 // NewMetrics registers the counters under the service's Prometheus namespace. A nil
@@ -80,6 +82,14 @@ func NewMetrics(ms *core.Microservice) *Metrics {
 		receiptsLost: ms.NewCounterVec("ai_inference_usage_receipts_lost_total",
 			"Inference usage receipts not written, by reason (queue_full, write_failed, tenant_purged). The call is unaffected; each is a call with no receipt.",
 			[]string{"reason"}),
+		assistantRecordsLost: ms.NewCounter("ai_inference_assistant_records_lost_total",
+			"Console assistant questions whose 30-day record of who asked could not be written. The question was answered and counted."),
+	}
+}
+
+func (m *Metrics) recordAssistantRecordLost() {
+	if m != nil {
+		m.assistantRecordsLost.Inc()
 	}
 }
 
