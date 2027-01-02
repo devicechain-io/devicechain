@@ -44,14 +44,20 @@ func newContributorTestApiForTenant(t *testing.T, tenant string) (*Api, *capture
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
+	api := NewApi(&rdb.RdbManager{Database: db})
+	return api, attachAlarmFixture(t, api, tenant)
+}
+
+func attachAlarmFixture(t *testing.T, api *Api, tenant string) *captureAlarmPublisher {
+	t.Helper()
+	db := api.RDB.Database.WithContext(core.WithSystemContext(t.Context()))
 	if err := db.AutoMigrate(&Device{}, &DeviceESIM{}, &DeviceType{}, &Alarm{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &EntityRelationshipType{}, &EntityGroup{}, &EntityGroupMembership{}, &AlarmSuppressionWindow{}, &AlarmCycleSuppression{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	api := NewApi(&rdb.RdbManager{Database: db})
 	seedBoiler(t, api, tenant)
 	cap := &captureAlarmPublisher{}
 	api.AlarmPublisher = cap
-	return api, cap
+	return cap
 }
 
 const dev = uint(42)
