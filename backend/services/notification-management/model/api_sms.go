@@ -76,6 +76,12 @@ type SMSStep struct {
 	Ref int64
 }
 
+// PageKey names a step within the tenant's alarm state, independently of
+// the phone that delivered it and the clock that recorded it.
+func (s SMSStep) PageKey() string {
+	return fmt.Sprintf("%d/%s/%d", smsMicros(s.Cycle), s.Kind, s.Ref)
+}
+
 // The kinds of step.
 const (
 	SMSStepRaised    = "RAISED"
@@ -88,6 +94,7 @@ const (
 const (
 	SMSReasonCovered     = "COALESCED"
 	SMSReasonLost        = "OWNERSHIP_LOST"
+	SMSReasonCheck       = "OWNERSHIP_CHECK_FAILED"
 	SMSReasonDailyLimit  = "DAILY_LIMIT"
 	SMSReasonUnconfirmed = "UNCONFIRMED"
 	SMSReasonRejected    = "REJECTED"

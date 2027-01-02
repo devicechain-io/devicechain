@@ -42,10 +42,13 @@ func smsStepOf(e *dmcontract.AlarmStateChangeEvent) model.SMSStep {
 // reservation calls the provider, once. Everybody else reads what became of it.
 //
 // A failure before the reservation is an ordinary one and is tried again within the dispatch's own
-// limits; storeErr then says the store was the reason. After the reservation nothing is tried again.
+// limits; storeErr then says the store was the reason. Only the owner may retry a read before submission.
 func (n *PolicyNotifier) deliverSMS(ctx context.Context, d *delivery, msg *RenderedNotification) (result deliveryResult, storeErr error) {
 	if d.heldSMS != nil {
 		msg = d.heldSMS
+	}
+	if msg.SMSStep.Kind == model.SMSStepRaised || msg.SMSStep.Kind == model.SMSStepEscalated {
+		d.smsPage = msg.SMSStep.PageKey()
 	}
 	tenant, _ := core.TenantFromContext(ctx)
 	logger := log.With().Str("tenant", tenant).Str("channel", d.channel.Token).Str("alarm", msg.SMSStep.AlarmToken).Logger()
@@ -130,9 +133,13 @@ func (n *PolicyNotifier) deliverSMS(ctx context.Context, d *delivery, msg *Rende
 	}
 
 	// The reservation may have waited behind another sender or a channel edit.
-	if !d.ownsSMS(ctx, n.api) {
-		n.settleSMS(ctx, claim.ID, model.SMSRefused, model.SMSReasonLost)
-		record(model.AttemptStatusNotAttempted, time.Now(), 0, nil)
+	if owned, checkErr := d.ownsSMS(ctx, n.api); !owned {
+		reason := model.SMSReasonLost
+		if checkErr != nil {
+			reason = model.SMSReasonCheck
+		}
+		n.settleSMS(ctx, claim.ID, model.SMSRefused, reason)
+		record(model.AttemptStatusNotAttempted, time.Now(), 0, checkErr)
 		return deliveryRefused, nil
 	}
 	d.escalation.decided(n.clock())
@@ -204,16 +211,25 @@ func (n *PolicyNotifier) attemptsFor(d delivery) int {
 }
 
 // ownsSMS rechecks the tier or clear claim after the daily place has been spent.
-func (d delivery) ownsSMS(ctx context.Context, api *model.Api) bool {
+func (d delivery) ownsSMS(ctx context.Context, api *model.Api) (bool, error) {
 	if d.escalation != nil {
-		return d.escalation.canSend(ctx, api)
+		// canSend already retries a failed read once.
+		owned := d.escalation.canSend(ctx, api)
+		return owned, d.escalation.checkErr
 	}
 	if !d.clearClaim.IsZero() {
 		rows, err := api.NotificationStatesByAlarmToken(ctx, []string{d.clearAlarm})
-		return err == nil && len(rows) == 1 && rows[0].ClearedAt.Valid && rows[0].ClearAnnounced() &&
-			rows[0].ClearNotifiedAt.Time.Equal(d.clearClaim) && rows[0].SameCycleAs(d.clearCycle)
+		// Only this reservation's winner can retry, and only before the POST.
+		if err != nil && !errors.Is(err, rdb.ErrTenantPurged) && waitDeliveryRetry(ctx, 1) {
+			rows, err = api.NotificationStatesByAlarmToken(ctx, []string{d.clearAlarm})
+		}
+		if err != nil || ctx.Err() != nil {
+			return false, errors.Join(err, ctx.Err())
+		}
+		return len(rows) == 1 && rows[0].ClearedAt.Valid && rows[0].ClearAnnounced() &&
+			rows[0].ClearNotifiedAt.Time.Equal(d.clearClaim) && rows[0].SameCycleAs(d.clearCycle), nil
 	}
-	return true
+	return true, nil
 }
 
 // countUnknown includes every possible page in the clear set immediately.
