@@ -127,6 +127,12 @@ func TestPlacementConcurrentPostgres(t *testing.T) {
 	require.ErrorIs(t, <-done, ErrBuildingConflict)
 }
 
+func TestPlacementHistoryBoundaryPostgres(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+	f, edit, point := placementPgFixture(t)
+	checkPlacementBoundary(t, f.api, f.ctx, edit, point)
+}
+
 func TestPlacementHistoryRacesPostgres(t *testing.T) {
 	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
 	for _, name := range []string{"move", "delete"} {

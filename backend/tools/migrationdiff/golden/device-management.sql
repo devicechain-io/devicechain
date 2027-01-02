@@ -2682,7 +2682,8 @@ CREATE TABLE "device-management".building_placement_history (
  actor character varying(128) NOT NULL,
  removed boolean NOT NULL,
  valid_from timestamp with time zone NOT NULL,
- valid_to timestamp with time zone
+ valid_to timestamp with time zone,
+ CONSTRAINT ck_pin_interval CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
 );
 CREATE TABLE "device-management".building_spaces (
  id bigint NOT NULL,

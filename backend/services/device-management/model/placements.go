@@ -285,16 +285,10 @@ func lockPlacementParent(tx *gorm.DB, id uint) (uint, error) {
 }
 
 func deleteDevicePlacement(tx *gorm.DB, id, locked uint) error {
+	// The caller now holds the device lock. Recheck the parent before
+	// touching history, even when discovery found no pin.
 	var p Placement
-	remove := func() ([]Placement, error) {
-		err := tx.Clauses(clause.Returning{}).Where("device_id = ?", id).Delete(&p).Error
-		return []Placement{p}, err
-	}
-	var devices []uint
-	if locked != 0 {
-		devices = []uint{id}
-	}
-	if err := changePins(tx, devices, configurationActor(tx.Statement.Context), true, remove); err != nil {
+	if err := tx.Where("device_id = ?", id).Limit(1).Find(&p).Error; err != nil {
 		return err
 	}
 	if p.BuildingId != locked {
@@ -302,6 +296,12 @@ func deleteDevicePlacement(tx *gorm.DB, id, locked uint) error {
 	}
 	if locked == 0 {
 		return nil
+	}
+	err := changePins(tx, []uint{id}, configurationActor(tx.Statement.Context), true, func() ([]Placement, error) {
+		return []Placement{p}, tx.Delete(&p).Error
+	})
+	if err != nil {
+		return err
 	}
 	return advancePlacementEpoch(tx, locked)
 }

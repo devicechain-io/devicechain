@@ -29,7 +29,7 @@ type buildingPlacementHistory struct {
 	ZMm         *int32    `gorm:"column:z_mm"`
 	Actor       string    `gorm:"not null;size:128"`
 	Removed     bool      `gorm:"not null"`
-	ValidFrom   time.Time `gorm:"not null"`
+	ValidFrom   time.Time `gorm:"not null;check:ck_pin_interval,valid_to IS NULL OR valid_to >= valid_from"`
 	ValidTo     *time.Time
 }
 

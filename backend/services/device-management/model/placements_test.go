@@ -194,6 +194,7 @@ func TestPlacementConcurrent(t *testing.T) {
 }
 
 func TestPlacementTransfer(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
 	api, ctx, edit, point := placementFixture(t)
 	first, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
@@ -221,6 +222,11 @@ func TestPlacementTransfer(t *testing.T) {
 	from.Epoch = 1
 	_, err = api.PlaceDevice(ctx, edit, point)
 	require.NoError(t, err)
+	// A delete discovered the first building before the transfer committed.
+	before := placementIntervals(t, db, edit.DeviceId)
+	require.Len(t, before, 2)
+	require.ErrorIs(t, deleteDevicePlacement(db, edit.DeviceId, first.ID), errDevicesBusy)
+	require.Equal(t, before, placementIntervals(t, db, edit.DeviceId))
 	old, err := api.PublishedBuilding(ctx, "hq")
 	require.NoError(t, err)
 	require.Empty(t, old.Placements)

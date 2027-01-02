@@ -32,19 +32,21 @@ type PlacementInterval struct {
 	ZMm         *int32 `gorm:"column:z_mm"`
 	Actor       string
 	Removed     bool
-	ValidFrom   time.Time
+	ValidFrom   time.Time `gorm:"check:ck_pin_interval,valid_to IS NULL OR valid_to >= valid_from"`
 	ValidTo     *time.Time
 }
 
 func (PlacementInterval) TableName() string    { return "building_placement_history" }
 func (PlacementInterval) DefaultOrder() string { return "building_placement_history.id DESC" }
 
+var placementNow = time.Now
+
 func placementClock(tx *gorm.DB) (time.Time, time.Time, error) {
 	tenant, ok := core.TenantFromContext(tx.Statement.Context)
 	if !ok || core.IsSystemContext(tx.Statement.Context) {
 		return time.Time{}, time.Time{}, core.ErrNoTenant
 	}
-	now, err := rdb.WallNow(tx, time.Now)
+	now, err := rdb.WallNow(tx, placementNow)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
@@ -53,6 +55,26 @@ func placementClock(tx *gorm.DB) (time.Time, time.Time, error) {
 		return time.Time{}, time.Time{}, rdb.ErrTenantPurged
 	}
 	return now.UTC(), live.Epoch.UTC(), err
+}
+
+// A legacy trigger may already have closed the last interval. Take both
+// endpoints across every batch before closing any pins in the publication.
+func pinBoundary(tx *gorm.DB, devices []uint, now time.Time) (time.Time, error) {
+	err := rdb.ForEachKeyBatch(devices, func(ids []uint) error {
+		for _, column := range []string{"valid_from", "valid_to"} {
+			var latest []time.Time
+			err := tx.Model(&PlacementInterval{}).Where("device_id IN ?", ids).
+				Where(column+" > ?", now).Order(column+" DESC").Limit(1).Pluck(column, &latest).Error
+			if err != nil {
+				return err
+			}
+			if len(latest) != 0 {
+				now = latest[0].UTC()
+			}
+		}
+		return nil
+	})
+	return now, err
 }
 
 // The caller holds the parent locks and, for a first pin, the device lock.
@@ -67,6 +89,10 @@ func changePins(tx *gorm.DB, devices []uint, actor string, removed bool, change 
 		return err
 	}
 	now, epoch, err := placementClock(tx)
+	if err != nil {
+		return err
+	}
+	now, err = pinBoundary(tx, devices, now)
 	if err != nil {
 		return err
 	}
