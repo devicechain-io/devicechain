@@ -15,6 +15,19 @@ import (
 
 func seedTenantUpdateManagement(t *testing.T, db *gorm.DB, tenant string, base int) {
 	t.Helper()
+	mustExec(t, db, `INSERT INTO "update-management".artifacts (tenant_id, token, kind, name, version, component, size_bytes,
+		digest, media_type, compatible_profiles, trust_status, state)
+		VALUES (?, 'fixture', 'FIRMWARE', 'fixture', 'new', 'firmware', 1, 'fixture', 'fixture', '[]', 'UNVERIFIED', 'AVAILABLE')`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".update_rollouts (tenant_id, token, name, artifact_id, group_token,
+		max_in_flight, state, pause_reason, target_count)
+		SELECT ?, 'fixture', 'fixture', id, 'fixture', 1, 'DRAFT', '', 0
+		FROM "update-management".artifacts WHERE tenant_id = ? AND token = 'fixture'`, tenant, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".rollout_comparisons
+		SELECT tenant_id, id, artifact_id, 0, 'PLANNED', 1, 'fixture', '{}', now()
+		FROM "update-management".update_rollouts WHERE tenant_id = ? AND token = 'fixture'`, tenant)
+	mustExec(t, db, `INSERT INTO "update-management".comparison_members
+		SELECT tenant_id, rollout_id, 'fixture', 0, 1, 1, NULL, 0, 0
+		FROM "update-management".rollout_comparisons WHERE tenant_id = ?`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".control_firmware_closures
 		VALUES (?, 'CLOSED', FALSE, 1, 0, 0, 0, now(), NULL, 'drill', 'drill')`, tenant)
 	mustExec(t, db, `INSERT INTO "update-management".control_issuer_fences

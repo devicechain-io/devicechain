@@ -5,6 +5,10 @@ package main
 
 var purgeCoverageUpdateManagement = purgeCoverageArea{
 	seeds: []seededLocation{
+		{"update-management.update_rollouts", `"update-management".update_rollouts`, "tenant_id = ?", 1},
+		{"update-management.artifacts", `"update-management".artifacts`, "tenant_id = ?", 1},
+		{"update-management.comparison_members", `"update-management".comparison_members`, "tenant_id = ?", 1},
+		{"update-management.rollout_comparisons", `"update-management".rollout_comparisons`, "tenant_id = ?", 1},
 		{"update-management.control_firmware_closures", `"update-management".control_firmware_closures`, "tenant_id = ?", 1},
 		{"update-management.control_issuer_fences", `"update-management".control_issuer_fences`, "tenant_id = ?", 1},
 		{"update-management.control_issuer_receipts", `"update-management".control_issuer_receipts`, "tenant_id = ?", 1},
@@ -16,7 +20,6 @@ var purgeCoverageUpdateManagement = purgeCoverageArea{
 		"update-management.control_issuer_boots":         "Instance registry with a checked NULL tenant marker. The purge drill checks survival.",
 		"update-management.artifact_signatures":          representedTenantPredicate,
 		"update-management.artifact_signers":             representedTenantPredicate,
-		"update-management.artifacts":                    representedTenantPredicate,
 		"update-management.device_installed_components":  representedTenantPredicate,
 		"update-management.audit_events":                 sharedJournal,
 		"update-management.purged_tenants":               purgeTombstone,
@@ -26,6 +29,5 @@ var purgeCoverageUpdateManagement = purgeCoverageArea{
 		"update-management.ota_assignment_receipts":      representedTenantPredicate,
 		"update-management.update_management_migrations": migrationTable,
 		"update-management.update_rollout_targets":       representedTenantPredicate,
-		"update-management.update_rollouts":              representedTenantPredicate,
 	},
 }

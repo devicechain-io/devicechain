@@ -20,6 +20,10 @@ ALTER TABLE ONLY "update-management".artifacts ALTER COLUMN id SET DEFAULT nextv
 ALTER TABLE ONLY "update-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"update-management".audit_events_id_seq'::regclass);
+ALTER TABLE ONLY "update-management".comparison_members
+ ADD CONSTRAINT comparison_members_pkey PRIMARY KEY (tenant_id, rollout_id, device_token);
+ALTER TABLE ONLY "update-management".comparison_members
+ ADD CONSTRAINT comparison_members_tenant_id_rollout_id_fkey FOREIGN KEY (tenant_id, rollout_id) REFERENCES "update-management".rollout_comparisons(tenant_id, rollout_id) ON DELETE CASCADE;
 ALTER TABLE ONLY "update-management".control_firmware_closures
  ADD CONSTRAINT control_firmware_closures_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "update-management".control_issuer_boots
@@ -41,6 +45,12 @@ ALTER TABLE ONLY "update-management".ota_assignment_receipts
  ADD CONSTRAINT ota_assignment_receipts_pkey PRIMARY KEY (tenant_id, source_instance, operation_id, line_id);
 ALTER TABLE ONLY "update-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "update-management".rollout_comparisons
+ ADD CONSTRAINT rollout_comparisons_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES "update-management".artifacts(id) ON DELETE CASCADE;
+ALTER TABLE ONLY "update-management".rollout_comparisons
+ ADD CONSTRAINT rollout_comparisons_pkey PRIMARY KEY (tenant_id, rollout_id);
+ALTER TABLE ONLY "update-management".rollout_comparisons
+ ADD CONSTRAINT rollout_comparisons_rollout_id_fkey FOREIGN KEY (rollout_id) REFERENCES "update-management".update_rollouts(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "update-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "update-management".secrets ALTER COLUMN id SET DEFAULT nextval('"update-management".secrets_id_seq'::regclass);
@@ -210,6 +220,17 @@ CREATE TABLE "update-management".audit_events (
  on_behalf_of text,
  proposal text
 );
+CREATE TABLE "update-management".comparison_members (
+ tenant_id character varying(128) NOT NULL,
+ rollout_id bigint NOT NULL,
+ device_token character varying(128) NOT NULL,
+ tenant_epoch bigint NOT NULL,
+ device_id bigint NOT NULL,
+ incarnation bigint NOT NULL,
+ generation bigint,
+ pair_index bigint NOT NULL,
+ cohort bigint NOT NULL
+);
 CREATE TABLE "update-management".control_firmware_closures (
  tenant_id character varying(128) NOT NULL,
  state text NOT NULL,
@@ -340,6 +361,19 @@ CREATE TABLE "update-management".purged_tenants (
  epoch timestamp with time zone NOT NULL,
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
+);
+CREATE TABLE "update-management".rollout_comparisons (
+ tenant_id character varying(128) NOT NULL,
+ rollout_id bigint NOT NULL,
+ artifact_id bigint NOT NULL,
+ tenant_epoch bigint NOT NULL,
+ state character varying(16) NOT NULL,
+ decision_version bigint NOT NULL,
+ evidence_digest character varying(71) NOT NULL,
+ frozen text NOT NULL,
+ planned_at timestamp with time zone NOT NULL,
+ started_at timestamp with time zone,
+ decided_at timestamp with time zone
 );
 CREATE TABLE "update-management".secrets (
  id bigint NOT NULL,

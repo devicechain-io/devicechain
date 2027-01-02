@@ -68,7 +68,7 @@ func TestConcurrentCreatesNeverOvershootTheTenantCeilingOnPostgres(t *testing.T)
 		}
 	})
 	// The instance id is fixed, so a server that ran this before still holds its rows.
-	require.NoError(t, mgr.DB(core.WithSystemContext(ctx)).Exec("TRUNCATE TABLE artifacts").Error)
+	require.NoError(t, mgr.DB(core.WithSystemContext(ctx)).Exec("TRUNCATE TABLE artifacts CASCADE").Error)
 
 	store, err := blob.New(ctx, blob.Config{Backend: blob.BackendFilesystem, Directory: t.TempDir()}, instance)
 	require.NoError(t, err)
