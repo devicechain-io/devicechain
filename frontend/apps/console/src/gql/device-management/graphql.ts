@@ -58,6 +58,16 @@ export type AlarmAnchor = {
   type: string;
 };
 
+/** Preview: may change in a minor release. Select one active-cycle owner condition. */
+export type AlarmOwnerFilter = {
+  /** Preview: may change in a minor release. Membership reference from user-management. Requires member:read. */
+  member?: string | null | undefined;
+  /** Preview: may change in a minor release. True selects your assignments. */
+  mine?: boolean | null | undefined;
+  /** Preview: may change in a minor release. True selects prepared cycles without an owner. */
+  nobody?: boolean | null | undefined;
+};
+
 /**
  * Criteria for searching alarms. Every facet is optional and they AND together. originatorType and
  * originatorToken restrict to one entity.
@@ -86,6 +96,8 @@ export type AlarmSearchCriteria = {
   originatorToken?: string | null | undefined;
   /** Entity type of the originator, for example device. Required when originatorToken is set. */
   originatorType?: string | null | undefined;
+  /** Preview: may change in a minor release. Only active cycles matching this owner. */
+  owner?: AlarmOwnerFilter | null | undefined;
   /** Page to return when after is omitted, starting at 1. Values below 1 are read as 1. */
   pageNumber: number;
   /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */

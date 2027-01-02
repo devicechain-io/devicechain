@@ -109,15 +109,15 @@ dcctl fleet-manager provider upgrade --kube-context management --namespace dc-fl
   --console-ca /private/console-ca.crt
 ```
 
-El inicio de sesión se suspende mientras dcctl cierra ambas rutas y comprueba las migraciones
-y los permisos de ejecución de las bases de identidad y de Fleet. Espera a que las cargas privadas
+El inicio de sesión se suspende mientras dcctl cierra ambas rutas, migra primero la base de identidad
+y luego la de Fleet con sus respectivos propietarios y comprueba las migraciones y los permisos de ejecución. Espera a que las cargas privadas
 estén listas y verifica cada punto de acceso antes de publicar el emisor y, después, la consola.
 El observador continúa activo. El inventario puede retrasarse. Las instancias administradas no cambian.
 
 Puedes reconciliar la misma versión. Un parche posterior o el paso a la siguiente versión menor requiere
-una combinación validada por la versión de destino. **v2.2.0 solo acepta actualizaciones desde v2.1.0.**
-Ambas bases de datos deben tener exactamente las migraciones y los permisos de v2.1.0.
-Esta actualización no añade migraciones. Si usas v2.0.0, actualiza primero a v2.1.0 con el dcctl de esa versión.
+una combinación validada por la versión de destino. **v2.3.0 solo acepta actualizaciones desde v2.2.0.**
+Antes de actualizar, ambas bases de datos deben tener exactamente las migraciones y los permisos de v2.2.0.
+Si usas una versión anterior, actualiza primero a v2.2.0, de versión menor en versión menor, cada una con su propio dcctl.
 Se rechazan las compilaciones desconocidas, los retrocesos y los saltos de versiones menores antes de escribir.
 El código 0 indica que la operación terminó tras verificar HTTPS en el Gateway. Tras una interrupción o el código 1,
 comprueba el registro y las rutas. Repite con **el mismo identificador y los mismos datos**.

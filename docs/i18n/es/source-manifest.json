@@ -143,8 +143,8 @@
       "translationSha256": "584eba5ce48fdaf7b0e4f49c5a4fcd996f018b737e2f2a30929b9ebf3f3edf1f"
     },
     "deployment/fleet-manager.md": {
-      "sourceSha256": "1fda8f6cec148faa48ff61af390c0cc7a20b78522287e5c42f9df23dc3b0c977",
-      "translationSha256": "76d5d3177ad3fa5caedb9eb302a3d24b5c11a57c2cc937fed73155ef86a1e9f2"
+      "sourceSha256": "ed994815db5875ab04d95e134cc3ee3ae71231a5d73f537a9f26b1c01ef7f2bc",
+      "translationSha256": "aa1f969f7f5ccf5a5f237d45b01e1c3740d9e3590c1b70d55c5bcfdd905bdcbf"
     },
     "deployment/fleet-provider-databases.md": {
       "sourceSha256": "4f6f828ed08936db94333c2628bf015319521136807e1fc6fdc390298df9e3cf",
@@ -455,8 +455,8 @@
       "translationSha256": "7afb671cdff32a4881bdebac2c1a05ea93fe6b7ecab5ef559968af085f312135"
     },
     "user-guide/buildings.md": {
-      "sourceSha256": "cb522f304c05fcae52b81a7c59eff19f4d1f94f01695a7ff1239f62b7575c741",
-      "translationSha256": "51796c12893590f66cc3b75ea6c49e427c638a3d4d7127c7fe22a9cb69213280"
+      "sourceSha256": "60b215b73ba7562075bc36caa579731b1f4d7e28020d34a9721c23b0a8cde19d",
+      "translationSha256": "c05b30e800f9b8b4734fb7f6024a36d499309909635420954f46b76474e3d348"
     },
     "user-guide/calculated-metrics.md": {
       "sourceSha256": "4a1e6fc4f8b7f5fea97072f2192c2864fc31e5a879685b9c03b2f44266fab155",

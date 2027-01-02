@@ -18,10 +18,8 @@ export { GraphQLRequestError, type GraphQLErrorEntry };
 // service at a second path and authenticated with the identity token rather than a
 // tenant access token (see the `identity` request option).
 //
-// `ai-inference` has no `/admin` sibling here because it has no tenant-facing
-// surface a console would call: its data plane serves exactly one mutation, reached
-// by event-processing's service token, never by a browser. Its whole console-facing
-// surface is the operator provider list (ADR-065).
+// `ai-inference` serves the Console assistant (Preview) to a signed-in person. Its
+// drafting operations are called by event-processing, never by a browser.
 // Declared as a const array with the type derived from it, rather than as a bare
 // union, so the set is enumerable at RUNTIME. That is what lets a test walk every
 // member and check it against the deployment catalog the Helm chart uses — a
@@ -43,6 +41,7 @@ export const AREAS = [
   'notification-management',
   'update-management',
   'automation',
+  'ai-inference',
   'ai-inference/admin',
   'outbound-connectors/admin',
 ] as const;

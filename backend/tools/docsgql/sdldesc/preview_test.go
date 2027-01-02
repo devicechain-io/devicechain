@@ -29,6 +29,8 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 			"Mutation.rejectDelegatedAlarmAck", "DelegatedAlarmAckInput", "DelegatedAlarmAckTarget",
 			"DelegatedAlarmAckPreview", "DelegatedAlarmAckReceipt", "DelegatedAlarmAckReceiptPage",
 			"PaginationInput", "SearchResultsPagination",
+			"Alarm.assignment", "AlarmSearchCriteria.owner", "AlarmCountCriteria.owner", "AlarmOwnerFilter",
+			"AlarmAssignment",
 		},
 	}
 	surfaces["user-management"] = append(surfaces["user-management"],

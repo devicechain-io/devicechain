@@ -2597,6 +2597,24 @@ type AlarmLifecycle {
     state: String!
 }
 
+"""Preview: may change in a minor release. The owner of the active cycle."""
+type AlarmAssignment {
+    """Preview: may change in a minor release. Current cycle, empty during backfill.""" cycleId: String!
+    """Preview: may change in a minor release. Decimal revision for the next change.""" revision: String!
+    """Preview: may change in a minor release. Membership reference with member:read.""" owner: String
+    """Preview: may change in a minor release. Current display name with member:read.""" ownerName: String
+    """Preview: may change in a minor release. Whether you own it. Null when your identity is unknown.""" mine: Boolean
+    """Preview: may change in a minor release. PREPARING during backfill, NOBODY after release or before a take, ASSIGNED otherwise.""" state: String!
+    """Preview: may change in a minor release. AVAILABLE, UNAVAILABLE or UNKNOWN when eligibility cannot be checked.""" availability: String!
+}
+
+"""Preview: may change in a minor release. Select one active-cycle owner condition."""
+input AlarmOwnerFilter {
+    """Preview: may change in a minor release. True selects your assignments.""" mine: Boolean
+    """Preview: may change in a minor release. True selects prepared cycles without an owner.""" nobody: Boolean
+    """Preview: may change in a minor release. Membership reference from user-management. Requires member:read.""" member: String
+}
+
 """
 A raised alarm, the operational alarm object. A DETECT rule whose condition holds raises it; there
 is at most one live alarm per originator and alarm key, so a repeated crossing is folded into the
@@ -2606,6 +2624,7 @@ device today. Requires alarm:read; a member whose access is limited to some cust
 alarms of its own devices.
 """
 type Alarm implements Model & TokenReference & MetadataEntity {
+    """Preview: may change in a minor release. Active cycle ownership. Null for cleared alarms, scoped readers or disabled Preview.""" assignment: AlarmAssignment
     """
     Server-assigned numeric identifier, as a string. Address an alarm by its token instead where you
     can.
@@ -2823,6 +2842,7 @@ Criteria for searching alarms. Every facet is optional and they AND together. or
 originatorToken restrict to one entity.
 """
 input AlarmSearchCriteria {
+    """Preview: may change in a minor release. Only active cycles matching this owner.""" owner: AlarmOwnerFilter
     """True selects current cycles raised under suppression; false selects cycles without a stamp. Omit for either."""
     raisedDuringSuppression: Boolean
     """Page to return when after is omitted, starting at 1. Values below 1 are read as 1."""
@@ -2870,6 +2890,7 @@ AlarmSearchCriteria, without paging and without deviceType (the per-type count's
 per-severity count takes it as an argument of its own), and they AND together.
 """
 input AlarmCountCriteria {
+    """Preview: may change in a minor release. Count only active cycles matching this owner.""" owner: AlarmOwnerFilter
     """Entity type of the originator, e.g. "device". Required when originatorToken is set."""
     originatorType: String
     """Only alarms of this originator, by its token. An unknown token counts nothing."""
