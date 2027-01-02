@@ -22,7 +22,7 @@ func TestIntegrationComparison(t *testing.T) {
 	ctx := test.Viewer(t)
 	ran, err := manager.TryAdvisoryLock(ctx, rdb.AdvisoryLockKey("comparison:sample"), func() error {
 		got, err := Read(ctx, manager, frozen(), comparison.Window{Start: time.Unix(0, 0).UTC()}, metric, Retention{})
-		require.ErrorContains(t, err, "already in progress")
+		require.ErrorIs(t, err, ErrBusy)
 		require.Zero(t, got)
 		return nil
 	})

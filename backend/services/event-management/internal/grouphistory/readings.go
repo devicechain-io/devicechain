@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-management/internal/fleetseries"
 	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
 	"github.com/devicechain-io/dc-microservice/limit"
@@ -18,13 +19,13 @@ import (
 	"gorm.io/gorm"
 )
 
-const budget = 5 * time.Second
+const ReadBudget = 5 * time.Second
 
 // Readings loads payloads for the verified roster from Members. The caller
 // checks retention, closed endpoints and roster stability before serving it.
 // Pass the request deadline through both roster reads and this snapshot.
 func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]uint64, grid fleetseries.Grid) ([]fleetseries.Reading, error) {
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, ReadBudget)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -61,6 +62,21 @@ func Readings(ctx context.Context, manager *rdb.RdbManager, members map[string]u
 	return readings, nil
 }
 
+// ComparisonTenant accepts the update owner's device lookup grant only on
+// its own service token. The verified service header supplies the tenant.
+func ComparisonTenant(ctx context.Context) (string, error) {
+	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+		return "", err
+	}
+	claims, _ := auth.ClaimsFromContext(ctx)
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || claims.Subject != "update-management" ||
+		auth.IsAgentOrigin(claims) || (claims.Tenant != "" && claims.Tenant != tenant) {
+		return "", auth.ErrForbidden
+	}
+	return tenant, nil
+}
+
 // Scan reads one or two measurements together over inclusive microsecond bounds.
 type Scan struct {
 	Members     map[string]uint64
@@ -71,12 +87,16 @@ type Scan struct {
 // Read runs check, receipt lookups and the bounded scan in one tenant snapshot.
 // Discard everything visited on any error, including failure to commit.
 func (s Scan) Read(ctx context.Context, manager *rdb.RdbManager, check func(context.Context, *gorm.DB, string) error, visit func(fleetseries.Reading) error) error {
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, ReadBudget)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tenant, err := historyTenant(ctx)
+	authorize := historyTenant
+	if claims, ok := auth.ClaimsFromContext(ctx); ok && claims.TokenType == auth.TokenTypeService {
+		authorize = ComparisonTenant
+	}
+	tenant, err := authorize(ctx)
 	if err != nil {
 		return err
 	}

@@ -87,7 +87,7 @@ func (r *Reader) Members(ctx context.Context, group string) (*roster, error) {
 		return nil, ErrUnverified
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, ReadBudget)
 	defer cancel()
 	var envelope struct {
 		FleetMeasurementRoster struct {

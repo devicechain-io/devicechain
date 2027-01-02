@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"sync"
 
 	"github.com/devicechain-io/dc-event-management/internal/grouphistory"
 	"github.com/devicechain-io/dc-event-management/model"
@@ -20,8 +21,10 @@ import (
 var SchemaContent string
 
 type SchemaResolver struct {
-	History *grouphistory.Service
-	Replay  *processor.FailedReplay
+	comparisonReads sync.Map
+	ComparisonDays  *int
+	History         *grouphistory.Service
+	Replay          *processor.FailedReplay
 }
 
 // NewSchemaResolver exposes replay only when the effective runtime switch is enabled.

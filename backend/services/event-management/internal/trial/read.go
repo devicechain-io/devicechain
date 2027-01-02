@@ -31,7 +31,11 @@ type Evidence struct {
 	Verified bool
 }
 
-var errUnverified = errors.New("unverified comparison window")
+var (
+	errUnverified = errors.New("unverified comparison window")
+	ErrBusy       = errors.New("comparison busy, try again")
+	ErrOpen       = errors.New("comparison window not sealed")
+)
 
 // Read takes a trusted owner snapshot of the devices, including their
 // incarnations. A silent device has an empty slice under its device ID.
@@ -112,11 +116,11 @@ func seal(ctx context.Context, tx *gorm.DB, tenant comparison.Tenant, w comparis
 			return time.Time{}, err
 		}
 		if !acquired {
-			return time.Time{}, errors.New("comparison read already in progress")
+			return time.Time{}, ErrBusy
 		}
 	}
 	if sealed.Before(w.SealAfter()) || now.Before(w.SealAfter()) {
-		return time.Time{}, errUnverified
+		return time.Time{}, ErrOpen
 	}
 	for _, days := range []int{retention.TenantDays, retention.InstanceDays} {
 		if days < 0 || (days > 0 && w.Start.Before(now.UTC().AddDate(0, 0, -days))) {

@@ -20,6 +20,14 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestComparisonServiceTokenRequired(t *testing.T) {
+	ctx := test.Viewer(t)
+	person, _ := auth.ClaimsFromContext(ctx)
+	person.Subject = "update-management"
+	_, err := ComparisonTenant(ctx)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
 func historyGrid() fleetseries.Grid {
 	// Thursday midnight is a default weekly chunk boundary.
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -664,6 +664,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			Resolver: func() interface{} {
 				resolver := graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				if os.Getenv("DC_COMPARISON_PREVIEW") == "true" && Configuration != nil {
+					resolver.ComparisonDays = &Configuration.Lifecycle.RetentionDays
+				}
 				if os.Getenv("DC_FLEET_HISTORY_PREVIEW") == "true" {
 					reader, err := grouphistory.NewReader(infra.DeviceManagement)
 					if err == nil {

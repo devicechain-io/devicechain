@@ -30,7 +30,7 @@ type Series struct {
 }
 
 func (s *Service) Series(ctx context.Context, group string, grid fleetseries.Grid) (*Series, error) {
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithTimeout(ctx, ReadBudget)
 	defer cancel()
 	tenant, err := historyTenant(ctx)
 	if err != nil {

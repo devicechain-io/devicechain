@@ -194,7 +194,9 @@ func TestAutomationProtectionReadsUseTheSeededProfile(t *testing.T) {
 // declaration: it reads as coverage, or as a considered exemption, and is neither.
 func TestSweepDeclarationsNameThingsThatExist(t *testing.T) {
 	fields := map[string]*ast.FieldDefinition{}
-	for _, area := range probeAreas() {
+	// The comparison read is service-only. Check its exemption against the
+	// served schema even though the CRUD seed has no event-management rows.
+	for _, area := range append(probeAreas(), "event-management") {
 		schema, err := loadServedSchema(filepath.Join("..", "..", "services"), area)
 		if err != nil {
 			t.Fatalf("load %s: %v", area, err)
