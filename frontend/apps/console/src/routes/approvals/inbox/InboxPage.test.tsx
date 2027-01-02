@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +26,7 @@ vi.mock('@/lib/capabilities', async importOriginal => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
 import { approval as outcomeApproval, publication, trial } from '@/routes/outcome-intents/fixtures';
+import { ASSISTANT_CLIENT } from './awaits';
 import InboxPage from './InboxPage';
 import { intentId } from './model';
 import WaitingCount from './WaitingCount';
@@ -531,6 +534,23 @@ describe('the approvals inbox', () => {
     answers['query AgentProposals('] = () => page([{ ...own, requiredApprovals: 2 }]);
     show();
     await screen.findByText('Nothing waits for your approval.');
+  });
+
+  it('never lists what the person proposed through the assistant, and lists it for another by name', async () => {
+    h.authorities = ['alarm:read', 'alarm:write'];
+    const own = { ...alarm, proposerPrincipal: 'ann', proposerClient: ASSISTANT_CLIENT, clientAttested: true };
+    answers['query AgentProposals('] = () => page([own]);
+    show();
+    await screen.findByText('Nothing waits for your approval.');
+    cleanup(); h.session++;
+    answers['query AgentProposals('] = () => page([{ ...own, proposerPrincipal: 'bob' }]);
+    show();
+    await screen.findByText(/Proposed by Console assistant, acting for bob/);
+  });
+
+  it('knows the assistant by the client the server proposes with', () => {
+    const served = readFileSync(resolve(import.meta.dirname, '../../../../../../../backend/core/auth/oauth.go'), 'utf8');
+    expect(served).toContain(`const ConsoleAssistantClientID = "${ASSISTANT_CLIENT}"`);
   });
 
   it("lists an agent's bulk change for its approver, who need not act on alarms", async () => {

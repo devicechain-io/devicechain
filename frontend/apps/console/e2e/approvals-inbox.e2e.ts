@@ -24,6 +24,8 @@ const alarm = {
   rationale: 'Pressure and flow have been back in range for six hours.', policyVersion: 4, requiredApprovals: 1, approvals: [], reasons: ['APPROVAL_REQUIRED'],
   createdAt: '2026-12-25T12:10:00Z', expiresAt: '2026-12-25T18:00:00Z', decidedAt: null, decidedBy: null, note: null,
 };
+// What a member proposed through the Console assistant: theirs to leave to somebody else, whatever the policy says.
+const assisted = { ...alarm, kind: 'ALARM_ACK', payload: '{"action":"ACK"}', targets: ['pump-house-2-pressure'], targetCount: 1, proposerPrincipal: 'mira@example.test', proposerClient: 'devicechain-console-assistant', clientAttested: true, rationale: null };
 const cutoff = '2026-12-25T15:30:00Z';
 const command = {
   ...alarm, token: 'cmd-1', kind: 'COMMAND_SEND', impact: 'DESTRUCTIVE', deviceToken: 'pump-house-2-controller', command: 'factoryReset',
@@ -137,6 +139,9 @@ const cases: Case[] = [
   { name: 'may-not-approve-link', path: opened('alarm-proposal', 'alarm-1'), authorities: ['device:read', 'alarm:read', 'command:read'],
     answers: { ...everything, ApprovalStanding: { agentApprovalAccess: { instanceEnabled: true, canApprove: false, canApproveKinds: [], mayConfirmOwn: true } } }, expected: /Night shift assistant/ },
   { name: 'open-alarm', path: opened('alarm-proposal', 'alarm-1'), expected: /Approve/ },
+  { name: 'assisted', answers: { ...nothing, AgentProposals: { agentProposals: pages([assisted]) } }, expected: /Proposed by Console assistant, acting for mira/ },
+  { name: 'open-assisted', path: opened('alarm-proposal', 'alarm-1'), answers: { ...nothing, AgentProposals: { agentProposals: pages([assisted]) }, AgentProposalDetail: { agentProposal: assisted } }, expected: /Acting for mira/ },
+  { name: 'own-assisted', path: '/approvals/alarm-1', answers: { ...nothing, AgentProposalDetail: { agentProposal: { ...assisted, proposerPrincipal: 'operator@example.test' } } }, expected: /Acting for operator@example/ },
   { name: 'open-agent-change', path: opened('change-proposal', 'agp_change'), answers: { ...everything, AgentProposalDetail: { agentProposal: agentChange }, BulkChangeProposal: { agentProposal: agentChangePlan } }, expected: /reporting\.intervalSeconds|Set configuration/ },
   { name: 'open-agent-intent', path: opened('intent-proposal', 'agp_intent'), expected: /Lower heating at weekends/ },
   { name: 'open-command', path: opened('command-proposal', 'cmd-1'), expected: /keepNetwork/ },

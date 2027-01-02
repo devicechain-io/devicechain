@@ -24,6 +24,7 @@
   "scope_other": "{{count}} 个目标",
   "approvals": "已有 {{done}} 个批准，共需 {{required}} 个",
   "proposedBy": "由 {{name}} 提出",
+  "assistantClient": "控制台助手",
   "proposedByClient": "由 {{client}} 代表 {{name}} 提出",
   "unverified": "未验证的客户端",
   "since": "自 {{when}} 起",
