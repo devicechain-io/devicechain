@@ -109,7 +109,7 @@ export function unlinked(kind: Kind | 'pipe', { device: _, min, max, ...binding 
 }
 
 /** As the server wants it: its limits in rising order. */
-const settledBinding = (binding: Binding): Binding => ({ ...binding, thresholds: [...binding.thresholds].sort((a, b) => a.value - b.value) });
+export const settledBinding = (binding: Binding): Binding => ({ ...binding, thresholds: [...binding.thresholds].sort((a, b) => a.value - b.value) });
 
 /** Without a place yet and without a device. */
 export const newEquipment = (kind: Kind, label: string, { key, height }: Floor): Equipment => ({
