@@ -149,11 +149,8 @@ func helmInstall(ctx context.Context, st *State) error {
 	releaseNamespace := helmReleaseNamespace
 	releaseName := helmReleaseNameFor(st.Instance)
 
-	settings := cli.New()
-	settings.KubeContext = st.KubeContext
-	actionConfig := new(action.Configuration)
-	if err := actionConfig.Init(settings.RESTClientGetter(), releaseNamespace, "secret",
-		func(string, ...interface{}) {}); err != nil {
+	actionConfig, err := releaseActionConfig(st.KubeContext)
+	if err != nil {
 		return err
 	}
 
@@ -1398,6 +1395,12 @@ func helmActionConfig(kubeContext string) (*action.Configuration, error) {
 		// unchanged; dcctl's own check says what is wrong without quoting the file.
 		return nil, err
 	}
+	return releaseActionConfig(kubeContext)
+}
+
+// releaseActionConfig is helmActionConfig without the kubeconfig check, for helmInstall, which
+// judges the instance's own configuration before anything about the cluster.
+func releaseActionConfig(kubeContext string) (*action.Configuration, error) {
 	settings := cli.New()
 	settings.KubeContext = kubeContext
 	cfg := new(action.Configuration)
@@ -1405,6 +1408,7 @@ func helmActionConfig(kubeContext string) (*action.Configuration, error) {
 		func(string, ...interface{}) {}); err != nil {
 		return nil, err
 	}
+	storeSlimReleases(cfg)
 	return cfg, nil
 }
 
