@@ -39,8 +39,8 @@ func TestRoomFenceAlarmAcrossRename(t *testing.T) {
 	api := dm.NewApi(&rdb.RdbManager{Database: db})
 	api.Zones3D = true
 	synctest.Test(t, func(t *testing.T) {
-		api.EnableSnapshotScalePreview("self", func(context.Context) ([]dm.SnapshotScalePod, error) {
-			return []dm.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}, nil
+		api.EnableBuildingCensus("self", func(context.Context) ([]dm.SnapshotScalePod, error) {
+			return []dm.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}, nil
 		})
 		for range 8 {
 			require.NoError(t, api.RunSnapshotScaleCensus(t.Context()))

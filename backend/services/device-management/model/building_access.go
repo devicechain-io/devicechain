@@ -13,9 +13,11 @@ import (
 	"gorm.io/gorm"
 )
 
+const EnvBuildingsPreview = "DC_BUILDINGS_PREVIEW"
+
 // BuildingsPreviewEnabled reads the opt-in. A value it does not know refuses to start.
 func BuildingsPreviewEnabled(getenv func(string) string) (bool, error) {
-	return fleetPreviewEnabled(getenv, "DC_BUILDINGS_PREVIEW")
+	return fleetPreviewEnabled(getenv, EnvBuildingsPreview)
 }
 
 // BuildingV2WritesEnabled gates authoring separately from reading stored plans.
@@ -48,8 +50,8 @@ func BuildingV3Writes() bool {
 	return on
 }
 
-// BuildingsPreview is independent of the writer census. Earlier pods never
-// need to parse a new setting in the shared configuration.
+// BuildingsPreview gates reads throughout a rollout. Writes also require
+// ConfirmBuildingWrite to check the live writers.
 func BuildingsPreview() bool {
 	on, _ := BuildingsPreviewEnabled(os.Getenv)
 	return on
@@ -70,7 +72,7 @@ func (api *Api) RoomFencesPreview() bool {
 
 // ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
 func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
-	return api.snapshotScale.confirm(ctx)
+	return api.buildingCensus.confirm(ctx)
 }
 
 func (Building) DefaultOrder() string { return "buildings.created_at DESC, buildings.token ASC" }

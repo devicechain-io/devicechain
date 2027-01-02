@@ -411,7 +411,7 @@ del inquilino. El dispositivo nunca se conecta a DeviceChain.
   Un envío no confirmado informa de la aceptación en la cola. Uno confirmado espera la confirmación
   del dispositivo. Un envío por webhook requiere que el dispositivo tenga el alias `lorawan.deveui`; uno confirmado requiere además `{{correlationId}}` en las plantillas del conector y una confirmación coincidente. Con el adaptador deshabilitado,
   un comando a un dispositivo que informó por última vez mediante una integración se acepta
-  y falla en el siguiente barrido con `COMMAND_TRANSPORT_UNSUPPORTED`; el fallo es definitivo.
+  y falla en el siguiente barrido de entrega con `COMMAND_TRANSPORT_UNSUPPORTED`, en lugar de esperar hasta caducar; el fallo es definitivo.
   Con el adaptador habilitado, este rechaza como no enviado un comando para una integración sin
   enlace utilizable al servidor de red. Un dispositivo que nunca informó no tiene transporte
   registrado: sus comandos se envían y caducan hasta que informe por primera vez. Se registra
@@ -476,4 +476,4 @@ Se nombran explícitamente porque, desde fuera de la plataforma, «ausente de la
 | Certificados de cliente por HTTP | Solo eventos, en una [dirección HTTPS propia](../guides/device-x509.md#https) desactivada por defecto (vista previa). Todo lo demás por HTTP usa un token o una credencial básica. |
 | NATS en bruto como transporte de dispositivo | No disponible. Una credencial de dispositivo autoriza una conexión MQTT, y no existe un cliente de dispositivo nativo de NATS. |
 | Salida de comandos Sparkplug (`DCMD`) | Disponible cuando una fuente la habilita, confirmada porque el nodo informa del valor y no por una confirmación, que Sparkplug no tiene; consulta [más arriba](#sparkplug-b). |
-| Protocolos de bus de campo industrial: OPC-UA, Modbus, BACnet | No disponibles como transportes de plataforma. La forma admitida es una pasarela local en la red de planta que reenvíe por MQTT o HTTP. Para **Modbus TCP**, `dc-edge-agent` puede ser esa pasarela: [lee registros](../deployment/edge-services.md#read-equipment) (vista previa, desactivado por defecto, solo lectura), los almacena de forma duradera durante un corte de WAN y reenvía por MQTT. Para OPC-UA, BACnet y Modbus serie, **nada de lo que publica el proyecto los habla**; la traducción de protocolo la aportas tú. |
+| Protocolos de bus de campo industrial: OPC-UA, Modbus, BACnet | No disponibles como transportes de plataforma. La forma admitida es una pasarela local en la red de planta que reenvíe por MQTT o HTTP. Para **Modbus TCP** y **OPC UA**, `dc-edge-agent` puede ser esa pasarela: [lee registros y nodos](../deployment/edge-services.md#read-equipment) (vista previa, desactivado por defecto, solo lectura), los almacena de forma duradera durante un corte de WAN y reenvía por MQTT. Para BACnet y Modbus serie, **nada de lo que publica el proyecto los habla**; la traducción de protocolo la aportas tú. |

@@ -502,6 +502,7 @@ IN_MODULE = {
     ("backend/edge/dc-edge-agent", "."): "reads its own dashboards dir",
     ("backend/edge/dc-edge-agent", "industrial"): "reads the imports of ../agent and ../config inside its own module",
     ("backend/services/event-management", "processor"): "\"../../model\" is inside its own module",
+    ("backend/services/event-management", "internal/parquetmanifest"): "\"../\" is a refused object-key fixture; it reads no files",
     ("backend/services/event-processing", "internal/nldraft"): "reads inside its own module",
     ("backend/services/event-processing", "internal/nightshift"): "runtime.Caller root is its own module",
     ("backend/services/event-processing", "internal/rules"): "\"../../etc/passwd\" and ../replayinput are fixtures/in-module",

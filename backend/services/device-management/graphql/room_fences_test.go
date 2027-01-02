@@ -37,7 +37,7 @@ func roomWire(t *testing.T, run func(*testing.T, context.Context, *model.Api)) {
 	t.Setenv("DC_BUILDINGS_V3_WRITES", "true")
 	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "true")
 	synctest.Test(t, func(t *testing.T) {
-		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", Buildings: true}}
 		confirmBuildingPods(t, ctx, api, &pods)
 		c, _ := auth.ClaimsFromContext(ctx)
 		c.SessionID, c.Amr, c.MfaTime = "session", auth.AmrPasswordOTP(), jwt.NewNumericDate(time.Now())

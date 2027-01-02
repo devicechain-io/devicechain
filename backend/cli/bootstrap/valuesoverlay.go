@@ -150,7 +150,7 @@ var tunableValues = []string{
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
 	// Preview: building models and floor pictures. Off by default. On, device-management also uses
-	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
+	// the instance object store and lists pods to check building writers before changes.
 	"buildingsPreview.enabled",
 	"buildingsPreview.v2Writes",
 	"buildingsPreview.v3Writes",
@@ -216,6 +216,7 @@ var tunableValues = []string{
 	// with one. The operator makes it, so it is not a dcctl flag's.
 	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
 	"functionalAreas.notification-management.boardReports.tenants",
+	"functionalAreas.notification-management.smsPreview.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

@@ -13,7 +13,7 @@ package model
 // Available reports whether a working adapter for the type actually ships yet, so a
 // policy UI can list a defined-but-not-yet-deliverable type without implying a
 // notification through it would be sent. Both v1 types deliver as of N.C; the flag
-// stays as the seam a future defined-but-unshipped type (SMS, push) would use.
+// stays as the seam a future defined-but-unshipped type (push) would use.
 type ChannelType struct {
 	Id          string
 	Label       string
@@ -41,10 +41,7 @@ const (
 )
 
 // SupportedChannelTypes is the catalog of channel types this service defines, in
-// display order. ADR-017 ships SMTP + webhook (Slack incoming webhooks can be
-// targeted) in v1; SMS/push stay pluggable community adapters and are intentionally
-// absent. Both types are available as of N.C (their adapters ship in the processor
-// layer — keep in sync with newAdapterRegistry).
+// display order. SMS is offered separately, only to a tenant with Preview enabled.
 var SupportedChannelTypes = []ChannelType{
 	{
 		Id:          ChannelTypeSMTP,

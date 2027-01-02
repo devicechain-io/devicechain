@@ -44,7 +44,7 @@ type Api struct {
 	PositionOracle PositionOracle
 	// BoardReports enables saving board reports (Preview). Nil is off.
 	BoardReports *BoardReportPolicy
-	// SMS enables text messages (Preview). Nil is off, and nothing sets it yet.
+	// SMS enables text messages (Preview). Nil is off.
 	SMS *SMSPolicy
 }
 
