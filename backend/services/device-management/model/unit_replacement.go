@@ -319,9 +319,7 @@ func commandUnitDecisions(tx *gorm.DB, types []uint, key string, payload []byte)
 	if len(types) == 0 {
 		return decisions, nil
 	}
-	version := tx.Model(&DeviceProfileVersion{}).Select("snapshot").
-		Where("device_profile_id = device_profiles.id AND version = device_profiles.active_version")
-	profile := tx.Model(&DeviceProfile{}).Select("(?)", version).Where("id = device_types.profile_id")
+	profile := commandProfile(tx)
 	var rows []struct {
 		ID       uint
 		Snapshot datatypes.JSON
@@ -337,6 +335,13 @@ func commandUnitDecisions(tx *gorm.DB, types []uint, key string, payload []byte)
 		decisions[row.ID] = decideAgainstVocabulary(vocabularyOf(snapshot.Commands), key, payload)
 	}
 	return decisions, nil
+}
+
+// commandProfile selects the active publication for the enclosing device type.
+func commandProfile(tx *gorm.DB) *gorm.DB {
+	version := tx.Model(&DeviceProfileVersion{}).Select("snapshot").
+		Where("device_profile_id = device_profiles.id AND version = device_profiles.active_version")
+	return tx.Model(&DeviceProfile{}).Select("(?)", version).Where("id = device_types.profile_id")
 }
 
 func deviceUnit(db *gorm.DB, token string) (*unitDevice, error) {

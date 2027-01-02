@@ -231,7 +231,8 @@ func (api *Api) UpdateCommandDefinition(ctx context.Context, token string,
 	if request.ExpectedEffect.Set && !api.EffectChecks {
 		return nil, ErrEffectChecksDisabled
 	}
-	checkEffect := request.ExpectedEffect.Set || (updated.ExpectedEffect != nil && (api.EffectChecks || reparent != nil))
+	// Another edit leaves the stored pair alone, and publication checks it again.
+	checkEffect := request.ExpectedEffect.Set || (updated.ExpectedEffect != nil && reparent != nil)
 	if checkEffect {
 		raw := request.ExpectedEffect.ApplyTo(dcgraphql.MetadataStr(updated.ExpectedEffect))
 		expected, err := api.draftEffect(ctx, targetProfileId, raw)
