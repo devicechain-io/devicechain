@@ -75,8 +75,12 @@ const deviceLookupChunk = rdb.MaxLookupKeys
 // each device, so the answer is deterministic and diffable rather than map-ordered.
 func (api *Api) ValidateCommandEnqueueBatch(ctx context.Context, deviceTokens []string,
 	commandKey string, payload []byte) ([]*BatchEnqueueRefusal, error) {
+	return api.validateEnqueueBatch(ctx, dedupeTokens(deviceTokens), commandKey, payload, nil)
+}
+
+func (api *Api) validateEnqueueBatch(ctx context.Context, ordered []string, commandKey string,
+	payload []byte, admitted func(*Device)) ([]*BatchEnqueueRefusal, error) {
 	refusals := make([]*BatchEnqueueRefusal, 0)
-	ordered := dedupeTokens(deviceTokens)
 	if len(ordered) == 0 {
 		return refusals, nil
 	}
@@ -136,6 +140,9 @@ func (api *Api) ValidateCommandEnqueueBatch(ctx context.Context, deviceTokens []
 			decisions[device.DeviceTypeId] = decision
 		}
 		if decision.allowed() {
+			if admitted != nil {
+				admitted(device)
+			}
 			continue
 		}
 		verdict := decision.verdictFor(token)

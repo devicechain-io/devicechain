@@ -33,6 +33,10 @@ type CommandEffect struct {
 // Call inside the admission ReadSnapshot so validation sees the same publication.
 // An optional read failure discards even the plans assembled before the error.
 func (api *Api) ResolveCommandEffects(ctx context.Context, tokens []string, key string) map[string]CommandEffect {
+	return api.resolveCommandEffects(ctx, tokens, key, nil)
+}
+
+func (api *Api) resolveCommandEffects(ctx context.Context, tokens []string, key string, targets []*Device) map[string]CommandEffect {
 	tenant, ok := core.TenantFromContext(ctx)
 	reason := EffectUnavailable
 	var plans map[string]CommandEffect
@@ -42,7 +46,15 @@ func (api *Api) ResolveCommandEffects(ctx context.Context, tokens []string, key 
 		auth.Authorize(ctx, auth.DeviceRead) == nil && auth.Authorize(ctx, auth.EventRead) == nil {
 		err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
 			var err error
-			plans, err = api.commandEffects(ctx, tx, tenant, tokens, key)
+			if targets == nil {
+				targets, err = rdb.LoadByKeyBatches(tokens, func(batch []string) ([]*Device, error) {
+					return api.deviceRowsByToken(ctx, batch)
+				})
+				if err != nil {
+					return err
+				}
+			}
+			plans, err = api.commandEffects(tx, tenant, tokens, key, targets)
 			return err
 		})
 		if err == nil {
@@ -54,6 +66,82 @@ func (api *Api) ResolveCommandEffects(ctx context.Context, tokens []string, key 
 		out[token] = CommandEffect{Reason: reason}
 	}
 	return out
+}
+
+// EnqueueWithEffects returns explicit verdicts for the opted-in service.
+// Pin the acting authority before starting the snapshot. The service's own
+// rights can admit commands but can never establish visibility of a sensor.
+func (api *Api) EnqueueWithEffects(ctx context.Context, actor *auth.Claims, tokens []string, key string, payload []byte, physical bool) ([]CommandUnitVerdict, map[string]CommandEffect, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	// ResolveCommandEffects checks both read grants. Only an unscoped
+	// device reader can also supply the snapshot's admission authority.
+	asActor := auth.WithClaims(ctx, actor)
+	verified := ok && actor != nil && actor.TokenType == auth.TokenTypeAccess &&
+		actor.Tenant == tenant && auth.Authorize(asActor, auth.DeviceRead) == nil
+	if verified {
+		ctx = asActor
+	}
+
+	var rows []CommandUnitVerdict
+	var plans map[string]CommandEffect
+	validated := false
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(snapshot context.Context, _ *gorm.DB) error {
+		var targets []*Device
+		var err error
+		if physical {
+			rows, err = api.CommandUnits(snapshot, tokens, key, payload)
+		} else {
+			rows, targets, err = api.enqueueVerdicts(snapshot, tokens, key, payload)
+		}
+		if err != nil {
+			return err
+		}
+		validated = true
+		if !verified {
+			return nil
+		}
+		var allowed []string
+		for _, row := range rows {
+			if row.Allowed {
+				allowed = append(allowed, row.DeviceToken)
+			}
+		}
+		plans = api.resolveCommandEffects(snapshot, allowed, key, targets)
+		return nil
+	})
+	// An optional SQL failure can abort a PostgreSQL read-only transaction
+	// even after the gate decided. Discard its evidence, keep the decision.
+	if err != nil && !validated {
+		return nil, nil, err
+	}
+	if err != nil {
+		plans = nil
+	}
+	return rows, plans, nil
+}
+
+// Keep admitted devices for the planner and preserve the original token order.
+func (api *Api) enqueueVerdicts(ctx context.Context, tokens []string, key string, payload []byte) ([]CommandUnitVerdict, []*Device, error) {
+	var targets []*Device
+	ordered := dedupeTokens(tokens)
+	refusals, err := api.validateEnqueueBatch(ctx, ordered, key, payload, func(d *Device) {
+		targets = append(targets, d)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]CommandUnitVerdict, 0, len(targets)+len(refusals))
+	for _, token := range ordered {
+		row := CommandUnitVerdict{DeviceToken: token}
+		if len(refusals) > 0 && refusals[0].DeviceToken == token {
+			row.Code, row.Reason = refusals[0].Code, refusals[0].Reason
+			refusals = refusals[1:]
+		} else {
+			row.Allowed = true
+		}
+		out = append(out, row)
+	}
+	return out, targets, nil
 }
 
 type effectPublication struct {
@@ -100,13 +188,7 @@ func (profiles effectProfiles) load(tx *gorm.DB, devices []*Device) error {
 	})
 }
 
-func (api *Api) commandEffects(ctx context.Context, tx *gorm.DB, tenant string, tokens []string, key string) (map[string]CommandEffect, error) {
-	targets, err := rdb.LoadByKeyBatches(tokens, func(batch []string) ([]*Device, error) {
-		return api.deviceRowsByToken(ctx, batch)
-	})
-	if err != nil {
-		return nil, err
-	}
+func (api *Api) commandEffects(tx *gorm.DB, tenant string, tokens []string, key string, targets []*Device) (map[string]CommandEffect, error) {
 	profiles := make(effectProfiles)
 	if err := profiles.load(tx, targets); err != nil {
 		return nil, err

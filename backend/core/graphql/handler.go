@@ -32,6 +32,19 @@ const (
 	contextRemoteAddrKey ContextKey = "remote-addr"
 )
 
+// CommandActorHeader carries the acting user's bearer separately from the
+// service credential. Only verified claims are available to the resolver.
+const CommandActorHeader = "X-DC-Command-Actor"
+
+type commandActorKey struct{}
+
+// CommandActor returns the same-tenant access claims accompanying a service
+// call. The resolver must separately authorize the service and the actor.
+func CommandActor(ctx context.Context) *auth.Claims {
+	actor, _ := ctx.Value(commandActorKey{}).(*auth.Claims)
+	return actor
+}
+
 // SourceAddr returns the network address a GraphQL request came from, as the handler
 // recorded it, or "" outside a handler. It exists for the few unauthenticated operations
 // that ration themselves per source.
@@ -309,6 +322,14 @@ func (h *HttpHandler) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only a verified service caller may ask for the enqueue-time wait.
 	if claims.TokenType == auth.TokenTypeService && r.Header.Get(core.EvidenceWaitHeader) == core.EvidenceWaitEnqueue {
 		ctx = core.WithEvidenceWait(ctx)
+	}
+	// Missing or invalid evidence can only suppress the optional effect.
+	if value := r.Header.Get(CommandActorHeader); value != "" && claims.TokenType == auth.TokenTypeService &&
+		h.plane == auth.PlaneGraphQL {
+		actor, err := bearerAuth(tenantPolicy, h.Gate, h.plane).AuthenticateValue(value, nil)
+		if err == nil && actor.Claims.TokenType == auth.TokenTypeAccess && actor.Tenant == tenant {
+			ctx = context.WithValue(ctx, commandActorKey{}, actor.Claims)
+		}
 	}
 	h.serveExec(w, r.WithContext(ctx))
 }

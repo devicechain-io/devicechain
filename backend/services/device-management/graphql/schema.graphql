@@ -1100,6 +1100,10 @@ type CommandEnqueueVerdict {
     wording may change; use code to decide what to do.
     """
     reason: String
+    """(Preview: may change in a minor release.) Frozen effect plan as canonical JSON text for command-delivery. Null when unchecked or refused."""
+    effectPlan: String
+    """(Preview: may change in a minor release.) Fixed code explaining why an allowed command has no plan. Null when off or a plan is present."""
+    effectReason: String
 }
 
 """Tenant-scoped physical identity used by command admission."""
@@ -1134,6 +1138,10 @@ type BatchEnqueueRefusal {
     allowed: Boolean!
     """The physical unit and ownership, when requested and the device exists."""
     unit: CommandTargetUnit
+    """(Preview: may change in a minor release.) Frozen effect plan as canonical JSON text for command-delivery. Null when unchecked or refused."""
+    effectPlan: String
+    """(Preview: may change in a minor release.) Fixed code explaining why an allowed command has no plan. Null when off or a plan is present."""
+    effectReason: String
 }
 
 # A maintenance window is a recurring weekly schedule in an IANA time zone. It gates the START
@@ -8423,6 +8431,8 @@ type Query {
     command produces no entry, so an empty list means every listed device may receive it.
     Duplicate tokens are collapsed, and refusals come back in the order each device was
     first named. More than 2000 tokens fails the request. Requires device:read.
+    (Preview: may change in a minor release.) With effect checks enabled, command-delivery
+    selecting effectPlan or effectReason receives every verdict. Check allowed on each row.
     """
     validateCommandEnqueueBatch(
         """Tokens of the target devices, at most 2000."""

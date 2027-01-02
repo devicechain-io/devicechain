@@ -8,6 +8,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-device-management/model"
 )
@@ -15,6 +16,28 @@ import (
 // CommandEnqueueVerdictResolver exposes the enqueue gate's verdict.
 type CommandEnqueueVerdictResolver struct {
 	M model.CommandEnqueueVerdict
+	enqueueEffect
+}
+
+type enqueueEffect struct{ check model.CommandEffect }
+
+func (e *enqueueEffect) EffectPlan() *string   { return controlOptional(string(e.check.Plan)) }
+func (e *enqueueEffect) EffectReason() *string { return controlOptional(string(e.check.Reason)) }
+
+func wantsCommandEffects(ctx context.Context, api *model.Api) bool {
+	return api.EffectChecks && authorizeCommandEvidence(ctx) == nil &&
+		(gql.HasSelectedField(ctx, "effectPlan") || gql.HasSelectedField(ctx, "effectReason"))
+}
+
+func selectedEffect(row model.CommandUnitVerdict, plans map[string]model.CommandEffect) enqueueEffect {
+	if !row.Allowed {
+		return enqueueEffect{}
+	}
+	check, ok := plans[row.DeviceToken]
+	if !ok {
+		check.Reason = model.EffectUnavailable
+	}
+	return enqueueEffect{check: check}
 }
 
 // Whether the command may be enqueued.
@@ -71,7 +94,16 @@ func (r *SchemaResolver) ValidateCommandEnqueue(ctx context.Context, args struct
 		payload = []byte(*args.Payload)
 	}
 
-	verdict, err := r.GetApi(ctx).ValidateCommandEnqueue(ctx, args.DeviceToken, args.CommandKey, payload)
+	api := r.GetApi(ctx)
+	if wantsCommandEffects(ctx, api) {
+		rows, plans, err := api.EnqueueWithEffects(ctx, util.CommandActor(ctx), []string{args.DeviceToken}, args.CommandKey, payload, false)
+		if err != nil {
+			return nil, err
+		}
+		row := rows[0]
+		return &CommandEnqueueVerdictResolver{M: row.CommandEnqueueVerdict, enqueueEffect: selectedEffect(row, plans)}, nil
+	}
+	verdict, err := api.ValidateCommandEnqueue(ctx, args.DeviceToken, args.CommandKey, payload)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/unitswap"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -33,6 +34,7 @@ type BatchEnqueueRefusalResolver struct {
 	M       model.BatchEnqueueRefusal
 	allowed bool
 	target  *commandTargetUnitResolver
+	enqueueEffect
 }
 
 func (r *BatchEnqueueRefusalResolver) DeviceToken() string { return r.M.DeviceToken }
@@ -94,11 +96,21 @@ func (r *SchemaResolver) ValidateCommandEnqueueBatch(ctx context.Context, args s
 		payload = []byte(*args.Payload)
 	}
 
-	if args.PhysicalUnit != nil && *args.PhysicalUnit {
+	api := r.GetApi(ctx)
+	physical := args.PhysicalUnit != nil && *args.PhysicalUnit
+	checks := wantsCommandEffects(ctx, api)
+	if physical || checks {
 		if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
 			return nil, err
 		}
-		rows, err := r.GetApi(ctx).CommandUnits(ctx, args.DeviceTokens, args.CommandKey, payload)
+		var rows []model.CommandUnitVerdict
+		var plans map[string]model.CommandEffect
+		var err error
+		if checks {
+			rows, plans, err = api.EnqueueWithEffects(ctx, util.CommandActor(ctx), args.DeviceTokens, args.CommandKey, payload, physical)
+		} else {
+			rows, err = api.CommandUnits(ctx, args.DeviceTokens, args.CommandKey, payload)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +120,9 @@ func (r *SchemaResolver) ValidateCommandEnqueueBatch(ctx context.Context, args s
 				M:       model.BatchEnqueueRefusal{DeviceToken: row.DeviceToken, Code: row.Code, Reason: row.Reason},
 				allowed: row.Allowed,
 			}
+			if checks {
+				result.enqueueEffect = selectedEffect(row, plans)
+			}
 			if row.Unit != nil {
 				result.target = &commandTargetUnitResolver{unit: *row.Unit}
 			}
@@ -116,7 +131,7 @@ func (r *SchemaResolver) ValidateCommandEnqueueBatch(ctx context.Context, args s
 		return resolved, nil
 	}
 
-	refusals, err := r.GetApi(ctx).ValidateCommandEnqueueBatch(ctx, args.DeviceTokens, args.CommandKey, payload)
+	refusals, err := api.ValidateCommandEnqueueBatch(ctx, args.DeviceTokens, args.CommandKey, payload)
 	if err != nil {
 		return nil, err
 	}

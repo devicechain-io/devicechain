@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/effect"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -48,6 +49,33 @@ func planFixture(t *testing.T, n int, external bool) (*decoderFixture, []*Device
 
 func (f *decoderFixture) resolve(ctx context.Context, tokens ...string) map[string]CommandEffect {
 	return f.api.ResolveCommandEffects(ctx, tokens, "light")
+}
+
+func TestEnqueueEffectSnapshot(t *testing.T) {
+	f, devices := planFixture(t, 2, false)
+	db := f.api.RDB.Database
+	actor, _ := auth.ClaimsFromContext(f.ctx)
+	actor.TokenType = auth.TokenTypeAccess
+	service := auth.WithClaims(f.ctx, &auth.Claims{TokenType: auth.TokenTypeService, Authorities: []string{"device:read"}})
+	var pool gorm.ConnPool
+	var queries int
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:effect_admission", func(db *gorm.DB) {
+		queries++
+		if pool == nil {
+			pool = db.Statement.ConnPool
+		}
+		assert.Implements(t, (*gorm.TxCommitter)(nil), db.Statement.ConnPool)
+		assert.Same(t, pool, db.Statement.ConnPool)
+	}))
+	a, b := devices[0].Token, devices[1].Token
+	for _, tokens := range [][]string{{a}, {a, b}} {
+		pool, queries = nil, 0
+		rows, plans, err := f.api.EnqueueWithEffects(service, actor, tokens, "light", nil, false)
+		require.NoError(t, err)
+		require.Positive(t, queries)
+		require.Len(t, rows, len(tokens))
+		require.NotEmpty(t, plans[a].Plan)
+	}
 }
 
 func TestEffectPublishedPlan(t *testing.T) {
