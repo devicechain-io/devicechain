@@ -614,6 +614,7 @@ var sweepExemptions = map[string]string{
 		"change, and the seeded change is READY and never started, because a drill must never command a " +
 		"device: calling it on the READY one is refused by design (ORIGINAL_STILL_DISPATCHING); the change " +
 		"is read back through bulkChange",
+	"device-management.incidentCycle": "the probe leaves the incident replay Preview off and raises no alarm to supply a cycle UUID",
 	"device-management.alarmLifecycles": "it reports an alarm's existence and lifecycle state to the " +
 		"notification alarm backstop, and is served on the service plane only (a user token is refused, a " +
 		"tenant administrator's included), so the sweep, which runs as a tenant administrator, has no standing " +

@@ -17,6 +17,7 @@ import (
 // across a transfer of the same device and a re-raise of the same alarm.
 func TestIncidentCycleCustomerScopePG(t *testing.T) {
 	r := newScopeAlarmRig(t)
+	r.api.IncidentReplay = true
 	require.NoError(t, RegisterPositionWithholding(r.api.RDB.Database))
 	r.api.suppressAlarmEventKickForTest = true
 	at := time.Now().UTC().Truncate(time.Microsecond)

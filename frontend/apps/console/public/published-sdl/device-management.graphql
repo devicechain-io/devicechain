@@ -2589,6 +2589,20 @@ type BulkAcknowledgeAlarmsResult {
     refusals: [AlarmAckRefusal!]!
 }
 
+"""Preview: may change in a minor release. Recorded milestones of one device alarm cycle."""
+type IncidentCycle {
+    """Token of the alarm that owns this cycle."""
+    alarmToken: String!
+    """Immutable identifier of this raise."""
+    cycleId: String!
+    """When the alarm was raised, in UTC (RFC 3339)."""
+    raisedAt: String!
+    """When the alarm was acknowledged in UTC (RFC 3339), or null without a retained acknowledgement."""
+    acknowledgedAt: String
+    """When the alarm cleared in UTC (RFC 3339), or null without a retained clear."""
+    clearedAt: String
+}
+
 """An alarm's existence and lifecycle state for service-plane reconciliation."""
 type AlarmLifecycle {
     """The alarm's unique token."""
@@ -8919,6 +8933,16 @@ type Query {
         """Tokens of the alarms to read."""
         tokens: [String!]!
     ): [Alarm!]!
+    """
+    Preview: may change in a minor release. Read one retained alarm cycle with alarm:read.
+    Missing, expired and withheld cycles all return NOT_FOUND. Disabled by default.
+    """
+    incidentCycle(
+        """Token of the alarm."""
+        alarmToken: String!
+        """Canonical UUID of the raise."""
+        cycleId: String!
+    ): IncidentCycle
     """
     Service plane. Returns existence and lifecycle state only, including alarms derived from
     position and alarms whose position classification is pending. Omits unknown tokens.

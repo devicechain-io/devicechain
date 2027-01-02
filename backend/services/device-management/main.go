@@ -623,7 +623,10 @@ func configureIntentPreviews(api *model.Api) error {
 	if api.OutcomePreview, err = outcome.PreviewEnabled(); err != nil {
 		return err
 	}
-	api.LiveAverages, err = config.LiveAveragesPreviewEnabled(os.Getenv)
+	if api.LiveAverages, err = config.LiveAveragesPreviewEnabled(os.Getenv); err != nil {
+		return err
+	}
+	api.IncidentReplay, err = model.IncidentReplayPreviewEnabled(os.Getenv)
 	return err
 }
 

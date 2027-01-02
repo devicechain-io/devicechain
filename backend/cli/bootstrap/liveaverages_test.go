@@ -62,6 +62,27 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 	}
 }
 
+func TestIncidentReplayNeedsEveryPodAtV25(t *testing.T) {
+	values, err := LoadValuesOverlay([]string{writeOverlayFile(t, "incident.yaml", "incidentReplayPreview:\n  enabled: true\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &State{Instance: "i", FromImageVersion: "v2.5.0", ImageVersion: "v2.5.0", ValuesOverlay: values}
+	for _, tag := range []string{"v2.4.9", "v2.5.0"} {
+		typed := fake.NewSimpleClientset(
+			skipAreaPod("device-management", "device-management", "device-management:"+tag, corev1.PodRunning),
+			skipAreaPod("event-management", "event-management", "event-management:v2.5.0", corev1.PodRunning))
+		err := precheckSwitchReleases(t.Context(), typed, st)
+		if tag == "v2.4.9" {
+			if err == nil || !strings.Contains(err.Error(), "incidentReplayPreview.enabled needs every pod at v2.5.0") {
+				t.Fatalf("expected refusal for an old pod, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSwitchReleases(t *testing.T) {
 	const nested = "functionalAreas.user-management.samlPreview"
 	original := switchReleases
@@ -139,6 +160,38 @@ func TestLiveAveragesAreCheckedBeforeTheDeclarationIsWritten(t *testing.T) {
 	write := strings.Index(string(raw), "recordUpgradedVersion(ctx, dyn, opts.Instance, st)")
 	if check < 0 || write < 0 || check > write {
 		t.Fatalf("precheckSwitchReleases at %d, recordUpgradedVersion at %d", check, write)
+	}
+}
+
+func TestIncidentReplayChartDefaultOff(t *testing.T) {
+	const key = "DC_INCIDENT_REPLAY_PREVIEW"
+	st := automationChartState(t, "full")
+	for _, enabled := range []bool{false, true} {
+		if enabled {
+			st.ValuesOverlay = map[string]any{"incidentReplayPreview": map[string]any{"enabled": true}}
+		}
+		found := false
+		for _, d := range renderChartDocs(t, shippedChart(t), authoringValues(st)) {
+			if d["kind"] != "Deployment" {
+				continue
+			}
+			if value, set := containerEnv(d)[key]; set {
+				name := d["metadata"].(map[string]any)["name"]
+				if !enabled || name != "device-management" || fmt.Sprint(value) != "true" {
+					t.Fatalf("enabled=%t: %v got %s=%v", enabled, name, key, value)
+				}
+				found = true
+			}
+		}
+		if found != enabled {
+			t.Fatalf("enabled=%t, found=%t", enabled, found)
+		}
+	}
+	st.ValuesOverlay = map[string]any{"functionalAreas": map[string]any{"device-management": map[string]any{
+		"extraEnv": []any{map[string]any{"name": key, "value": "true"}}}}}
+	if _, err := memoizedClientSideRender(t.Context(), shippedChart(t), authoringValues(st)); err == nil ||
+		!strings.Contains(err.Error(), "Use incidentReplayPreview.enabled") {
+		t.Fatalf("extraEnv bypass: %v", err)
 	}
 }
 

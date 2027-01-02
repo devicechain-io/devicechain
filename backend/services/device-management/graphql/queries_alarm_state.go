@@ -13,6 +13,28 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 )
 
+type incidentCycleResolver struct{ m *model.IncidentCycle }
+
+func (r *incidentCycleResolver) AlarmToken() string      { return r.m.AlarmToken }
+func (r *incidentCycleResolver) CycleId() string         { return r.m.CycleID }
+func (r *incidentCycleResolver) RaisedAt() string        { return rfc3339(r.m.RaisedAt) }
+func (r *incidentCycleResolver) AcknowledgedAt() *string { return rfc3339Ptr(r.m.AcknowledgedAt) }
+func (r *incidentCycleResolver) ClearedAt() *string      { return rfc3339Ptr(r.m.ClearedAt) }
+
+func (r *SchemaResolver) IncidentCycle(ctx context.Context, args struct {
+	AlarmToken string
+	CycleId    string
+}) (*incidentCycleResolver, error) {
+	if _, err := auth.AuthorizeScoped(ctx, auth.AlarmRead); err != nil {
+		return nil, err
+	}
+	cycle, err := r.GetApi(ctx).ReadIncidentCycle(ctx, args.AlarmToken, args.CycleId)
+	if err != nil {
+		return nil, err
+	}
+	return &incidentCycleResolver{m: cycle}, nil
+}
+
 // Find alarms by unique id.
 func (r *SchemaResolver) AlarmsById(ctx context.Context, args struct {
 	Ids []string

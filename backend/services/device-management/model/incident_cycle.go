@@ -15,6 +15,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// IncidentReplayPreviewEnabled reads the process opt-in outside the shared configuration.
+func IncidentReplayPreviewEnabled(getenv func(string) string) (bool, error) {
+	return fleetPreviewEnabled(getenv, "DC_INCIDENT_REPLAY_PREVIEW")
+}
+
 // IncidentCycle is one retained raise and its recorded milestones. A nil
 // milestone means there is no retained fact of that kind. Neither the actor
 // nor assignment identities are part of this read.
@@ -46,8 +51,11 @@ func (api *Api) ReadIncidentCycle(ctx context.Context, token, cycleID string) (*
 	}
 	claims, _ := auth.ClaimsFromContext(ctx)
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || claims.Tenant != tenant || claims.TokenType != auth.TokenTypeAccess {
+	if !ok || claims.Tenant != tenant || claims.TokenType != auth.TokenTypeAccess || auth.IsAgentOrigin(claims) {
 		return nil, auth.ErrForbidden
+	}
+	if !api.IncidentReplay {
+		return nil, ErrFeatureOff
 	}
 	id, err := uuid.Parse(cycleID)
 	if err != nil || id == uuid.Nil || id.String() != cycleID || token == "" {

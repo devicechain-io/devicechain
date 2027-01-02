@@ -778,6 +778,17 @@
         }
       }
     },
+    "incidentReplayPreview": {
+      "type": "object",
+      "description": "Preview. Read one device alarm cycle.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Allow people with alarm:read to read retained alarm milestones. Enable in a separate upgrade after every pod runs v2.5.0 or later."
+        }
+      }
+    },
     "liveAveragesPreview": {
       "type": "object",
       "description": "Preview opt-in for publishing averages over a time window.",

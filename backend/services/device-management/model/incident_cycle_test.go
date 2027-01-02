@@ -19,6 +19,7 @@ import (
 func incidentRig(t *testing.T) (*Api, *gorm.DB, *Alarm, string) {
 	t.Helper()
 	api := newWithholdingTestApi(t)
+	api.IncidentReplay = true
 	api.suppressAlarmEventKickForTest = true
 	ctx := tenantCtx("t1")
 	raiseWithPosition(t, api, "hot", "heat", 10, new(bool))

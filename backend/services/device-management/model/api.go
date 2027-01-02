@@ -160,6 +160,7 @@ type Api struct {
 	// active keeps its averages.
 	LiveAverages    bool
 	OutcomeObserver func(context.Context, outcome.Batch) outcome.Answer
+	IncidentReplay  bool
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 
