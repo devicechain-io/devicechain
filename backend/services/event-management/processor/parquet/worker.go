@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -68,6 +69,76 @@ func (x *export) park(cause error) error {
 	return cause
 }
 
+func (x *export) resume(w *Worker) error {
+	for {
+		var done bool
+		err := x.State(func(context.Context) (err error) {
+			done, err = x.Assign(x.pin)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if done {
+			break
+		}
+	}
+	var d model.ParquetDestination
+	if err := x.State(func(context.Context) error {
+		q := x.DB.Where("tenant_id = ? AND destination_id = ? AND incarnation = ?", x.tenant, x.pin.DestinationID, x.pin.Incarnation)
+		if err := q.Take(&d).Error; err != nil {
+			return err
+		}
+		if x.store == nil {
+			var err error
+			x.store, err = w.open(model.ParquetDestinations{DB: x.DB}, d)
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	x.prefix = d.Prefix + x.pin.ExportID + "/"
+	for {
+		var p model.ParquetProgress
+		var part model.ParquetPart
+		err := x.State(func(context.Context) error {
+			if err := x.Renew(x.pin); err != nil {
+				return err
+			}
+			if err := x.runDB().Take(&p).Error; err != nil || p.ScanComplete {
+				return err
+			}
+			return x.runDB().Where("kind = 'DATA' AND state = 'FROZEN'").Limit(1).Find(&part).Error
+		})
+		if err != nil {
+			return err
+		}
+		if p.ScanComplete {
+			return x.publish(p)
+		}
+		if p.EncoderVersion != "" && p.EncoderVersion != strconv.Itoa(parquetfile.EncoderVersion) {
+			return errRetry
+		}
+		if x.markers == nil {
+			if err := x.loadMarkers(); err != nil {
+				return err
+			}
+		}
+		x.replay = model.ParquetReplay{}
+		if len(p.Replay) > 0 && json.Unmarshal(p.Replay, &x.replay) != nil {
+			return ErrHold
+		}
+		if part.State == "FROZEN" {
+			if err := x.deliverPart(part, nil); err != nil {
+				return err
+			}
+		} else if err := x.scan(p); err != nil {
+			return err
+		}
+	}
+}
+
 func (x *export) loadMarkers() error {
 	var loaded []model.ParquetMarker
 	var after *int64
@@ -110,6 +181,89 @@ func (x *export) loadMarkers() error {
 
 func (x *export) runDB() *gorm.DB {
 	return x.DB.Where("tenant_id = ? AND run_id = ?", x.tenant, x.pin.RunID)
+}
+
+// The catalog can change under retention. Always re-open an outstanding
+// window from SQL, even if its chunk has disappeared from the catalog.
+func (x *export) scan(p model.ParquetProgress) error {
+	var chunks []model.ChunkRange
+	err := x.Read(func(ctx context.Context) (err error) {
+		chunks, err = x.api.MeasurementChunks(ctx)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	windows, err := model.PlanWindows(x.markers, chunks)
+	if err != nil {
+		return err
+	}
+	var after *model.MeasurementKey
+	start := p.WindowEnd
+	if len(p.Seek.PayloadID) != 0 {
+		start, after = p.WindowStart, &p.Seek
+	}
+	for len(windows) > 0 && !windows[0].End.After(start) {
+		windows = windows[1:]
+	}
+	if after != nil || x.replay.Matches != nil {
+		bounds := model.ChunkRange{Start: start, End: p.WindowEnd}
+		if x.replay.Matches != nil {
+			bounds = x.replay.Window
+			start = bounds.Start
+		}
+		windows, err = model.PlanWindows(x.markers, []model.ChunkRange{bounds})
+		if err != nil || len(windows) != 1 {
+			return ErrHold
+		}
+	} else if len(windows) == 0 {
+		// No remaining chunks. Balance still checks deficits on the primary.
+		if start.Before(x.markers[0].Earliest) {
+			start = x.markers[0].Earliest
+		}
+		return x.CheckpointEmpty(x.pin, model.ChunkRange{Start: start, End: start.Add(time.Microsecond)}, nil, true)
+	}
+	win := windows[0]
+	if win.Start.Before(start) {
+		win.Start = start
+	}
+	for {
+		part, counts, err := x.encode(win, after, nil)
+		if errors.Is(err, model.ErrMeasurementTimeout) {
+			// A saved history walk fits only the whole page. Split the slow
+			// read and walk the history again for the smaller one.
+			x.replay = model.ParquetReplay{}
+			if left, _, ok := win.Halve(after); ok {
+				win = left
+				continue
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if part.Count == 0 && len(x.replay.Skipped) > 0 {
+			return x.CheckpointPublished(x.pin, win.ChunkRange, after, x.replay.Skipped)
+		}
+		if part.Count == 0 {
+			return x.CheckpointEmpty(x.pin, win.ChunkRange, after, false)
+		}
+		intent, err := x.FreezePart(x.pin, model.PartInput{
+			Window: win.ChunkRange, After: after, First: part.First, Last: part.Last,
+			EncoderVersion: strconv.Itoa(parquetfile.EncoderVersion), Length: int64(len(part.Data)),
+			Digest: sha256.Sum256(part.Data), Counts: counts, Skipped: x.replay.Skipped,
+		})
+		if err != nil {
+			return err
+		}
+		if err := x.deliverPart(*intent, part.Data); err != nil {
+			return err
+		}
+		deadline, _ := x.ctx.Deadline()
+		if time.Until(deadline) < partReserve {
+			return ErrYield
+		}
+		return nil
+	}
 }
 
 // Pages are detached before yield. Keep only batch IDs until the encoder

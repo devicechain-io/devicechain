@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -174,5 +176,93 @@ func TestParquetSettleIdentity(t *testing.T) {
 		require.Error(t, c.Settle(pin, root.RootKey, settlementDigest, root.RootLength+1))
 		require.Error(t, c.Settle(pin, root.RootKey, wrong, root.RootLength))
 		require.NoError(t, c.Settle(pin, root.RootKey, settlementDigest, root.RootLength))
+	}
+}
+
+func TestParquetSettlementPages(t *testing.T) {
+	// A full last page is followed by an empty one.
+	t.Run("short last page", func(t *testing.T) { settlePages(t, 2500, 1000, 1000, 500) })
+	t.Run("full last page", func(t *testing.T) { settlePages(t, 2000, 1000, 1000) })
+}
+
+func settlePages(t *testing.T, n int, want ...int64) {
+	db := claimDB(t)
+	c := seedClaim(t, db, "a")
+	c.page, c.capacity = 0, 0
+	require.NoError(t, NewParquetPartsSchema().Migrate(db))
+	require.NoError(t, NewParquetGapsSchema().Migrate(db))
+	markers := make([]ParquetMarker, n)
+	for i := range markers {
+		markers[i] = ParquetMarker{TenantId: "a", ExportID: "x", BatchID: int64(i + 2), Count: 1}
+	}
+	markers[0].BatchID = 1
+	require.NoError(t, rdb.CreateChunked(c.DB, markers).Error)
+	// All three are assigned, inside the first page's bounds, and unbalanced.
+	others := []ParquetRunMarker{
+		{TenantId: "a", ExportID: "x", BatchID: 2, RunID: "other"},
+		{TenantId: "a", ExportID: "old", BatchID: 4, RunID: "other"},
+		{TenantId: "b", ExportID: "x", BatchID: 4, RunID: "other"},
+	}
+	for _, link := range others {
+		require.NoError(t, db.Create(&link).Error)
+		require.NoError(t, db.Exec("INSERT INTO parquet_markers (tenant_id,export_id,batch_id,earliest,latest,count,assigned) VALUES (?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,7,true)",
+			link.TenantId, link.ExportID, link.BatchID).Error)
+	}
+	pin := firstClaim(t, c)
+	done, err := c.Assign(pin)
+	require.NoError(t, err)
+	require.True(t, done)
+	require.NoError(t, c.DB.Model(&ParquetResult{}).Where("run_id = ?", pin.RunID).
+		Updates(map[string]any{"found": 1, "already_published": 1}).Error)
+	root := freezeSettlement(t, c, pin, int64(n), 0, int64(n), 0)
+	settle := func() error { return c.Settle(pin, root.RootKey, settlementDigest, root.RootLength) }
+	intact := func() {
+		t.Helper()
+		require.NoError(t, c.Renew(pin))
+		var saved ParquetProgress
+		require.NoError(t, c.DB.Take(&saved).Error)
+		require.Equal(t, root, saved)
+		for _, row := range []any{&ParquetMarker{}, &ParquetRunMarker{}} {
+			var count int64
+			require.NoError(t, db.Model(row).Count(&count).Error)
+			require.EqualValues(t, n+len(others), count)
+		}
+	}
+
+	// Corrupt only the final short page, keeping all run totals intact.
+	require.NoError(t, wroteOne(c.DB.Model(&ParquetMarker{}).Where("batch_id = ?", n+1).Update("count", 2)))
+	require.NoError(t, wroteOne(c.DB.Model(&ParquetResult{}).Where("batch_id = ?", n+1).Update("found", 2)))
+	require.ErrorIs(t, settle(), ErrParquetBalanceConflict)
+	intact()
+	require.NoError(t, wroteOne(c.DB.Model(&ParquetMarker{}).Where("batch_id = ?", n+1).Update("count", 1)))
+	require.NoError(t, wroteOne(c.DB.Model(&ParquetResult{}).Where("batch_id = ?", n+1).Update("found", 1)))
+
+	// Fail after both deletes to catch any commit before publication.
+	require.NoError(t, db.Exec(`CREATE TRIGGER fail_publish BEFORE UPDATE OF state ON parquet_runs
+		WHEN NEW.state = 'PUBLISHED' BEGIN SELECT RAISE(ABORT, 'publish failed'); END`).Error)
+	require.ErrorContains(t, settle(), "publish failed")
+	intact()
+	require.NoError(t, db.Exec("DROP TRIGGER fail_publish").Error)
+
+	var sizes []int64
+	require.NoError(t, db.Callback().Delete().After("gorm:delete").Register("test:bounds", func(tx *gorm.DB) {
+		if tx.Statement.Table == "parquet_markers" {
+			require.Contains(t, tx.Statement.SQL.String(), "batch_id >= ?")
+			require.Contains(t, tx.Statement.SQL.String(), "batch_id <= ?")
+			sizes = append(sizes, tx.RowsAffected)
+		}
+	}))
+	require.NoError(t, settle())
+	require.Equal(t, want, sizes)
+	for _, row := range []any{&ParquetMarker{}, &ParquetRunMarker{}} {
+		var count int64
+		require.NoError(t, db.Model(row).Count(&count).Error)
+		require.EqualValues(t, len(others), count)
+	}
+	for _, link := range others {
+		require.NoError(t, db.Where("tenant_id = ? AND export_id = ? AND batch_id = ? AND run_id = ?",
+			link.TenantId, link.ExportID, link.BatchID, link.RunID).Take(&ParquetRunMarker{}).Error)
+		require.NoError(t, db.Where("tenant_id = ? AND export_id = ? AND batch_id = ? AND assigned",
+			link.TenantId, link.ExportID, link.BatchID).Take(&ParquetMarker{}).Error)
 	}
 }

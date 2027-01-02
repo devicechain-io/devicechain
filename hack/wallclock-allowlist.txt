@@ -203,6 +203,7 @@ backend/services/event-management/model/device_alt_id_key_integration_test.go:Te
 backend/services/event-management/model/index_trim_integration_test.go:TestIntegrationIndexTrimBoundsAnAttemptWhenChunksAreHeld # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-management/model/index_trim_integration_test.go:TestIntegrationIndexTrimFailsAtOnceOnAnythingButABusyTable # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-management/model/index_trim_integration_test.go:TestIntegrationIndexTrimWaitsBoundedlyForALockAndResumes # grandfathered: bounded-wait/deadline behaviour
+backend/services/event-management/model/parquet_runcost_integration_test.go:runCost # a benchmark, not run per PR; its bound is a third of a fixed 60 s lease
 backend/services/event-management/model/tenant_device_index_integration_test.go:TestIntegrationDeviceIndexBuildLetsReadsThrough # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-management/model/tenant_device_index_integration_test.go:TestIntegrationDeviceIndexGatesRefuseBeforeLocking # grandfathered: bounded-wait/deadline behaviour
 backend/services/event-management/model/tenant_device_index_integration_test.go:TestIntegrationDeviceIndexRerunAndManualBuildBeforeUpgrade # grandfathered: bounded-wait/deadline behaviour
