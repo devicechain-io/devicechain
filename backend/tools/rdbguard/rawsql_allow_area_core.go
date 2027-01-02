@@ -309,8 +309,8 @@ var rawAllowCore = rawAreaAllowList{
 				"through the owner-held lift_tenant_fence routine, whose only argument is that bound tenant token",
 		},
 		{
-			Path: "backend/core/tenantpurge/sweep.go", Func: "Sweep", Count: 2,
-			Why: "the erasure sweep: a DELETE and a redacting UPDATE per catalog-classified table, each " +
+			Path: "backend/core/tenantpurge/sweep.go", Func: "Sweep", Count: 3,
+			Why: "the erasure sweep: the quota row lock taken first, a DELETE and a redacting UPDATE per catalog-classified table, each " +
 				"binding its own tenant predicate, under a system context. Spanning tenants is its job",
 		},
 		{

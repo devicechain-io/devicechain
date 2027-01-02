@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func diagnosticFixture(t *testing.T) (*Api, *gorm.DB, uint) {
+func diagnosticQuotaFixture(t *testing.T) (*Api, *gorm.DB, uint) {
 	t.Helper()
 	api := newDeleteEmitTestApi(t)
 	db := api.RDB.DB(core.WithTenant(t.Context(), "sample"))
@@ -35,7 +35,7 @@ func diagnosticInput(id uint, key string) (DiagnosticRequest, DiagnosticAttempt)
 }
 
 func TestDiagnosticPendingDeletionKeepsCharge(t *testing.T) {
-	_, db, id := diagnosticFixture(t)
+	_, db, id := diagnosticQuotaFixture(t)
 	r, a := diagnosticInput(id, "first")
 	require.NoError(t, db.Create(&DiagnosticQuota{ChargedFiles: 99, ChargedBytes: diagnosticCapacity - 38}).Error)
 	require.NoError(t, reserveDiagnostic(db, r, a))
@@ -55,7 +55,7 @@ func TestDiagnosticPendingDeletionKeepsCharge(t *testing.T) {
 }
 
 func TestDiagnosticDatabaseExpiry(t *testing.T) {
-	_, db, id := diagnosticFixture(t)
+	_, db, id := diagnosticQuotaFixture(t)
 	// WallNow uses this database fixture clock only on SQLite.
 	now := time.Date(2038, 1, 2, 0, 0, 0, 0, time.UTC)
 	db = db.Session(&gorm.Session{NowFunc: func() time.Time { return now }})
@@ -69,7 +69,7 @@ func TestDiagnosticDatabaseExpiry(t *testing.T) {
 }
 
 func TestDiagnosticRetryDescription(t *testing.T) {
-	_, db, id := diagnosticFixture(t)
+	_, db, id := diagnosticQuotaFixture(t)
 	r, a := diagnosticInput(id, "offer")
 	require.NoError(t, reserveDiagnostic(db, r, a))
 	require.NoError(t, finishDiagnostic(db, a, releaseDiagnostic))
@@ -87,7 +87,7 @@ func TestDiagnosticRetryDescription(t *testing.T) {
 
 func TestDiagnosticDeviceErasure(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
-		api, db, id := diagnosticFixture(t)
+		api, db, id := diagnosticQuotaFixture(t)
 		r, a := diagnosticInput(id, "erase")
 		require.NoError(t, reserveDiagnostic(db, r, a))
 		require.NoError(t, db.Create(&secrets.Secret{Scope: string(secrets.ScopeTenant), Name: a.SecretName,
