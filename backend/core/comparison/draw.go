@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"time"
 )
 
 // Metric fixes the endpoint before allocation. All values and tolerance use
@@ -22,12 +23,14 @@ type Metric struct {
 }
 
 // Reading summarizes one sealed window. Verified includes coverage, operating
-// regime and exposure checks by the owner. Identity pins the scoped device
-// incarnation and physical generation independently of its token.
+// regime, metric provenance and exposure checks by the owner.
 type Reading struct {
-	Identity, Product, Shift, Unit, LoadUnit string
-	Value, Load                              int64
-	Verified                                 bool
+	Identity                       Identity
+	Window                         Window
+	SealedAt                       time.Time
+	Product, Shift, Unit, LoadUnit string
+	Value, Load                    int64
+	Verified                       bool
 }
 
 type Device struct {
@@ -43,6 +46,7 @@ type Exclusion struct{ Token, Reason string }
 type Plan struct {
 	metric Metric
 	pairs  []Pair
+	seed   uint64
 }
 
 func (p Plan) Pairs() []Pair { return slices.Clone(p.pairs) }
@@ -74,7 +78,7 @@ func (m Metric) exclusion(d Device) string {
 		return "unverified starting conditions"
 	case b.Unit != m.Unit || b.LoadUnit != m.LoadUnit:
 		return "mixed units"
-	case !b.Verified || b.Product == "" || b.Shift == "" || b.Load < 0:
+	case !b.sealed() || !b.Verified || b.Product == "" || b.Shift == "" || b.Load < 0:
 		return "unverified baseline"
 	}
 	return ""
@@ -82,7 +86,8 @@ func (m Metric) exclusion(d Device) string {
 
 // Draw uses first-fit in token order, before any allocation. The owner supplies
 // one uniformly random seed after freezing the roster and persists the result
-// for retries. Each of at most 60 pairs consumes one independent bit.
+// for retries. Consume bits least significant first, one per completed pair.
+// A 1 treats the earlier (waiting) token, a 0 treats the later token.
 func Draw(devices []Device, size int, metric Metric, seed uint64) (Plan, []Exclusion, error) {
 	if !slices.ContainsFunc(Table(), func(r Rule) bool { return r.Pairs == size }) {
 		return Plan{}, nil, fmt.Errorf("choose 20, 40 or 60 pairs")
@@ -95,14 +100,18 @@ func Draw(devices []Device, size int, metric Metric, seed uint64) (Plan, []Exclu
 	})
 	var waiting []Device
 	var excluded []Exclusion
-	seen := make(map[string]bool)
-	plan := Plan{metric: metric}
+	seen := make(map[uint64]bool)
+	plan := Plan{metric: metric, seed: seed}
 	for i, d := range ordered {
 		id := d.Before.Identity
-		if d.Token == "" || id == "" || seen[id] || (i > 0 && d.Token == ordered[i-1].Token) {
+		if !id.valid() || d.Token != id.Token || id.Tenant != ordered[0].Before.Identity.Tenant ||
+			seen[id.DeviceID] || (i > 0 && d.Token == ordered[i-1].Token) {
 			return Plan{}, nil, fmt.Errorf("missing or duplicate device identity or token")
 		}
-		seen[id] = true
+		seen[id.DeviceID] = true
+		if !d.Before.Window.valid() || d.Before.Window != ordered[0].Before.Window {
+			return Plan{}, nil, fmt.Errorf("expected one common baseline window")
+		}
 		if reason := metric.exclusion(d); reason != "" {
 			excluded = append(excluded, Exclusion{d.Token, reason})
 			continue

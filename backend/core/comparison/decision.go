@@ -31,7 +31,7 @@ func (r *Result) hold(token, reason string) {
 	r.Reasons = append(r.Reasons, Exclusion{token, reason})
 }
 
-func (r *Result) check(d Device, after map[string]Observation, treated bool) (Observation, bool) {
+func (r *Result) check(d Device, after map[string]Observation, treated bool, window Window) (Observation, bool) {
 	a, found := after[d.Token]
 	b := d.Before
 	switch {
@@ -39,6 +39,8 @@ func (r *Result) check(d Device, after map[string]Observation, treated bool) (Ob
 		r.hold(d.Token, "missing evidence")
 	case a.Identity != b.Identity:
 		r.hold(d.Token, "changed device")
+	case a.Window != window || !a.sealed():
+		r.hold(d.Token, "wrong observation window")
 	case a.Silent:
 		r.hold(d.Token, "silent device")
 		if treated {
@@ -64,21 +66,22 @@ func (r *Result) check(d Device, after map[string]Observation, treated bool) (Ob
 }
 
 // Decide evaluates every assigned pair once against the frozen baseline.
-// after is keyed by token. The owner verifies window timing and exposure.
-func (p Plan) Decide(after map[string]Observation) Result {
+// after is keyed by token. Each reading must also prove its frozen identity.
+func (p Plan) Decide(exposure Exposure, after map[string]Observation) Result {
 	r := Result{Verdict: CannotTell}
 	for _, rule := range Table() {
 		if rule.Pairs == len(p.pairs) {
 			r.Rule = rule
 		}
 	}
-	if r.Pairs == 0 {
-		r.hold("", "missing fixed comparison plan")
+	window, err := p.AfterWindow(exposure)
+	if err != nil {
+		r.hold("", err.Error())
 		return r
 	}
 	for _, pair := range p.pairs {
-		t, okT := r.check(pair.Treated, after, true)
-		c, okC := r.check(pair.Control, after, false)
+		t, okT := r.check(pair.Treated, after, true, window)
+		c, okC := r.check(pair.Control, after, false, window)
 		if !okT || !okC {
 			continue
 		}
