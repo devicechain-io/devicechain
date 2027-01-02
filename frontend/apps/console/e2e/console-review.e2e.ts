@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { openPage } from './page-checks';
 import { navigateReview, prepareReview, publicRoutes, reviewPath, reviewRoutes, type ReviewState } from './review-fixtures';
 import type { AxeResults, RunOnly } from 'axe-core';
 
@@ -194,7 +195,7 @@ if (mode === 'checks') {
   test('shared chrome keeps the header and table keyboard-accessible on a phone', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await prepareReview(page, '/devices', 'populated', 'de', 'light', baseURL!);
-    await page.goto('/devices', { waitUntil: 'domcontentloaded' });
+    await openPage(page, '/devices');
     const action = page.locator('[data-shot="device-new-button"]');
     await expect(action).toBeVisible();
     const controls = page.locator('[data-shot="page"] h1').locator('../..').locator('..').getByRole('button');
@@ -216,7 +217,7 @@ if (mode === 'checks') {
   for (const theme of themes) {
     test(`shared primary actions clear 4.5:1 in ${theme}`, async ({ page, baseURL }) => {
       await prepareReview(page, '/dashboards', 'populated', 'en', theme, baseURL!);
-      await page.goto('/dashboards', { waitUntil: 'domcontentloaded' });
+      await openPage(page, '/dashboards');
       const button = page.locator('[data-shot="new-button"]');
       await expect(button).toBeVisible();
       const ratio = await button.evaluate((element) => {
@@ -241,7 +242,7 @@ if (mode === 'checks') {
   test('shared admin sidebar labels pass axe contrast', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 970 });
     await prepareReview(page, '/admin/tenants', 'populated', 'en', 'light', baseURL!);
-    await page.goto('/admin/tenants', { waitUntil: 'domcontentloaded' });
+    await openPage(page, '/admin/tenants');
     await expect(page.getByRole('table').locator('tbody tr')).toHaveCount(3);
     const audit = await measure(page);
     expect(audit.axe.violations.filter(({ id }) => id === 'color-contrast')).toEqual([]);
