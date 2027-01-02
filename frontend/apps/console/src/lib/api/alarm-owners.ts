@@ -13,6 +13,7 @@ const ASSIGNMENTS = graphql(`
   query AlarmAssignments($tokens: [String!]!) {
     alarmsByToken(tokens: $tokens) {
       token
+      raisedTime
       assignment { cycleId revision owner ownerName mine state availability }
     }
   }
@@ -26,6 +27,9 @@ const SET_OWNER = graphql(`
 export type Assignment = NonNullable<AlarmAssignmentsQuery['alarmsByToken'][number]['assignment']>;
 export type { AlarmOwnerTarget };
 
+// The raise time says which occurrence of the token an assignment belongs to.
+type Found = Assignment & { raisedTime: AlarmAssignmentsQuery['alarmsByToken'][number]['raisedTime'] };
+
 // Both views probe separately. An older pod can still refuse a later filtered
 // read. Only an explicit choice sends the owner condition.
 export async function readOwners(tokens: string[], needAccess: boolean) {
@@ -37,9 +41,9 @@ export async function readOwners(tokens: string[], needAccess: boolean) {
     if (refusedAsUnserved(err, [unservedField('Alarm', 'assignment')])) return null;
     throw err;
   }
-  const assignments = new Map<string, Assignment>();
+  const assignments = new Map<string, Found>();
   for (const row of rows) {
-    if (row.assignment) assignments.set(row.token, row.assignment);
+    if (row.assignment) assignments.set(row.token, { ...row.assignment, raisedTime: row.raisedTime });
   }
   if (!assignments.size) return null;
   const access = needAccess && [...assignments.values()].some(a => a.mine != null)

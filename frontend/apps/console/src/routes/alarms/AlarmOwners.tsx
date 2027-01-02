@@ -18,7 +18,7 @@ import type { Alarm } from '@/lib/api/alarms';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { cn } from '@/lib/utils';
 
-export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'data' | 'current' | 'error'>, reload?: () => void) {
+export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'data' | 'current' | 'error' | 'refetch'>, reload?: () => void) {
   const { claims } = useAuth();
   const writer = !!reload && hasAuthority(claims, 'alarm:write');
   const members = hasAuthority(claims, 'member:read');
@@ -50,7 +50,23 @@ export function useAlarmOwners(rows: Alarm[], list: Pick<QueryState<unknown>, 'd
     setBusy(false);
   }
 
-  const page = query.error ? null : query.data;
+  // A later raise reuses the token. Leave its owner off a row of an earlier one, and
+  // read the list again, once until the two agree.
+  const moved = (found: ReadonlyMap<string, { raisedTime?: string | null }>) =>
+    rows.filter(r => found.has(r.token) && found.get(r.token)?.raisedTime !== r.raisedTime);
+  const reread = useRef(false);
+  useEffect(() => {
+    if (!query.current) return;
+    const differs = moved(query.current.assignments).length > 0;
+    if (differs && !reread.current) (reload ?? list.refetch)();
+    reread.current = differs;
+    // Judged once per lookup answer, against the rows it was asked for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query.current]);
+
+  const data = query.error ? null : query.data;
+  const page = data && { ...data, assignments: new Map(data.assignments) };
+  for (const row of moved(page?.assignments ?? new Map())) page?.assignments.delete(row.token);
   return {
     label(token: string) {
       const a = page?.assignments.get(token);

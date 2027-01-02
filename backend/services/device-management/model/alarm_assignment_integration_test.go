@@ -97,7 +97,7 @@ func TestAlarmAssignmentEqualTimeReraisePG(t *testing.T) {
 	require.ErrorIs(t, err, ErrAlarmAssignmentMoved)
 }
 
-func handOverPending(t *testing.T, api *Api, ctx context.Context, a *Alarm) {
+func handOverPending(t *testing.T, api *Api, ctx context.Context, a *Alarm) (cycle string) {
 	t.Helper()
 	req := takeRequest(t, api, ctx, a)
 	rev, err := api.SetAlarmAssignment(ctx, req)
@@ -111,6 +111,17 @@ func handOverPending(t *testing.T, api *Api, ctx context.Context, a *Alarm) {
 	require.NoError(t, api.RDB.DB(ctx).First(&fresh, a.ID).Error)
 	require.Equal(t, a.ContributorVersion, fresh.ContributorVersion)
 	require.False(t, fresh.Acknowledged)
+	return req.CycleID
+}
+
+func requireHandedOver(t *testing.T, api *Api, ctx context.Context, a *Alarm, cycle string) {
+	t.Helper()
+	rows, err := api.AlarmAssignmentsFor(ctx, []uint{a.ID})
+	require.NoError(t, err)
+	require.Equal(t, cycle, rows[a.ID].CycleID)
+	require.EqualValues(t, 2, rows[a.ID].Revision)
+	require.NotNil(t, rows[a.ID].MembershipID)
+	require.EqualValues(t, 22, *rows[a.ID].MembershipID)
 }
 
 func TestAlarmAssignmentPendingAgentPG(t *testing.T) {
@@ -123,13 +134,14 @@ func TestAlarmAssignmentPendingAgentPG(t *testing.T) {
 		Action: AlarmProposalAck, AlarmTokens: []string{a.Token}, RequestId: "execute",
 	})
 	require.NoError(t, err)
-	handOverPending(t, api, ctx, a)
+	cycle := handOverPending(t, api, ctx, a)
 	person := approver("boss", time.Now())
 	got, err := api.ApproveAgentProposal(auth.WithClaims(ctx, person.Claims), person, out.Proposal.Token, out.Digest)
 	require.NoError(t, err)
 	require.Equal(t, string(actiongate.StateExecuted), got.State)
 	require.NoError(t, api.RDB.DB(ctx).First(a, a.ID).Error)
 	require.True(t, a.Acknowledged)
+	requireHandedOver(t, api, ctx, a, cycle)
 }
 
 func TestAlarmAssignmentPendingDelegatedPG(t *testing.T) {
@@ -140,8 +152,9 @@ func TestAlarmAssignmentPendingDelegatedPG(t *testing.T) {
 	require.NoError(t, err)
 	row, err := r.api.SubmitDelegatedAlarmACK(proposer, req, "pending", preview.Digest)
 	require.NoError(t, err)
-	handOverPending(t, r.api, r.operator, r.alarm(t, "hot"))
+	cycle := handOverPending(t, r.api, r.operator, r.alarm(t, "hot"))
 	_, err = r.api.ApproveDelegatedAlarmACK(reviewer, "acme", row.Token, row.Digest)
 	require.NoError(t, err)
 	require.True(t, r.alarm(t, "hot").Acknowledged)
+	requireHandedOver(t, r.api, r.operator, r.alarm(t, "hot"), cycle)
 }

@@ -36,6 +36,7 @@ let assignment: Record<string, unknown> | null;
 let mode: 'normal' | 'noMembers' | 'old' | 'stale' | 'lost' | 'partial' | 'denied' | 'directory' | 'unreachable';
 let state: string;
 let total: number;
+let lookupRaised: string;
 const writes = () => h.gql.mock.calls.filter(([, doc]) => String(doc).includes('mutation SetAlarmOwner'));
 const reads = () => h.gql.mock.calls.filter(([, doc]) => /query Alarms\b/.test(String(doc)));
 const button = (name: string) => screen.queryByRole('button', { name });
@@ -48,6 +49,7 @@ beforeEach(() => {
   h.authorities = ['*'];
   state = 'ACTIVE';
   total = 1;
+  lookupRaised = alarm.raisedTime;
   assignment = vacant;
   mode = 'normal';
   h.toast.mockClear();
@@ -71,7 +73,7 @@ beforeEach(() => {
           const message = 'Cannot query field "assignment" on type "Alarm".';
           throw new GraphQLRequestError(message, 200, [{ message }]);
         }
-        return { alarmsByToken: [{ token: 'a', assignment }] };
+        return { alarmsByToken: [{ token: 'a', raisedTime: lookupRaised, assignment }] };
       }
       case 'AlarmOwnerAccess':
         if (mode === 'directory') throw new TypeError('offline');
@@ -148,6 +150,21 @@ it('releases only after confirming the named owner', async () => {
   fireEvent.click(within(dialog).getByRole('button', { name: 'Release' }));
   await waitFor(() => expect(writes()).toHaveLength(1));
   expect(writes()[0][2].target).toEqual({ release: true });
+});
+
+it('leaves the owner of a later raise off the row and reads the list again once', async () => {
+  assignment = owned;
+  lookupRaised = '2026-01-01T00:00:01Z';
+  const lookups = () => h.gql.mock.calls.filter(([, doc]) => String(doc).includes('query AlarmAssignments'));
+  show();
+  await screen.findByText('overheat');
+  await waitFor(() => expect(lookups().length).toBeGreaterThan(0));
+  await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+  expect(button('Release')).toBeNull();
+  expect(screen.queryByText('Ana')).toBeNull();
+  expect(writes()).toHaveLength(0);
+  expect(lookups()).toHaveLength(2);
+  expect(reads()).toHaveLength(2);
 });
 
 it('offers no owner action to a reader without alarm:write', async () => {
