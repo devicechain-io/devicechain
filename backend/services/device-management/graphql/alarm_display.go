@@ -16,6 +16,10 @@ import (
 type alarmDisplayPage struct {
 	alarms []model.Alarm
 
+	assignmentOnce sync.Once
+	assignments    map[uint]*assignmentResolver
+	assignmentErr  error
+
 	namesOnce sync.Once
 	names     map[uint]*string
 	namesErr  error
