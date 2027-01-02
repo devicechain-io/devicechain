@@ -4,10 +4,13 @@
 package parquet
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"math/rand/v2"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/internal/parquetfile"
@@ -107,6 +110,137 @@ func (x *export) loadMarkers() error {
 
 func (x *export) runDB() *gorm.DB {
 	return x.DB.Where("tenant_id = ? AND run_id = ?", x.tenant, x.pin.RunID)
+}
+
+// Pages are detached before yield. Keep only batch IDs until the encoder
+// reports the accepted prefix, which may end in the middle of a page.
+func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey, frozen *model.ParquetPart) (parquetfile.Part, map[int64]int64, error) {
+	var batches []int64
+	skipped := x.replay.Skipped
+	deadline, _ := x.ctx.Deadline()
+	part, err := parquetfile.EncodePart(func(yield func([]model.ParquetMeasurement, error) bool) {
+		var pending []model.MeasurementWindow
+		for {
+			limit := 2000
+			if frozen != nil {
+				left := int(frozen.RowCount) - len(batches)
+				if left == 0 {
+					return
+				}
+				limit = min(limit, left+len(skipped))
+			} else if len(batches) > 0 && time.Until(deadline) < partReserve {
+				return
+			}
+			var rows []model.ParquetMeasurement
+			err := x.Read(func(ctx context.Context) (err error) {
+				rows, err = x.api.ReadMeasurementPage(ctx, win, after, limit, parquetfile.MaxPartBytes)
+				return err
+			})
+			if x.ctx.Err() != nil || time.Until(deadline) <= 0 {
+				err = ErrYield
+			}
+			if frozen != nil && errors.Is(err, model.ErrMeasurementTimeout) {
+				// Replay both halves into one encoder, left first, preserving
+				// the strict seek only on the unread left edge.
+				if left, right, ok := win.Halve(after); ok {
+					pending = append(pending, right)
+					win = left
+					continue
+				}
+			}
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			// The next page starts after the last row read, kept or skipped.
+			var end model.MeasurementKey
+			if len(rows) > 0 {
+				end = rows[len(rows)-1].MeasurementKey
+			}
+			if frozen == nil {
+				// A page that skipped rows closes this part, so the list of
+				// skipped rows stays bounded by one page.
+				rows, err = x.filterPage(rows, win.ChunkRange, after, &x.replay, len(batches) > 0)
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+			} else {
+				rows = slices.DeleteFunc(rows, func(row model.ParquetMeasurement) bool {
+					for len(skipped) > 0 && row.CompareKey(skipped[0].MeasurementKey) > 0 {
+						skipped = skipped[1:]
+					}
+					return len(skipped) > 0 && row.CompareKey(skipped[0].MeasurementKey) == 0
+				})
+				if len(end.PayloadID) > 0 && len(rows) == 0 {
+					after = &end
+					continue
+				}
+			}
+			for i, r := range rows {
+				if frozen != nil && r.OccurredTime.Equal(frozen.Last.OccurredTime) && bytes.Compare(r.PayloadID, frozen.Last.PayloadID) > 0 {
+					rows = rows[:i]
+					break
+				}
+				batches = append(batches, r.BatchID)
+			}
+			if len(rows) == 0 {
+				if len(pending) == 0 {
+					return
+				}
+				last := len(pending) - 1
+				win, after = pending[last], nil
+				pending = pending[:last]
+				continue
+			}
+			if !yield(rows, nil) || frozen == nil && len(x.replay.Skipped) > 0 {
+				return
+			}
+			after = &end
+		}
+	})
+	if err != nil {
+		return part, nil, err
+	}
+	if frozen == nil && part.Count > 0 && part.Count < len(batches) {
+		x.replay.Skipped = slices.DeleteFunc(x.replay.Skipped, func(row model.PublishedReading) bool {
+			return row.CompareKey(part.Last) > 0
+		})
+	}
+	counts := make(map[int64]int64)
+	for _, id := range batches[:part.Count] {
+		counts[id]++
+	}
+	return part, counts, nil
+}
+
+func (x *export) deliverPart(p model.ParquetPart, data []byte) error {
+	if p.RowCount <= 0 || p.EncoderVersion != strconv.Itoa(parquetfile.EncoderVersion) {
+		return errRetry
+	}
+	err := x.Deliver(x.store, x.prefix+p.ObjectKey, p.Length, p.SHA256, func(context.Context) ([]byte, bool, error) {
+		if data != nil {
+			return data, false, nil
+		}
+		bounds := model.ChunkRange{Start: p.WindowStart, End: p.Last.OccurredTime.Add(time.Microsecond)}
+		windows, err := model.PlanWindows(x.markers, []model.ChunkRange{bounds})
+		if err != nil || len(windows) != 1 {
+			return nil, false, ErrHold
+		}
+		after := p.After
+		if after != nil && len(after.PayloadID) == 0 {
+			after = nil
+		}
+		part, _, err := x.encode(windows[0], after, &p)
+		return part.Data, int64(part.Count) < p.RowCount, err
+	})
+	if errors.Is(err, ErrSourceLost) {
+		return x.AbandonPart(x.pin, p)
+	}
+	if err != nil {
+		return err
+	}
+	return x.CheckpointPart(x.pin, p)
 }
 
 func (x *export) publish(p model.ParquetProgress) error {
