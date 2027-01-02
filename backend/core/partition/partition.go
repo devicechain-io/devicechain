@@ -13,10 +13,12 @@
 //	vpartition(tenant) = override[tenant] ?? (fnv1a64(instanceId + "/" + tenant) mod P)
 //	shardGroup(vp)     = groups[vp]
 //
-// 🔴 NOTHING CONSUMES THIS YET. Today the instance is the only partition, which is the
-// degenerate case of this contract: P = 64 vpartitions that all sit on shard group 0. Adding the
-// package changes no routing, no subject, no durable and no query. It exists so the slices that
-// do route by lane have a single, already-agreed answer to call.
+// user-management owns the placement table and mirrors it into a KV bucket. A service whose
+// instance configures shard groups reads that mirror (core/shardgroups) to pick a tenant's
+// stream (core/messaging). Without shard groups configured, stream routing is not turned on:
+// the instance stays one partition, the degenerate case of this contract, with every
+// vpartition on shard group 0. core/rdb can route a tenant's database through the same
+// ShardGroup answer, but no service turns that on yet.
 //
 // 🔴 P IS FIXED FOR THE INSTANCE'S LIFE. Changing P rehashes every tenant, and a tenant's lane is
 // where its streams, rows and leases live; the design over-provisions P (64) precisely so that
