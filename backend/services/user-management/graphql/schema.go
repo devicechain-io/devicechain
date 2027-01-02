@@ -20,6 +20,7 @@ const ContextIdentityKey = gqlcore.ContextKey("identity")
 
 type SchemaResolver struct {
 	AlarmOwnersPreview bool
+	AssistantProposals *AssistantProposals
 }
 
 // getIdentityManager retrieves the identity Manager from context.

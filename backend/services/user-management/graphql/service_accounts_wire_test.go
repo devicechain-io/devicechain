@@ -96,7 +96,7 @@ func TestTheSecretIsReadableOnlyFromTheCreateAnswer(t *testing.T) {
 }
 
 // The SDL carries the cleartext secret in exactly one field, on one type, returned by
-// exactly the two mutations that mint one; and no field anywhere is named for a digest.
+// exactly the two mutations that mint one. Only the alarm review exposes an action digest.
 func TestTheSchemaCarriesTheSecretInOnePlace(t *testing.T) {
 	sdl := SchemaContent
 	require.Equal(t, 1, strings.Count(sdl, "clientSecret:"), "clientSecret appears on more than one type")
@@ -106,5 +106,12 @@ func TestTheSchemaCarriesTheSecretInOnePlace(t *testing.T) {
 		names = append(names, m[1])
 	}
 	require.ElementsMatch(t, []string{"createServiceAccount", "rotateServiceAccountSecret"}, names)
-	require.NotRegexp(t, regexp.MustCompile(`(?i)\n\s+\w*digest\w*\s*[:(]`), sdl, "a field exposes a digest")
+	digests := regexp.MustCompile(`(?i)\n\s+(\w*digest\w*)\s*[:(]`)
+	names = nil
+	for _, m := range digests.FindAllStringSubmatch(sdl, -1) {
+		names = append(names, m[1])
+	}
+	require.ElementsMatch(t, []string{"digest", "expectedDigest"}, names)
+	require.Regexp(t, `(?s)type AssistantAckOutcome \{[^}]*\n    digest: String!`, sdl)
+	require.Regexp(t, `(?s)proposeAssistantAlarmAck\([^}]*\n        expectedDigest: String\s+\): AssistantAckOutcome!`, sdl)
 }
