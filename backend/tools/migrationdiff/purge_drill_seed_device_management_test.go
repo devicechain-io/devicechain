@@ -23,6 +23,8 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
  (tenant_id,tenant_epoch,charged_files,charged_bytes) VALUES (?,now(),2,84)`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".diagnostic_deletions
  (tenant_id,tenant_epoch,attempt_id,object_ref,charged_bytes,next_attempt_at) VALUES (?,now(),'old','retired',42,now())`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".diagnostic_consents
+ (tenant_id,device_id,tenant_epoch,unit_generation,enabled) VALUES (?,?,now(),0,true)`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".package_receipts
  (tenant_id, request_id, created_at, actor, package_digest, plan_digest, profile_id, activation_id, rule_id, entity_token, draft_digest)
  VALUES (?, 'drill', now(), 'drill', 'package', 'plan', ?, 1, 1, 'rule', 'draft')`, tenant, base+5)

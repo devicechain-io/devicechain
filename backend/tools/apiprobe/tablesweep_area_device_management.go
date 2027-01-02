@@ -11,7 +11,7 @@ const (
 )
 const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
 
-const diagnosticsStorageOnly = "The diagnostics schema has no writer yet. The purge drill seeds both tenants directly."
+const diagnosticsStorageOnly = "The probe leaves both diagnostics Previews off, so no consent, request or file is written. The purge drill seeds both tenants directly."
 
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
@@ -19,6 +19,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.diagnostic_attempts":  diagnosticsStorageOnly,
 		"device-management.diagnostic_quotas":    diagnosticsStorageOnly,
 		"device-management.diagnostic_deletions": diagnosticsStorageOnly,
+		"device-management.diagnostic_consents":  diagnosticsStorageOnly,
 
 		"device-management.buildings":         buildingStorageOnly,
 		"device-management.building_versions": buildingStorageOnly,
@@ -267,10 +268,11 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"The seed ingests no uplink through an integration, so no decode runs, none fails, and no sample " +
 			"exists. The write, its per-profile cap and its trim are proved by device-management's model and " +
 			"Postgres tests, and hack/decoder-rig.sh drives a real failing decode end to end.",
-		"device-management.secrets": "device-management's secret store holds only INSTANCE-scoped rows — " +
+		"device-management.secrets": "on the probe's instance device-management's secret store holds only INSTANCE-scoped rows — " +
 			"the sealed bulk-change evidence registry and signing-key seeds, whose tenant_id is the empty " +
-			"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
-			"can own a row here. The table carries tenant_id only because it is core's shared " +
+			"instance sentinel. The one tenant-scoped secret is the key of a device log or crash file, " +
+			"written only while a diagnostics Preview is on, which it is not here. " +
+			"The table carries tenant_id only because it is core's shared " +
 			"secret-store table.",
 		"device-management.intent_execution_policies": "the tenant's switch for acting intents, written only by " +
 			"setIntentExecutionPolicy, which refuses to turn it on while the operator has not enabled acting intents on the " +

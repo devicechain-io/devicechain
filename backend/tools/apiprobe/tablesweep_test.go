@@ -426,23 +426,25 @@ func assertTableExemptionBothDirections(t *testing.T, area, name string) {
 // Scope after the fact. Residual: a ref built by a helper in ANOTHER package is not
 // followed; the service builds none today and a reviewer must keep it that way.
 func TestAiInferenceBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
-	assertOnlyInstanceScopedSecretRefs(t, "ai-inference")
+	assertOnlyInstanceScopedSecretRefs(t, "ai-inference", "")
 }
 
 // The same premise for device-management.secrets: the evidence keyring builds its
-// registry and seed refs at instance scope, and nothing else in the service builds one.
+// registry and seed refs at instance scope. The only tenant-scoped ref is the key of a device
+// log or crash file, built in one place and only while a diagnostics Preview is on.
 func TestDeviceManagementBuildsOnlyInstanceScopedSecretRefs(t *testing.T) {
-	assertOnlyInstanceScopedSecretRefs(t, "device-management")
+	assertOnlyInstanceScopedSecretRefs(t, "device-management", "model/diagnostic_quota.go")
 }
 
-func assertOnlyInstanceScopedSecretRefs(t *testing.T, area string) {
+// tenantRef names the one file that may build one tenant-scoped ref, or is empty.
+func assertOnlyInstanceScopedSecretRefs(t *testing.T, area, tenantRef string) {
 	t.Helper()
 	root := filepath.Join("..", "..", "services", area)
 	if _, err := os.Stat(root); err != nil {
 		t.Fatalf("cannot find %s to check the exemption's premise: %v", area, err)
 	}
 	fset := token.NewFileSet()
-	literals := 0
+	literals, tenantRefs := 0, 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -454,6 +456,11 @@ func assertOnlyInstanceScopedSecretRefs(t *testing.T, area string) {
 		if perr != nil {
 			return perr
 		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return rerr
+		}
+		allowed := tenantRef != "" && filepath.ToSlash(rel) == tenantRef
 		// The local name of secrets package in this file, whatever it is imported as.
 		local := ""
 		for _, imp := range file.Imports {
@@ -476,12 +483,15 @@ func assertOnlyInstanceScopedSecretRefs(t *testing.T, area string) {
 					return true
 				}
 				literals++
-				if !hasInstanceScope(x) {
+				if allowed && hasScope(x, "ScopeTenant") {
+					tenantRefs++
+				} else if !hasScope(x, "ScopeInstance") {
 					t.Errorf("%s: SecretRef literal is not keyed Scope: secrets.ScopeInstance", fset.Position(x.Pos()))
 				}
 			case *ast.SelectorExpr:
 				if id, ok := x.X.(*ast.Ident); ok && local != "" && id.Name == local &&
-					strings.HasPrefix(x.Sel.Name, "Scope") && x.Sel.Name != "ScopeInstance" {
+					strings.HasPrefix(x.Sel.Name, "Scope") && x.Sel.Name != "ScopeInstance" &&
+					!(allowed && x.Sel.Name == "ScopeTenant") {
 					t.Errorf("%s: %s — the %s.secrets exemption assumes instance scope only",
 						fset.Position(x.Pos()), "secrets."+x.Sel.Name, area)
 				}
@@ -504,6 +514,9 @@ func assertOnlyInstanceScopedSecretRefs(t *testing.T, area string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if want := len(strings.Fields(tenantRef)); tenantRefs != want {
+		t.Errorf("%s builds %d tenant-scoped SecretRef literals in %q, want %d", area, tenantRefs, tenantRef, want)
+	}
 	// Vacuity guard: the scan must have seen the area's own SecretRef literals.
 	if literals == 0 {
 		t.Fatalf("no SecretRef literal found in %s; the scan is not looking at what it claims to", area)
@@ -520,7 +533,7 @@ func isSecretRefType(e ast.Expr) bool {
 	return false
 }
 
-func hasInstanceScope(lit *ast.CompositeLit) bool {
+func hasScope(lit *ast.CompositeLit, scope string) bool {
 	for _, el := range lit.Elts {
 		kv, ok := el.(*ast.KeyValueExpr)
 		if !ok {
@@ -528,7 +541,7 @@ func hasInstanceScope(lit *ast.CompositeLit) bool {
 		}
 		if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Scope" {
 			sel, ok := kv.Value.(*ast.SelectorExpr)
-			return ok && sel.Sel.Name == "ScopeInstance"
+			return ok && sel.Sel.Name == scope
 		}
 	}
 	return false
