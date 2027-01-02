@@ -141,6 +141,7 @@ func (Alarm) DefaultOrder() string {
 // Search criteria for locating alarms. All facets are optional and AND together;
 // OriginatorToken restricts to a single entity by its (type, token).
 type AlarmSearchCriteria struct {
+	Owner                   *AlarmOwnerFilter
 	RaisedDuringSuppression *bool
 	rdb.Pagination
 	OriginatorType  *string // entity type of the originator (e.g. "device")
@@ -175,6 +176,7 @@ type AlarmSearchCriteria struct {
 // Criteria for counting alarms by their originating device's type. The facets are the alarm
 // search's (minus paging and the type itself, which is the grouping) and AND together.
 type AlarmCountCriteria struct {
+	Owner           *AlarmOwnerFilter
 	OriginatorType  *string
 	OriginatorToken *string
 	State           *string

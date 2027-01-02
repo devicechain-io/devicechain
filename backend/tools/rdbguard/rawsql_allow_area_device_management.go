@@ -316,5 +316,10 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 			Why: "the joined tables are bound as identifiers, which this guard cannot read; each ON clause equates " +
 				"tenant_id with the table before it, starting at alarms, and the inner select repeats it",
 		},
+		{
+			Path: "backend/services/device-management/model/alarm_owner.go", Func: "Api.AlarmAssignmentHistory", Count: 1,
+			Why: "the joined table is bound as an identifier, which this guard cannot read; the ON clause equates " +
+				"c.tenant_id with alarm_cycles.tenant_id, which the callback filters",
+		},
 	},
 }
