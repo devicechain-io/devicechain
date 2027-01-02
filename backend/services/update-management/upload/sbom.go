@@ -4,6 +4,7 @@
 package upload
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -21,18 +22,16 @@ const FeedPath = "PUT /updates/advisories/{request}"
 
 func RegisterFeed(mux *http.ServeMux, api *model.Api, validator ValidatorSource, policy PolicySource) {
 	if api.SBOMPreview.Enabled {
-		mux.HandleFunc(FeedPath, New(api, validator, policy, 2).feed)
+		h := New(api, validator, policy, 2)
+		mux.HandleFunc(FeedPath, h.feed)
+		mux.HandleFunc("PUT /updates/artifacts/{token}/sbom", h.putParts)
+		mux.HandleFunc("GET /updates/sboms/{revision}", h.getParts)
 	}
 }
 
 func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
-	claims, ok := h.authenticate(w, r)
+	ctx, ok := h.partsContext(w, r, model.SBOMImport)
 	if !ok {
-		return
-	}
-	ctx := core.WithTenant(auth.WithClaims(r.Context(), claims), claims.Tenant)
-	if err := h.api.AuthorizeSBOM(ctx, model.SBOMImport); err != nil {
-		refuse(w, r, http.StatusForbidden, "feed import forbidden")
 		return
 	}
 	id := r.PathValue("request")
@@ -40,17 +39,10 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusBadRequest, "invalid request ID")
 		return
 	}
-	if r.ContentLength > sbom.MaxFeedBytes {
-		refuse(w, r, http.StatusRequestEntityTooLarge, "feed exceeds 20 MiB")
+	if !h.reserveImport(w, r, sbom.MaxFeedBytes) {
 		return
 	}
-	select {
-	case h.slots <- struct{}{}:
-		defer func() { <-h.slots }()
-	default:
-		refuse(w, r, http.StatusTooManyRequests, "both import slots busy")
-		return
-	}
+	defer func() { <-h.slots }()
 	lease, err := h.api.BeginFeed(ctx, id)
 	if errors.Is(err, model.ErrImportBusy) || errors.Is(err, model.ErrImportConflict) {
 		refuse(w, r, http.StatusConflict, err.Error())
@@ -61,12 +53,7 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	start := time.Now()
-	stream := &streamReader{
-		ctx: ctx, src: r.Body, rc: http.NewResponseController(w), hash: sha256.New(),
-		max: sbom.MaxFeedBytes, idle: h.idle, deadline: start.Add(h.window(sbom.MaxFeedBytes)),
-		nextBeat: start.Add(model.FeedRenewal), renew: func() error { return lease.Renew(ctx) },
-	}
+	stream := h.importStream(w, r.WithContext(ctx), lease, sbom.MaxFeedBytes)
 	// Drain a rejected document through the same cap to bind its entire digest.
 	var parseErr error
 	if !lease.Replay() {
@@ -97,5 +84,42 @@ func (h *Handler) feed(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusBadRequest, rejection)
 	default:
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h *Handler) importStream(w http.ResponseWriter, r *http.Request, lease *model.FeedLease, limit int64) *streamReader {
+	ctx := r.Context()
+	start := time.Now()
+	return &streamReader{
+		ctx: ctx, src: r.Body, rc: http.NewResponseController(w), hash: sha256.New(),
+		max: limit, idle: h.idle, deadline: start.Add(h.window(limit)),
+		nextBeat: start.Add(model.FeedRenewal), renew: func() error { return lease.Renew(ctx) },
+	}
+}
+
+func (h *Handler) partsContext(w http.ResponseWriter, r *http.Request, op model.SBOMOperation) (context.Context, bool) {
+	claims, ok := h.authenticate(w, r)
+	if !ok {
+		return nil, false
+	}
+	ctx := core.WithTenant(auth.WithClaims(r.Context(), claims), claims.Tenant)
+	if err := h.api.AuthorizeSBOM(ctx, op); err != nil {
+		refuse(w, r, http.StatusForbidden, "import forbidden")
+		return nil, false
+	}
+	return ctx, true
+}
+
+func (h *Handler) reserveImport(w http.ResponseWriter, r *http.Request, limit int64) bool {
+	if r.ContentLength > limit {
+		refuse(w, r, http.StatusRequestEntityTooLarge, "import exceeds size limit")
+		return false
+	}
+	select {
+	case h.slots <- struct{}{}:
+		return true
+	default:
+		refuse(w, r, http.StatusTooManyRequests, "both import slots busy")
+		return false
 	}
 }

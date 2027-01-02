@@ -30,13 +30,15 @@ var (
 // permits only a digest comparison, never a second effect.
 type FeedLease struct {
 	api     *Api
+	op      SBOMOperation
 	attempt SBOMImportAttempt
+	pinned  *Artifact
 }
 
 const FeedRenewal = 20 * time.Second
 
-func (api *Api) feedTx(ctx context.Context, fn func(*gorm.DB, time.Time) error) error {
-	if err := api.AuthorizeSBOM(ctx, SBOMImport); err != nil {
+func (api *Api) feedTx(ctx context.Context, op SBOMOperation, fn func(*gorm.DB, time.Time) error) error {
+	if err := api.AuthorizeSBOM(ctx, op); err != nil {
 		return err
 	}
 	if err := api.RefuseDeletedTenant(ctx); err != nil {
@@ -63,11 +65,16 @@ func (api *Api) feedTx(ctx context.Context, fn func(*gorm.DB, time.Time) error) 
 // BeginFeed reserves the full streaming allowance even for chunked uploads.
 // The partial unique index backs the admission check across all replicas.
 func (api *Api) BeginFeed(ctx context.Context, id string) (*FeedLease, error) {
+	return api.beginImport(ctx, id, SBOMImport, "feed", sbom.MaxFeedBytes, "")
+}
+
+func (api *Api) beginImport(ctx context.Context, id string, op SBOMOperation, kind string, limit int64, token string) (*FeedLease, error) {
 	if err := core.ValidateToken(id); err != nil {
 		return nil, err
 	}
+	lease := &FeedLease{api: api, op: op}
 	var prior SBOMImportAttempt
-	err := api.feedTx(ctx, func(tx *gorm.DB, epoch time.Time) error {
+	err := api.feedTx(ctx, op, func(tx *gorm.DB, epoch time.Time) error {
 		if err := lockTenantArtifacts(ctx, tx); err != nil {
 			return err
 		}
@@ -82,8 +89,21 @@ func (api *Api) BeginFeed(ctx context.Context, id string) (*FeedLease, error) {
 		if prior.LeaseUntil != nil {
 			return ErrImportBusy
 		}
+		if op == SBOMAttach {
+			if found.RowsAffected != 0 {
+				return ErrImportConflict
+			}
+			var a Artifact
+			if err := tx.Where("token = ?", token).First(&a).Error; err != nil {
+				return err
+			}
+			if !storedArtifact(&a) {
+				return ErrPartsConflict
+			}
+			lease.pinned = &a
+		}
 		if found.RowsAffected != 0 {
-			if !prior.TenantEpoch.Equal(epoch) || prior.Kind != "feed" {
+			if !prior.TenantEpoch.Equal(epoch) || prior.Kind != kind {
 				return ErrImportConflict
 			}
 			if prior.BodyDigest != "" {
@@ -97,9 +117,9 @@ func (api *Api) BeginFeed(ctx context.Context, id string) (*FeedLease, error) {
 		claims, _ := auth.ClaimsFromContext(ctx)
 		until := now.Add(3 * FeedRenewal)
 		prior = SBOMImportAttempt{
-			RequestID: id, TenantEpoch: epoch, Kind: "feed", Actor: claims.Username,
+			RequestID: id, TenantEpoch: epoch, Kind: kind, Actor: claims.Username,
 			StartedAt: now, LeaseID: rand.Text(), LeaseUntil: &until,
-			ReservedBytes: sbom.MaxFeedBytes, State: "reading",
+			ReservedBytes: limit, State: "reading",
 		}
 		if found.RowsAffected == 0 {
 			return tx.Create(&prior).Error
@@ -111,7 +131,8 @@ func (api *Api) BeginFeed(ctx context.Context, id string) (*FeedLease, error) {
 		}
 		return retry.Error
 	})
-	return &FeedLease{api: api, attempt: prior}, err
+	lease.attempt = prior
+	return lease, err
 }
 
 func (l *FeedLease) Replay() bool { return l.attempt.BodyDigest != "" }
@@ -121,21 +142,21 @@ func (l *FeedLease) Renew(ctx context.Context) error {
 	if l.Replay() {
 		return nil
 	}
-	return l.update(ctx, "", "")
+	return l.update(ctx, "", "", nil)
 }
 
 // Finish records validation only. A stream interrupted before EOF has no digest.
 func (l *FeedLease) Finish(ctx context.Context, digest, rejection string) (string, error) {
-	err := l.update(ctx, digest, rejection)
+	err := l.update(ctx, digest, rejection, nil)
 	if err == nil && l.attempt.BodyDigest != "" {
 		rejection = l.attempt.RejectionCode
 	}
 	return rejection, err
 }
 
-func (l *FeedLease) update(ctx context.Context, digest, rejection string) error {
+func (l *FeedLease) update(ctx context.Context, digest, rejection string, publish func(*gorm.DB) error) error {
 	a := l.attempt
-	return l.api.feedTx(ctx, func(tx *gorm.DB, epoch time.Time) error {
+	return l.api.feedTx(ctx, l.op, func(tx *gorm.DB, epoch time.Time) error {
 		if !epoch.Equal(a.TenantEpoch) {
 			return ErrImportLost
 		}
@@ -175,6 +196,19 @@ func (l *FeedLease) update(ctx context.Context, digest, rejection string) error 
 				"lease_until": nil, "reserved_bytes": 0, "finished_at": now, "state": state,
 				"body_digest": digest, "rejection_code": rejection,
 			}
+		}
+		if publish != nil {
+			if err := publish(tx); err != nil {
+				return err
+			}
+			// Include artifact lock waits and component writes in the lease budget.
+			if now, err = rdb.WallNow(tx, l.api.now); err != nil {
+				return err
+			}
+			if !now.Before(*current.LeaseUntil) {
+				return ErrImportLost
+			}
+			change["finished_at"] = now
 		}
 		return tx.Model(&current).Updates(change).Error
 	})
