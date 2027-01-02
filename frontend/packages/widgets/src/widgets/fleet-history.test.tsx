@@ -32,6 +32,7 @@ it('keeps a gap between two readings for every statistic, including count', () =
   for (const stat of ['avg', 'sum', 'min', 'max', 'count'] as const) {
     const line = historyLine([point(1, 0), point(2, null, 0), point(3, 8, 1)], stat);
     expect(line.connectNulls).toBe(false);
+    expect(line.emphasis).toEqual({ disabled: true });
     expect(line.data.map((d) => d.value[1])).toEqual([stat === 'count' ? 2 : 0, null, stat === 'count' ? 1 : stat === 'min' ? 0 : 8]);
     expect(line.data[2].symbol).toBe('diamond');
   }
@@ -62,7 +63,7 @@ function mount() {
   const chart = (groupToken = 'north', unit = 'W') => {
     const options = { groupToken, unit, measurement: 'power', stat: 'sum', interval: '300', maxAgeSeconds: 300 };
     return <WidgetDataSourceContext.Provider value={hub}>
-      <FleetHistoryChart data={null} widget={{ options } as WidgetInstance} />
+      <FleetHistoryChart data={null} widget={{ options } as unknown as WidgetInstance} />
     </WidgetDataSourceContext.Provider>;
   };
   return { readFleetHistory, chart, changeViewer, boardRefresh };
@@ -98,6 +99,6 @@ it('replaces a point with the corrected result on refresh', async () => {
 });
 
 it('shows plain text without a signed-in data source', () => {
-  render(<FleetHistoryChart data={null} widget={{ options: {} } as WidgetInstance} />);
+  render(<FleetHistoryChart data={null} widget={{ options: {} } as unknown as WidgetInstance} />);
   expect(screen.getByText(/fleet history is unavailable/i)).toBeTruthy();
 });

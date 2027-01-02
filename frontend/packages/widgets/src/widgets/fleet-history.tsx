@@ -21,6 +21,8 @@ type Point = FleetHistory['points'][number];
 type Reader = NonNullable<WidgetDataSource['readFleetHistory']>;
 type Settings = Omit<FleetHistoryRequest, 'from' | 'to'> & { stat: FleetStat };
 
+const say = (text: string) => <p role="status" style={{ fontSize: fontVar('sm') }}>{text}</p>;
+
 export function FleetHistoryChart({ widget }: WidgetProps<null>) {
   const hub = useContext(WidgetDataSourceContext);
   const groupToken = optString(widget.options, 'groupToken');
@@ -38,8 +40,8 @@ export function FleetHistoryChart({ widget }: WidgetProps<null>) {
     ? { groupToken, name, unit, stat, intervalSeconds, maxAgeSeconds } : undefined;
   return (
     <WidgetFrame title={optString(widget.options, 'title') || name}>
-      {!hub?.readFleetHistory || !hub.fleetSession ? <p role="status">{words.off}</p>
-        : !settings ? <p role="status">{words.choose}</p>
+      {!hub?.readFleetHistory || !hub.fleetSession ? say(words.off)
+        : !settings ? say(words.choose)
         : <History key={viewer} source={hub} readSeries={hub.readFleetHistory.bind(hub)} settings={settings} />}
     </WidgetFrame>
   );
@@ -63,11 +65,11 @@ function History({ source, readSeries, settings }: { source: WidgetDataSource; r
     if (start >= end || end > now || start < earliest) return Promise.resolve('range' as const);
     return readSeries({ ...request, from: new Date(start).toISOString(), to: new Date(end).toISOString() });
   });
-  if (!ready) return <p role="status">{words.range}</p>;
-  if (read.status !== 'ready') return <p role="status">{read.status === 'forbidden' ? words.off : labels[read.status]}</p>;
-  if (read.value === 'range') return <p role="status">{words.range}</p>;
-  if (!read.value) return <p role="status">{words.off}</p>;
-  if (read.value.emptyGroup) return <p role="status">{words.empty}{read.stale && ' · ' + words.stale}</p>;
+  if (!ready) return say(words.range);
+  if (read.status !== 'ready') return say(read.status === 'forbidden' ? words.off : labels[read.status]);
+  if (read.value === 'range') return say(words.range);
+  if (!read.value) return say(words.off);
+  if (read.value.emptyGroup) return say(words.empty + (read.stale ? ' · ' + words.stale : ''));
   return <HistoryPlot history={read.value} stat={stat} unit={settings.unit} stale={read.stale} />;
 }
 
@@ -75,6 +77,8 @@ export function historyLine(points: Point[], stat: FleetStat) {
   return {
     type: 'line' as const,
     connectNulls: false,
+    // Hovering redraws an emphasised series without its line, leaving loose dots.
+    emphasis: { disabled: true },
     showSymbol: true,
     showAllSymbol: true as const,
     data: points.map((point) => ({

@@ -146,6 +146,85 @@ export declare const fleetHeatmapWidget: import("@devicechain/widget-sdk").Widge
 }>;
 ```
 
+## `./distribution:fleetHistoryWidget`
+
+```ts
+export declare const fleetHistoryWidget: import("@devicechain/widget-sdk").WidgetDefinition<"none", {
+    readonly title: {
+        readonly kind: 'string';
+        readonly labelId: 'widgetLabelTitle';
+        readonly doc: 'Optional title shown above the chart.';
+    };
+    readonly groupToken: {
+        readonly kind: "string";
+        readonly required: true;
+        readonly control: "devicechain/history-group";
+        readonly labelId: "widgetFleetTargetGroup";
+        readonly helpId: "widgetHintGroupHistory";
+        readonly doc: "A static group or a dynamic group with a published selector. Current membership applies throughout.";
+    };
+    readonly measurement: {
+        readonly kind: "string";
+        readonly required: true;
+        readonly labelId: "widgetLabelMeasurement";
+        readonly doc: "Exact name of one numeric measurement.";
+    };
+    readonly unit: {
+        readonly kind: "string";
+        readonly required: true;
+        readonly labelId: "widgetLabelUnit";
+        readonly doc: "Exact stored unit required of every reading.";
+    };
+    readonly stat: {
+        readonly kind: "enum";
+        readonly values: readonly [
+            "avg",
+            "min",
+            "max",
+            "sum",
+            "count"
+        ];
+        readonly required: true;
+        readonly labelId: "widgetLabelStat";
+        readonly valueLabelIds: {
+            readonly sum: "widgetStatSum";
+            readonly avg: "widgetStatAvg";
+            readonly min: "widgetStatMin";
+            readonly max: "widgetStatMax";
+            readonly count: "widgetHistoryCount";
+        };
+        readonly doc: "Statistic across contributing devices. Count is the number contributing.";
+    };
+    readonly interval: {
+        readonly kind: "enum";
+        readonly values: readonly [
+            "60",
+            "300",
+            "900",
+            "3600"
+        ];
+        readonly required: true;
+        readonly labelId: "widgetHistoryInterval";
+        readonly valueLabelIds: {
+            readonly '60': "widgetBucketOneMinute";
+            readonly '300': "widgetBucketFiveMinutes";
+            readonly '900': "widgetBucketFifteenMinutes";
+            readonly '3600': "widgetBucketOneHour";
+        };
+        readonly doc: "Time between closed UTC endpoints, in seconds.";
+    };
+    readonly maxAgeSeconds: {
+        readonly kind: "number";
+        readonly integer: true;
+        readonly min: 1;
+        readonly max: 900;
+        readonly required: true;
+        readonly labelId: "widgetLabelFleetMaxAge";
+        readonly doc: "Only readings younger than this many seconds contribute.";
+    };
+}>;
+```
+
 ## `./distribution:flowDiagramWidget`
 
 ```ts

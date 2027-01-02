@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  decodeToken, getAuthSessionGeneration, gql, GraphQLRequestError, hasAuthority, isForbiddenError,
+  decodeToken, errorCode, getAuthSessionGeneration, gql, GraphQLRequestError, hasAuthority, isForbiddenError,
   isSchemaSkewError, isScoped, resolveAuthToken, type TypedDocument,
 } from '@devicechain/client';
 
@@ -43,6 +43,9 @@ const SERIES = `
   }
 ` as unknown as TypedDocument<{ fleetMeasurementSeries: FleetHistory | null }, FleetHistoryRequest>;
 
+// The server runs one history read per tenant at a time, so a second chart or viewer is told FLEET_BUSY.
+const BUSY_RETRY_MS = [300, 600, 1200, 1400, 1500];
+
 export async function readFleetHistory(request: FleetHistoryRequest, generation: number): Promise<FleetHistory | null> {
   const ownsSession = () => generation === getAuthSessionGeneration();
   const token = await resolveAuthToken();
@@ -50,13 +53,18 @@ export async function readFleetHistory(request: FleetHistoryRequest, generation:
   const claims = token && decodeToken(token);
   if (!claims || claims.typ !== 'access' || !claims.tenant || !claims.username || claims.agentOrigin || isScoped(claims) ||
       !hasAuthority(claims, 'device:read') || !hasAuthority(claims, 'event:read')) return null;
-  try {
-    const result = await gql('event-management', SERIES, request, { ownsSession });
-    return ownsSession() ? result.fleetMeasurementSeries : null;
-  } catch (err) {
-    if (!ownsSession() || isForbiddenError(err) || (isSchemaSkewError(err) && err.kind === 'unsupported') ||
-        matchesSchemaRefusal(err, /^(?:cannot query field|unknown field).*fleetMeasurementSeries/i)) return null;
-    throw err;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await gql('event-management', SERIES, request, { ownsSession });
+      return ownsSession() ? result.fleetMeasurementSeries : null;
+    } catch (err) {
+      if (!ownsSession() || isForbiddenError(err) || (isSchemaSkewError(err) && err.kind === 'unsupported') ||
+          matchesSchemaRefusal(err, /^(?:cannot query field|unknown field).*fleetMeasurementSeries/i)) return null;
+      if (errorCode(err) !== 'FLEET_BUSY' || attempt >= BUSY_RETRY_MS.length) throw err;
+      // Jittered, so charts that collided do not all come back together.
+      await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS[attempt] * (0.75 + Math.random() / 2)));
+      if (!ownsSession()) return null;
+    }
   }
 }
 

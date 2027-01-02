@@ -1123,6 +1123,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private readonly fleetReader;
     fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
     readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
+    readFleetHistory(request: FleetHistoryRequest): Promise<FleetHistory | null>;
     readBuilding(token: string, options?: {
         signal?: AbortSignal;
     }): Promise<BuildingRead>;
@@ -1509,6 +1510,38 @@ export interface FleetCoverage {
     contributing: number;
     stale: number;
     missing: number;
+}
+```
+
+## `.:FleetHistory`
+
+```ts
+export interface FleetHistory {
+    calculatedAt: string;
+    emptyGroup: boolean;
+    points: {
+        at: string;
+        expected: number;
+        count: number;
+        stale: number;
+        missing: number;
+        partial: boolean;
+        statistics: Record<'sum' | 'avg' | 'min' | 'max', number> | null;
+    }[];
+}
+```
+
+## `.:FleetHistoryRequest`
+
+```ts
+export interface FleetHistoryRequest {
+    groupToken: string;
+    name: string;
+    unit: string;
+    intervalSeconds: number;
+    maxAgeSeconds: number;
+    from: string;
+    to: string;
 }
 ```
 
@@ -3435,6 +3468,7 @@ export interface WidgetDataSource {
     readBuilding?(token: string, options?: {
         signal?: AbortSignal;
     }): Promise<BuildingRead>;
+    readFleetHistory?(request: FleetHistoryRequest): Promise<FleetHistory | null>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
     loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;
@@ -3989,6 +4023,12 @@ export declare function firstFreeSlot(occupied: readonly GridPlacement[], cols: 
 
 ```ts
 export declare function fitToLimits(def: DashboardDefinition, spanLimitsOf: (widget: WidgetInstance) => SpanLimits | undefined): DashboardDefinition;
+```
+
+## `.:fleetHistoryAvailable`
+
+```ts
+export declare function fleetHistoryAvailable(generation: number): Promise<boolean>;
 ```
 
 ## `.:fleetRefusalCode`

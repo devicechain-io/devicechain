@@ -56,3 +56,37 @@ it('drops a response delivered after the tenant session ends', async () => {
     groupToken: 'north', name: 'power', unit: 'W', from: '', to: '', intervalSeconds: 60, maxAgeSeconds: 60,
   }, getAuthSessionGeneration())).resolves.toBeNull();
 });
+
+const busy = () => new GraphQLRequestError('busy', 200, [{ message: 'busy', extensions: { code: 'FLEET_BUSY' } }]);
+const anyRequest = {
+  groupToken: 'north', name: 'power', unit: 'W', from: '', to: '', intervalSeconds: 60, maxAgeSeconds: 60,
+};
+
+it('waits out another read of the tenant, then gives up, and stops when the session ends', async () => {
+  vi.useFakeTimers();
+  try {
+    const series = { points: [] };
+    mock.gql.mockRejectedValueOnce(busy()).mockRejectedValueOnce(busy())
+      .mockResolvedValueOnce({ fleetMeasurementSeries: series });
+    const read = readFleetHistory(anyRequest, getAuthSessionGeneration());
+    await vi.runAllTimersAsync();
+    await expect(read).resolves.toBe(series);
+    expect(mock.gql).toHaveBeenCalledTimes(3);
+
+    mock.gql.mockReset().mockRejectedValue(busy());
+    const refused = expect(readFleetHistory(anyRequest, getAuthSessionGeneration())).rejects.toThrow('busy');
+    await vi.advanceTimersByTimeAsync(7000);
+    await refused;
+    expect(mock.gql).toHaveBeenCalledTimes(6);
+
+    mock.gql.mockClear();
+    const dropped = readFleetHistory(anyRequest, getAuthSessionGeneration());
+    await vi.advanceTimersByTimeAsync(0);
+    invalidateAuthSession();
+    await vi.runAllTimersAsync();
+    await expect(dropped).resolves.toBeNull();
+    expect(mock.gql).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
