@@ -79,6 +79,11 @@ type IdpConnection struct {
 	Kind    IdpKind `gorm:"not null;size:16"`
 	Enabled bool    `gorm:"not null"`
 
+	// Protocol decides which sign-in a connection may be used for. A reader that does not
+	// recognise the value must refuse the connection. The check is the migration's
+	// (schema/migration_saml.go), repeated for stores built from the live models.
+	Protocol IdpProtocol `gorm:"not null;size:16;default:'oidc';check:chk_iam_idp_connections_protocol,protocol = 'oidc' OR (protocol = 'saml' AND kind = 'tenant' AND enabled = false AND jit_enabled = false AND discovery_snapshot IS NULL AND discovery_approved_at IS NULL)"`
+
 	Issuer          string `gorm:"not null;size:512"`
 	ClientID        string `gorm:"not null;size:256"`
 	ClientSecretRef string `gorm:"not null;size:256"`
