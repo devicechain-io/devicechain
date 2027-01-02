@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -169,6 +171,52 @@ func TestBuildingDeleteDuringUploadPostgres(t *testing.T) {
 		require.Zero(t, jobs(t, db, pictureInput()))
 		gone(t, db, b.ID)
 	})
+}
+
+// The purge of the tenant runs while Put does: real fence, real sweep over the tables PostgreSQL
+// reports. The upload must fail and remove its object, and a tenant whose name starts with the
+// purged one keeps its building, its version and its picture.
+func TestBuildingPicturePurgeDuringUploadPostgres(t *testing.T) {
+	f, b, storage, store := pgPictureFixture(t)
+	db := f.mgr.Database
+	neighbour := core.WithTenant(context.Background(), f.tenant+"2")
+	other := seedReadyBuilding(t, f.api, neighbour, buildingDocumentForTest(t, f.api, neighbour))
+	for ctx, id := range map[context.Context]uint{f.ctx: b.ID, neighbour: other.ID} {
+		require.NoError(t, db.WithContext(ctx).Create(&BuildingVersion{
+			BuildingId: id, Version: 1, PublishedBy: "author", Document: datatypes.JSON(`{"floors":[]}`),
+		}).Error)
+	}
+	rows := func(ctx context.Context) (n [3]int64) {
+		for i, m := range []any{&Building{}, &BuildingVersion{}, &BuildingPicture{}} {
+			require.NoError(t, db.WithContext(ctx).Model(m).Count(&n[i]).Error)
+		}
+		return n
+	}
+	sys := core.WithSystemContext(context.Background())
+	var plan *tenantpurge.Plan
+	epoch := time.Now().UTC()
+	store.onPut = func() {
+		require.Equal(t, [3]int64{1, 1, 2}, rows(f.ctx), "the reservation commits before Put")
+		var err error
+		plan, err = tenantpurge.Classify(sys, db)
+		require.NoError(t, err)
+		attrprotocol.RegisterPurge(plan)
+		_, err = tenantpurge.PlantFence(sys, db, plan, f.tenant, epoch, epoch, nil)
+		require.NoError(t, err)
+		_, err = tenantpurge.Sweep(sys, db, plan, f.tenant, epoch, nil)
+		require.NoError(t, err)
+	}
+	dst, err := f.api.PictureTarget(f.ctx, "hq", storage)
+	require.NoError(t, err)
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.Error(t, err)
+	require.NotNil(t, plan, "the purge ran during Put")
+	require.Equal(t, store.writes, store.deletes, "the upload removes its own object, and no other")
+	left, err := tenantpurge.Residue(sys, db, plan, f.tenant, epoch)
+	require.NoError(t, err)
+	require.Zero(t, left.Rows)
+	require.Equal(t, [3]int64{}, rows(f.ctx))
+	require.Equal(t, [3]int64{1, 1, 1}, rows(neighbour), "the neighbour keeps its rows")
 }
 
 // The reclaiming query must see a picture that only an upper floor of an older
