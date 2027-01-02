@@ -47,13 +47,13 @@ En el GraphQL de device-management, añade `alarmName`, `originatorName`, `lastV
 
 ## Filtrar
 
-Sobre la tabla hay cuatro filtros: estado (**Activa** o **Despejada**), severidad, reconocimiento
+Puedes filtrar por estado (**Activa** o **Despejada**), severidad, reconocimiento
 (**No reconocida** o **Reconocida**) e historial de mantenimiento. Cada uno abre una lista corta en la que puedes buscar.
 
 <GuideShot id="alarms-filter" alt="La página Alarmas con el filtro de estado abierto, que ofrece Activa y Despejada, sobre la lista de alarmas." />
 
-Los filtros se combinan. Por ejemplo, elige **Activa** y **No reconocida** para ver lo que nadie ha
-atendido todavía. Quita un filtro con la × que tiene dentro.
+Los filtros se combinan. Por ejemplo, elige **Activa** y **No reconocida** para ver las alarmas
+activas que siguen pendientes de reconocimiento. Quita un filtro con la × que tiene dentro.
 
 ## Reconocer y despejar
 
@@ -74,6 +74,47 @@ Qué esperar:
   misma alarma sin su reconocimiento, así que hay que volver a reconocerla.
 - Los botones solo aparecen si tu rol te permite modificar alarmas. Sin ese permiso, la página es de
   solo lectura.
+
+## Responsables de las alarmas (vista previa de v2.3) {#alarm-owners}
+
+La columna **Responsable** indica quién se encarga de una alarma activa.
+Hacerte cargo de una alarma no cambia su estado de reconocimiento.
+Las escaladas y las notificaciones siguen la política configurada.
+Ser responsable no te da más permisos.
+Si la alarma se despeja y vuelve a activarse, empieza sin responsable.
+
+Solo puedes usar esta función si inicias sesión con acceso a todo el inquilino.
+Con `alarm:read` puedes ver si la alarma está a tu cargo, a cargo de otra persona o sin responsable.
+Usa el filtro de responsable para buscar tus alarmas activas o las que no tienen responsable.
+El historial de responsables registra quién cambió cada asignación y cuándo.
+También incluye los cambios de activaciones anteriores mientras se conserve su historial.
+
+Para hacerte cargo de una alarma activa, asignarla o liberarla necesitas `alarm:read` y `alarm:write`.
+
+- **Hacerme cargo** te asigna la alarma si está sin responsable.
+- **Asignar a…** te permite pasar la alarma a otra persona del mismo inquilino que cumpla los requisitos.
+  Esa persona también necesita `alarm:read` y `alarm:write` en todo el inquilino.
+  Necesitas `member:read` para elegir a otra persona o ver los nombres en la lista y en el historial.
+- **Liberar** deja la alarma sin responsable.
+  Cualquiera que pueda cambiar la asignación puede liberar la alarma.
+
+Para hacerte cargo de una alarma basada en la ubicación o pendiente de clasificación también necesitas `location:read`.
+Si se desactiva la cuenta del responsable o se le da de baja del inquilino, la alarma sigue asignada.
+Con `member:read` puedes ver que el responsable ya no está disponible.
+Libera la alarma o asígnasela a otra persona.
+
+Si dos personas intentan hacerse cargo de la misma alarma a la vez, solo se acepta el primer cambio.
+Si recibes un aviso de que la asignación ha cambiado, los datos que ves están desactualizados.
+También puede que la alarma se haya despejado o haya iniciado otro ciclo.
+Actualiza la lista y comprueba quién es el responsable antes de volver a intentarlo.
+
+**Si administras la instancia.** La vista previa está desactivada de forma predeterminada.
+Espera a que todos los pods de `device-management` y `user-management` ejecuten la versión 2.3 o una posterior.
+Conserva tus ajustes actuales en `values.yaml` porque `--values` sustituye los ajustes guardados.
+Añade `alarmOwnersPreview: {enabled: true}` en el nivel superior.
+Ejecuta `dcctl upgrade <provider> <instance> --values values.yaml` en una actualización aparte.
+Para desactivar la vista previa, cambia `enabled` a `false` y repite el comando.
+Al desactivarla se conserva el historial registrado.
 
 ## Exportar la lista
 
