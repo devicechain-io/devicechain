@@ -27,7 +27,7 @@ func TestImportOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "asset", id+".json")
-	body := `{"entityType":"ASSET","entity":{"id":{"entityType":"ASSET","id":"` + id + `"},"name":"paper-canary"},
+	body := `{"entityType":"ASSET","entity":{"id":{"entityType":"ASSET","id":"` + id + `"},"name":"demo asset"},
 		"paper-canary":"paper-canary","credentials":{"credentialsType":"MQTT_BASIC",
 		"credentialsId":"paper-canary","credentialsValue":"paper-canary"}}`
 	run := func(input string, args ...string) (string, error) {
@@ -56,7 +56,8 @@ func TestImportOffline(t *testing.T) {
 		for _, format := range []string{"--json", "--json=false"} {
 			out, err := run(importManifest, "--preview", dir, format)
 			if raw == body {
-				if err != nil || !strings.Contains(out, "basic credentials") || json.Valid([]byte(out)) != (format == "--json") {
+				if err != nil || !strings.Contains(out, "basic credentials") || !strings.Contains(out, "demo asset") ||
+					!strings.Contains(out, id) || json.Valid([]byte(out)) != (format == "--json") {
 					t.Fatal("offline report failed")
 				}
 			} else if err == nil || out != "" {

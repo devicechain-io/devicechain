@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
+
+	"github.com/devicechain-io/dcctl/internal/installflow"
 )
 
 type Report struct {
@@ -20,8 +23,24 @@ type Report struct {
 
 type Finding struct {
 	Status, Kind, ID, Reason, Action string
-	Count                            int  `json:",omitzero"`
-	Expected                         *int `json:",omitempty"`
+	SourceID                         string   `json:",omitempty"`
+	Name                             string   `json:",omitzero"`
+	Fields                           []string `json:",omitempty"`
+	Count                            int      `json:",omitzero"`
+	Expected                         *int     `json:",omitempty"`
+}
+
+func displayName(entity object) string {
+	name, _ := entity["name"].(string)
+	if name == "" {
+		name, _ = entity["title"].(string)
+	}
+	runes := []rune(installflow.Text(name).String())
+	const limit = 96
+	if len(runes) > limit {
+		return string(runes[:limit-1]) + "…"
+	}
+	return string(runes)
 }
 
 type decision struct{ status, action string }
@@ -32,6 +51,7 @@ var decisions = map[string]decision{
 	"undeclared section":         {"blocked", "Verify export options"},
 	"missing section":            {"blocked", "Check the declared device export options"},
 	"unknown field":              {"loss", "Inspect unsupported fields privately"},
+	"contact details":            {"loss", "Review customer contact fields privately"},
 	"access token":               {"loss", "Reissue device credentials"},
 	"basic credentials":          {"loss", "Reprovision devices"},
 	"other credentials":          {"loss", "Review authentication and reissue credentials"},
@@ -53,11 +73,12 @@ var decisions = map[string]decision{
 	"relation copy":              {"review", "Deduplicate endpoint copies and check ownership"},
 }
 
-func (r *Report) add(item Item, reason string, count int) {
+func (r *Report) add(row Finding, reason string, count int) {
 	d := decisions[reason]
 	r.Blocked = r.Blocked || d.status == "blocked"
 	r.Totals[reason] += count
-	r.Findings = append(r.Findings, Finding{d.status, item.Kind, item.ID, reason, d.action, count, nil})
+	row.Status, row.Reason, row.Action, row.Count = d.status, reason, d.action, count
+	r.Findings = append(r.Findings, row)
 }
 
 func (r *Report) reconcile(m manifest, actual map[string]int) {
@@ -96,10 +117,19 @@ func (r Report) Write(out io.Writer, asJSON bool) error {
 	if asJSON {
 		return json.NewEncoder(out).Encode(r)
 	}
+	counts := map[string]int{}
 	for _, f := range r.Findings {
-		line := f.Status + " " + f.Kind
-		if f.ID != "" {
-			line += " " + f.ID
+		counts[f.Status]++
+	}
+	for i, f := range r.Findings {
+		if i == 0 || f.Status != r.Findings[i-1].Status {
+			if _, err := fmt.Fprintf(out, "%s (%d)\n", f.Status, counts[f.Status]); err != nil {
+				return err
+			}
+		}
+		line := "  " + f.Kind
+		if f.SourceID != "" {
+			line += fmt.Sprintf(" %s %q", f.SourceID, f.Name)
 		}
 		if f.Count > 0 {
 			line += fmt.Sprintf(" read=%d", f.Count)
@@ -107,7 +137,11 @@ func (r Report) Write(out io.Writer, asJSON bool) error {
 		if f.Expected != nil {
 			line += fmt.Sprintf(" expected=%d", *f.Expected)
 		}
-		if _, err := fmt.Fprintln(out, line, f.Reason, "-", f.Action); err != nil {
+		reason := f.Reason
+		if len(f.Fields) > 0 {
+			reason += " [" + strings.Join(f.Fields, ", ") + "]"
+		}
+		if _, err := fmt.Fprintln(out, line, reason, "-", f.Action); err != nil {
 			return err
 		}
 	}

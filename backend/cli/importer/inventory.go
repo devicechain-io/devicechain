@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +35,45 @@ type manifest struct {
 }
 
 var options = []string{"attributes", "relations", "credentials", "calculatedFields"}
+
+// Only short ASCII identifiers can be displayed verbatim. Never shorten a
+// rejected key into something that looks like a different field.
+var reportField = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+func entityFields(kind string, entity object, counts map[string]int) string {
+	const common = "id tenantId externalId name label type description additionalInfo customerId deviceProfileId assetProfileId deviceData profileData configuration title transportType provisionType"
+	registry := common + " createdTime version"
+	const contacts = "address address2 city country email phone state zip"
+	var optional string
+	switch kind {
+	case "CUSTOMER":
+		for _, key := range strings.Fields(contacts) {
+			if _, present := entity[key]; present {
+				counts["contact details"]++
+			}
+		}
+		return registry + " " + contacts
+	case "ASSET":
+		return registry
+	case "DEVICE":
+		optional = "firmwareId softwareId"
+	case "DEVICE_PROFILE", "ASSET_PROFILE":
+		registry += " default image"
+		optional = "defaultDashboardId defaultEdgeRuleChainId defaultQueueName defaultRuleChainId"
+		if kind == "DEVICE_PROFILE" {
+			optional += " firmwareId softwareId provisionDeviceKey"
+		}
+	default:
+		return common
+	}
+	// Empty export slots carry no assignment. Keep populated references visible.
+	for _, key := range strings.Fields(optional) {
+		if value, present := entity[key]; present && value == nil {
+			registry += " " + key
+		}
+	}
+	return registry
+}
 
 // Most records carry no tenant. Require an independent declaration and
 // cross-check the tenant references that are present.
@@ -91,16 +132,23 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		}
 		checkTenant(doc)
 		checkTenant(entity)
+		unknown := map[string]bool{}
+		recordUnknown := func(key string) {
+			counts["unknown field"]++
+			if reportField.MatchString(key) {
+				unknown[key] = true
+			}
+		}
 		unknownFields := func(o object, known string) {
 			fields := strings.Fields(known)
 			for key := range o {
 				if !slices.Contains(fields, key) {
-					counts["unknown field"]++
+					recordUnknown(key)
 				}
 			}
 		}
 		unknownFields(doc, "entityType entity tenantId attributes relations credentials calculatedFields metaData")
-		unknownFields(entity, "id tenantId externalId name label type description additionalInfo customerId deviceProfileId assetProfileId deviceData profileData configuration title transportType provisionType")
+		unknownFields(entity, entityFields(item.Kind, entity, counts))
 		for _, option := range options {
 			enabled := slices.Contains(m.Options, option)
 			if !enabled && doc[option] != nil {
@@ -127,11 +175,11 @@ func (m manifest) inventory(items []Item) (Report, error) {
 			case "SERVER_SCOPE", "SHARED_SCOPE":
 				counts[scope] += len(list(values))
 			default:
-				counts["unknown field"]++
+				recordUnknown(scope)
 			}
 		}
 		for _, rel := range list(doc["relations"]) {
-			unknownFields(section(rel), "from to typeGroup type additionalInfo version")
+			unknownFields(section(rel), "from to typeGroup type additionalInfo version createdTime")
 			counts["relation copy"]++
 		}
 		for _, field := range list(doc["calculatedFields"]) {
@@ -190,13 +238,17 @@ func (m manifest) inventory(items []Item) (Report, error) {
 		if counts["tenant conflict"] > 0 {
 			return Report{}, errors.New("export conflicts with declared tenant")
 		}
-		// Keep the operator namespace out of the public ID. Use the same
-		// source identity across renames and shuffled checkouts.
-		item.ID = fmt.Sprintf("vc-%x", sha256.Sum256([]byte(m.Source+"/"+m.Tenant+"/"+item.Kind+"/"+item.ID)))
-		r.add(item, reason, 1)
+		id := fmt.Sprintf("vc-%x", sha256.Sum256([]byte(m.Source+"/"+m.Tenant+"/"+item.Kind+"/"+item.ID)))
+		row := Finding{Kind: item.Kind, ID: id, SourceID: item.ID, Name: displayName(entity)}
+		r.add(row, reason, 1)
 		for feature, n := range counts {
 			if n > 0 {
-				r.add(item, feature, n)
+				f := row
+				if feature == "unknown field" {
+					names := slices.Sorted(maps.Keys(unknown))
+					f.Fields = names[:min(12, len(names))]
+				}
+				r.add(f, feature, n)
 			}
 		}
 	}
