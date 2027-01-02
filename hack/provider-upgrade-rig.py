@@ -42,7 +42,9 @@ SCHEMAS = ROOT/"backend/cli/bootstrap/provider_upgrade_database.go"
 FLEET_INDEX = "sha256:b7a40a927a866a09a84e5e9c34abbb748c1bd88069a821d0155703d36f8f0edc"
 LEDGERS = {"rig-provider-identity": "user_management_migrations", "rig-provider-fleet": "fleet_migrations"}
 # What the upgrade adds to each ledger, as providerSchemasFromV22 has it.
-ADDED = {"rig-provider-identity": [], "rig-provider-fleet": ["20270701000001", "20270701000002"]}
+ADDED = {"rig-provider-identity": [
+    "20270622000101",
+], "rig-provider-fleet": ["20270701000001", "20270701000002"]}
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
            "dc-nats-server": ("backend/broker/dc-nats-server", "./", dict(GOWORK="off", GOFLAGS="-buildvcs=false"))}

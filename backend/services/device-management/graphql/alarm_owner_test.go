@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/alarmowners"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -90,6 +91,8 @@ func ownerSetup(t *testing.T, members, online, location bool) *ownerWire {
 }
 
 const ownerList = `{alarms(criteria:{pageNumber:1,pageSize:100}){results{assignment{cycleId revision owner ownerName mine state availability}}}}`
+const ownerWrite = `mutation{setAlarmOwner(token:"alarm-01",cycleId:"alarm-01",expectedRevision:"0",target:{self:true}){token assignment{ownerName revision}}}`
+const ownerHistory = `{alarmAssignmentHistory(token:"alarm-01",first:1){results{actor actorName previousOwner newOwner newOwnerName revision} hasMore endCursor}}`
 const ownerMine = `{alarms(criteria:{pageNumber:1,pageSize:10,owner:{mine:true}}){results{token}}}`
 
 func TestAlarmOwnerPage(t *testing.T) {
@@ -123,7 +126,7 @@ func TestAlarmOwnerPreviewOff(t *testing.T) {
 	require.Empty(t, resp.Errors)
 	require.Equal(t, 3, strings.Count(string(resp.Data), `"assignment":null`))
 	require.Zero(t, f.queries.Load())
-	for _, doc := range []string{ownerMine} {
+	for _, doc := range []string{ownerMine, ownerWrite, ownerHistory} {
 		resp := s.Exec(f.ctx, doc, "", nil)
 		require.Len(t, resp.Errors, 1)
 		require.Equal(t, "FEATURE_SWITCHED_OFF", resp.Errors[0].Extensions["code"])
@@ -135,10 +138,60 @@ func TestAlarmOwnerDirectoryDown(t *testing.T) {
 	f := ownerSetup(t, true, false, false)
 	s := gql.MustParseSchema(SchemaContent, f.root)
 	require.NotEmpty(t, s.Exec(f.ctx, ownerMine, "", nil).Errors)
+	require.NotEmpty(t, s.Exec(f.ctx, ownerWrite, "", nil).Errors)
 	require.NoError(t, f.api.RDB.DB(f.ctx).Create(&model.AlarmAssignmentChange{CycleID: "alarm-01", Revision: 1, NewMembershipID: new(int64(1))}).Error)
 	resp := s.Exec(f.ctx, ownerList, "", nil)
 	require.Empty(t, resp.Errors)
 	require.Contains(t, string(resp.Data), `"ownerName":null,"mine":null,"state":"ASSIGNED","availability":"UNKNOWN"`)
+}
+
+func TestAlarmOwnerPrivacy(t *testing.T) {
+	f := ownerSetup(t, false, true, true)
+	s := gql.MustParseSchema(SchemaContent, f.root)
+	resp := s.Exec(f.ctx, ownerWrite, "", nil)
+	require.Empty(t, resp.Errors)
+	resp = s.Exec(f.ctx, ownerList, "", nil)
+	require.Empty(t, resp.Errors)
+	require.Contains(t, string(resp.Data), `"owner":null,"ownerName":null,"mine":true`)
+	history := s.Exec(f.ctx, ownerHistory, "", nil)
+	require.Empty(t, history.Errors)
+	require.Contains(t, string(history.Data), `"actor":null,"actorName":null,"previousOwner":null,"newOwner":null,"newOwnerName":null,"revision":"1"`)
+	require.NotEmpty(t, s.Exec(f.ctx, strings.Replace(ownerMine, "mine:true", `member:"acme:1"`, 1), "", nil).Errors)
+	for _, claims := range []*auth.Claims{
+		{Tenant: "acme", TokenType: auth.TokenTypeAccess, ScopeAnchors: []string{"customer:c"}},
+		{Tenant: "acme", TokenType: auth.TokenTypeService},
+	} {
+		claims.Authorities = []string{"*"}
+		ctx := auth.WithClaims(f.ctx, claims)
+		require.NotEmpty(t, s.Exec(ctx, ownerWrite, "", nil).Errors)
+		require.NotEmpty(t, s.Exec(ctx, ownerHistory, "", nil).Errors)
+		require.NotEmpty(t, s.Exec(ctx, ownerMine, "", nil).Errors)
+	}
+}
+
+func TestAlarmOwnerTarget(t *testing.T) {
+	f := ownerSetup(t, true, true, false)
+	s := gql.MustParseSchema(SchemaContent, f.root)
+	doc := strings.Replace(ownerWrite, "self:true", `member:"acme:2"`, 1)
+	require.NotEmpty(t, s.Exec(f.ctx, doc, "", nil).Errors, "unclassified alarms require location:read")
+	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&model.Alarm{}).Where("id = 1").Update("position_derived", false).Error)
+	require.Empty(t, s.Exec(f.ctx, doc, "", nil).Errors)
+	require.Contains(t, fmt.Sprint(s.Exec(f.ctx, ownerWrite, "", nil).Errors), model.ErrAlarmAssignmentMoved.Error())
+	release := strings.Replace(strings.Replace(doc, `"0"`, `"1"`, 1), `member:"acme:2"`, "release:true", 1)
+	require.Empty(t, s.Exec(f.ctx, release, "", nil).Errors)
+	resp := s.Exec(f.ctx, ownerHistory, "", nil)
+	require.Empty(t, resp.Errors)
+	require.Contains(t, string(resp.Data), `"previousOwner":"acme:2","newOwner":null,"newOwnerName":null,"revision":"2"`)
+	require.Contains(t, string(resp.Data), `"hasMore":true`)
+	ctx := core.WithTenant(auth.WithBearer(f.ctx, "foreign"), "foreign")
+	ctx = auth.WithClaims(ctx, &auth.Claims{Tenant: "foreign", TokenType: auth.TokenTypeAccess, Username: "reader", SessionID: "login", Authorities: []string{"*"}})
+	for _, query := range []string{ownerHistory, ownerWrite, ownerList} {
+		hidden := s.Exec(ctx, query, "", nil)
+		missing := s.Exec(ctx, strings.ReplaceAll(query, "alarm-01", "absent"), "", nil)
+		require.Equal(t, fmt.Sprint(missing.Errors), fmt.Sprint(hidden.Errors))
+		require.Equal(t, missing.Data, hidden.Data)
+		require.NotContains(t, string(hidden.Data), "acme:")
+	}
 }
 
 func TestAlarmOwnerScope(t *testing.T) {
@@ -159,7 +212,7 @@ func TestAlarmOwnerScope(t *testing.T) {
 func TestAlarmOwnerFilters(t *testing.T) {
 	f := ownerSetup(t, true, true, true)
 	s := gql.MustParseSchema(SchemaContent, f.root)
-	require.NoError(t, f.api.RDB.DB(f.ctx).Create(&model.AlarmAssignmentChange{CycleID: "alarm-01", Revision: 1, NewMembershipID: new(int64(1))}).Error)
+	require.Empty(t, s.Exec(f.ctx, ownerWrite, "", nil).Errors)
 	count := s.Exec(f.ctx, `{alarmCountsBySeverity(criteria:{owner:{mine:true}}){count}}`, "", nil)
 	require.Empty(t, count.Errors)
 	require.JSONEq(t, `{"alarmCountsBySeverity":[{"count":1}]}`, string(count.Data))
@@ -171,6 +224,28 @@ func TestAlarmOwnerFilters(t *testing.T) {
 	}
 	for _, bad := range []string{"", "mine:false", "mine:true,nobody:true", `member:"other:1"`} {
 		require.NotEmpty(t, s.Exec(f.ctx, strings.Replace(ownerMine, "mine:true", bad, 1), "", nil).Errors)
+	}
+	ctx := auth.WithClaims(f.ctx, &auth.Claims{Tenant: "acme", TokenType: auth.TokenTypeAccess, Authorities: []string{string(auth.AlarmRead)}})
+	require.NotEmpty(t, s.Exec(ctx, ownerWrite, "", nil).Errors)
+}
+
+func TestAlarmHistoryHandoff(t *testing.T) {
+	for _, allowed := range []bool{false, true} {
+		f := ownerSetup(t, allowed, true, true)
+		require.NoError(t, f.api.RDB.DB(f.ctx).Create(&model.AlarmAssignmentChange{
+			CycleID: "alarm-01", Revision: 2, ActorMembershipID: 1,
+			PreviousMembershipID: new(int64(2)), NewMembershipID: new(int64(1)),
+		}).Error)
+		s := gql.MustParseSchema(SchemaContent, f.root)
+		resp := s.Exec(f.ctx, ownerHistory, "", nil)
+		require.Empty(t, resp.Errors)
+		if allowed {
+			require.Contains(t, string(resp.Data), `"actor":"acme:1","actorName":"Lee","previousOwner":"acme:2","newOwner":"acme:1","newOwnerName":"Lee"`)
+			require.EqualValues(t, 2, f.refs.Load())
+		} else {
+			require.Contains(t, string(resp.Data), `"actor":null,"actorName":null,"previousOwner":null,"newOwner":null,"newOwnerName":null,"revision":"2"`)
+			require.Zero(t, f.refs.Load())
+		}
 	}
 }
 

@@ -56,7 +56,9 @@ type providerUpgradeSchema struct {
 // providerSchemasFromV22 is what this release changed in the two databases since v2.2: identity,
 // then fleet. The v2.2.0 to v2.3.0 entry of qualifiedProviderPairs uses it. Until v2.3.0 is
 // released, a migration added to either database joins it, here and in hack/provider-upgrade-rig.py.
-var providerSchemasFromV22 = [2]providerUpgradeSchema{{added: []string{}}, {
+var providerSchemasFromV22 = [2]providerUpgradeSchema{{added: []string{
+	"20270622000101",
+}}, {
 	added:  []string{"20270701000001", "20270701000002"},
 	grants: provider.RuntimeGrantsV22(),
 }}

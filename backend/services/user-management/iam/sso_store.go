@@ -57,6 +57,12 @@ func createIdpConnection(db *gorm.DB, c *IdpConnection) error {
 	if !c.Kind.Valid() {
 		return fmt.Errorf("%w: kind must be %q or %q", ErrInvalidIdpConnection, IdpKindTenant, IdpKindInstance)
 	}
+	if c.Protocol == "" {
+		c.Protocol = IdpProtocolOidc
+	}
+	if c.Protocol != IdpProtocolOidc {
+		return fmt.Errorf("%w: protocol must be %q here", ErrInvalidIdpConnection, IdpProtocolOidc)
+	}
 	if c.SessionMaxAgeSeconds == 0 {
 		c.SessionMaxAgeSeconds = DefaultSessionMaxAgeSeconds
 	}
@@ -278,6 +284,7 @@ func (s *Store) DeleteIdpConnection(ctx context.Context, store secrets.SecretSto
 		// Children before parents, so the order is right whether or not the database is
 		// enforcing the foreign keys that would also do it.
 		for _, model := range []any{
+			&SamlCertificate{}, &SamlConnection{},
 			&IdpRoleMapping{}, &IdpConnectionTenant{}, &IdpConnectionDomain{},
 			&IdentityLink{}, &SsoLinkRequest{},
 		} {

@@ -151,6 +151,7 @@ describe('the shipped registries carry every namespace', () => {
     ingestFailures: () => import('@/i18n/lazy/ingestFailures'),
     explorer: () => import('@/i18n/lazy/explorer'),
     home: () => import('@/i18n/lazy/home'),
+    assistant: () => import('@/i18n/lazy/assistant'),
     boardReports: () => import('@/i18n/lazy/boardReports'),
     edgeAgents: () => import('@/i18n/lazy/edgeAgents'),
     integrations: () => import('@/i18n/lazy/integrations'),

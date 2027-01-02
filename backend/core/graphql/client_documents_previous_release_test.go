@@ -70,6 +70,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "attachCsv is sent only when ticked; an older pod's refusal of it then reads as available after the upgrade, and nothing is saved.",
 		OnlyInputField: "BoardReportSaveRequest.attachCsv",
 	},
+	"frontend/apps/console/src/gql/notification-management/graphql.ts#SmsPreview": {
+		Probe:  "frontend/apps/console/src/lib/api/sms.ts",
+		Symbol: "readSmsPreview",
+		Why:    "A read with no arguments. When an older pod refuses smsPreview the channel page hides the option and usage.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#Alarms": {
 		Probe:          "frontend/apps/console/src/gql/device-management/graphql.ts",
 		Symbol:         "AlarmsDocument",
@@ -118,6 +123,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            "The dashboard constructs criteria from AlarmSearchCriteriaInput, which omits owner. The previous pod accepts the same document and variables.",
 		OnlyInputField: "AlarmCountCriteria.owner",
 	},
+	"frontend/apps/console/src/gql/assistant/graphql.ts#AskAssistant": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#AssistantStatus": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#SetAssistantEnabled": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
@@ -131,6 +151,9 @@ func undefinedInputFields(fields string) []string {
 
 // outcomeSkew is why every operation of an outcome intent may meet an older pod.
 const outcomeSkew = "Outcome intents are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says that it is available after the upgrade; nothing ran on the older pod."
+
+// assistantSkew is why every operation of the Console assistant may meet an older pod.
+const assistantSkew = "The Console assistant is new in this release and an older pod serves none of its operations. servedAfterUpgrade recognises that refusal: the button stays hidden, and a question or a switch that meets such a pod says that it is available after the upgrade. Nothing ran on the older pod."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

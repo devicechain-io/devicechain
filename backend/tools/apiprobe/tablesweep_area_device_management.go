@@ -138,9 +138,9 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"alarm is raised. The reading raises none (see device-management.alarms). " +
 			"TestAlarmCyclesPreserveSameTimestampReraises, TestAlarmCyclesInterruptedCutoverAndReplay and " +
 			"TestAlarmCyclesRetentionAndLateACK cover it on Postgres, and migrationdiff's purge drill seeds it.",
-		"device-management.alarm_assignment_changes": "assignment history has no writer while the Preview is dormant. " +
-			"Cycle expiry cascades to the history and tenant purge sweeps it directly. " +
-			"TestAlarmAssignmentOldWriterAndExpiry and migrationdiff's purge drill exercise both paths.",
+		"device-management.alarm_assignment_changes": "setAlarmOwner requires the alarm owners Preview and a raised " +
+			"alarm. The probe has neither. TestAlarmOwnerTarget exercises the write and history together, " +
+			"and the purge drill seeds the changes.",
 		"device-management.alarm_cycle_milestones": "the acknowledge and clear of one alarm cycle, written by " +
 			"the same triggers. The reading raises no alarm to acknowledge or clear (see " +
 			"device-management.alarms). TestAlarmCyclesPreserveSameTimestampReraises and " +

@@ -294,14 +294,12 @@ var ownedWithinTunable = []struct {
 		"whether commands to LoRaWAN devices are deliverable is derived by the chart from functionalAreas.outbound-connectors.config.lpwanDownlink.enabled; a value written here could say they are while no adapter reads them, or the reverse"},
 }
 
-// refusedIngressAnnotations are ingress.annotations keys an overlay may not set. The chart
-// writes its overlay annotations AFTER its own on every Ingress, and a repeated key is not
-// refused by the render -- so an overlay naming a key the chart sets would REPLACE it: the access
-// log kept off the download route (its capability rides in the query string), the upload
-// route's body limit, the TLS issuer. TestNoOverlayAnnotationReplacesOneTheChartSets renders
-// the chart and holds this list to what it actually sets. Snippets (nginx configuration
-// injected verbatim; the chart sets none, and the shared controller is to refuse them) and turning the TLS redirect off are refused for the same reason: the
-// ingress host and its TLS are dcctl's.
+// refusedIngressAnnotations are ingress.annotations keys an overlay file is refused for by name
+// when it is loaded. ingress.annotations belonged to the Ingress objects, which the chart no
+// longer renders (the Gateway is the only front end): any value under it that is newly given is
+// refused (checkNginxOnlyOverlay), and one the instance already recorded is dropped before the
+// render (effectiveOverlay). So this list, with the cert-manager.io/ and -snippet rules below,
+// no longer protects a rendered object; it only decides which refusal these keys get.
 var refusedIngressAnnotations = []string{
 	"nginx.ingress.kubernetes.io/rewrite-target",
 	"nginx.ingress.kubernetes.io/configuration-snippet",

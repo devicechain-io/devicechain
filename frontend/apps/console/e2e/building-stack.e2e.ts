@@ -276,12 +276,12 @@ for (const width of [1440, 400]) test(`the name of a room stands in that room, $
   for (const floor of ['g', '2']) {
     await page.locator(`[data-floor="${floor}"]`).click();
     await settled(page);
-    const names = page.locator('[data-room-name]:visible');
-    const rooms = await names.evaluateAll((all) => all.map((element) => element.getAttribute('data-room-name')!));
-    expect(rooms.length).toBeGreaterThan(2);
-    for (const room of rooms) {
-      const { x, y, width: across, height } = (await page.locator(`[data-room-name="${room}"]`).boundingBox())!;
-      await page.mouse.click(x + across / 2, y + height / 2);
+    await page.getByRole('application').scrollIntoViewIfNeeded();
+    // Which names show and where they are come from one look: between two, a frame can hide one and clear its place.
+    const names = await page.locator('[data-room-name]').evaluateAll((all) => all.filter((element) => getComputedStyle(element).visibility === 'visible').map((element) => { const { x, y, width, height } = element.getBoundingClientRect(); return { room: element.getAttribute('data-room-name')!, x: x + width / 2, y: y + height / 2 }; }));
+    expect(names.length).toBeGreaterThan(2);
+    for (const { room, x, y } of names) {
+      await page.mouse.click(x, y);
       expect(await chosen(page)).toBe(`${floor}/${room}/`);
     }
   }

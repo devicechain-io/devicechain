@@ -33,6 +33,7 @@ import devices from './devices.json';
 import entities from './entities.json';
 import explorer from './explorer.json';
 import facets from './facets.json';
+import assistant from './assistant.json';
 import home from './home.json';
 import identities from './identities.json';
 import identityProviders from './identityProviders.json';
@@ -88,6 +89,7 @@ export default {
   entities,
   explorer,
   facets,
+  assistant,
   home,
   identities,
   identityProviders,

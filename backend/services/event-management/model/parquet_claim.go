@@ -25,6 +25,35 @@ type ParquetClaims struct {
 	page, capacity int // smaller bounds for storage tests
 }
 
+// Due gives the least recently served tenants first turn, with stable ties.
+// TenantsWithMatching orders by token before LIMIT, starving later tenants.
+func (c ParquetClaims) Due(now time.Time, limit int) ([]string, error) {
+	if !core.IsSystemContext(c.DB.Statement.Context) {
+		return nil, core.ErrNoTenant
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+	// A stalled sweep can leave a fenced job at the head indefinitely.
+	// Filter before LIMIT. Claim still checks the fence under the job lock.
+	fence := c.DB.Model(&rdb.PurgedTenant{}).Select("1").
+		Where("token = parquet_jobs.tenant_id AND completed_at IS NULL")
+	var tenants []string
+	err := c.DB.Model(&ParquetJob{}).Joins(`JOIN parquet_exports e
+		ON e.tenant_id=parquet_jobs.tenant_id AND e.token=parquet_jobs.export_id
+		AND e.generation=parquet_jobs.revision AND e.incarnation=parquet_jobs.incarnation
+		LEFT JOIN parquet_runs r ON r.tenant_id=parquet_jobs.tenant_id AND r.state <> 'PUBLISHED'`).
+		Where(`((e.delivery = 'ACTIVE' AND e.enabled) OR (e.delivery = 'DRAINING' AND NOT e.enabled))`).
+		Where(`(r.run_id IS NULL AND (e.delivery = 'DRAINING' OR parquet_jobs.next_cycle <= ?))
+		OR (r.state='ACTIVE' AND r.export_id=parquet_jobs.export_id AND r.revision=parquet_jobs.revision
+			AND r.incarnation=parquet_jobs.incarnation AND r.destination_id=parquet_jobs.destination_id
+			AND r.lease_until <= ? AND (r.next_retry IS NULL OR r.next_retry <= ?))`, now.UTC(), now.UTC(), now.UTC()).
+		Where("NOT EXISTS (?)", fence).
+		Order("parquet_jobs.last_turn NULLS FIRST, parquet_jobs.tenant_id").Limit(limit).
+		Pluck("parquet_jobs.tenant_id", &tenants).Error
+	return tenants, err
+}
+
 // All writers serialize on the job. The purge must delete it to release
 // the token. Never wait on an export already locked by that sweep.
 func (c ParquetClaims) locked(pin *ParquetRun, fn func(*gorm.DB, ParquetJob, *ParquetRun, time.Time) error) error {
@@ -278,6 +307,15 @@ func nextParquetCycle(kind string, now time.Time) (time.Time, error) {
 func (c ParquetClaims) Renew(pin ParquetRun) error {
 	return c.locked(&pin, func(*gorm.DB, ParquetJob, *ParquetRun, time.Time) error {
 		return nil
+	})
+}
+
+// Release ends a turn that made progress. The run is due again at once,
+// behind every tenant whose last turn is older.
+func (c ParquetClaims) Release(pin ParquetRun) error {
+	return c.locked(&pin, func(tx *gorm.DB, _ ParquetJob, run *ParquetRun, now time.Time) error {
+		return tx.Model(run).Updates(map[string]any{"next_retry": nil, "error_class": "",
+			"lease_owner": "", "lease_until": now}).Error
 	})
 }
 

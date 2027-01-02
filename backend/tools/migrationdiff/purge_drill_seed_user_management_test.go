@@ -47,6 +47,14 @@ func seedTenantUserManagement(t *testing.T, db *gorm.DB, tenant string, base int
 	             VALUES (?, ?, ?)`, base+5, sharedIdentityID, tenant)
 	mustExec(t, db, `INSERT INTO "user-management".iam_favourites (tenant_id, membership_id, kind, page_key, record_id)
 	             VALUES (?, ?, 'PAGE', 'home', 0)`, tenant, base+5)
+	mustExec(t, db, `INSERT INTO "user-management".iam_idp_connections (id, token, name, kind, protocol, issuer, client_id)
+	             VALUES (?, ?, 'SAML', 'tenant', 'saml', 'https://idp.example/entity', '')`, base+22, "saml-"+tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_idp_connection_tenants (connection_id, tenant_id) VALUES (?, ?)`, base+22, tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_saml_connections (connection_id, tenant_id, tenant_incarnation)
+	             VALUES (?, ?, ?)`, base+22, tenant, base)
+	mustExec(t, db, `INSERT INTO "user-management".iam_saml_certificates
+		(connection_id, tenant_id, fingerprint, key_digest, certificate, not_before, not_after, state, staged_at, staged_by)
+		VALUES (?, ?, 'f', 'k', 'pem', now(), now(), 'staged', now(), 'drill')`, base+22, tenant)
 	mustExec(t, db, `INSERT INTO "user-management".iam_membership_tenant_roles (membership_id, role_id)
 	             VALUES (?, ?)`, base+5, sharedRoleID)
 }

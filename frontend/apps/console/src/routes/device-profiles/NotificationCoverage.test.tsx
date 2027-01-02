@@ -5,8 +5,8 @@
 // check and nowhere to create a policy. The present-area case is the control, so "renders
 // nothing" cannot pass merely because the panel never renders in this harness.
 
-import '@/i18n/config';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import i18n from '@/i18n/config';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,11 +21,14 @@ vi.mock('@/auth/AuthProvider', () => ({
     claims: { authorities: ['notification:write'] },
   }),
 }));
+const listChannels = vi.fn();
+const createPolicy = vi.fn();
 const listNotificationPolicies = vi.fn(async () => []);
 vi.mock('@/lib/api/notifications', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   listNotificationPolicies: () => listNotificationPolicies(),
-  listNotificationChannels: vi.fn(async () => []),
+  listNotificationChannels: () => listChannels(),
+  createSeverityPolicy: (...args: unknown[]) => createPolicy(...args),
 }));
 
 import { AreaCapabilityProvider } from '@/lib/capabilities';
@@ -52,6 +55,20 @@ describe('NotificationCoverage and the area catalogue', () => {
     const { container } = mount();
     await waitFor(() => expect(container.querySelector('[data-shot="rule-coverage"]')).not.toBeNull());
     await waitFor(() => expect(screen.queryByTestId('coverage-uncovered')).not.toBeNull());
+  });
+
+  it('uses the sms channel recipient without a recipients field or rule addresses', async () => {
+    listFunctionalAreas.mockResolvedValue(['user-management', 'notification-management']);
+    listChannels.mockResolvedValue([{ token: 'text', name: 'Ops', channelType: 'sms', enabled: true }]);
+    const { container } = mount();
+    await screen.findByTestId('coverage-uncovered');
+    fireEvent.click(container.querySelector('[data-shot="rule-coverage-create"]')!);
+    const severity = i18n.t('alarms:sevMajor').toLowerCase();
+    const submit = screen.getByRole('button', { name: i18n.t('deviceProfiles:coverageCreateConfirm', { severity }) });
+    await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+    expect(container.querySelector('#dr-coverage-recipients')).toBeNull();
+    fireEvent.click(submit);
+    expect(createPolicy).toHaveBeenCalledWith(expect.objectContaining({ channelToken: 'text', recipients: undefined }));
   });
 
   it('renders nothing once the catalogue says the area is absent', async () => {
