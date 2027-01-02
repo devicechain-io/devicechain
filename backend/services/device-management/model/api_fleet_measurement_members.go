@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -24,11 +25,43 @@ type FleetMeasurementTarget struct {
 // FleetMeasurementMembers returns a complete current roster or a refusal. It
 // caps the visible Device rows, including for static groups with hidden edges.
 func (api *Api) FleetMeasurementMembers(ctx context.Context, target FleetMeasurementTarget, cap int) ([]EntityMember, error) {
+	return api.fleetMembers(ctx, target, cap, nil)
+}
+
+type FleetRoster struct {
+	GroupID uint
+	Version int32
+	Epoch   string
+	Members []EntityMember
+}
+
+// FleetMeasurementRoster pins the group and tenant to the same snapshot as its devices.
+func (api *Api) FleetMeasurementRoster(ctx context.Context, group string, cap int) (*FleetRoster, error) {
+	// Authorize refuses scoped sessions. fleetMembers also checks device:read.
+	claims, _ := auth.ClaimsFromContext(ctx)
+	tenant, _ := core.TenantFromContext(ctx)
+	if !auth.IsHumanSession(claims) || claims.Tenant != tenant {
+		return nil, auth.ErrForbidden
+	}
+	if err := auth.Authorize(ctx, auth.EventRead); err != nil {
+		return nil, err
+	}
+	out := &FleetRoster{}
+	members, err := api.fleetMembers(ctx, FleetMeasurementTarget{GroupToken: &group}, cap, out)
+	if err != nil {
+		return nil, err
+	}
+	out.Members = members
+	return out, nil
+}
+
+func (api *Api) fleetMembers(ctx context.Context, target FleetMeasurementTarget, cap int, roster *FleetRoster) ([]EntityMember, error) {
 	scope, err := auth.AuthorizeScoped(ctx, auth.DeviceRead)
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) {
 		return nil, auth.ErrForbidden
 	}
 	selectors := 0
@@ -52,6 +85,20 @@ func (api *Api) FleetMeasurementMembers(ctx context.Context, target FleetMeasure
 			group, err := fleetSnapshotGroup(tx, *target.GroupToken)
 			if err != nil {
 				return err
+			}
+			if roster != nil {
+				observe, inc := rdb.ObserveFreshTenantIncarnation(ctx)
+				if err := rdb.CheckTenantFence(observe, tx, tenant); err != nil {
+					return err
+				}
+				if !inc.Known {
+					return auth.ErrForbidden
+				}
+				roster.Epoch = inc.Epoch.UTC().Format(time.RFC3339Nano)
+				roster.GroupID = group.ID
+				if group.ActiveVersion.Valid {
+					roster.Version = group.ActiveVersion.Int32
+				}
 			}
 			// Internal membership facts have no scoped rule. The Device query
 			// stays on the same snapshot with the original caller's scope.

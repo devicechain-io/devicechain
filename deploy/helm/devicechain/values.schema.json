@@ -778,6 +778,26 @@
         }
       }
     },
+    "fleetHistoryPreview": {
+      "type": "object",
+      "description": "Preview. Read measurement history for current group members.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable in a separate upgrade after all pods and viewers support v2.4."
+        },
+        "tenants": {
+          "type": "array",
+          "description": "Tenant tokens allowed to read fleet history.",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "maxLength": 128
+          }
+        }
+      }
+    },
     "liveAveragesPreview": {
       "type": "object",
       "description": "Preview opt-in for publishing averages over a time window.",

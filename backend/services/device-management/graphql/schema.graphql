@@ -7914,6 +7914,18 @@ input FleetMeasurementMembersTargetInput {
     customerToken: String
 }
 
+"""Current device group and its complete membership in one snapshot."""
+type FleetMeasurementRoster {
+    """Registry identity of the group."""
+    groupId: String!
+    """Published selector version, or zero for a static group."""
+    version: Int!
+    """Tenant incarnation at the time of the read."""
+    epoch: String!
+    """All current devices, including those without measurements."""
+    members: [FleetMeasurementMember!]!
+}
+
 """The current registry identity of one visible device."""
 type FleetMeasurementMember {
     """Device token."""
@@ -7928,6 +7940,13 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """Read one group and its devices with a tenant-wide human session holding device:read and event:read."""
+    fleetMeasurementRoster(
+        """Static or published dynamic device group."""
+        groupToken: String!
+        """Refuse groups larger than this many devices."""
+        cap: Int!
+    ): FleetMeasurementRoster!
     """Preview. Page building summaries. Requires tenant-wide device:read."""
     buildings("""Page to return.""" criteria: PaginationInput!): BuildingSearchResults!
     """Preview. Find building summaries, omitting unknown tokens. Requires tenant-wide device:read."""

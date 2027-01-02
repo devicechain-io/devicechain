@@ -1371,6 +1371,11 @@ gatewayConfigPreview:
 liveAveragesPreview:
   enabled: false
 
+# Preview. Enable after all participating pods and viewers support fleet history.
+fleetHistoryPreview:
+  enabled: false
+  tenants: []
+
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
 # allows it for the tenant. Turn it on in an upgrade of its own, after every device-management
 # and automation pod runs v2.1 or later. Off, an intent only observes.

@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/config"
 	"github.com/devicechain-io/dc-event-management/graphql"
+	"github.com/devicechain-io/dc-event-management/internal/grouphistory"
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
@@ -661,7 +663,17 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Schema:                graphql.SchemaContent,
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			Resolver: func() interface{} {
-				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				resolver := graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				if os.Getenv("DC_FLEET_HISTORY_PREVIEW") == "true" {
+					reader, err := grouphistory.NewReader(infra.DeviceManagement)
+					if err == nil {
+						resolver.History = &grouphistory.Service{
+							Reader: reader, Database: RdbManager, RetentionDays: Configuration.Lifecycle.RetentionDays,
+							Tenants: strings.Split(os.Getenv("DC_FLEET_HISTORY_TENANTS"), ","),
+						}
+					}
+				}
+				return resolver
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS

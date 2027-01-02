@@ -535,6 +535,7 @@ var sweepTokenArgs = map[string]string{
 	"device-management.assetTypeVersions.token":              "asset-type",
 	"device-management.activeAssetTypeVersion.token":         "asset-type",
 	"device-management.entityGroupVersions.token":            "entity-group",
+	"device-management.fleetMeasurementRoster.groupToken":    "entity-group",
 	"device-management.resolveDeviceGroupTargets.groupToken": "entity-group",
 	"device-management.maintenanceWindowOpening.token":       "maintenance-window",
 	"device-management.localFrameRevisions.token":            "local-frame",

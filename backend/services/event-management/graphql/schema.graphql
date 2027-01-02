@@ -914,8 +914,69 @@ type FailedEventReasonCount {
     devices: [FailedEventDeviceCount!]!
 }
 
+"""Preview. One fresh numeric value per contributing device at each UTC endpoint."""
+type FleetMeasurementSeries {
+    """Members as of today apply throughout the range. Moving a meter can redraw history."""
+    membership: String!
+    """UTC calculation time in RFC 3339 format."""
+    calculatedAt: String!
+    """Late and repaired readings can change results on refresh."""
+    revisable: Boolean!
+    """True when the group has no current devices."""
+    emptyGroup: Boolean!
+    """Closed interval endpoints in chronological order."""
+    points: [FleetMeasurementPoint!]!
+}
+
+"""Coverage and values at one interval endpoint."""
+type FleetMeasurementPoint {
+    """Inclusive UTC endpoint in RFC 3339 format."""
+    at: String!
+    """Current members throughout the requested range."""
+    expected: Int!
+    """Number of devices contributing to all four statistics."""
+    count: Int!
+    """Devices whose last verified reading in the scan expired."""
+    stale: Int!
+    """Devices with no verifiable reading in the bounded scan."""
+    missing: Int!
+    """True when fewer devices contribute than expected. This also applies to the sum."""
+    partial: Boolean!
+    """Null when the count is zero."""
+    statistics: FleetMeasurementStatistics
+}
+
+"""One vote per contributing device in the requested unit."""
+type FleetMeasurementStatistics {
+    """Total across contributors."""
+    sum: Float!
+    """Arithmetic mean across contributors."""
+    average: Float!
+    """Smallest contributing value."""
+    min: Float!
+    """Largest contributing value."""
+    max: Float!
+}
+
 # Contains queries executed against model.
 type Query {
+    """Preview. Requires a tenant-wide human session with device:read and event:read. Refresh at most once a minute."""
+    fleetMeasurementSeries(
+        """Static or published dynamic device group."""
+        groupToken: String!
+        """Exact measurement name."""
+        name: String!
+        """Exact expected unit."""
+        unit: String!
+        """Exclusive aligned RFC 3339 start within the past 24 hours."""
+        from: String!
+        """Inclusive closed RFC 3339 end. At most 120 points."""
+        to: String!
+        """Seconds between endpoints aligned to the Unix epoch."""
+        intervalSeconds: Int!
+        """Freshness in seconds, up to 900. A reading exactly this old has expired."""
+        maxAgeSeconds: Int!
+    ): FleetMeasurementSeries
     """
     Searches stored event envelopes, newest first by occurred time, one page at a time. Requires
     event:read. A member whose access is limited to some customers sees only
