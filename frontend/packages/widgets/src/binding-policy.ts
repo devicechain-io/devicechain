@@ -184,3 +184,8 @@ export function takesHistorySeed(descriptor: WidgetDescriptor, widget: WidgetIns
   return (descriptor.channel === 'measurement' && !distributionMode(descriptor) && !memberHistoryMode(descriptor) && !hostReadsDatasource(descriptor) && !incidentHistoryMode(descriptor)) ||
     (descriptor.channel === 'aggregate' && optString(widget.options, 'stat') === 'last');
 }
+
+// Whether a measurement widget draws a SPAN of time, as opposed to showing current values.
+export function drawsSpan(descriptor: WidgetDescriptor): boolean {
+  return policy(descriptor).windowSeconds !== undefined;
+}

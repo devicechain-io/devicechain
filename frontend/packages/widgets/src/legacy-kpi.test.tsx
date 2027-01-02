@@ -35,6 +35,6 @@ it('renders a stored legacy KPI with the current dashboard frame', async () => {
   const stored = readFileSync('src/fixtures/legacy-kpi.json', 'utf8');
   const definition = parseDashboardDefinition(JSON.parse(stored));
   const { container } = render(<DashboardRenderer definition={definition} hub={hub} timeZone="UTC" />);
-  await screen.findByText(/^(50|73)$/);
+  await screen.findByText('73');
   expect(container.innerHTML).toMatchSnapshot();
 });

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isForbiddenError } from '@devicechain/client';
-import { historyWindowFor, type BoardRefresh, type MeasurementSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
+import { DEFAULT_TIME_RANGE_SECONDS, historyWindowFor, type BoardRefresh, type MeasurementSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
 import { viewerLocale } from '@devicechain/widget-sdk';
 import { useEffect, useRef, useState } from 'react';
 
@@ -145,6 +145,25 @@ export function useChartBuckets(
   if (!spec.selected || ds?.kind !== 'device') return undefined;
   if (!hub.bucketMeasurements) return UNAVAILABLE;
   return answer?.hub === hub && answer.key === key ? answer.read : LOADING;
+}
+
+// A widget that shows the current value starts from the latest STORED reading. The history
+// seed is per-bucket averages: good for drawing, not a reading anyone took. A name the read
+// cannot answer (a source without it, a refusal, a failure) keeps what the stream has.
+// `loading` is while there is no actual reading to show yet, so that no average is shown first.
+export function useStoredLatest(
+  hub: WidgetDataSource,
+  ds: WidgetInstance['datasource'],
+  active: boolean,
+  pausedAt: number | undefined,
+  reconnects: number,
+  stream: { latest: Record<string, MeasurementSample>; samples: MeasurementSample[] },
+): { latest: Record<string, MeasurementSample>; loading: boolean } {
+  const read = useExactSeed(hub, active && hub.latestMeasurements && ds?.kind === 'device' ? ds.deviceToken : undefined,
+    ds?.kind === 'device' ? ds.measurements : [], DEFAULT_TIME_RANGE_SECONDS, pausedAt, reconnects);
+  if (!read) return { latest: stream.latest, loading: false };
+  const actual = newestActual(pausedAt, stream.samples, Object.values(stream.latest), read.status === 'ready' ? read.samples : []);
+  return { latest: { ...stream.latest, ...actual }, loading: read.status === 'loading' && Object.keys(actual).length === 0 };
 }
 
 // The stream normally lets the live tail take precedence over a synthetic seed. For exact

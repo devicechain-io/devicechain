@@ -172,3 +172,49 @@ it.each([
     startTime: '2026-11-02T10:00:00.000Z', endTime: '2026-11-02T10:59:59.999999999Z',
   });
 });
+
+// With no option set, a card of current values starts from the stored reading, never from the
+// average of the newest history bucket (50 here, beside a stored 73).
+it.each([
+  { type: 'latest-card', options: {} },
+  { type: 'gauge', options: {} },
+  { type: 'linear-gauge', options: { min: 0, max: 100 } },
+  { type: 'table', options: {} },
+  { type: 'stat-card', options: { stat: 'last' } },
+] as const)('starts $type from the latest stored reading', async ({ type, options }) => {
+  vi.mocked(gql).mockImplementation(async () => ({ bucketedMeasurements: [bucket] }));
+  const hub = source();
+  render(<DashboardRenderer definition={board(type, options)} hub={hub} />);
+  expect((await screen.findAllByText('73')).length).toBeGreaterThan(0);
+  expect(screen.queryByText('50')).toBeNull();
+});
+
+it.each([
+  { type: 'latest-card', options: {} },
+  { type: 'stat-card', options: { stat: 'last' } },
+] as const)('shows no average on $type while the stored reading is on its way', async ({ type, options }) => {
+  const hub = source();
+  let answer!: (samples: MeasurementSample[]) => void;
+  hub.latestMeasurements = vi.fn(() => new Promise<MeasurementSample[]>((resolve) => { answer = resolve; }));
+  render(<DashboardRenderer definition={board(type, options)} hub={hub} />);
+  await waitFor(() => expect(gql).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.queryByText('50')).toBeNull();
+  await act(async () => answer([exact]));
+  expect(await screen.findByText('73')).toBeDefined();
+});
+
+it.each(['missing', 'failing'] as const)('keeps the history seed when the stored read is %s', async (how) => {
+  const hub = source();
+  if (how === 'missing') delete hub.latestMeasurements;
+  else hub.latestMeasurements = vi.fn(async () => { throw new Error('refused'); });
+  render(<DashboardRenderer definition={board('latest-card', {})} hub={hub} />);
+  expect(await screen.findByText('50')).toBeDefined();
+});
+
+it('leaves an average stat card on the average', async () => {
+  const hub = source();
+  render(<DashboardRenderer definition={board('stat-card', { stat: 'avg' })} hub={hub} />);
+  expect(await screen.findByText('50')).toBeDefined();
+  expect(hub.latestMeasurements).not.toHaveBeenCalled();
+});
