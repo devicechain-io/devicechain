@@ -6,6 +6,9 @@ package parquet
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -113,4 +116,61 @@ func (x *export) readReceipt(p model.ParquetPart, rows []model.ParquetMeasuremen
 	}
 	copy(matches, next)
 	return nil
+}
+
+// filterPage resumes the saved history walk only for the identical page.
+// When retention has removed a row since, it walks the history again.
+func (x *export) filterPage(rows []model.ParquetMeasurement, win model.ChunkRange, after *model.MeasurementKey, replay *model.ParquetReplay, prefix bool) ([]model.ParquetMeasurement, error) {
+	if replay.Matches != nil {
+		sum, err := pageDigest(rows)
+		if err != nil {
+			return nil, err
+		}
+		if sum != replay.Source {
+			*replay = model.ParquetReplay{}
+		}
+	}
+	err := x.receipts(rows, replay)
+	if err != nil {
+		// Commit the fresh prefix first so the saved seek identifies this
+		// page independently of the next owner's encoder and time budget.
+		if prefix && errors.Is(err, ErrYield) {
+			return nil, nil
+		}
+		if !prefix && replay.After.Ordinal > 0 && !errors.Is(err, ErrHold) {
+			replay.Window = win
+			sum, errHash := pageDigest(rows)
+			if errHash != nil {
+				return nil, errHash
+			}
+			replay.Source = sum
+			if saveErr := x.State(func(context.Context) error {
+				return x.SaveReplay(x.pin, after, *replay)
+			}); saveErr != nil {
+				return nil, saveErr
+			}
+		}
+		return nil, err
+	}
+	out := rows[:0]
+	for i, row := range rows {
+		if replay.Matches[i] == unknown {
+			out = append(out, row)
+		} else {
+			replay.Skipped = append(replay.Skipped, model.PublishedReading{MeasurementKey: row.MeasurementKey, BatchID: row.BatchID})
+		}
+	}
+	replay.Matches, replay.After = nil, model.PartCursor{}
+	return out, nil
+}
+
+func pageDigest(rows []model.ParquetMeasurement) ([sha256.Size]byte, error) {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for i := range rows {
+		if err := enc.Encode(&rows[i]); err != nil {
+			return [sha256.Size]byte{}, err
+		}
+	}
+	return [sha256.Size]byte(h.Sum(nil)), nil
 }
