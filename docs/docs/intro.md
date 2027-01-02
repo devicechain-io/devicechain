@@ -73,4 +73,6 @@ Apache License 2.0.
 
 **First device in about 30 minutes.** Install DeviceChain locally, connect a simulated device and watch its telemetry arrive. [Start the quickstart →](./quickstart/first-device.md)
 
+To work in the web console and end with an alarm, follow [Your first alarm](./quickstart/first-alarm.md).
+
 :::

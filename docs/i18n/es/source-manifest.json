@@ -383,12 +383,16 @@
       "translationSha256": "410357e81e9e1e1da4c6a42347746086684e68ee28a40ca51f03654c8a6f9501"
     },
     "intro.md": {
-      "sourceSha256": "c860726da0d5e6eaa2e83edef1ba914bde36b1d32a2931aedab40a9591d69a8d",
-      "translationSha256": "71227953739ab50b39b55c452f3ef2666fa88de399a4d03ab4ed13c545e72ccf"
+      "sourceSha256": "bf6c0db1d901469cebf630b6a95836e1572cfb6274c6ae892fcbb8a0a09854e6",
+      "translationSha256": "95d4bb7844e0cbbef66696936de2153d28e5356bbb1a72db95d63bfce005d46e"
     },
     "quickstart/feature-tour.md": {
       "sourceSha256": "86824ec6d1095a541c2e1341b0300d69160d61db57fdf1a1fd83c64dd236d6c8",
       "translationSha256": "9ff969651a4b5388fe351bccba1b3f7d1e58db94173a56af7699998521e04071"
+    },
+    "quickstart/first-alarm.md": {
+      "sourceSha256": "9c1359688955a3043a397da2877b13bfb5fe4b7d6611d3528d688e84a10d6bcb",
+      "translationSha256": "080a3d745d56b6ccf98b7b81b1f1f88004535544a56ff79a1ddab272d606e8c3"
     },
     "quickstart/first-device.md": {
       "sourceSha256": "993495dcff4930a4d951320f7696fbae60150b6d80897c545dbedf336d93e40e",
