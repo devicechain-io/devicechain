@@ -4,6 +4,7 @@
 package config_test
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -157,4 +158,36 @@ func TestSafeSweepIntervalsStillLoad(t *testing.T) {
 	cfg = &config.UpdateManagementConfiguration{}
 	require.NoError(t, core.LoadConfiguration([]byte(`{"updates":{"sweepIntervalSeconds":0}}`), cfg))
 	require.Equal(t, config.DefaultSweepIntervalSeconds, cfg.Updates.SweepIntervalSeconds)
+}
+
+func TestSBOMPreviewSettings(t *testing.T) {
+	get := func(key string) string { return "" }
+	preview, err := config.ReadSBOMPreview(get)
+	require.NoError(t, err)
+	require.Zero(t, preview)
+
+	t.Setenv("DC_SBOM_PREVIEW_ENABLED", "true")
+	t.Setenv("DC_SBOM_PREVIEW_TENANTS", "north,south")
+	preview, err = config.ReadSBOMPreview(os.Getenv)
+	require.NoError(t, err)
+	require.True(t, preview.Enabled)
+	require.Equal(t, map[string]bool{"north": true, "south": true}, preview.Tenants)
+
+	t.Setenv("DC_SBOM_PREVIEW_ENABLED", "false")
+	preview, err = config.ReadSBOMPreview(os.Getenv)
+	require.NoError(t, err)
+	require.False(t, preview.Enabled)
+}
+
+func TestSBOMPreviewRefusesMalformedSettings(t *testing.T) {
+	for _, tc := range []struct{ enabled, tenants string }{
+		{"yes", "north"}, {"TRUE", "north"}, {"1", "north"},
+		{"true", "north,,south"}, {"true", "*"}, {"false", "bad.token"},
+	} {
+		t.Setenv("DC_SBOM_PREVIEW_ENABLED", tc.enabled)
+		t.Setenv("DC_SBOM_PREVIEW_TENANTS", tc.tenants)
+		preview, err := config.ReadSBOMPreview(os.Getenv)
+		require.Error(t, err, "%+v", tc)
+		require.Zero(t, preview)
+	}
 }

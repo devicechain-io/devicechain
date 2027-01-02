@@ -413,6 +413,15 @@ spec:
             - name: DC_GATEWAY_DESIRED_PREVIEW
               value: "true"
             {{- end }}
+            {{- if eq $area "update-management" }}
+            {{- $sbom := $areaCfg.sbomPreview | default dict }}
+            {{- if $sbom.enabled }}
+            - name: DC_SBOM_PREVIEW_ENABLED
+              value: "true"
+            - name: DC_SBOM_PREVIEW_TENANTS
+              value: {{ join "," ($sbom.tenants | default list) | quote }}
+            {{- end }}
+            {{- end }}
             {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.liveAveragesPreview | default dict).enabled) }}
             - name: DC_LIVE_AVERAGES_PREVIEW
               value: "true"
@@ -680,6 +689,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if and (eq $area "update-management") (has (get $e "name") (list "DC_SBOM_PREVIEW_ENABLED" "DC_SBOM_PREVIEW_TENANTS")) }}
+            {{- fail "Use functionalAreas.update-management.sbomPreview to select tenants and enable Preview. Remove the entry from extraEnv." }}
             {{- end }}
             {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
             {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}

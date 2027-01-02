@@ -2750,6 +2750,11 @@ functionalAreas:
     # instance), so every profile but telemetry and ingest-only runs it. It hard-depends on
     # device-management (an update targets devices). It opens a pool on the shared relational
     # store, so it counts toward an instance's connection budget.
+    # Firmware parts lists (Preview). Enable in a separate upgrade once every pod
+    # runs v2.4.0 or later. Only the tenant tokens listed here can participate.
+    sbomPreview:
+      enabled: false
+      tenants: []
     config: {}
   automation:
     # The automation area hosts the intent layer. It serves automationInfo (limits, compiler build,

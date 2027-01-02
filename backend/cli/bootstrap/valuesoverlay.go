@@ -209,6 +209,8 @@ var tunableValues = []string{
 	"functionalAreas.*.config",
 	// Pod-local settings whose types and bounds are validated by the chart's schema.
 	"functionalAreas.device-management.evidenceSpoolMiB",
+	sbomPreviewValue,
+	"functionalAreas.update-management.sbomPreview.tenants",
 	"functionalAreas.dashboard-management.shareLinks.tenants",
 	// A new epoch ends every link issued under the previous one: the step after a restore.
 	"functionalAreas.dashboard-management.shareLinks.epoch",

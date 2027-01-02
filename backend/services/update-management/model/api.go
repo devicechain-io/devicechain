@@ -24,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/devicechain-io/dc-update-management/config"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -136,6 +137,7 @@ type Api struct {
 	// AllowUnverified is the FIXED config updates.allowUnverifiedArtifacts. False means only an
 	// artifact with a signature by an ACTIVE signer (derived trust SIGNED) can be assigned.
 	AllowUnverified bool
+	SBOMPreview     config.SBOMPreview
 	// DownloadBaseURL is the public base a device reaches the download endpoint at, with no
 	// trailing path. Empty means no capability URL can be minted, and a download request is
 	// refused loudly.

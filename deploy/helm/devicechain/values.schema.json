@@ -1252,6 +1252,27 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
+          "sbomPreview": {
+            "type": "object",
+            "description": "update-management only. Firmware parts lists (Preview).",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "description": "Enable in a separate upgrade after every pod runs v2.4.0 or later."
+              },
+              "tenants": {
+                "type": "array",
+                "description": "Tenant tokens selected for Preview. An empty list leaves it off for everyone.",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+                  "maxLength": 128
+                }
+              }
+            }
+          },
           "serviceTokenCeilingMode": {
             "type": "string",
             "enum": [

@@ -289,6 +289,10 @@ func registerUploadHandler() {
 // the tenant-lifecycle gate degrades to the erasure fence with a warning, exactly as every
 // other service does when user-management is not configured.
 func buildApi(ctx context.Context) (*model.Api, error) {
+	preview, err := config.ReadSBOMPreview(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	store, err := buildBlobStore(ctx)
 	if err != nil {
 		return nil, err
@@ -302,6 +306,7 @@ func buildApi(ctx context.Context) (*model.Api, error) {
 		log.Warn().Msg("Object store not configured (infrastructure.blob) - artifacts cannot be declared or uploaded until it is.")
 	}
 
+	api.SBOMPreview = preview
 	api.Policy = Configuration.Policy()
 	api.AllowUnverified = Configuration.Updates.AllowUnverifiedArtifacts
 	api.DownloadBaseURL = Configuration.Updates.DownloadBaseURL

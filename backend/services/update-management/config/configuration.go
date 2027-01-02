@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ota"
 )
 
@@ -47,6 +48,30 @@ const (
 	// DefaultSweepIntervalSeconds is how often the deadline sweep looks for stalled attempts.
 	DefaultSweepIntervalSeconds = 30
 )
+
+// SBOMPreview is fixed at pod startup. Keep it out of the mounted configuration
+// document shared with older pods, which refuse unknown keys.
+type SBOMPreview struct {
+	Enabled bool
+	Tenants map[string]bool
+}
+
+func ReadSBOMPreview(getenv func(string) string) (SBOMPreview, error) {
+	var preview SBOMPreview
+	switch getenv("DC_SBOM_PREVIEW_ENABLED") {
+	case "", "false":
+	case "true":
+		preview.Enabled = true
+	default:
+		return SBOMPreview{}, fmt.Errorf("DC_SBOM_PREVIEW_ENABLED must be true or false")
+	}
+	tenants, err := core.ParseTenantList("DC_SBOM_PREVIEW_TENANTS", getenv("DC_SBOM_PREVIEW_TENANTS"))
+	if err != nil {
+		return SBOMPreview{}, err
+	}
+	preview.Tenants = tenants
+	return preview, nil
+}
 
 // UpdateManagementConfiguration is the typed configuration of the update-management
 // service. It is FIXED configuration (a mounted file, rejected at startup when invalid),
