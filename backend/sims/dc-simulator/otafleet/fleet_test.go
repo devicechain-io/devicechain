@@ -214,8 +214,10 @@ func (p *platform) await(dev string, want ...ota.State) ota.Attempt {
 	// sum of all those disk and broker round trips on a busy runner.
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
+	const stall = 15 * time.Second
+	stalled := time.NewTimer(stall)
+	defer stalled.Stop()
 	var lastSeq uint64
-	lastProgress := time.Now()
 	for {
 		a := p.attempt(dev)
 		for _, w := range want {
@@ -225,11 +227,13 @@ func (p *platform) await(dev string, want ...ota.State) ota.Attempt {
 		}
 		if a.LastSeq > lastSeq {
 			lastSeq = a.LastSeq
-			lastProgress = time.Now()
-		} else if time.Since(lastProgress) >= 15*time.Second {
-			p.t.Fatalf("device %s stalled waiting for %v; platform sees %+v", dev, want, a)
+			stalled.Reset(stall)
 		}
-		<-tick.C
+		select {
+		case <-tick.C:
+		case <-stalled.C:
+			p.t.Fatalf("device %s stalled waiting for %v; platform sees %+v", dev, want, p.attempt(dev))
+		}
 	}
 }
 
