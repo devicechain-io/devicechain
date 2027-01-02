@@ -138,6 +138,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"alarm is raised. The reading raises none (see device-management.alarms). " +
 			"TestAlarmCyclesPreserveSameTimestampReraises, TestAlarmCyclesInterruptedCutoverAndReplay and " +
 			"TestAlarmCyclesRetentionAndLateACK cover it on Postgres, and migrationdiff's purge drill seeds it.",
+		"device-management.alarm_cycle_rules": "the reading raises no alarm (see device-management.alarms). " +
+			"TestAlarmCycleRuleEdges exercises the contributor triggers on Postgres and the purge drill seeds the rules.",
 		"device-management.alarm_assignment_changes": "setAlarmOwner requires the alarm owners Preview and a raised " +
 			"alarm. The probe has neither. TestAlarmOwnerTarget exercises the write and history together, " +
 			"and the purge drill seeds the changes.",

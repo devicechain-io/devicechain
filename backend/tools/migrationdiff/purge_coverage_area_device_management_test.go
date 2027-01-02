@@ -20,6 +20,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.alarm_cycle_owners", `"device-management".alarm_cycle_owners`, "tenant_id = ?", 2},
 		{"device-management.alarm_cycles", `"device-management".alarm_cycles`, "tenant_id = ?", 2},
 		{"device-management.alarm_cycle_milestones", `"device-management".alarm_cycle_milestones`, "tenant_id = ?", 1},
+		{"device-management.alarm_cycle_rules", `"device-management".alarm_cycle_rules`, "tenant_id = ?", 1},
 		{"device-management.alarm_assignment_changes", `"device-management".alarm_assignment_changes`, "tenant_id = ?", 1},
 		{"device-management.delegated_alarm_proposals", `"device-management".delegated_alarm_proposals`, "tenant_id = ?", 1},
 		{"device-management.delegated_alarm_decisions", `"device-management".delegated_alarm_decisions`, "tenant_id = ?", 1},

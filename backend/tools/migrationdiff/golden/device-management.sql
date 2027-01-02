@@ -124,6 +124,10 @@ ALTER TABLE ONLY "device-management".alarm_cycle_owners
  ADD CONSTRAINT alarm_cycle_owners_pkey PRIMARY KEY (tenant_id, alarm_id);
 ALTER TABLE ONLY "device-management".alarm_cycle_owners
  ADD CONSTRAINT fk_alarm_cycle_owner_alarm FOREIGN KEY (tenant_id, live_alarm_id) REFERENCES "device-management".alarms(tenant_id, id);
+ALTER TABLE ONLY "device-management".alarm_cycle_rules
+ ADD CONSTRAINT alarm_cycle_rules_pkey PRIMARY KEY (tenant_id, cycle_id, rule_id);
+ALTER TABLE ONLY "device-management".alarm_cycle_rules
+ ADD CONSTRAINT fk_alarm_cycle_rule_cycle FOREIGN KEY (tenant_id, cycle_id) REFERENCES "device-management".alarm_cycles(tenant_id, cycle_id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions
  ADD CONSTRAINT alarm_cycle_suppressions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".alarm_cycle_suppressions
@@ -1421,6 +1425,61 @@ BEGIN
  RETURN NULL;
 END
 $$;
+CREATE FUNCTION "device-management".record_alarm_cycle_rules() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ started boolean := TG_OP = 'INSERT' OR OLD.state = 'CLEARED';
+ current_id uuid;
+ edge record;
+BEGIN
+ IF jsonb_typeof(NEW.contributors) IS DISTINCT FROM 'object' THEN
+ RETURN NULL;
+ END IF;
+ -- Only JSON true counts. Missing fields and non-object entries yield
+ -- NULL on extraction. Compare the decision itself, ignoring display
+ -- references that another raise or an older writer may have removed.
+ FOR edge IN
+ SELECT n.key AS rule_id, n.value AS contributor, OLD.contributors -> n.key AS previous
+ FROM jsonb_each(NEW.contributors) n
+ WHERE n.value -> 'active' = 'true'::jsonb
+ AND (started OR OLD.contributors -> n.key -> 'active' IS DISTINCT FROM 'true'::jsonb)
+ LOOP
+ -- Only the first eligible edge touches the owner and cycle. Follow
+ -- the alarm writer's lock order and skip a parent already lost to expiry.
+ IF current_id IS NULL THEN
+ SELECT current_cycle_id INTO current_id FROM "device-management".alarm_cycle_owners
+ WHERE tenant_id = NEW.tenant_id AND alarm_id = NEW.id FOR KEY SHARE;
+ IF current_id IS NULL THEN
+ RETURN NULL;
+ END IF;
+ PERFORM 1 FROM "device-management".alarm_cycles
+ WHERE tenant_id = NEW.tenant_id AND cycle_id = current_id FOR KEY SHARE;
+ IF NOT FOUND THEN
+ RETURN NULL;
+ END IF;
+ END IF;
+ -- Even a malformed key larger than a btree entry must not veto
+ -- the alarm or discard the other contributors.
+ BEGIN
+ INSERT INTO "device-management".alarm_cycle_rules
+ (tenant_id, cycle_id, rule_id, role, profile_version)
+ VALUES (NEW.tenant_id, current_id, edge.rule_id,
+ CASE WHEN NOT started THEN 'JOINED'
+ WHEN edge.contributor -> 'decisionTs' IS DISTINCT FROM edge.previous -> 'decisionTs'
+ OR edge.contributor -> 'tier' IS DISTINCT FROM edge.previous -> 'tier'
+ OR edge.contributor -> 'active' IS DISTINCT FROM edge.previous -> 'active'
+ THEN 'RAISED' ELSE 'HELD' END,
+ CASE WHEN jsonb_typeof(edge.contributor #> '{displayRaise,profileVersionToken}') = 'string'
+ THEN edge.contributor #>> '{displayRaise,profileVersionToken}' ELSE '' END)
+ ON CONFLICT DO NOTHING;
+ EXCEPTION WHEN program_limit_exceeded OR data_exception THEN
+ CONTINUE;
+ END;
+ END LOOP;
+ RETURN NULL;
+END
+$$;
 CREATE FUNCTION "device-management".reject_alarm_history_update() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -2333,6 +2392,15 @@ CREATE TABLE "device-management".alarm_cycle_owners (
  alarm_id bigint NOT NULL,
  live_alarm_id bigint,
  CONSTRAINT chk_alarm_cycle_owner CHECK ((live_alarm_id = alarm_id))
+);
+CREATE TABLE "device-management".alarm_cycle_rules (
+ tenant_id character varying(128) NOT NULL,
+ cycle_id uuid NOT NULL,
+ rule_id text NOT NULL,
+ role text NOT NULL,
+ profile_version text DEFAULT ''::text NOT NULL,
+ recorded_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+ CONSTRAINT ck_alarm_cycle_rule_role CHECK ((role = ANY (ARRAY['RAISED'::text, 'JOINED'::text, 'HELD'::text])))
 );
 CREATE TABLE "device-management".alarm_cycle_suppressions (
  id bigint NOT NULL,
@@ -4417,11 +4485,14 @@ CREATE TRIGGER forget_alarm_cycle AFTER DELETE ON "device-management".alarm_cycl
 CREATE TRIGGER immutable_alarm_assignment_change BEFORE UPDATE ON "device-management".alarm_assignment_changes FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER immutable_alarm_cycle BEFORE UPDATE ON "device-management".alarm_cycles FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER immutable_alarm_cycle_milestone BEFORE UPDATE ON "device-management".alarm_cycle_milestones FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
+CREATE TRIGGER immutable_alarm_cycle_rule BEFORE UPDATE ON "device-management".alarm_cycle_rules FOR EACH ROW EXECUTE FUNCTION "device-management".reject_alarm_history_update();
 CREATE TRIGGER inherit_prior_unit AFTER INSERT ON "device-management".device_certificate_renewals FOR EACH ROW EXECUTE FUNCTION "device-management".inherit_prior_unit();
 CREATE TRIGGER mark_prior_unit_credentials AFTER INSERT ON "device-management".device_replacements FOR EACH ROW EXECUTE FUNCTION "device-management".mark_prior_unit_credentials();
 CREATE TRIGGER move_prior_unit_credential BEFORE UPDATE OF device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.device_id IS DISTINCT FROM new.device_id)) EXECUTE FUNCTION "device-management".move_prior_unit_credential();
 CREATE TRIGGER record_alarm_cycle AFTER INSERT ON "device-management".alarms FOR EACH ROW EXECUTE FUNCTION "device-management".record_alarm_cycle();
+CREATE TRIGGER record_alarm_cycle_rules AFTER INSERT ON "device-management".alarms FOR EACH ROW WHEN (((new.state)::text = 'ACTIVE'::text)) EXECUTE FUNCTION "device-management".record_alarm_cycle_rules();
 CREATE TRIGGER record_alarm_transition AFTER UPDATE OF state, acknowledged, severity ON "device-management".alarms FOR EACH ROW WHEN ((((old.state)::text IS DISTINCT FROM (new.state)::text) OR (new.acknowledged AND (NOT old.acknowledged)) OR ((old.severity)::text IS DISTINCT FROM (new.severity)::text))) EXECUTE FUNCTION "device-management".record_alarm_cycle();
+CREATE TRIGGER record_alarm_transition_rules AFTER UPDATE ON "device-management".alarms FOR EACH ROW WHEN ((((new.state)::text = 'ACTIVE'::text) AND (old.contributors IS DISTINCT FROM new.contributors))) EXECUTE FUNCTION "device-management".record_alarm_cycle_rules();
 CREATE TRIGGER release_deleted_prior_unit AFTER DELETE ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE TRIGGER release_prior_unit AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL) AND ((NOT new.enabled) OR (new.deleted_at IS NOT NULL) OR (new.device_id IS DISTINCT FROM old.device_id)))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE TRIGGER rotate_gateway AFTER INSERT OR DELETE OR UPDATE OF gateway_id ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".rotate_gateway();
