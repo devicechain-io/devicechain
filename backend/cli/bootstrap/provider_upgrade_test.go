@@ -657,32 +657,32 @@ func TestProviderUpgradePairRules(t *testing.T) {
 // A target must qualify its own exact pair, even for a patch.
 func TestQualifiedProviderPairs(t *testing.T) {
 	target := func(tag string) providerImages { return providerImages{operator: fleetImage{Tag: tag}} }
-	for _, c := range []struct{ from, to string }{{"v2.0.0", "v2.1.0"}, {"v2.1.0", "v2.2.1"}, {"v2.0.0", "v2.2.0"}} {
+	for _, c := range []struct{ from, to string }{{"v2.1.0", "v2.2.0"}, {"v2.2.0", "v2.3.1"}, {"v2.1.0", "v2.3.0"}} {
 		_, err := qualifiedProviderPairs.source(c.from, target(c.to))
 		require.ErrorIs(t, err, errUpgradePair, "%s to %s", c.from, c.to)
 	}
 	require.Len(t, qualifiedProviderPairs, 1)
-	pair, err := qualifiedProviderPairs.source("v2.1.0", target("v2.2.0"))
+	pair, err := qualifiedProviderPairs.source("v2.2.0", target("v2.3.0"))
 	require.NoError(t, err)
-	require.Zero(t, pair.schemas)
-	// Published v2.1.0 indexes and the linux/amd64 and linux/arm64 images
+	require.Equal(t, providerSchemasFromV22, pair.schemas)
+	// Published v2.2.0 indexes and the linux/amd64 and linux/arm64 images
 	// a node may report. Another repository's digest also looks valid.
 	img := pair.images
 	require.Equal(t, "ghcr.io/devicechain-io", img.operator.Registry)
-	require.Equal(t, "sha256:ca66376a6c0722f53035bfd86bea90b09d5a4f592c084e3822da63d8ce90e293", img.operator.Digest)
+	require.Equal(t, "sha256:2c97fa0b323ad8797e20efaa7ca8920226f9f966218a1cb3014a8ee5398f46e9", img.operator.Digest)
 	require.Len(t, pair.running, 4)
 	for _, c := range []struct {
 		repo, pin, index, amd64, arm64 string
 	}{
 		{"fleet-provider", img.provider,
-			"sha256:f1c771aa3c96dd095fd1c65c2c13010a33e4551eeceb5fb0de26822f97479a6e",
-			"sha256:6d9a5070a2a214841d4839f2b0fdc085abfa37b8f424e1a3433caf9a83457d81",
-			"sha256:2674784b7b559d57be25cc49472fb4d0e52e893d33222d595058ac2879252ecd",
+			"sha256:b7a40a927a866a09a84e5e9c34abbb748c1bd88069a821d0155703d36f8f0edc",
+			"sha256:19fcccd0fcd92ee64eb0f27c3369f2053b743b2e6c12bb1cb2478ede7a91227f",
+			"sha256:31a403ceb08545a16d9c2dda255a4c3a3ceb39464b3838cb87448a3459a4b697",
 		},
 		{"user-management", img.identity,
-			"sha256:7114618d3ace0b6e8d61fc43e86b6040e1d4b4a21f4ffd45af3420a36b8e74f8",
-			"sha256:78ebf562ec8cb96872e7fd716f83ef782ad142e95f67b8ea0de5fb95c7062bf8",
-			"sha256:877a3a57cca32da1d0569db5c3f31979b10358afb94b5289f89bc5c6842dfd53",
+			"sha256:6bee345ccd7933101500578f649f093b732b02f68c472ce521cf731b4ee41cae",
+			"sha256:a788f30afe9b8e3440705a54ec5ab0835ce46b84797badb2291b9e561ca76380",
+			"sha256:ab3f86fbfc55a8092d7485a022ed68ffdb794f57885ee9a18d08e66eec3baafa",
 		},
 		{"dc-nats-server", img.broker,
 			"sha256:132a7e4c98185c9d35d3f6209294a98657354cf51ac9b7582fa803c6f25c03fe",
@@ -690,9 +690,9 @@ func TestQualifiedProviderPairs(t *testing.T) {
 			"sha256:3d3b762ab4d20d3e1f3cf3149c676a484e376e66066e23e929383c0bccfd08a6",
 		},
 		{"frontend", img.ui,
-			"sha256:cdcc27318f80a74c87bc02aa8e5686d02382c08449a96696cb2bcf73f190b311",
-			"sha256:78747c7ed1e7017278e4ca49751cf3786def220744ed5fc466d4250f59068ede",
-			"sha256:0dd731cb5589ef4b70bab9de472d7c0b923ded67a1cf3a045ffcb871554ef348",
+			"sha256:50e5a8553cd44a3b7c97f10975428ea640322952c5f35076e9dab47771817759",
+			"sha256:000820d8387928b5c22fa9417ded13b982d0b7e5f08eec1cdb27787fe6c990e7",
+			"sha256:43295f985a54c2d4351b3fb1ab461d26bacf59d539d36981d01ddccbbb50343a",
 		},
 	} {
 		require.Equal(t, c.index, c.pin, c.repo)
