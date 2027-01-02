@@ -778,6 +778,17 @@
         }
       }
     },
+    "auditStreamPreview": {
+      "type": "object",
+      "description": "Preview opt-in for instance audit stream preparation.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Prepare delivery tables in user-management. Enable in a separate upgrade after every pod runs v2.4 or later. Capture requires a separate start."
+        }
+      }
+    },
     "liveAveragesPreview": {
       "type": "object",
       "description": "Preview opt-in for publishing averages over a time window.",

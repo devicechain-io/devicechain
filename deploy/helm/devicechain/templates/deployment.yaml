@@ -417,6 +417,10 @@ spec:
             - name: DC_LIVE_AVERAGES_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "user-management") (($root.Values.auditStreamPreview | default dict).enabled) }}
+            - name: DC_AUDIT_STREAM_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if and (eq $area "device-management") (include "devicechain.buildingsPreview" $root) }}
             - name: DC_BUILDINGS_PREVIEW
               value: "true"
@@ -680,6 +684,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if eq (get $e "name") "DC_AUDIT_STREAM_PREVIEW" }}
+            {{- fail "Use auditStreamPreview.enabled to set DC_AUDIT_STREAM_PREVIEW. Remove it from extraEnv." }}
             {{- end }}
             {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
             {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}

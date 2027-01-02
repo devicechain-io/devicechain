@@ -1371,6 +1371,11 @@ gatewayConfigPreview:
 liveAveragesPreview:
   enabled: false
 
+# Preview. Prepare the instance audit stream in a separate upgrade after every
+# pod runs v2.4 or later. Preparation alone leaves capture off.
+auditStreamPreview:
+  enabled: false
+
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
 # allows it for the tenant. Turn it on in an upgrade of its own, after every device-management
 # and automation pod runs v2.1 or later. Off, an intent only observes.

@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	usermanagement "github.com/devicechain-io/dc-user-management/schema"
 )
 
 // seededLocation is one place seedTenant writes, with how many rows it puts there.
@@ -203,6 +205,10 @@ func TestPurgeDrillSeedCoverage(t *testing.T) {
 		if !seenSchemas[area.name] {
 			t.Fatalf("missing golden schema %s", area.name)
 		}
+	}
+	// The instance-only second upgrade adds tables outside the default golden.
+	for _, snapshot := range usermanagement.AuditDeliveryTablesV1() {
+		tables = append(tables, "user-management."+snapshot.TableName())
 	}
 	if err := checkPurgeSeedCoverage(tables, tenantRowCounts(), purgeSeedExemptions); err != nil {
 		t.Fatal(err)

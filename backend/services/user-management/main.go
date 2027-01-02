@@ -209,6 +209,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := RdbManager.Initialize(ctx); err != nil {
 		return err
 	}
+	if err := auditstream.Prepare(ctx, RdbManager); err != nil {
+		return fmt.Errorf("prepare audit stream: %w", err)
+	}
 	rdb.RegisterStorageGrowth(Microservice, RdbManager.Database)
 
 	// The instance secret store (ADR-059), which holds the private half of the active

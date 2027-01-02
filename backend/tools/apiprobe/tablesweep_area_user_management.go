@@ -5,6 +5,8 @@ package main
 
 var tableSweepExemptionsUserManagement = tableSweepArea{
 	exemptions: map[string]string{
+		"user-management.audit_stream_pending":                "Instance journal IDs only. The NULL-only tenant marker cannot match a tenant.",
+		"user-management.audit_stream_state":                  "One instance delivery cursor with a NULL-only tenant marker.",
 		"user-management.iam_favourites":                      "Private pins require a live personal session. The tenant purge drill seeds both memberships.",
 		"user-management.iam_control_activation_events":       "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
 		"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",

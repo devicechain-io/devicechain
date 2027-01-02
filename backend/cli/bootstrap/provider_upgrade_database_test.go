@@ -85,8 +85,8 @@ func TestProviderUpgradeLedger(t *testing.T) {
 		require.ErrorIs(t, err, errProviderDB)
 	})
 
-	// v2.1.0 and v2.2.0 require the same chain, including the provider-only
-	// identity tail. A hole in either ledger must fail before any owner migration.
+	// Check the complete target chain, including the dormant audit routine
+	// before the provider-only tail. A hole must fail before owner migration.
 	t.Run("v2.1.0", func(t *testing.T) {
 		pair, err := qualifiedProviderPairs.source("v2.1.0", providerImages{operator: fleetImage{Tag: "v2.2.0"}})
 		require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestProviderUpgradeLedger(t *testing.T) {
 			area  string
 			count int
 			tail  []string
-		}{{providerdb.Area, 53, []string{"20270601000151", "20270601000201", "20270406000000"}},
+		}{{providerdb.Area, 54, []string{"20270601000201", "20270710000200", "20270406000000"}},
 			{"fleet", 14, []string{"20270601000101", "20270601000102", "20270601000103", "20270601000111"}}} {
 			m := (&providerConnection{area: c.area}).migrationManager(providerSecrets{})
 			var ids []string

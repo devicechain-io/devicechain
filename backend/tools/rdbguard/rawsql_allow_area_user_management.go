@@ -4,9 +4,10 @@
 package rdbguard
 
 const (
-	umMigration    = "backend/services/user-management/schema/migration_"
-	umAuditCapture = "backend/services/user-management/auditstream/capture.go"
-	providerFence  = "the provider holds the lease check and migration chain in one outer transaction, so the helper cannot own or retry it"
+	umMigration     = "backend/services/user-management/schema/migration_"
+	umAuditCapture  = "backend/services/user-management/auditstream/capture.go"
+	umAuditReceiver = "backend/services/user-management/auditstream/destination.go"
+	providerFence   = "the provider holds the lease check and migration chain in one outer transaction, so the helper cannot own or retry it"
 )
 
 var rawAllowUserManagement = rawAreaAllowList{
@@ -24,9 +25,11 @@ var rawAllowUserManagement = rawAreaAllowList{
 
 		// The instance's audit capture switches one trigger on the journal. None of the three reads or
 		// writes a journal row.
-		{umAuditCapture, "Start", 1, "CREATE TRIGGER on the journal. It reads and writes no rows; capture covers every tenant on purpose."},
-		{umAuditCapture, "Pause", 1, "DROP TRIGGER on the journal. It reads and writes no rows."},
+		{umAuditCapture, "Start", 2, "CREATE TRIGGER on the journal, which reads and writes no rows, and the instance's one state row, whose tenant_id is always NULL. Capture covers every tenant on purpose."},
+		{umAuditCapture, "Pause", 2, "DROP TRIGGER on the journal, which reads and writes no rows, and the instance's one state row, whose tenant_id is always NULL."},
 		{umAuditCapture, "verify", 1, "names the journal only to look up its trigger in the catalog, beside the instance-wide state row. It reads no journal rows."},
+		{umAuditReceiver, "Manager.edit", 3, "the instance's one receiver setting and, to refuse a change while rows wait, whether the queue is empty. Both tables' tenant_id is always NULL."},
+		{umAuditReceiver, "Manager.probe", 2, "the instance's one receiver setting, whose tenant_id is always NULL."},
 
 		// --- control-plane ---
 		{

@@ -405,6 +405,14 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+CREATE FUNCTION "user-management".queue_audit_v1() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ INSERT INTO "user-management".audit_stream_pending (event_id) VALUES (NEW.id);
+ RETURN NEW;
+ END;
+ $$;
 CREATE FUNCTION "user-management".refuse_control_signer_key_removal() RETURNS trigger
  LANGUAGE plpgsql
  AS $$

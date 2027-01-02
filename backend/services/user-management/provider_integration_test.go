@@ -37,6 +37,7 @@ import (
 func TestProviderRuntimePostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
+	t.Setenv("DC_AUDIT_STREAM_PREVIEW", "true")
 	host, port := "127.0.0.1", 5432
 	if h := os.Getenv("DC_IT_PGHOST"); h != "" {
 		host = h
@@ -179,6 +180,12 @@ func TestProviderRuntimePostgres(t *testing.T) {
 	again.ms.InstanceConfiguration.Infrastructure.Secrets = first.ms.InstanceConfiguration.Infrastructure.Secrets
 	require.NoError(t, again.initialize(ctx))
 	requireProviderSignIn(t, ctx, again, temporary)
+	var dormant bool
+	require.NoError(t, sys.Raw(`SELECT to_regclass('"user-management".audit_stream_pending') IS NULL
+		AND to_regclass('"user-management".audit_stream_state') IS NULL
+		AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid = '"user-management".audit_events'::regclass
+			AND tgname = 'audit_stream_capture')`).Row().Scan(&dormant))
+	require.True(t, dormant)
 }
 
 // initializeNamed runs one replica's initialize and, when it fails or runs past a second, says

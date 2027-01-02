@@ -62,6 +62,32 @@ func TestLiveAveragesNeedEveryPodAtV22(t *testing.T) {
 	}
 }
 
+func TestAuditStreamNeedsEveryPodAtV24(t *testing.T) {
+	for _, tc := range []struct {
+		running string
+		enabled bool
+		refuse  bool
+	}{
+		{"v2.3.0", false, false},
+		{"v2.3.9", true, true},
+		{"v2.4.0", true, false},
+	} {
+		client := fake.NewSimpleClientset(
+			skipAreaPod("new", "user-management", "area:v2.4.0", corev1.PodRunning),
+			skipAreaPod("peer", "device-management", "area:"+tc.running, corev1.PodRunning))
+		st := &State{Instance: "i", FromImageVersion: "v2.4.0", ImageVersion: "v2.4.0",
+			ValuesOverlay: map[string]any{"auditStreamPreview": map[string]any{"enabled": tc.enabled}}}
+		err := precheckSwitchReleases(t.Context(), client, st)
+		if tc.refuse {
+			if err == nil || !strings.Contains(err.Error(), "auditStreamPreview.enabled needs every pod at v2.4.0") {
+				t.Fatalf("mixed rollout allowed or wrong refusal: %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSwitchReleases(t *testing.T) {
 	const nested = "functionalAreas.user-management.samlPreview"
 	original := switchReleases

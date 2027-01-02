@@ -14,6 +14,8 @@ import (
 // liveAveragesValue lets profiles with an average over a time window be published.
 const liveAveragesValue = "liveAveragesPreview.enabled"
 
+const auditStreamValue = "auditStreamPreview.enabled"
+
 type switchRelease struct {
 	path, first string
 }
@@ -21,6 +23,8 @@ type switchRelease struct {
 var switchReleases = []switchRelease{
 	// Older pods drop time-window averages without a trace.
 	{liveAveragesValue, "v2.2.0"},
+	// Even an empty queue must wait for the purge workers to roll.
+	{auditStreamValue, "v2.4.0"},
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.
