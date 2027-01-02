@@ -15,6 +15,14 @@
     "duplicateWindowSeconds": 120,
     "allowDirect": false
   },
+  "calculated-averages": {
+    "subjects": [
+      "inst.*.calculated-averages"
+    ],
+    "retention": "Limits",
+    "duplicateWindowSeconds": 120,
+    "allowDirect": false
+  },
   "command-responses": {
     "subjects": [
       "inst.*.command-responses.*"
@@ -150,6 +158,14 @@
     ],
     "retention": "Limits",
     "duplicateWindowSeconds": 600,
+    "allowDirect": false
+  },
+  "gateway-desired": {
+    "subjects": [
+      "inst.*.gateways.*.devices.*.desired"
+    ],
+    "retention": "Limits",
+    "duplicateWindowSeconds": 120,
     "allowDirect": false
   },
   "geofence-set-manifest": {

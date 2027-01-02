@@ -2,6 +2,8 @@ ALTER SEQUENCE "event-processing".audit_events_id_seq OWNED BY "event-processing
 ALTER TABLE ONLY "event-processing".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "event-processing".audit_events ALTER COLUMN id SET DEFAULT nextval('"event-processing".audit_events_id_seq'::regclass);
+ALTER TABLE ONLY "event-processing".average_usage
+ ADD CONSTRAINT average_usage_pkey PRIMARY KEY (tenant_id, partition_id);
 ALTER TABLE ONLY "event-processing".detect_rules
  ADD CONSTRAINT detect_rules_pkey PRIMARY KEY (rule_id);
 ALTER TABLE ONLY "event-processing".detect_snapshots
@@ -54,6 +56,17 @@ CREATE TABLE "event-processing".audit_events (
  on_behalf_of text,
  proposal text
 );
+CREATE TABLE "event-processing".average_usage (
+ tenant_id character varying(256) NOT NULL,
+ partition_id character varying(128) NOT NULL,
+ readings bigint NOT NULL,
+ windows bigint NOT NULL,
+ late bigint NOT NULL,
+ too_old bigint NOT NULL,
+ over_limit bigint NOT NULL,
+ no_room bigint NOT NULL,
+ sampled_at timestamp with time zone NOT NULL
+);
 CREATE TABLE "event-processing".detect_rules (
  rule_id character varying(512) NOT NULL,
  tenant character varying(256) NOT NULL,
@@ -70,7 +83,8 @@ CREATE TABLE "event-processing".detect_snapshots (
  watermark timestamp with time zone NOT NULL,
  payload bytea NOT NULL,
  updated_at timestamp with time zone,
- fall_floors bytea
+ fall_floors bytea,
+ averages bytea
 );
 CREATE TABLE "event-processing".detect_stream_topology (
  id character varying(32) NOT NULL,
