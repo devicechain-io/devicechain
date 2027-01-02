@@ -190,6 +190,10 @@
       "sourceSha256": "1687c8706e50e7ecce3e1e620075dddf0795ee33cd054890c2aa4ac562aaa965",
       "translationSha256": "b5f15c54aa769d6fb0c0431d6132ae0d154bf697021421ea1e42757085865695"
     },
+    "deployment/running-costs.md": {
+      "sourceSha256": "2139c36c20f9e3c64fedb8c571d2c874867d4d6c40b6f5faf2c0c4bf4fffacde",
+      "translationSha256": "1db35c460b5fd3828dafeef3aba3c50872170dfb4806ea79ed799f10723bbff4"
+    },
     "deployment/security-control-mapping.md": {
       "sourceSha256": "6e915fce28dbf9f81763607be53419bed8017e24af946e6a418e0bc2c9589025",
       "translationSha256": "e897537d915642bb541277ba59e5cedf72b292d47b7ca7a7198bc38c3b3a198f"

@@ -323,6 +323,7 @@ const sidebars: SidebarsConfig = {
             'deployment/metrics-reference',
             'deployment/tuning-an-instance',
             'deployment/sizing',
+            'deployment/running-costs',
             'deployment/detection-engine',
             'deployment/edge-services',
             'deployment/device-certificates',
