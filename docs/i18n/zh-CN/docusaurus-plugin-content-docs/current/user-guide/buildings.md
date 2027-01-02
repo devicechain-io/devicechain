@@ -257,7 +257,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 | 设置 | 作用 |
 |---|---|
-| `buildingsPreview.enabled` | 提供单楼层的建筑平面图及其图片。还需要 `fleetSnapshotScalePreview.enabled`，否则升级会被拒绝。 |
+| `buildingsPreview.enabled` | 提供单楼层的建筑平面图及其图片。接受写入前会检查 device-management Pod。 |
 | `buildingsPreview.v2Writes` | 另外允许保存和发布多楼层的平面图。需要 `buildingsPreview.enabled`。 |
 | `buildingsPreview.v3Writes` | 另外允许保存和发布包含机械设备的平面图。需要 `buildingsPreview.v2Writes`。 |
 | `buildingsPreview.roomFences` | 另外允许[将房间用于告警规则](#room-alarms)。需要 `buildingsPreview.v3Writes`（即使平面图不包含机械设备）和 `zones3dPreview.enabled`，否则升级会被拒绝。 |
@@ -266,15 +266,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **先完成版本升级。** 所有 Pod 都必须运行包含建筑平面图的版本。请勿在引入该版本的同一次升级中启用此功能。
 - **准备对象存储。** 楼层图片保存在[实例的对象存储](../deployment/bootstrap.md#object-store)中。没有对象存储就无法存储图片，而没有图片的平面图无法发布。如果对象存储位于 `ReadWriteOnce` 卷上，使用它的所有 Pod 必须位于同一节点，device-management 也会成为其中之一。
-- **了解批量变更开关的作用。** `fleetSnapshotScalePreview.enabled` 还会开启[批量变更](../guides/bulk-changes.md)的一项预览功能。建筑功能需要它，因为它会检查所有 device-management Pod 是否运行相同的镜像。
+- **检查 Pod 权限。** 启用建筑功能后，device-management 有权列出实例命名空间中的 Pod。只有所有 device-management Pod 都运行相同的镜像且已启用建筑功能时，才能写入。[基于快照的批量变更](../guides/bulk-changes.md)预览有独立的开关 `fleetSnapshotScalePreview.enabled`。
 
 然后：
 
 1. 将这些设置添加到你的 values 文件中，保留其中已有的内容，并用 `dcctl upgrade <provider> <instance> --values tuning.yaml` 应用。该文件会替换你之前提供的文件。
 
    ```yaml title="tuning.yaml"
-   fleetSnapshotScalePreview:
-     enabled: true
    buildingsPreview:
      enabled: true
    ```

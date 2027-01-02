@@ -80,7 +80,7 @@ El **reconocimiento delegado de alarmas (vista previa)** en `device-management` 
 
 **Responsables de alarmas (vista previa).** Se necesita una sesión personal con `alarm:read` y acceso a todo el inquilino. En `user-management`, `alarmOwnerSession` devuelve tu membresía y permisos. Con `member:read`, usa `alarmOwnerCandidates` para buscar y `alarmOwnerMembers` para resolver referencias en orden. Consulta `hasMore` incluso si la página está vacía. Con ambos permisos y `alarm:write`, usa `alarmOwnerTarget` para verificar la selección. Si falla la consulta, se desconoce la elegibilidad.
 
-Para activar la vista previa de edificios, pasa a `dcctl` con `--values` los valores del chart `buildingsPreview.enabled: true` y `fleetSnapshotScalePreview.enabled: true`.
+Para activar la vista previa de edificios, pasa a `dcctl` con `--values` el valor del chart `buildingsPreview.enabled: true`.
 `buildingView` requiere `device:read` y solo devuelve las salas y los dispositivos que puedes ver. Los contornos se expresan en metros con respecto a cada sala. Sin permiso para leer posiciones de instalación, cada posición es nula y `positionWithheld` es verdadero.
 `buildingReportedPositions` recibe hasta 100 tokens de dispositivo y omite los dispositivos que no puedes ver. Requiere `location:read` además de `device:read`.
 Ambas consultas devuelven `null` si la vista previa está desactivada o no puedes ver ninguna sala.

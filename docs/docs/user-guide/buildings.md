@@ -390,7 +390,7 @@ This part is for operators. Building plans have four switches, all off by defaul
 
 | Setting | What it does |
 |---|---|
-| `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. It needs `fleetSnapshotScalePreview.enabled` as well; without it, the upgrade is refused. |
+| `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. Buildings check the device-management pods before accepting writes. |
 | `buildingsPreview.v2Writes` | Also allows plans with several floors to be saved and published. It needs `buildingsPreview.enabled`. |
 | `buildingsPreview.v3Writes` | Also allows plans with equipment to be saved and published. It needs `buildingsPreview.v2Writes`. |
 | `buildingsPreview.roomFences` | Also allows [rooms to be used in alarm rules](#room-alarms). It needs `buildingsPreview.v3Writes`, also for plans without equipment, and `zones3dPreview.enabled`; without them, the upgrade is refused. |
@@ -403,9 +403,7 @@ Before you start:
   [instance object store](../deployment/bootstrap.md#object-store). Without one, no picture can be stored,
   and a plan without a picture cannot be published. A store on a `ReadWriteOnce` volume needs all pods
   that use it on one node, and device-management becomes one of them.
-- **Know what the switch for bulk changes does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
-  [bulk changes](../guides/bulk-changes.md). Buildings need it because it checks that all device-management
-  pods run the same image.
+- **Check pod permissions.** Buildings give device-management permission to list pods in the instance namespace. Writes require all device-management pods to run the same image with buildings enabled. The [snapshot bulk changes](../guides/bulk-changes.md) Preview has its own switch, `fleetSnapshotScalePreview.enabled`.
 
 Then:
 
@@ -413,8 +411,6 @@ Then:
    `dcctl upgrade <provider> <instance> --values tuning.yaml`. The file replaces the one you gave before.
 
    ```yaml title="tuning.yaml"
-   fleetSnapshotScalePreview:
-     enabled: true
    buildingsPreview:
      enabled: true
    ```

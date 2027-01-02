@@ -1336,8 +1336,8 @@ areas3dPreview:
   enabled: false
 
 # Preview. Building models: a building's floor plan, its published versions, the devices placed on
-# it and its floor pictures. Needs fleetSnapshotScalePreview.enabled, whose pod census decides when
-# building changes are accepted, and the instance object store, which holds the floor pictures:
+# it and its floor pictures. This enables the pod census for building writes independently of
+# snapshot bulk changes. Floor pictures need the instance object store:
 # device-management then mounts the same volume as user-management, or uses the same bucket. On a
 # ReadWriteOnce volume the chart refuses unless every pod that mounts it runs on one node. Turn it
 # on in an upgrade of its own, after every device-management pod runs this release. Before you turn
