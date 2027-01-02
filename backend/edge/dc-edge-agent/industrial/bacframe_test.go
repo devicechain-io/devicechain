@@ -27,7 +27,7 @@ func TestBACFrameBounds(t *testing.T) {
 
 func TestBACReplyIdentity(t *testing.T) {
 	for _, g := range bacGoldens {
-		if g.frame[6] == 0 {
+		if g.frame[5] == 4 {
 			continue
 		}
 		b := slices.Clone(g.frame)

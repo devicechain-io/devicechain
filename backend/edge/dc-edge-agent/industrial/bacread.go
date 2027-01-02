@@ -44,8 +44,8 @@ func (r bacRead) request() ([]byte, error) {
 	frame := []byte{
 		// Original-Unicast-NPDU, local, expecting a reply.
 		0x81, 0x0a, 0, 0, 1, 4,
-		// Confirmed, no segmentation, max APDU 480.
-		0, 3, r.invoke, bacReadProperty,
+		// Confirmed, accept up to eight segments, max APDU 480.
+		2, 0x33, r.invoke, bacReadProperty,
 		// [0] object identifier, [1] property.
 		0x0c, 0, 0, 0, 0, 0x19, bacPresentValue,
 	}

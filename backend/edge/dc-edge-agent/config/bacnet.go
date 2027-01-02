@@ -4,14 +4,10 @@
 package config
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
-	"os"
 	"slices"
-	"strings"
 )
 
 // BACnetEndpoint is a site pin. Only Present_Value can be read.
@@ -54,7 +50,7 @@ func (b *BACnetEndpoint) Allows(child string, object BACnetObject) bool {
 	})
 }
 
-func (b *BACnetEndpoint) validate(to netip.AddrPort, children []string, network func() (bacnetNetwork, error)) error {
+func (b *BACnetEndpoint) validate(to netip.AddrPort, children []string) error {
 	if b.DeviceInstance == nil || *b.DeviceInstance > maxInstance {
 		return fmt.Errorf("bacnet.deviceInstance must be 0 to %d", maxInstance)
 	}
@@ -69,101 +65,22 @@ func (b *BACnetEndpoint) validate(to netip.AddrPort, children []string, network 
 			return fmt.Errorf("bacnet.objects[%d].%w", i, err)
 		}
 	}
+	_, err := b.SubnetFor(to)
+	return err
+}
+
+// SubnetFor checks the static pin at load and again before each connect.
+func (b *BACnetEndpoint) SubnetFor(to netip.AddrPort) (netip.Prefix, error) {
+	if b == nil || b.Interface == "" {
+		return netip.Prefix{}, errors.New("bacnet.interface is required")
+	}
 	a := to.Addr()
 	subnet, err := netip.ParsePrefix(b.Subnet)
 	if err != nil || subnet.Masked().String() != b.Subnet || !subnet.Addr().Is4() || subnet.Bits() > 30 || !subnet.Addr().IsPrivate() {
-		return errors.New("bacnet.subnet must be a private IPv4 network with room for two hosts")
+		return netip.Prefix{}, errors.New("bacnet.subnet must be a private IPv4 network with room for two hosts")
 	}
-	if !a.Is4() || !a.IsPrivate() || to.Port() != 47808 || !subnet.Contains(a) || a == subnet.Addr() || !subnet.Contains(a.Next()) {
-		return errors.New("bacnet needs a private IPv4 host on the specified subnet and port 47808")
+	if !a.Is4() || !a.IsPrivate() || isMetadata(a) || to.Port() != 47808 || !subnet.Contains(a) || a == subnet.Addr() || !subnet.Contains(a.Next()) {
+		return netip.Prefix{}, errors.New("bacnet needs a private IPv4 host on the specified subnet and port 47808")
 	}
-	n, err := network()
-	if err != nil {
-		return fmt.Errorf("bacnet: cannot verify the local network: %w", err)
-	}
-	if n.local[a] || !n.attached[b.Interface][subnet] {
-		return errors.New("bacnet requires a remote host on a subnet directly attached to the named interface")
-	}
-	// A more specific route can override the connected subnet.
-	direct := false
-	for _, r := range n.routes {
-		if r.prefix.Bits() < subnet.Bits() || !r.prefix.Contains(a) {
-			continue
-		}
-		if r.viaGateway || r.name != b.Interface {
-			return errors.New("bacnet address has a conflicting route")
-		}
-		direct = true
-	}
-	if !direct {
-		return errors.New("bacnet address needs a direct route")
-	}
-	return nil
-}
-
-type bacnetNetwork struct {
-	local    map[netip.Addr]bool
-	attached map[string]map[netip.Prefix]bool
-	routes   []bacnetRoute
-}
-
-type bacnetRoute struct {
-	name       string
-	prefix     netip.Prefix
-	viaGateway bool
-}
-
-// Only inspect local state. A transport must repeat these checks at reconnect.
-func localBACnetNetwork() (bacnetNetwork, error) {
-	n := bacnetNetwork{local: map[netip.Addr]bool{}, attached: map[string]map[netip.Prefix]bool{}}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return n, err
-	}
-	for _, dev := range interfaces {
-		addrs, err := dev.Addrs()
-		if err != nil {
-			return n, err
-		}
-		n.attached[dev.Name] = map[netip.Prefix]bool{}
-		for _, addr := range addrs {
-			p, err := netip.ParsePrefix(addr.String())
-			if err != nil {
-				return n, err
-			}
-			n.local[p.Addr().Unmap()] = true
-			if dev.Flags&net.FlagUp != 0 && dev.Flags&net.FlagBroadcast != 0 {
-				n.attached[dev.Name][p.Masked()] = true
-			}
-		}
-	}
-	data, err := os.ReadFile("/proc/net/route")
-	if err != nil {
-		return n, err
-	}
-	err = n.readRoutes(string(data))
-	return n, err
-}
-
-// Linux exposes IPv4 destinations and masks in host byte order in /proc/net/route.
-func (n *bacnetNetwork) readRoutes(data string) error {
-	for line := range strings.Lines(data) {
-		var name string
-		var dst, gateway, flags, mask uint32
-		var refs, uses, metric int
-		if strings.HasPrefix(line, "Iface\tDestination") {
-			continue
-		}
-		if _, err := fmt.Sscanf(line, "%s %x %x %x %d %d %d %x", &name, &dst, &gateway, &flags, &refs, &uses, &metric, &mask); err != nil {
-			return err
-		}
-		var ip [4]byte
-		binary.NativeEndian.PutUint32(ip[:], dst)
-		ones, bits := net.IPMask(binary.NativeEndian.AppendUint32(nil, mask)).Size()
-		if bits != 32 {
-			return errors.New("invalid IPv4 route mask")
-		}
-		n.routes = append(n.routes, bacnetRoute{name, netip.PrefixFrom(netip.AddrFrom4(ip), ones), gateway != 0 || flags&3 != 1})
-	}
-	return nil
+	return subnet, nil
 }

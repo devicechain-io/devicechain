@@ -137,7 +137,10 @@ func TestEquipmentNeedsTheSiteAndThePlatform(t *testing.T) {
 			cfg.Commands.Enabled, cfg.Status.Disabled = false, true
 			if c.site {
 				require.NoError(t, json.Unmarshal([]byte(`{"industrialReads":{"enabled":true,"endpoints":[{"name":"press7","driver":"modbus-tcp",
-					"address":"`+l.Addr().String()+`","children":["press7-motor"],"registers":[{"unit":1,"table":"input","first":12,"last":12}]}]}}`), &cfg))
+					"address":"`+l.Addr().String()+`","children":["press7-motor"],"registers":[{"unit":1,"table":"input","first":12,"last":12}]},
+					{"name":"ahu","driver":"bacnet-ip","address":"10.20.0.17:47808","children":["fan"],
+					"bacnet":{"interface":"missing-plant","subnet":"10.20.0.0/24","deviceInstance":0,
+					"objects":[{"child":"fan","object":{"type":"binary-input","instance":0}}]}}]}}`), &cfg))
 			}
 			a := newAgent(t, cfg, nil)
 			topic, err := a.uplink.EventTopic("press7-motor")

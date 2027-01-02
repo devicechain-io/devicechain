@@ -20,7 +20,7 @@ var (
 	}
 	multipleRequest = []byte{
 		0x81, 10, 0, 37, 1, 4, // expecting a reply
-		0, 3, 42, 14, // confirmed, max APDU 480, invoke 42, ReadPropertyMultiple
+		2, 0x33, 42, 14, // confirmed, max APDU 480, invoke 42, ReadPropertyMultiple
 		0x0c, 0, 0, 0, 1, 0x1e, 0x09, 85, 0x1f, // AI 1, [1] list of [0] Present_Value
 		0x0c, 0, 0x80, 0, 1, 0x1e, 0x09, 85, 0x1f, // AV 1
 		0x0c, 1, 0x40, 0, 3, 0x1e, 0x09, 85, 0x1f, // BV 3
@@ -158,7 +158,7 @@ func TestBACMultipleIdentity(t *testing.T) {
 		rejectMultiple(t, b)
 		b[7]--
 		switch b[6] {
-		case 0x60, 0x71, 0:
+		case 0x60, 0x71, 2:
 			continue
 		case 0x3c:
 			b[10]++

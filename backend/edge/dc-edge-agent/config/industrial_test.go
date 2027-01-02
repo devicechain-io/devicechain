@@ -23,6 +23,8 @@ func TestIndustrialReads(t *testing.T) {
 	}
 	var c Configuration
 	require.NoError(t, core.LoadConfiguration([]byte(document), &c))
+	_, err := load(strings.Replace(document, endpoint, endpoint+","+controller, 1))
+	require.NoError(t, err, "a missing BACnet interface must not block startup")
 	require.True(t, c.IndustrialReads.Enabled)
 	require.Equal(t, uint16(99), *c.IndustrialReads.Endpoints[0].Registers[0].Last)
 	off, err := load(strings.Replace(document, `"enabled":true,`, ``, 1))

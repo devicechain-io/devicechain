@@ -47,8 +47,8 @@ func (m bacMultiple) request() ([]byte, error) {
 		return nil, bacMalformed
 	}
 	frame := make([]byte, size)
-	// Local unicast, expecting reply, no segmentation, max APDU 480.
-	copy(frame, []byte{0x81, 0x0a, 0, 0, 1, 4, 0, 3, m[0].invoke, bacReadPropertyMultiple})
+	// Local unicast, expecting reply, accept up to eight segments, max APDU 480.
+	copy(frame, []byte{0x81, 0x0a, 0, 0, 1, 4, 2, 0x33, m[0].invoke, bacReadPropertyMultiple})
 	binary.BigEndian.PutUint16(frame[2:], uint16(size))
 	for id, i := range index {
 		spec := frame[bacHeader+4+9*i:]

@@ -119,13 +119,13 @@ func (r RegisterRange) Covers(unit uint8, table string, first uint16, count int)
 }
 
 // validate runs whether or not reading is enabled, so a mistake is found when it is written.
-func (c *IndustrialReadsConfiguration) validate(gateway string, network func() (bacnetNetwork, error)) error {
+func (c *IndustrialReadsConfiguration) validate(gateway string) error {
 	if len(c.Endpoints) > MaxIndustrialEndpoints {
 		return fmt.Errorf("endpoints has more than %d entries", MaxIndustrialEndpoints)
 	}
 	names, addresses := map[string]bool{}, map[string]bool{}
 	for i, e := range c.Endpoints {
-		if err := e.validate(gateway, network); err != nil {
+		if err := e.validate(gateway); err != nil {
 			return fmt.Errorf("endpoints[%d].%w", i, err)
 		}
 		if names[e.Name] {
@@ -140,7 +140,7 @@ func (c *IndustrialReadsConfiguration) validate(gateway string, network func() (
 	return nil
 }
 
-func (e IndustrialEndpoint) validate(gateway string, network func() (bacnetNetwork, error)) error {
+func (e IndustrialEndpoint) validate(gateway string) error {
 	if core.ValidateToken(e.Name) != nil {
 		return fmt.Errorf("name %q must be letters, digits, hyphens and underscores", e.Name)
 	}
@@ -170,7 +170,7 @@ func (e IndustrialEndpoint) validate(gateway string, network func() (bacnetNetwo
 		if e.BACnet == nil || e.OPCUA != nil || e.Registers != nil {
 			return errors.New("bacnet-ip needs bacnet and takes no opcua or registers")
 		}
-		return e.BACnet.validate(to, e.Children, network)
+		return e.BACnet.validate(to, e.Children)
 	}
 	if e.BACnet != nil {
 		return fmt.Errorf("bacnet is only for driver %q", DriverBACnetIP)

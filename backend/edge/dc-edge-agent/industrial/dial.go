@@ -45,6 +45,9 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		// address and no other.
 		d := egress.NewGuard([]netip.Prefix{netip.PrefixFrom(to.Addr(), to.Addr().BitLen())}).Dialer()
 		d.Timeout = dialTimeout
+		if e.Driver == BACnetIP {
+			return dialBACnet(ctx, dialing, e, to, may, localBACnetNetwork, d, d.DialContext)
+		}
 		conn, err := d.DialContext(dialing, "tcp", e.Address)
 		if err != nil {
 			if ended := s.may(ctx); ended != nil {

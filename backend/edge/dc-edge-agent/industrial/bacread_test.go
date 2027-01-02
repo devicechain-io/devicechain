@@ -21,7 +21,7 @@ var (
 		// Original unicast, local, expecting reply.
 		0x81, 0x0a, 0, 17, 1, 4,
 		// Confirmed, 480, invoke 0, ReadProperty.
-		0, 3, 0, 12,
+		2, 0x33, 0, 12,
 		0x0c, 0, 0, 0, 1, 0x19, 85, // AI 1, Present_Value
 	}
 
@@ -33,7 +33,7 @@ var (
 	}
 
 	bvRequest = []byte{
-		0x81, 0x0a, 0, 17, 1, 4, 0, 3, 7, 12,
+		0x81, 0x0a, 0, 17, 1, 4, 2, 0x33, 7, 12,
 		0x0c, 1, 0x40, 0, 3, 0x19, 85, // type 5, instance 3
 	}
 
@@ -66,7 +66,7 @@ var bacGoldens = []struct {
 
 func TestBACReadGolden(t *testing.T) {
 	for _, g := range bacGoldens {
-		if g.frame[6] == 0 {
+		if g.frame[5] == 4 {
 			if b, err := g.read.request(); err != nil || !bytes.Equal(b, g.frame) {
 				t.Fatalf("request %x, %v, want %x", b, err, g.frame)
 			}
