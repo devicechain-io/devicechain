@@ -64,14 +64,17 @@ func TestAlarmOwnerScopePG(t *testing.T) {
 func TestAlarmOwnerPlanPG(t *testing.T) {
 	r := newScopeAlarmRig(t)
 	db := r.api.RDB.DB(r.operator)
-	require.NoError(t, db.Exec(`
+	// Most rows belong to another tenant. With one tenant alone, reading the whole table is the right plan.
+	for tenant, count := range map[string]int{r.tenant: 1000, r.tenant + "-other": 49000} {
+		require.NoError(t, db.Exec(`
 INSERT INTO alarms (created_at, updated_at, tenant_id, token, alarm_key, originator_type, originator_id,
   metric_key, state, severity, acknowledged, raised_time, contributor_version, position_derived)
 SELECT now(), now(), ?, 'owner-' || g, 'owner-' || g, 'device', ?, 'temp', 'ACTIVE', 'MINOR', false, now(), 0, false
-FROM generate_series(1, 50000) g`, r.tenant, r.devices["acme-pump"]).Error)
-	require.NoError(t, db.Exec(`
+FROM generate_series(1, ?) g`, tenant, r.devices["acme-pump"], count).Error)
+		require.NoError(t, db.Exec(`
 INSERT INTO alarm_assignment_changes (tenant_id, cycle_id, revision, actor_membership_id, new_membership_id, changed_at)
-SELECT tenant_id, current_cycle_id, 1, 11, 11, now() FROM alarm_cycle_owners WHERE tenant_id = ?`, r.tenant).Error)
+SELECT tenant_id, current_cycle_id, 1, 11, 11, now() FROM alarm_cycle_owners WHERE tenant_id = ?`, tenant).Error)
+	}
 	for _, table := range []string{"alarms", "alarm_cycle_owners", "alarm_assignment_changes"} {
 		require.NoError(t, db.Exec("ANALYZE "+table).Error)
 	}
@@ -81,7 +84,7 @@ SELECT tenant_id, current_cycle_id, 1, 11, 11, now() FROM alarm_cycle_owners WHE
 	require.True(t, ok)
 	page, err := r.api.Alarms(r.operator, AlarmSearchCriteria{Owner: owner, After: new(string)})
 	require.NoError(t, err)
-	require.EqualValues(t, 50000, page.Pagination.TotalRecords)
+	require.EqualValues(t, 1000, page.Pagination.TotalRecords)
 	for _, count := range []bool{false, true} {
 		query := db.ToSQL(func(tx *gorm.DB) *gorm.DB {
 			q := filter(tx.Model(&Alarm{}))
@@ -95,7 +98,7 @@ SELECT tenant_id, current_cycle_id, 1, 11, 11, now() FROM alarm_cycle_owners WHE
 		trace := strings.Join(plan, "\n")
 		t.Logf("%s\n%s", query, trace)
 		require.Contains(t, trace, "alarm_assignment_changes_pkey")
-		require.Regexp(t, `Index (Only )?Scan.* on alarm_cycle_owners `, trace)
+		require.Regexp(t, `(Index (Only )?|Bitmap Heap )Scan.* on alarm_cycle_owners `, trace)
 		require.NotContains(t, trace, "Seq Scan on alarm_assignment_changes")
 	}
 }
