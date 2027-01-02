@@ -15,6 +15,11 @@ var rawAllowEventManagement = rawAreaAllowList{
 				"The trigger bodies match each row by its own tenant_id",
 		},
 		{
+			Path: "backend/services/event-management/model/parquet_read.go", Func: "Api.MeasurementChunks", Count: 1,
+			Why: "reads the time ranges of the measurement chunks from the TimescaleDB catalog, which are the same for " +
+				"every tenant; touches no rows",
+		},
+		{
 			Path: "backend/services/event-management/model/analytics.go", Func: "ReconcileAnalyticsSurface", Count: 2,
 			Why: "role catalog lookup and the grant/revoke statements that reconcile the analytics surface; " +
 				"the analytics views enforce their own tenant filter in SQL, and these statements read no rows",
