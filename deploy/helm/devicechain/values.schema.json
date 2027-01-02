@@ -1277,6 +1277,36 @@
             "default": 320,
             "description": "device-management only. Size, in MiB, of the disk-backed emptyDir that a signed bulk-change evidence download is staged in before its first byte is sent (the root filesystem stays read-only). The 288 MiB minimum covers two 128 MiB downloads plus 32 MiB for filesystem overhead. Quota accounting counts unlinked files while they are open, and exceeding the emptyDir size limit can evict the pod."
           },
+          "smsPreview": {
+            "type": "object",
+            "description": "notification-management only. Preview settings for alarm text messages.",
+            "additionalProperties": false,
+            "properties": {
+              "tenants": {
+                "type": "object",
+                "description": "Map of tenant tokens to an HTTPS provider origin and dailyLimit for the UTC day. Empty disables SMS.",
+                "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["origin", "dailyLimit"],
+                  "properties": {
+                    "origin": {
+                      "type": "string",
+                      "description": "Approved HTTPS provider address for this tenant, without a path or credentials.",
+                      "pattern": "^https://[^/?#@ ]+/?$"
+                    },
+                    "dailyLimit": {
+                      "type": "integer",
+                      "description": "Maximum texts the tenant may reserve in one UTC day.",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    }
+                  }
+                }
+              }
+            }
+          },
           "boardReports": {
             "type": "object",
             "description": "notification-management only. Opt-in settings for board reports (Preview): a published dashboard sent by email on a schedule.",

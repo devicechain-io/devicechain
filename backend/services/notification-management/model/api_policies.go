@@ -202,7 +202,7 @@ func (api *Api) UpdateNotificationPolicy(ctx context.Context, token string,
 			if err := validateSeverity(rr.Severity); err != nil {
 				return nil, err
 			}
-			if err := validateStringArray(rr.Recipients, "recipients"); err != nil {
+			if _, err := validateStringArray(rr.Recipients, "recipients"); err != nil {
 				return nil, err
 			}
 		}
@@ -371,7 +371,8 @@ func (api *Api) buildRules(tx *gorm.DB, policyId uint,
 		if err := validateSeverity(rr.Severity); err != nil {
 			return nil, err
 		}
-		if err := validateStringArray(rr.Recipients, "recipients"); err != nil {
+		recipients, err := validateStringArray(rr.Recipients, "recipients")
+		if err != nil {
 			return nil, err
 		}
 		channel := &NotificationChannel{}
@@ -380,6 +381,9 @@ func (api *Api) buildRules(tx *gorm.DB, policyId uint,
 				return nil, fmt.Errorf("rule references unknown channel token %q", rr.ChannelToken)
 			}
 			return nil, err
+		}
+		if channel.ChannelType == ChannelTypeSMS && len(recipients) != 0 {
+			return nil, errors.New("an sms rule cannot name recipients")
 		}
 		recipientsJSON, err := rdb.JSONInputOf("recipients", rr.Recipients)
 		if err != nil {

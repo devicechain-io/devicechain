@@ -384,7 +384,8 @@ func TestSMSOutcomeIsStoredDespiteAFailedWrite(t *testing.T) {
 // What may not be sent is refused before anything is reserved, and never retried.
 func TestSMSThatIsNotAllowedReachesNobody(t *testing.T) {
 	for name, edit := range map[string]func(r *smsRig){
-		"not enabled": func(r *smsRig) { r.api.SMS = nil },
+		"not enabled":    func(r *smsRig) { r.api.SMS = nil },
+		"tenant removed": func(r *smsRig) { delete(r.api.SMS.Tenants, "acme") },
 		"no consent": func(r *smsRig) {
 			ref, err := model.ChannelSecretRef(r.ctx, r.channel.ID)
 			require.NoError(r.t, err)
