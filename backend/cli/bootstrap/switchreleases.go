@@ -24,6 +24,8 @@ var switchReleases = []switchRelease{
 	// Every ai-inference pod must know the assistant before one of them answers.
 	{"consoleAssistantPreview.enabled", "v2.3.0"},
 	{"alarmOwnersPreview.enabled", "v2.3.0"}, // both device-management and user-management
+	// Older user-management and device-management pods neither issue nor check a proposal.
+	{"consoleAssistantProposalsPreview.enabled", "v2.3.0"},
 }
 
 // precheckSwitchReleases requires every pod to support each enabled switch before any write.

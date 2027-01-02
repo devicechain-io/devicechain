@@ -173,6 +173,8 @@ automationPackagesPreview:
   enabled: true
 consoleAssistantPreview:
   enabled: true
+consoleAssistantProposalsPreview:
+  enabled: true
 gatewayConfigPreview:
   enabled: true
 usageReports:
@@ -236,6 +238,9 @@ functionalAreas:
 	}
 	if optIn := envOf(*dm, "DC_GATEWAY_DESIRED_PREVIEW"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("DC_GATEWAY_DESIRED_PREVIEW after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*renderedDeployment(t, manifest, "user-management"), "DC_ASSISTANT_PROPOSALS"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_ASSISTANT_PROPOSALS after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }
