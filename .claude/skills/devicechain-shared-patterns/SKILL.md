@@ -38,6 +38,7 @@ How to choose:
 | --- | --- | --- |
 | add a trigger or constraint to tables that live pods keep writing | `rdb.AlterBusyTable`, `rdb.AlterBusyTables`, `rdb.WithMigrationLockBudget` | `backend/core/rdb` |
 | bound connections and requests to a claims listener by source | `controljournal.LimitOwnerConnections`, `controljournal.NewOwnerLimit`, `controljournal.OwnerSource` | `backend/core/controljournal` |
+| bound HTTP responses from a tenant AWS destination | `egress.Guard.AWSClient` | `backend/core/egress` |
 | call the Kubernetes API from a service with a projected ServiceAccount token | `incluster.Open`, `incluster.Cluster.Do` | `backend/core/incluster` |
 | check the isolation defaults of device attribute writers before upgrading | `controljournal.CheckWriterIsolation` | `backend/core/controljournal` |
 | check whether a token could represent a signed-in alarm operator | `auth.IsAlarmOwnerSession` | `backend/core/auth` |
@@ -55,6 +56,7 @@ How to choose:
 | keep a standalone JetStream store across worker restarts | `test.StartJetStream` | `backend/core/test` |
 | lock a row you read earlier, and refuse if it was replaced meanwhile | `rdb.LockPinned` | `backend/core/rdb` |
 | look up rows by a caller-supplied list of tokens or ids | `rdb.FindByKeys`, `rdb.FindByIds` | `backend/core/rdb` |
+| make an AWS request with explicit credentials through the tenant egress guard | `awscfg.New` | `backend/core/egress/awscfg` |
 | page an in-memory result or apply a request's page to a query | `rdb.Paginate`, `rdb.PageSlice`, `rdb.RdbManager.FindPage` | `backend/core/rdb` |
 | park a test worker at a selected checkpoint | `handoffqual.Arm`, `handoffqual.ArmCheckpoint`, `handoffqual.Pause.Hit`, `handoffqual.Pause.Wait`, `handoffqual.Pause.Release` | `backend/core/test/handoffqual` |
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
@@ -208,6 +210,20 @@ How to choose:
 - **Example:** backend/services/command-delivery/verify/device_incarnation.go deviceidentity.Lookup(ctx, tokens, fetch, false), which pages with slices.Chunk and calls Lookup once per chunk
 - **Not for:** deciding that a device was deleted; Lookup only reports what the owner answered, and a deletion decision keeps its own local predicate (device-state's orphan repair requires exact equality). Set Answer.OmittedAreAbsent only for a source that omits nonexistent devices authoritatively; left false, an omission fails the lookup
 - **Tags:** device identity, devicesByToken, incarnation, createdAt, token to id
+
+### bound HTTP responses from a tenant AWS destination
+
+- **Use:** `egress.Guard.AWSClient` (`backend/core/egress`)
+- **Replaces:** ad hoc proxy, redirect, compression and response size controls
+- **Example:** backend/core/egress/awscfg/aws.go supplies the guarded HTTP client to the SDK
+- **Not for:** callers needing transparent redirects or decompression
+
+### make an AWS request with explicit credentials through the tenant egress guard
+
+- **Use:** `awscfg.New` (`backend/core/egress/awscfg`)
+- **Replaces:** a default AWS loader or a hand-built HTTP client with ambient routing or credentials
+- **Example:** backend/services/outbound-connectors/publish/aws.go builds the SNS and SQS send configuration
+- **Not for:** platform stores using workload identity or SDK defaults
 
 ### compare or store an email address, or match its domain
 
